@@ -17,13 +17,13 @@ def lane_for(run):
     return lane
 
 
-@registry.step('prod_clone_member_project', ('setup',), {'save', 'candidate'},
-               binds=lambda args: tuple(args.values()))
+@registry.step('prod_clone_member_project', ('setup',), {'save'})
 def prod_clone_member_project(run, args):
-    """Expose the Project ID for the public definition API."""
+    """Expose the Project and candidate for public fixture requests."""
     lane = lane_for(run)
-    run.names[args['save']] = lane.project
-    run.names[args['candidate']] = lane.candidates['main']['instance']
+    saved = args['save']
+    run.names[saved['project']] = lane.project
+    run.names[saved['candidate']] = lane.candidates['main']['instance']
     return []
 
 

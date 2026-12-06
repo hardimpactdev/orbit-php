@@ -8,7 +8,7 @@ fixtures:
     summary: Product Process and Schedule definitions for a disposable production clone.
     steps:
       - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
-      - prod_clone_member_project: {save: member_project, candidate: member_candidate}
+      - prod_clone_member_project: {save: {project: member_project, candidate: member_candidate}}
       - api:
           method: POST
           path: "projects/${member_project}/process-definitions"
