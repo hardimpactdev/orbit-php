@@ -92,10 +92,10 @@ it('queues the prompt projection of that Operation when its root run ends, and p
 it('requests child evidence reconciliation and keeps following the parent root', function (): void {
     Queue::fake();
     $run = '986bc349-54dc-4dea-9f22-76e3353d1cf1';
-    $operation = Operation::query()->create(['kind' => 'tasks.check', 'target_type' => 'task_group', 'target_id' => 1, 'node_id' => null,
+    $operation = Operation::query()->create(['kind' => 'tasks.publish', 'target_type' => 'task_group', 'target_id' => 1, 'node_id' => null,
         'status' => OperationStatus::Running, 'state' => ['swamp_run_id' => $run], 'input' => []]);
     config(['swamp.address' => 'swamp.test', 'swamp.ca_path' => __FILE__, 'swamp.run_token' => 'run-token']);
-    $socket = endedRunSocket('task-instance-check', 'succeeded', true);
+    $socket = endedRunSocket('task-instance-workspace', 'succeeded', true);
     $subscriber = new SwampRunSubscriber($socket, new NullLogger);
     $subscriber->follow($operation->id);
     $subscriber->pass();

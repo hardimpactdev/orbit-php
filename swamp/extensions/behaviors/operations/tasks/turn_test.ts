@@ -1,5 +1,4 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { type Task, trackedStep } from "../../../../bin/gate-test-support.ts";
 import { checked, turnDataMethods } from "./turn.ts";
 
 const head = "a".repeat(40), tree = "b".repeat(40);
@@ -40,13 +39,8 @@ Deno.test("the local check of a fix names the commit to push only when it passed
     });
 });
 
-// The check exports its receipt from a direct behavior step, so a caller reads it without a child's child.
-Deno.test("the check exports its receipt directly and retains failed evidence", async () => {
-    const producer = trackedStep("operation-task-check", "Read the result")
-        .task as Task;
-    assertEquals(producer.type, "behavior");
-    assertEquals(producer.behaviorType, "@nckrtl/task-turn-data");
-    assertEquals(producer.methodName, "checked");
+// The method exports the receipt and retains failed evidence.
+Deno.test("the check receipt exports directly and retains failed evidence", async () => {
     for (const outcome of ["passed", "failed", "changed"]) {
         const receipt = {
             outcome,

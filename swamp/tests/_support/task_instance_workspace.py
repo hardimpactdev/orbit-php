@@ -1,5 +1,4 @@
 """Real Ansible/Jinja and Git; a strict local Incus shim, never live containers."""
-import copy
 import json
 import os
 import shutil
@@ -12,7 +11,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TASKS = ROOT / 'ansible/tasks/task-instance-workspace-phase.yml'
 FIXTURE = json.loads((ROOT / 'tests/fixtures/task-instance-workspace.json').read_text())
-CHECK = FIXTURE['check']
 BEHAVIORS = ROOT / 'extensions/behaviors/operations'
 COMMAND = shutil.which('ansible-playbook') or '/opt/orbit/ansible/venv/bin/ansible-playbook'
 
@@ -213,135 +211,3 @@ const expression = typeof raw === "string" && raw.startsWith("${{") ? raw.slice(
 const value = expression === null ? raw : cel.evaluate(expression, JSON.parse(await Deno.readTextFile(file)));
 console.log(JSON.stringify({ value }, (_key, item) => typeof item === "bigint" ? Number(item) : item));
 """
-CHILD = ROOT / 'workflows/workflow-task-instance-check.yaml'
-PARENT = ROOT / 'workflows/workflow-operation-task-check.yaml'
-
-
-class CheckHarness(unittest.TestCase):
-    """The container check child: production Ansible phases, real Git and the production TypeScript check rules."""
-
-    git = WorkspaceHarness.git
-    phase = WorkspaceHarness.phase
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='t2-local-')
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.bin = self.root / 'bin'
-        self.bin.mkdir()
-        (self.bin / 'incus').write_text(SHIM)
-        (self.bin / 'incus').chmod(0o755)
-        self.calls = self.root / 'calls.jsonl'
-        self.snapshot_id = str(uuid.uuid4())
-        self.scratch = Path('/tmp/orbit-task-workspace-' + self.snapshot_id)
-        self.addCleanup(shutil.rmtree, self.scratch, True)
-        self.play = self.root / 'play.yml'
-        self.play.write_text(json.dumps([{'name': 'Exercise the production phase', 'hosts': 'localhost', 'connection': 'local',
-            'gather_facts': False, 'tasks': [{'name': 'Run workspace phase', 'ansible.builtin.import_tasks': str(TASKS)}]}]))
-        self.checkout = self.root / 'instance'
-        self.checkout.mkdir()
-        self.git('init', '--quiet', '--initial-branch=' + FIXTURE['branch'])
-        for name, content in CHECK['base_files'].items():
-            (self.checkout / name).write_text(content)
-        self.git('add', '--all')
-        self.git('commit', '--quiet', '-m', 'Captured check base')
-        self.base = self.git('rev-parse', 'HEAD')
-        self.assertEqual(self.base, CHECK['expected']['base_head'])
-        for files in [CHECK['candidate_files'], CHECK['installed'], CHECK['force_added']]:
-            for name, content in files.items():
-                (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
-                (self.checkout / name).write_text(content)
-        self.git('add', '-f', *CHECK['force_added'])
-        # A Node directory at the admitted checkout path: it has no dependencies and a passing decoy test.
-        self.decoy = self.root / 'node-checkout'
-        for name, content in CHECK['decoy'].items():
-            (self.decoy / name).parent.mkdir(parents=True, exist_ok=True)
-            (self.decoy / name).write_text(content)
-        self.check = copy.deepcopy(CHECK['intent'])
-        self.check['base'] = self.base
-        self.check['workspace']['snapshot_id'] = self.snapshot_id
-        self.run_id = str(uuid.uuid4())
-        self.folder = Path('/tmp/orbit-ansible-' + self.run_id)
-        self.folder.mkdir(mode=0o700)
-        self.addCleanup(shutil.rmtree, self.folder, True)
-        (self.root / 'runner.ts').write_text(RUNNER)
-        (self.root / 'cel.ts').write_text(CEL)
-        self.steps = {}
-
-    def cel(self, step, field, workflow=CHILD, check=None, steps=None):
-        file = self.root / 'cel-context.json'
-        file.write_text(json.dumps({'inputs': {'operation_id': CHECK['operation_id'], 'node_id': (check or self.check)['node_id'],
-                                               'kind': 'tasks.check', 'intent': check or self.check, 'execution_secrets': {},
-                                               'run_id': self.run_id},
-                                    'steps': self.steps if steps is None else steps, 'run': {'id': self.run_id}}))
-        done = subprocess.run(['deno', 'run', '-A', str(self.root / 'cel.ts'), str(workflow), step, field, str(file)],
-                              capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        return json.loads(done.stdout)['value']
-
-    def ran(self, step, outputs):
-        self.steps[step] = {'outputs': outputs}
-        return outputs
-
-    def write_input(self, step):
-        """The production ansible-input step: its CEL intent, written where the playbook reads it."""
-        self.assertEqual(self.cel(step, 'path'), str(self.folder / 'intent.json'))
-        return self.cel(step, 'intent')
-
-    def ansible_intent(self, check=None, **extra):
-        check = check or self.check
-        workspace = check['workspace']
-        return {'runtime': workspace['runtime'], 'branch': workspace['branch'], 'snapshot_id': workspace['snapshot_id'],
-                'operation_id': CHECK['operation_id'], 'ssh_execution': check['ssh_execution'], 'check': check, 'default_commit': '', **extra}
-
-    def behavior(self, module, method, args):
-        file = self.root / ('args-' + method + '.json')
-        file.write_text(json.dumps(args))
-        done = subprocess.run(['deno', 'run', '-A', str(self.root / 'runner.ts'), (BEHAVIORS / module).as_uri(), method, str(file)],
-                              capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        return json.loads(done.stdout)
-
-    def run_phase(self, phase, intent, ok=True):
-        return self.phase(phase, intent, ok=ok, result_path=self.folder / 'result.json')
-
-    def evidence(self, phase):
-        return self.behavior('task-instance-workspace/assets.ts', 'result', {'folder': str(self.folder), 'phase': phase})['evidence']
-
-    def checked(self):
-        """The child workflow's chain, wired by its own CEL: prepare, check phase, typed evidence and the production local rules."""
-        self.assertEqual(self.cel('Check in the Instance', 'workflow', PARENT), 'task-instance-check')
-        prepared = self.ran('prepare', self.behavior('task-repository/check.ts', 'prepare', {
-            'intent': self.check, 'node_id': self.check['node_id']}))
-        self.assertTrue(prepared['valid'], prepared)
-        self.assertFalse(self.cel('input', 'guard'))
-        intent = self.write_input('input')
-        self.assertEqual(intent, self.ansible_intent())
-        _, output = self.run_phase('check', intent)
-        self.assertIn('changed=0', output)
-        evidence = self.ran('checked', self.behavior('task-instance-workspace/assets.ts', 'result',
-                                                     {'folder': self.cel('checked', 'folder'), 'phase': self.cel('checked', 'phase')}))['evidence']
-        self.assertEqual(self.cel('local', 'outputs'), str(self.folder / 'output'))
-        local = self.ran('local', self.behavior('task-repository/check.ts', 'local', {
-            'intent': self.check, 'prepared': self.cel('local', 'prepared'), 'steps': self.cel('local', 'steps'),
-            'outputs': self.cel('local', 'outputs')}))
-        return evidence, local['result']
-
-    def finished(self, commits=True):
-        """The candidate, pin and finish steps by their CEL, then the parent's result read and end check. A clean head that an
-        earlier check recorded makes no commit."""
-        if not self.cel('Commit the candidate', 'guard'):
-            _, output = self.run_phase('commit', self.write_input('input'))
-            self.assertIn(f'changed={int(commits)}', output)
-            self.ran('committed', self.behavior('task-instance-workspace/assets.ts', 'result', {'folder': str(self.folder), 'phase': 'commit'}))
-        candidate = self.ran('candidate', self.behavior('task-repository/check.ts', 'candidate', {
-            'intent': self.check, 'local': self.cel('candidate', 'local'), 'steps': self.cel('candidate', 'steps')}))['result']
-        if not self.cel('pin input', 'guard'):
-            self.run_phase('commit-ref', self.write_input('pin input'))
-            self.ran('pinned', self.behavior('task-instance-workspace/assets.ts', 'result', {'folder': str(self.folder), 'phase': 'commit-ref'}))
-        finish = self.behavior('task-repository/check.ts', 'finish', {'intent': self.check, 'local': self.cel('finish', 'local'),
-                                                                       'steps': self.cel('finish', 'steps')})
-        parent = {'Check in the Instance': {'outputs': {'finish': finish}}}
-        self.assertEqual(self.cel('Read the result', 'result_json', PARENT, steps=parent), finish['result_json'])
-        self.assertEqual(self.cel('Check the result', 'expr', PARENT, steps=parent), 'error_code' not in finish['result'])
-        return candidate, finish

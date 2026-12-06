@@ -1,5 +1,5 @@
 {
- "maxUnreviewed": 141,
+ "maxUnreviewed": 135,
  "nativeDataMethods": {
   "@nckrtl/ansible-input#baseInventorySource": "Validates admitted public metadata and reads the fixed bundled collector.",
   "@nckrtl/analytics-runtime#observe": "Compares supplied container observations and writes only Swamp metadata.",
@@ -60,18 +60,6 @@
   "@nckrtl/route-update-result#firewall": "Stores the supplied firewall readiness as Swamp data.",
   "@nckrtl/route-update-result#phase": "Maps supplied child outcomes into Swamp phase data.",
   "@nckrtl/schedule-run-assets#lifecycle": "Renders service and timer text into Swamp data without writing unit files.",
-  "@nckrtl/task-check-data#candidate": "Compares supplied commit identities and writes only Swamp candidate data.",
-  "@nckrtl/task-check-data#ci": "Classifies supplied exact-SHA CI observations into Swamp data.",
-  "@nckrtl/task-check-data#collect": "Collects supplied terminal observations into a Swamp resource.",
-  "@nckrtl/task-check-data#finish": "Combines supplied check and push observations into Swamp completion data.",
-  "@nckrtl/task-check-data#imported": "Compares supplied bundle identities and writes only Swamp verification data.",
-  "@nckrtl/task-check-data#minted": "Checks supplied credential descriptors and writes only Swamp verification data.",
-  "@nckrtl/task-check-data#observed": "Compares supplied CI and snapshot observations into Swamp data.",
-  "@nckrtl/task-check-data#pending": "Stores the pending check and its tags only in Swamp data.",
-  "@nckrtl/task-check-data#prepare": "Builds check argv as Swamp data without running commands.",
-  "@nckrtl/task-check-data#settle": "Updates check evidence and tags only in Swamp data.",
-  "@nckrtl/task-check-data#setup": "Summarizes supplied setup outcomes into Swamp data.",
-  "@nckrtl/task-check-data#snapshot": "Decodes supplied Git object identities into Swamp data.",
   "@nckrtl/task-publication-data#base": "Reads the saved base files of the run's scratch and writes only the Swamp base statement.",
   "@nckrtl/task-publication-data#imported": "Compares supplied bundle identities and writes only Swamp verification data.",
   "@nckrtl/task-publication-data#pushed": "Reads saved push replies and writes only the Swamp outcome.",
@@ -628,16 +616,6 @@
   },
   "swamp-datastore-watch": {
    "measure": "unreviewed"
-  },
-  "task-check-ci": {
-   "cleanup_remote-${{ self.check.attributes.inputs.operation_id }}": "unreviewed",
-   "prepare_remote-${{ self.check.attributes.inputs.operation_id }}": "unreviewed",
-   "read-${{ self.check.attributes.inputs.operation_id }}": "read-only",
-   "revoke_read-${{ self.check.attributes.inputs.operation_id }}": "idempotent",
-   "snapshot-${{ self.check.attributes.inputs.operation_id }}-add": "unreviewed",
-   "snapshot-${{ self.check.attributes.inputs.operation_id }}-head": "unreviewed",
-   "snapshot-${{ self.check.attributes.inputs.operation_id }}-index": "unreviewed",
-   "snapshot-${{ self.check.attributes.inputs.operation_id }}-tree": "unreviewed"
   },
   "task-nested-apply": {
    "Check the services": "read-only",
