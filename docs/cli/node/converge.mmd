@@ -156,8 +156,8 @@ sequenceDiagram
       SW--xGW: Run failed<br/>error_code · failed step
       %%> Result:
       %%> - stop at the failed phase and mark the Operation failed; later phases do not run
-      %%> - with `ci-runner` in scope, records the seed listener as on success when the roles phase passed, and clears `nodes.seed_sender_id` when it did not
-      %%> - with `ci-runner` in scope, records the hold script as on success when the roles phase passed, and clears `nodes.ci_hold_digest` and `nodes.ci_nested_hosting` when it did not
+      %%> - with `ci-runner` in scope, records the seed listener as on success when the roles phase passed, and clears `nodes.seed_sender_id` when it failed; a roles phase that an earlier failure skipped keeps the record
+      %%> - with `ci-runner` in scope, records the hold script as on success when the roles phase passed, and clears `nodes.ci_hold_digest` and `nodes.ci_nested_hosting` when it failed; a roles phase that an earlier failure skipped keeps the record
       %%> - the result names the earliest fatal task among hosts whose statistics fail: each host contributes its last failed or unreachable record; ties select hub; names are bounded and may be withheld
       %%> - censored-only evidence from a failed host reports a hidden task; missing, malformed or task-free reports leave `failure` absent; private callback output stays private
       %%> - unreachable targets fail here, not at a live admission check

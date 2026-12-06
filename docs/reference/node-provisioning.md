@@ -128,11 +128,11 @@ Each Node offering proof places (other than the proof default's own Node) receiv
 | Client trust | Restricted certificate `orbit-proof-seed` (from root on the proof default's Node) scoped to `orbit-instances-nested` |
 | Firewall | Top-priority UFW rules on `orbit`: `orbit:proof-seed` allowing the default Node's WireGuard IP, followed by `orbit:proof-seed-deny` denying all others |
 
-The Gateway records the trusted sender in `nodes.seed_sender_id` after a passed `ci-runner` add or converge, and clears it on failure, removal, or when no proof default exists.
+The Gateway records the trusted sender in `nodes.seed_sender_id` after a passed `ci-runner` add or converge, and clears it on failure, removal, or when no proof default exists. A `node:converge` that fails before its roles phase leaves it as it was.
 
 #### Proof places on a CI Node
 
-`ci-runner` converge installs `/usr/local/libexec/orbit-ci-runner-hold` and records its SHA-256 in `nodes.ci_hold_digest`. Proof copy create and destroy call it over SSH under a per-Node lock (`/var/lib/orbit/ci-hold`):
+`ci-runner` converge installs `/usr/local/libexec/orbit-ci-runner-hold` and records its SHA-256 in `nodes.ci_hold_digest`. A failed run clears the record and `nodes.ci_nested_hosting`, so the Node offers no proof place until a `ci-runner` converge passes. A `node:converge` that fails before its roles phase keeps both: it did not touch the role. Proof copy create and destroy call it over SSH under a per-Node lock (`/var/lib/orbit/ci-hold`):
 
 | Call | When | Effect |
 | --- | --- | --- |

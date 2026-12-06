@@ -276,6 +276,7 @@ it('records the seed listener of a ci-runner converge by the one rule of ProofSe
     'a passed run with a sender and no record' => [['sender'], null, null, false],
     'a run whose roles phase failed' => [['sender'], 0, 'roles', false],
     'a run that failed after its roles phase' => [['sender'], 0, 'network', true],
+    'a run that failed before its roles phase' => [['sender'], 0, 'software', true],
 ]);
 
 it('keeps the hold script record of a ci-runner node:converge only when it is the script of the converge', function (?string $recorded, ?string $failure, bool $kept): void {
@@ -296,6 +297,7 @@ it('keeps the hold script record of a ci-runner node:converge only when it is th
     'a passed run with another script than the recorded one' => ['an older hold script', null, false],
     'a passed run and no record' => [null, null, false],
     'a run whose roles phase failed' => ['this', 'roles', false],
+    'a run that failed before its roles phase' => ['this', 'software', true],
 ]);
 
 it('keeps the nested hosting record of a ci-runner node:converge only when its intent carries the nested branch', function (bool $branch, ?string $failure, bool $kept): void {
@@ -313,6 +315,7 @@ it('keeps the nested hosting record of a ci-runner node:converge only when its i
     'a passed run with the nested branch' => [true, null, true],
     'a passed run without the nested branch' => [false, null, false],
     'a run whose roles phase failed' => [true, 'roles', false],
+    'a run that failed before its roles phase' => [true, 'software', true],
 ]);
 
 it('clears the seed listener record of a ci-runner converge whose result is refused', function (): void {

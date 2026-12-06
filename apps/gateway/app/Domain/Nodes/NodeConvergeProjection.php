@@ -99,7 +99,10 @@ final readonly class NodeConvergeProjection implements DirectOperationLateResult
 
             $phases = $result['phases'];
             $rolesPassed = is_array($phases) && NodeConvergeResult::passed($phases[3]);
-            self::recordCiRunner($operation, $intent, $rolesPassed);
+            // A roles phase that an earlier failure skipped never ran: it changed none of the CI records, so it keeps them.
+            if (! is_array($phases) || ! is_array($phases[3]) || ($phases[3]['status'] ?? null) !== 'skipped') {
+                self::recordCiRunner($operation, $intent, $rolesPassed);
+            }
             if ($result['outcome'] === 'succeeded') {
                 // A network intent always names the hub; the network play writes it as a host of its own.
                 $digests = array_key_exists('held_digests', $snapshot)
@@ -139,7 +142,8 @@ final readonly class NodeConvergeProjection implements DirectOperationLateResult
     /**
      * The roles phase of a converge with `ci-runner` writes or removes the seed listener's trust, writes the hold script and prepares the
      * Instance container branch, so its end records the listener by the one rule of {@see ProofSeeds::recordListener()}, and the script and
-     * nested hosting by that of {@see ProofCopyHosts::recordConverge()}.
+     * nested hosting by that of {@see ProofCopyHosts::recordConverge()}. A run whose roles phase never ran (an earlier phase failed) does not
+     * call this: it changed neither the listener, the script nor the nested hosting, so a failed software phase leaves the Node a proof host.
      * It never opens the listener. A CI Node that is behind the default's seed catches up after any passed converge, so a passed roles
      * phase admits a seed copy for it, as a `ci-runner` role converge does: a Node whose copy failed is not left to wait for the next
      * seed (docs/reference/development-containers.md#the-seed-on-each-ci-node). The admission takes only a Node whose record still names
