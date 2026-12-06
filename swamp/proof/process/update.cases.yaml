@@ -915,7 +915,7 @@ cases:
   - api:
       method: PATCH
       path: processes/${pid}
-      body: {runtime: systemd}
+      body: {runtime: systemd, command: [/bin/sleep, infinity]}
       key: update-omitted-options
       expect: {status: 422, code: process.option_invalid, request: none, request_id: true}
   expect:
