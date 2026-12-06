@@ -16,6 +16,7 @@ from step_ops.instance_unregister import guest, hashes, host
 
 SOURCE = 'https://github.com:443/laravel/react-starter-kit.git'
 BRANCH = 'main'
+SHARED_PHP = '8.4'
 
 
 def fixture_id(value):
@@ -26,7 +27,7 @@ def fixture_id(value):
     raise steps.Infra('expected a positive fixture ID')
 
 
-@registry.step('unregister_route_checkout', ('setup',), {'name', 'save'}, set(), lock='global',
+@registry.step('unregister_route_checkout', ('setup',), {'name', 'save'}, {'pooled'}, lock='global',
                binds=lambda args: (args['save'], args['save'] + '_path'))
 def unregister_route_checkout(run, args):
     """Plant an older checkout record against a public Laravel Project created through the API."""
@@ -56,10 +57,31 @@ def unregister_route_checkout(run, args):
         runuser -u orbit -- git clone --quiet --single-branch --branch "$3" -- "$2" "$1"
         runuser -u orbit -- git -C "$1" rev-parse HEAD
     ''', path, SOURCE, BRANCH, timeout=120)
-    guest(run, 'finish-checkout', instance=instance, commit=commit)
+    pool = {}
+    if args.get('pooled'):
+        host(run, 'app-dev', 'systemctl is-active --quiet "php$1-fpm.service"', SHARED_PHP)
+        pool['php_version'] = SHARED_PHP
+    guest(run, 'finish-checkout', instance=instance, commit=commit, **pool)
     run.names[name + '_path'] = path
     run.unregister_hashes = getattr(run, 'unregister_hashes', {})
     run.unregister_hashes[path] = hashes(run, path)
+    return []
+
+
+@registry.step('unregister_route_shared_pools', ('setup',), {'first', 'second'}, set(), lock='read')
+def unregister_route_shared_pools(run, args):
+    """Verify both historical checkouts have live pools in the same version file."""
+    first, second = fixture_id(args['first']), fixture_id(args['second'])
+    if first == second:
+        raise steps.Infra('unregister shared pools requires two checkouts')
+    host(run, 'app-dev', '''
+        file="/etc/php/$1/fpm/pool.d/orbit-scopes.conf"
+        for id in "$2" "$3"; do
+            grep -Fxq -- "[orbit-app-instance-$id]" "$file"
+            test -S "/run/php/orbit-app-instance-$id.sock"
+        done
+    ''', SHARED_PHP, first, second)
+    run.evidence_text('unregister-shared-pools.json', json.dumps({'version': SHARED_PHP, 'checkouts': [first, second]}))
     return []
 
 

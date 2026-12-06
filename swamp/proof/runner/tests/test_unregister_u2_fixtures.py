@@ -77,6 +77,29 @@ class UnregisterU2FixtureTest(unittest.TestCase):
         guest.assert_called_with(run, 'finish-checkout', instance=21, commit=commit)
         self.assertEqual(run.names['target_path'], path)
 
+    def test_pooled_checkout_requires_live_fpm_and_records_its_version(self):
+        run = SimpleNamespace(names={'target': 21}, unregister_route_project=42)
+        commit = 'a' * 40
+        readback = {'checkout': '/home/orbit/proof-env-ab1234cd-main', 'repository': fixtures.SOURCE}
+        with (
+            patch.object(fixtures.steps, 'env_host_fixture', return_value=[]),
+            patch.object(fixtures, 'guest', side_effect=[readback, {}]) as guest,
+            patch.object(fixtures, 'host', side_effect=[commit, '']) as host,
+            patch.object(fixtures, 'hashes', return_value='digest'),
+        ):
+            self.assertEqual(fixtures.unregister_route_checkout(run, {'name': 'main', 'save': 'target', 'pooled': True}), [])
+            host.assert_called_with(run, 'app-dev', 'systemctl is-active --quiet "php$1-fpm.service"', fixtures.SHARED_PHP)
+            guest.assert_called_with(run, 'finish-checkout', instance=21, commit=commit, php_version=fixtures.SHARED_PHP)
+
+    def test_pool_readback_checks_distinct_checkouts_and_sockets(self):
+        run = SimpleNamespace(evidence_text=Mock())
+        with patch.object(fixtures, 'host') as host:
+            self.assertEqual(fixtures.unregister_route_shared_pools(run, {'first': 21, 'second': 22}), [])
+            self.assertEqual(host.call_args.args[3:], (fixtures.SHARED_PHP, 21, 22))
+            self.assertIn('test -S "/run/php/orbit-app-instance-$id.sock"', host.call_args.args[2])
+            with self.assertRaisesRegex(steps.Infra, 'requires two checkouts'):
+                fixtures.unregister_route_shared_pools(run, {'first': 21, 'second': 21})
+
     def test_route_busy_fixture_requires_an_open_update(self):
         run = SimpleNamespace(fleet=SimpleNamespace(api=Mock(side_effect=[
             {'status': 200, 'body': {'data': {'kind': 'route.update', 'status': 'running'}}},

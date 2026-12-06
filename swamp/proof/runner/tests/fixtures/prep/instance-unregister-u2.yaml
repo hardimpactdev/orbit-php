@@ -27,8 +27,9 @@ fixtures:
   private-checkout:
     params:
       domain: {type: string}
+      pooled: {type: boolean, default: false}
     steps:
-      - unregister_route_checkout: {name: main, save: checkout}
+      - unregister_route_checkout: {name: main, save: checkout, pooled: '${pooled}'}
       - api:
           method: POST
           path: routes
@@ -44,8 +45,9 @@ fixtures:
   sibling:
     params:
       domain: {type: string}
+      pooled: {type: boolean, default: false}
     steps:
-      - unregister_route_checkout: {name: sibling, save: sibling}
+      - unregister_route_checkout: {name: sibling, save: sibling, pooled: '${pooled}'}
       - api:
           method: POST
           path: routes
@@ -105,9 +107,10 @@ cases:
     covers: []
     summary: Publish two checkout Routes on the same PHP-FPM version.
     setup:
-      - use: {fixture: private-checkout, domain: u2-pooled.proof.test}
-      - use: {fixture: sibling, domain: u2-pooled-sibling.proof.test}
+      - use: {fixture: private-checkout, domain: u2-pooled.proof.test, pooled: true}
+      - use: {fixture: sibling, domain: u2-pooled-sibling.proof.test, pooled: true}
       - unregister_route_site_facts: {'on': app-dev, domain: u2-pooled-sibling.proof.test, expect: [{path: configured, equals: true}]}
+      - unregister_route_shared_pools: {first: '${checkout}', second: '${sibling}'}
     act: []
     expect: []
 
