@@ -1016,7 +1016,7 @@ fn within_write<T>(
 }
 
 /// The executor's primitives are synchronous: each action runs its sqlx work on its own current-thread runtime.
-fn run_until<T>(
+pub(crate) fn run_until<T>(
     deadline: Instant,
     work: impl Future<Output = Result<T, Failure>>,
     timed_out: fn() -> Failure,

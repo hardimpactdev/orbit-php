@@ -185,6 +185,8 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `database.role.read` | Read ownership of one live SQL login and PostgreSQL WAL qualification | Built ([contract](#managed-database-users)) | The role and WAL guards of the database user batch |
 | `database.schema.create` | The planned databases of one owner and their grants on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The database and grant part of the `operation-database-create` batch |
 | `database.sql.read` | One bounded read as the connection's user, answered as text: a managed or external server's `READ ONLY` transaction, or a SQLite file opened read only | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
+| `database.sql.write` | One journaled SQL statement as the connection's user, with only a typed count in the receipt | Built ([contract](#database-writes)) | `database.write` |
+| `database.sql.write_drain` | Read whether one earlier MySQL write's exact session stopped | Built ([contract](#database-writes)) | `database.write` recovery |
 | `directory.create.private` | One vacant directory created with mode `0700` | Built; [its contract](#a-directory) | Stage a private archive |
 | `directory.discard` | One directory removed by device and inode | Built; [its contract](#a-directory) | Discard an introduced checkout after a failed transfer |
 | `directory.publish_if_absent` | Move one prepared directory to a vacant name on the same filesystem | Built; [its contract](#conditional-files-and-apt-observations) | Publish a checked release directory |
@@ -326,6 +328,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `postgres.role.read` | One PostgreSQL role in one exact container run | Built | |
 | `postgres.row.update` | One integer column of one PostgreSQL row in one exact container run | Built | |
 | `postgres.schema_acl.read` | One PostgreSQL schema and its bounded relation inventory | Built | |
+| `process.environment.prune` | One Process environment directory on the Node, with an optional digest to keep | Built; [its contract](#the-process-family) | Remove old environment files after a Process update or destroy |
 | `program.version.read` | The version of one executable on a read-only mount in a guest, read as the admitted account | Built | The pinned server version read of `instance.server_switch` |
 | `proof.noop` | Nothing: it proves the order path | Built | |
 | `resolved.link.ensure` | The DNS servers, routing domains and default-route flag of one link | Built; [its contract](#one-resolved-link) | The live resolver settings of `fleet.peer_dns` |
@@ -1402,6 +1405,18 @@ Each read takes its own fence (`database_read:<id>`), so reads of one connection
 
 The action runs outside the journal and the target lock: the Node keeps no answer, and a resend is a fresh read. The rows travel only in the in-flight receipt, which the receipts stream (WorkQueue) deletes once the Gateway acknowledges it. The step row keeps only the counts (`row_count`, `truncated` and the number of columns). The rows are stored only in the Operation's result.
 
+##### Database writes
+
+`database.sql.write` requires the host family and the `database.sql.write_receipt` feature. The order binds `driver` and one placement. Managed writes take `run` and `database` after a journaled Docker container read on the server Node. External writes take `external` and `database` and run on the Gateway Node. SQLite writes take `file` and run on the file's Node. SQL and the connection's own password travel only in the sealed secret. A SQLite file has no database password.
+
+PostgreSQL and MySQL run one statement through sqlx. The SQLite helper drops to the named non-root owner before opening the checked file and its sidecars. It can create a missing file in the checked parent and rejects symbolic links, attachments, extensions and file functions. The helper uses rusqlite and reads no result columns.
+
+The executor journals the claim before execution and the outcome before sending the receipt. The claim omits the sealed SQL and login. An identical Operation, step and target can recover the receipt without executing the statement again. A proven receipt contains only the bound target evidence and a typed count. The Gateway projects `backend: active`, `row_count` and `truncated: false`.
+
+PostgreSQL uses a 25-second server-side statement timeout. MySQL uses 25-second row and metadata lock timeouts. Before it sends SQL, the executor syncs the connection ID, server UUID, server start time and session marker to the journal. If MySQL loses the result or hits the client deadline, the executor uses the same login to cancel the marked session's query and waits for the session to leave the server.
+
+After the drain deadline for an interrupted or unconfirmed MySQL write, `database.sql.write_drain` checks the original journal identity and process list. It accepts a sealed login and returns the verdict and the recorded session identity when available. The Gateway retries the read with bounded backoff and releases the fence once it has proof the session stopped or the SQL was never sent. The Operation reports `database.write_outcome_unknown` when the original result is missing. An operator can request the same typed check for a held fence. See [Direct SQL writes](/reference/database-connections#direct-sql-writes).
+
 ##### Managed database import
 
 `database:import` loads a caller's dump into one empty managed database as its owner, with sqlx at the server's published endpoint. No `psql` or `mysql` client runs. A load can take up to an hour, so it is two actions: a short start that never holds the executor's target lock for the load, and a read the Gateway polls.
@@ -2370,6 +2385,8 @@ An executor with the `host` family reports these features (`orbit_executor_host:
 | `file.read_at` | `file.read` | `at`: the path inside one Incus instance, read through `incus file`, or a FIFO, socket or device `fstat`ed through its `O_PATH` entry |
 | `file.read_guest_prefix` | `file.read` | `at` with `prefix` returns the prefix match and metadata of the exact entry, without file content |
 | `file.ensure.owner_line` | `file.ensure` | `owner_line` replaces a live plain file only when it holds the order's own marker line, and writes a missing one |
+| `file.ensure.expected_revision` | `file.ensure` | With `state: absent`, require the revision of the regular file or symlink before unlinking it. An empty revision requires absence. |
+| `file.read.owned_revision` | `file.read` | Read a regular file with one matching marker line or a known legacy digest, or a symlink with an allowed target. Journal the opaque revision without returning contents. |
 | `file.ensure.guest_path_guard` | `file.ensure` | `at` with `expect_absent` or `from_revision` guards plain-file mutations by the digest and numeric guest owner and mode |
 | `file.ensure.link_guard` | `file.ensure` | `guard: {link_sha256, lock}` replaces an owned host symlink under the named publication lock. The old target must match the digest. The desired target is a no-op. |
 | `systemd.unit.read_at` | `systemd.unit.read` | `at`: the unit inside one running Incus instance, read as root through `incus exec` |
@@ -2389,6 +2406,7 @@ An executor with the `host` family reports these features (`orbit_executor_host:
 | `systemd.unit.ensure_at` | `systemd.unit.ensure` | `at` with `strict`: the unit inside one running Incus instance, with `daemon-reload` there on `NeedDaemonReload=yes` |
 | `systemd.unit.ensure_preserve_enabled` | `systemd.unit.ensure` | `preserve_enabled: true` with `strict: true` and `enabled: false` keeps the observed boot policy during an activity change or a failed-state reset |
 | `systemd.unit.ensure_reset_failed` | `systemd.unit.ensure` | `reset_failed: true`: a `failed` unit is cleared, and a missing or inactive unit is not started |
+| `systemd.unit.ensure_guarded_stop` | `systemd.unit.ensure` | `guarded_stop` pins the fragment and boot link revisions for a stop, or requires both paths absent to clear the failed state of an unloaded unit. |
 | `systemd.unit.ensure_try_restart` | `systemd.unit.ensure` | `try_restart` with `from_invocation`: the read just before `try-restart` must still be that invocation, and a stopped unit stays stopped |
 | `systemd.unit.ensure_try_restart_at` | `systemd.unit.ensure` | `try_restart` with `from_invocation` for one unit inside a running Incus instance |
 | `file.read_filesystem` | `file.read` | `filesystem: true`: the file system type of the path (`fstatfs`), also with `at` |
@@ -3808,6 +3826,7 @@ An executor with the `docker` family reports these features (`orbit_executor_doc
 | `docker.container.expected_id` | `docker.container.ensure` | `expected_id` on an `absent` order |
 | `docker.container.stop_expected` | `docker.container.ensure` | `expected_id` on a `stopped` order: stop only that run |
 | `docker.container.read_presence` | `docker.container.read` | `presence: true` for an authoritative presence check |
+| `docker.container.read_owner_labels` | `docker.container.read` | `owner_labels` requires matching label values and returns the immutable container ID. Docker 404 returns absence. |
 | `docker.container.read_membership` | `docker.container.read` | `labels`: the names to return, and with them the container's networks |
 | `docker.volume.ensure_unlabelled` | `docker.volume.ensure` | `unlabelled: true` with `absent`: an older Orbit volume of the exact name without the order's labels |
 | `docker.container.read_runtime` | `docker.container.read` | `runtime: true` with `presence`: whether the run runs, its main process ID and its restart count |
@@ -3847,9 +3866,15 @@ An executor with the `instance` family reports these features (`orbit_executor_i
 
 The Node-owned Process receipt plan uses one signed ensure order for start or stop. A restart binds the unit invocation or both Docker run fields from its recorded read. The worker reuses the same step identity for a resend. [Gateway engine](/reference/gateway-engine#process-lifecycle-receipt-plans)
 
-The `process` family holds no action. Its four actions, `process.ensure_state`, `process.read_instance`, `process.restart` and `schedule.ensure_timer`, predated the catalogue and are deleted (ADR 0271 row 5). A unit's start and stop and the Node timer of [`schedule.enable`](/reference/gateway-engine#scheduleenable) compose the strict `systemd.unit.ensure`, and a container's start and stop the parity `docker.container.ensure`. A [restart](/reference/gateway-engine#processrestart) composes `systemd.unit.read` and the parity `systemd.unit.restart` for a unit, and `docker.container.read` and the parity `docker.container.restart` for a container. A step an Operation bound to a deleted action fails at `Engine::retire` with a code that action gave, so its public failure reads as before.
+The `process` family holds `process.environment.prune`. Its four previous actions, `process.ensure_state`, `process.read_instance`, `process.restart` and `schedule.ensure_timer`, predated the catalogue and are deleted (ADR 0271 row 5). A unit's start and stop and the Node timer of [`schedule.enable`](/reference/gateway-engine#scheduleenable) compose the strict `systemd.unit.ensure`, and a container's start and stop the parity `docker.container.ensure`. A [restart](/reference/gateway-engine#processrestart) composes `systemd.unit.read` and the parity `systemd.unit.restart` for a unit, and `docker.container.read` and the parity `docker.container.restart` for a container. A step an Operation bound to a deleted action fails at `Engine::retire` with a code that action gave, so its public failure reads as before.
 
-App-dev still enables the family (`NodeExecutorInput::RoleFamilies`), as vpn enables `dns`, so every executor keeps the name: one that did not would refuse to start on an enabled file that names it. The Gateway release that stops sending the four actions goes first; the agent pin that deletes them follows it.
+App-dev enables the family through `NodeExecutorInput::RoleFamilies`. The prune order targets the Node. Input has a positive integer `process_id` and an optional `keep_digest`, a lowercase 64-digit hexadecimal digest without the `.env` suffix.
+
+The executor opens `/etc/orbit/processes/<id>` without following symlinks. It checks every immediate entry before removing anything. Environment files must be root-owned regular files with mode `0600` and a filename of 64 lowercase hexadecimal digits and `.env`. Orbit accepts both keyed HMAC names and older SHA-256 names by shape. A systemd owner marker, when present, must name this Process. Docker files from the older writer have no marker.
+
+The executor also removes root-owned regular files left by the sealed environment writer with the exact scratch name `.entry.partial-<pid>-<nanos:08x><counter:04x>`. Prune takes the same directory lock as the writer. An unexpected entry fails with `process.env_entry_invalid`. With `keep_digest`, it leaves the named environment file and the directory. With the digest omitted, it removes every matching file and the empty directory. An absent directory is already pruned.
+
+The receipt contains `removed_files` (including scratch files) and `removed_directory`. Filenames and file contents stay on the Node. This action is a named exception to the explicit path rule because the shared order accepts a Process ID for the one fixed environment namespace.
 
 #### Features of the process family
 

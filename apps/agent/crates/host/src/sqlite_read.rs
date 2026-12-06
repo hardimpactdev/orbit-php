@@ -83,56 +83,7 @@ pub(crate) struct Request {
 
 /// Starts the helper, hands it the request and reads its answer: `{"columns","rows","truncated"}` or `{"error": code}`.
 pub(crate) fn spawn(request: &Request) -> Result<Answer, Failure> {
-    validate(request)?;
-    let executable = std::env::current_exe().map_err(|_| failed())?;
-    let mut child = Command::new(executable)
-        .arg(SUBCOMMAND)
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| failed())?;
-    let body = serde_json::to_vec(request).map_err(|_| failed())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A helper that refused early may have closed its input; its answer says why.
-        let _ = stdin.write_all(&body);
-    }
-    let mut stdout = child.stdout.take().ok_or_else(failed)?;
-    let reader = std::thread::spawn(move || {
-        let mut answer = Vec::new();
-        let _ = (&mut stdout)
-            .take(limit(ANSWER_MAX))
-            .read_to_end(&mut answer);
-        answer
-    });
-    let deadline = Instant::now() + HELPER_BUDGET;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(failed());
-            }
-        }
-    }
-    let answer = reader.join().map_err(|_| failed())?;
-    if answer.len() > ANSWER_MAX {
-        return Err(failed());
-    }
-    let answer: Value = serde_json::from_slice(&answer).map_err(|_| failed())?;
-    if let Some(code) = answer["error"].as_str() {
-        return Err(Failure::new(
-            if code == "database.connect_failed" {
-                "database.connect_failed"
-            } else {
-                "database.query_failed"
-            },
-            format!("the SQLite read helper answered {code}"),
-        ));
-    }
+    let answer = exchange(request, failed)?;
     let columns = answer["columns"]
         .as_array()
         .ok_or_else(failed)?
@@ -161,6 +112,77 @@ pub(crate) fn spawn(request: &Request) -> Result<Answer, Failure> {
     Ok(read)
 }
 
+/// Runs the owner-dropped helper and returns only a completed write's typed count.
+pub(crate) fn spawn_write(path: String, owner: String, sql: &str) -> Result<u64, Failure> {
+    let answer = exchange(
+        &Request {
+            path,
+            owner,
+            mode: "write".to_owned(),
+            table: None,
+            sql: Some(sql.to_owned()),
+        },
+        crate::sql_write::unknown,
+    )?;
+    answer["row_count"]
+        .as_u64()
+        .ok_or_else(crate::sql_write::unknown)
+}
+
+fn exchange(request: &Request, no_answer: fn() -> Failure) -> Result<Value, Failure> {
+    validate(request)?;
+    let executable = std::env::current_exe().map_err(|_| failed())?;
+    let mut child = Command::new(executable)
+        .arg(SUBCOMMAND)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| failed())?;
+    let body = serde_json::to_vec(request).map_err(|_| no_answer())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A helper that refused early may have closed its input; its answer says why.
+        let _ = stdin.write_all(&body);
+    }
+    let mut stdout = child.stdout.take().ok_or_else(no_answer)?;
+    let reader = std::thread::spawn(move || {
+        let mut answer = Vec::new();
+        let _ = (&mut stdout)
+            .take(limit(ANSWER_MAX))
+            .read_to_end(&mut answer);
+        answer
+    });
+    let deadline = Instant::now() + HELPER_BUDGET;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(no_answer());
+            }
+        }
+    }
+    let answer = reader.join().map_err(|_| no_answer())?;
+    if answer.len() > ANSWER_MAX {
+        return Err(no_answer());
+    }
+    let answer: Value = serde_json::from_slice(&answer).map_err(|_| no_answer())?;
+    if let Some(code) = answer["error"].as_str() {
+        let code = match code {
+            "database.connect_failed" => "database.connect_failed",
+            "database.write_outcome_unknown" if request.mode == "write" => {
+                "database.write_outcome_unknown"
+            }
+            _ => "database.query_failed",
+        };
+        return Err(Failure::new(code, "The SQLite helper failed"));
+    }
+    Ok(answer)
+}
+
 /// A `take` limit one byte past `max`, so a longer stream is seen as too long.
 fn limit(max: usize) -> u64 {
     u64::try_from(max).map_or(u64::MAX, |max| max.saturating_add(1))
@@ -184,9 +206,9 @@ fn validate(request: &Request) -> Result<(), Failure> {
         || !account(&request.owner)
         || !matches!(
             request.mode.as_str(),
-            "query" | "tables" | "schema" | "describe"
+            "query" | "tables" | "schema" | "describe" | "write"
         )
-        || (request.mode == "query") != request.sql.is_some()
+        || matches!(request.mode.as_str(), "query" | "write") != request.sql.is_some()
         || (request.mode == "describe") != request.table.as_deref().is_some_and(table_name)
         || request
             .sql
@@ -222,6 +244,10 @@ fn run(body: &[u8]) -> Result<Value, &'static str> {
     let request: Request = serde_json::from_slice(body).map_err(|_| "host.input_invalid")?;
     validate(&request).map_err(|_| "host.input_invalid")?;
     drop_to(&request.owner)?;
+    if request.mode == "write" {
+        let sql = request.sql.as_deref().ok_or("host.input_invalid")?;
+        return write(&request.path, sql).map(|row_count| json!({"row_count": row_count}));
+    }
     let connection = open(&request.path)?;
     let statement = statement(&request).ok_or("host.input_invalid")?;
     let answer = read(&connection, &statement)?;
@@ -475,3 +501,197 @@ fn failed() -> Failure {
 #[cfg(test)]
 #[path = "sqlite_read_tests.rs"]
 mod tests;
+
+/// Open a SQLite file inside its checked parent, as the dropped owner. SQLite's unix VFS also opens the journal,
+/// WAL and shared-memory files without following symlinks.
+fn open_write(path: &str) -> Result<Connection, &'static str> {
+    use rustix::io::Errno;
+    use std::path::Path;
+
+    const REFUSED: &str = "database.connect_failed";
+    let resolve = ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let owner = rustix::process::geteuid().as_raw();
+    let path = Path::new(path);
+    if path
+        .as_os_str()
+        .as_encoded_bytes()
+        .split(|byte| *byte == b'/')
+        .any(|part| matches!(part, b"." | b".."))
+    {
+        return Err(REFUSED);
+    }
+    let parent = path.parent().ok_or(REFUSED)?;
+    let name = path.file_name().ok_or(REFUSED)?;
+    let directory = rustix::fs::openat2(
+        CWD,
+        parent,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        resolve,
+    )
+    .map_err(|_| REFUSED)?;
+    let parent_identity = rustix::fs::fstat(&directory).map_err(|_| REFUSED)?;
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+
+    // Check sidecars before opening or creating the database. SQLite manages their normal lifetime under the same uid.
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut sidecar = name.to_os_string();
+        sidecar.push(suffix);
+        match rustix::fs::openat2(
+            &directory,
+            sidecar.as_os_str(),
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+            resolve,
+        ) {
+            Ok(file) => {
+                let stat = rustix::fs::fstat(&file).map_err(|_| REFUSED)?;
+                if rustix::fs::FileType::from_raw_mode(stat.st_mode)
+                    != rustix::fs::FileType::RegularFile
+                    || stat.st_uid != owner
+                    || stat.st_nlink != 1
+                {
+                    return Err(REFUSED);
+                }
+            }
+            Err(Errno::NOENT) => {}
+            Err(_) => return Err(REFUSED),
+        }
+    }
+
+    let file = match rustix::fs::openat2(&directory, name, flags, Mode::empty(), resolve) {
+        Ok(file) => file,
+        Err(Errno::NOENT) => rustix::fs::openat2(
+            &directory,
+            name,
+            flags | OFlags::CREATE | OFlags::EXCL,
+            Mode::RUSR | Mode::WUSR,
+            resolve,
+        )
+        .map_err(|_| REFUSED)?,
+        Err(_) => return Err(REFUSED),
+    };
+    let checked = std::fs::File::from(file).metadata().map_err(|_| REFUSED)?;
+    if !checked.is_file() || checked.uid() != owner || checked.nlink() != 1 {
+        return Err(REFUSED);
+    }
+
+    let mut connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| REFUSED)?;
+    let reopened = std::fs::symlink_metadata(path).map_err(|_| REFUSED)?;
+    let live_parent = std::fs::symlink_metadata(parent).map_err(|_| REFUSED)?;
+    if (reopened.dev(), reopened.ino()) != (checked.dev(), checked.ino())
+        || (live_parent.dev(), live_parent.ino())
+            != (parent_identity.st_dev, parent_identity.st_ino)
+    {
+        return Err(REFUSED);
+    }
+    connection
+        .busy_timeout(Duration::from_secs(10))
+        .map_err(|_| REFUSED)?;
+    connection
+        .set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)
+        .map_err(|_| REFUSED)?;
+    connection
+        .execute_batch("PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY")
+        .map_err(|_| REFUSED)?;
+    connection
+        .authorizer(Some(authorize_write))
+        .map_err(|_| REFUSED)?;
+    Ok(connection)
+}
+
+fn authorize_write(context: AuthContext<'_>) -> Authorization {
+    match context.action {
+        AuthAction::Insert { .. }
+        | AuthAction::Update { .. }
+        | AuthAction::Delete { .. }
+        | AuthAction::CreateIndex { .. }
+        | AuthAction::CreateTable { .. }
+        | AuthAction::CreateTrigger { .. }
+        | AuthAction::CreateView { .. }
+        | AuthAction::CreateTempIndex { .. }
+        | AuthAction::CreateTempTable { .. }
+        | AuthAction::CreateTempTrigger { .. }
+        | AuthAction::CreateTempView { .. }
+        | AuthAction::DropIndex { .. }
+        | AuthAction::DropTable { .. }
+        | AuthAction::DropTrigger { .. }
+        | AuthAction::DropView { .. }
+        | AuthAction::DropTempIndex { .. }
+        | AuthAction::DropTempTable { .. }
+        | AuthAction::DropTempTrigger { .. }
+        | AuthAction::DropTempView { .. }
+        | AuthAction::AlterTable { .. }
+        | AuthAction::Reindex { .. }
+        | AuthAction::Analyze { .. }
+        | AuthAction::Transaction { .. }
+        | AuthAction::Savepoint { .. } => Authorization::Allow,
+        AuthAction::CreateVtable { module_name, .. }
+        | AuthAction::DropVtable { module_name, .. }
+            if ["fts3", "fts4", "fts5", "rtree", "rtree_i32"].contains(&module_name) =>
+        {
+            Authorization::Allow
+        }
+        AuthAction::Pragma { pragma_name, .. }
+            if [
+                "application_id",
+                "auto_vacuum",
+                "cache_size",
+                "defer_foreign_keys",
+                "foreign_keys",
+                "ignore_check_constraints",
+                "journal_mode",
+                "journal_size_limit",
+                "locking_mode",
+                "recursive_triggers",
+                "synchronous",
+                "user_version",
+                "wal_autocheckpoint",
+                "wal_checkpoint",
+            ]
+            .iter()
+            .any(|name| pragma_name.eq_ignore_ascii_case(name)) =>
+        {
+            Authorization::Allow
+        }
+        _ => authorize(context),
+    }
+}
+
+fn write(path: &str, sql: &str) -> Result<u64, &'static str> {
+    use rusqlite::fallible_iterator::FallibleIterator as _;
+
+    const FAILED: &str = "database.query_failed";
+    let mut connection = open_write(path)?;
+    let end = Instant::now() + Duration::from_secs(20);
+    connection
+        .progress_handler(1_000, Some(move || Instant::now() >= end))
+        .map_err(|_| FAILED)?;
+    let mut batch = rusqlite::Batch::new(&connection, sql);
+    let mut statement = batch.next().map_err(|_| FAILED)?.ok_or(FAILED)?;
+    if batch.next().map_err(|_| FAILED)?.is_some() {
+        return Err(FAILED);
+    }
+    {
+        let mut rows = statement.raw_query();
+        while rows
+            .next()
+            .map_err(|error| match error {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if code.code == rusqlite::ErrorCode::SystemIoFailure =>
+                {
+                    "database.write_outcome_unknown"
+                }
+                _ => FAILED,
+            })?
+            .is_some()
+        {}
+    }
+    Ok(connection.changes())
+}

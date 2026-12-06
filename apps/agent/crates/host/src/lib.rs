@@ -89,6 +89,8 @@ mod download;
 mod file_version;
 mod executable;
 mod file;
+mod file_revision;
+mod process_environment;
 mod file_stat;
 mod guest_metadata;
 mod guest_directory;
@@ -118,6 +120,7 @@ mod trust;
 mod unit;
 mod unit_active;
 mod unit_failed;
+mod unit_guarded_stop;
 mod unit_once;
 mod unit_executable;
 mod unit_parity;
@@ -137,6 +140,7 @@ mod sql_create;
 mod sql_dump;
 mod sql_load;
 mod sql_read;
+mod sql_write;
 mod sqlite_read;
 mod valkey;
 mod snapshot;
@@ -244,6 +248,7 @@ pub use grafana::grafana_admin_password_rotate;
 pub use probe::{body_output, probe, Probed, MAX_BODY as PROBE_MAX_BODY};
 pub use executable::{executable_inspect, Inspection};
 pub use read::{file_read, Content, Read};
+pub use process_environment::{process_environment_prune, PrunedEnvironment};
 pub use program_version::{php_extensions_read, program_version_read};
 pub use resolved::{link_ensure, query_read as resolved_query_read};
 pub use trust::trust_ensure;
@@ -272,6 +277,7 @@ pub use sql_create::{
 };
 pub use sql_load::{database_dump_load_read, database_dump_load_start};
 pub use sql_read::database_sql_read;
+pub use sql_write::{database_sql_write, database_sql_write_drain};
 pub use sqlite_read::{helper as sqlite_read_helper, SUBCOMMAND as SQLITE_READ_SUBCOMMAND};
 pub use postgres_managed::{postgres_catalog_read, postgres_row_update};
 pub use postgres_removal::{postgres_database_drop, postgres_database_guard, postgres_role_drop, postgres_role_read};
@@ -1031,6 +1037,7 @@ pub(crate) fn strings(values: &[&str]) -> Vec<String> {
 
 /// The table that [`features`] answers. A static, so a new feature adds a line here and never lengthens the function.
 static FEATURES: &[(u8, &str, &[&str])] = &[
+    (5, "database.sql.write", &["database.sql.write_receipt"]),
     // `account.ensure` takes `assign` when a uid or gid is omitted, and `state: group` for one standalone group.
     (5, "account.ensure", &["account.ensure_assigned"]),
     (5, "account.ensure", &["account.ensure_guest_member"]),
@@ -1093,7 +1100,8 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "file.ensure", &["file.ensure.path_guard", "file.ensure.absent_link_revision"]),
     (5, "file.read", &["file.read.owner_line"]),
     // `file.ensure` takes `owner_line`: a live file must hold that line (the order's own marker), a missing one is written.
-    (5, "file.ensure", &["file.ensure.owner_line"]),
+    (5, "file.ensure", &["file.ensure.owner_line", "file.ensure.expected_revision"]),
+    (5, "file.read", &["file.read.owned_revision"]),
     (5, "file.sealed.ensure", &["file.sealed.ensure_numeric_owner"]),
     // `file.sealed.ensure` opens a recipient file in base64 text, as converge writes it, beside the raw 32 bytes.
     (5, "file.sealed.ensure", &["file.sealed.ensure_recipient_base64"]),
@@ -1134,7 +1142,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_activity_at"]),
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_preserve_enabled"]),
     // `systemd.unit.ensure` takes `reset_failed`: a failed unit is cleared and not started, including one systemd has not loaded.
-    (5, "systemd.unit.ensure", &["systemd.unit.ensure_reset_failed", "systemd.unit.ensure_expected_identity"]),
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_reset_failed", "systemd.unit.ensure_expected_identity", "systemd.unit.ensure_guarded_stop"]),
     // `systemd.unit.ensure` takes `try_restart` and `from_invocation`: the read immediately before `try-restart` must still be
     // that invocation. The command itself is not conditional on it, and a stopped unit stays stopped.
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_try_restart", "systemd.unit.ensure_try_restart_at"]),

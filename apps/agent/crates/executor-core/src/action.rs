@@ -67,7 +67,9 @@ macro_rules! actions {
             pub fn replay(self, input: &serde_json::Value) -> Replay {
                 if self == Self::SystemdUnitRestart && (input.get("parity") == Some(&serde_json::Value::Bool(true)) || input.get("expect_invocation").is_some()) {
                     Replay::OncePerOrder
-                } else if matches!(self, Self::SystemdUnitRead | Self::DockerContainerRead) && input.get("replay").and_then(serde_json::Value::as_str) == Some("first") {
+                } else if (matches!(self, Self::SystemdUnitRead | Self::DockerContainerRead)
+                    && input.get("replay").and_then(serde_json::Value::as_str) == Some("first"))
+                    || (self == Self::FileRead && input.get("owned_revision").is_some()) {
                     Replay::First
                 } else if self.at_most_once() {
                     Replay::AtMostOnce
@@ -236,6 +238,10 @@ actions! {
     /// inside a READ ONLY transaction on one exact PostgreSQL or MySQL run, and answer its rows as text (database.read). It
     /// runs outside the journal and the target lock, so no answer is kept on the Node and a resend is a fresh read.
     DatabaseSqlRead = "database.sql.read", Host, Node, read_only;
+    /// Execute one sealed SQL statement and journal its typed count.
+    DatabaseSqlWrite = "database.sql.write", Host, Node, fenced, at_most_once;
+    /// Check whether an earlier MySQL write's exact session has stopped.
+    DatabaseSqlWriteDrain = "database.sql.write_drain", Host, Node, read_only;
     /// Create a vacant private directory and return its filesystem identity. Its target is the Node.
     DirectoryCreatePrivate = "directory.create.private", Host, Node, fenced, at_most_once;
     /// Remove one directory after matching its filesystem identity. Its target is the Node.
@@ -585,6 +591,8 @@ actions! {
     PostgresRowUpdate = "postgres.row.update", Host, Node, fenced, once_per_order;
     /// One PostgreSQL schema and its bounded relation inventory.
     PostgresSchemaAclRead = "postgres.schema_acl.read", Host, Node, fenced, once_per_order;
+    /// Prune historical environment files for a Process, with an optional digest to keep.
+    ProcessEnvironmentPrune = "process.environment.prune", Process, Node, fenced;
     /// One shipped executable version as an admitted guest account.
     ProgramVersionRead = "program.version.read", Host, Node, read_only;
     /// Does nothing and reports `done`. Its target is the Node itself.
@@ -738,8 +746,7 @@ pub enum Family {
     Dns,
     /// Instance containers made from a seed (ADR 0271).
     Instance,
-    /// No action: a Process's start, stop and restart and a Schedule's Node timer compose the host and docker primitives
-    /// (ADR 0271). App-dev's enabled file still names it.
+    /// Process environment files on app-dev Nodes.
     Process,
     /// Host-resource primitives: files, lines of a file, dotenv and JSON keys, access lists, trust, units and their restarts and signals, configuration sets, HTTP probes, file and account reads, accounts, Conn Server sessions, projects and pairing links (ADR 0271 N3).
     Host,

@@ -38,7 +38,6 @@ return ['database.update' => [
     'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^database-server-create-(intent|start|login)-[1-9][0-9]*$']],
 ], 'database.write' => [
     'workflow' => 'operation-database-write',
-    'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^database-write-intent-[1-9][0-9]*$']],
     'projection' => DatabaseWriteProjection::class,
     'workflow_inputs' => true,
     // The native result cuts stdout short, so the client output comes as one capture.

@@ -895,6 +895,33 @@ pub fn container_read_presence(input: &Value) -> Result<Option<Container>, Failu
     )
 }
 
+/// Read and pin an exact container by name and label, or establish that the name is absent.
+///
+/// # Errors
+///
+/// Refuses invalid input, an unexpected Docker response, or a container whose labels differ.
+pub fn container_read_owned(input: &Value) -> Result<Value, Failure> {
+    let mut input = input.clone();
+    let labels: BTreeMap<String, String> = input
+        .as_object_mut()
+        .and_then(|fields| fields.remove("owner_labels"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .filter(|labels: &BTreeMap<String, String>| !labels.is_empty())
+        .ok_or_else(|| invalid("owner_labels"))?;
+    if input.get("labels").is_some() || input.get("presence").is_some() || input.get("runtime").is_some() {
+        return Err(invalid("owner_labels cannot combine with labels, presence or runtime"));
+    }
+    input["labels"] = serde_json::json!(labels.keys().collect::<Vec<_>>());
+    input["presence"] = Value::Bool(true);
+    let Some(found) = container_read_presence(&input)? else {
+        return Ok(serde_json::json!({"state": "absent", "id": ""}));
+    };
+    if found.labels.as_ref() != Some(&labels) || !immutable_id(&found.id) {
+        return Err(Failure::new("docker.container_owner_mismatch", "container ownership differs"));
+    }
+    Ok(serde_json::json!({"state": "present", "id": found.id}))
+}
+
 /// One read of a container's run by its exact name, within its own `timeout` seconds, as the process family's
 /// `docker container inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.State.Status}} {{.Config.Image}}'`, which
 /// needed exactly five whitespace-separated fields. Any failure is `code`: a failed request, an answer the Docker client
@@ -1153,7 +1180,7 @@ fn image_valid(image: &str) -> bool {
 }
 
 /// A `State.StartedAt` as a value that orders runs: its seconds, then its fraction in nanoseconds.
-fn started(text: &str) -> Option<(String, u32)> {
+pub(crate) fn started(text: &str) -> Option<(String, u32)> {
     let parts = STARTED.captures(text)?;
     let fraction = parts.get(2).map_or("", |fraction| fraction.as_str());
     let nanos = format!("{fraction:0<9}").parse().ok()?;

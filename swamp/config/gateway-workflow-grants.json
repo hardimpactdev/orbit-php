@@ -55,7 +55,6 @@
     {"vault": "orbit-control-inputs", "key_pattern": "^schedule-run-operation-[1-9][0-9]*$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^schedule-command-[0-9a-f-]{36}$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^node-role-operation-[1-9][0-9]*-[a-z-]+$", "actions": ["write", "read"]},
-    {"vault": "orbit-control-inputs", "key_pattern": "^database-write-intent-[1-9][0-9]*$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^database-import-intent-[1-9][0-9]*$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^agent-secret-node-[1-9][0-9]*$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^node-base-inventory-[1-9][0-9]*-verifier$", "actions": ["write", "read"]},

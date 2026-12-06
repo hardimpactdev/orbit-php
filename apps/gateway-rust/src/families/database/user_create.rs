@@ -289,7 +289,7 @@ pub(super) async fn check_live(
         Action::DatabaseRoleRead.name(),
         &node.to_string(),
         role_input(intent, Some(&run))?,
-        |payload| worker::seal_secret(payload, recipient, json!({"password":admin})),
+        |payload| worker::seal_secret(payload, recipient, &json!({"password":admin})),
     )?;
     let role = tokio::time::timeout(
         Duration::from_secs(2),
