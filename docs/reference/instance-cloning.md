@@ -78,7 +78,7 @@ Orbit copies the Project's production Process and Schedule definitions at admiss
 
 On the Rust plan, Orbit checks every member before it writes any member file. It can write an absent unit or replace an inactive, disabled unit with the matching Process or Schedule ID marker. The Process env directory at `/etc/orbit/processes/<id>/` must be absent or a root-owned directory with mode `0700`. A symlink or an ownership conflict fails the Operation with `instance.clone_member_conflict` and leaves all members untouched. Orbit writes new Process env files with keyed digest names, owned by root with mode `0600`. Orbit also recognizes older files whose names use a plain SHA-256 digest.
 
-A failed preview leaves its installed units disabled and stopped and settles the member records with the clone's error. On retry, Orbit can rewrite its own stopped unit from a changed Process definition, retaining the Process ID.
+After installation, Orbit checks each unit’s boot and active state. A mismatch fails the Operation with `instance.clone_member_state_mismatch`. A failed preview leaves its installed units disabled and stopped and settles the member records with the clone's error. On retry, Orbit can rewrite its own stopped unit from a changed Process definition, retaining the Process ID.
 
 ### Preview Route
 

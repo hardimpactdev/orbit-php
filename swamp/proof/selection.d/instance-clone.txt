@@ -1,4 +1,9 @@
 apps/gateway-rust/src/families/instance/clone.rs         instance:clone
+apps/gateway-rust/src/families/instance/clone/members.rs instance:clone
+apps/gateway/app/Actions/Instances/StartInstanceCloneAction.php instance:clone
+apps/gateway/app/Domain/Instances/InstanceCloneProjection.php instance:clone
+apps/gateway/app/Domain/Instances/RustInstanceClone.php instance:clone
+apps/gateway/app/Domain/Instances/RustInstanceCloneMembers.php instance:clone
 swamp/ansible/transport-exit-codes.json                  instance:clone
 swamp/extensions/behaviors/operations/instance-deploy/vp_requirements.ts instance:clone
 swamp/extensions/behaviors/operations/instance-lifecycle/source_identity.ts instance:clone
