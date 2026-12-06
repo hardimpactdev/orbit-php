@@ -548,7 +548,7 @@ pub(crate) async fn commit(
     let health_command = spec.health[1].split(' ').collect::<Vec<_>>();
     let public = json!({
         "server_id":server_id, "node_id":input.node_id, "driver":input.driver, "process_id":process_id,
-        "created":created, "endpoint":endpoints.first(), "default_open":default_open,
+        "created":created, "container":container, "endpoint":endpoints.first(), "default_open":default_open,
         "container_port":container_port, "password_variable":spec.password_variable,
         "runtime":serde_json::from_str::<Value>(&runtime)?, "health_arguments":spec.health,
         "profile": {
@@ -557,7 +557,8 @@ pub(crate) async fn commit(
             "ports":{(container_port.to_string()):endpoints}, "health_command":health_command,
             "labels":{"orbit.managed":"true","orbit.container.kind":"process",
                 "orbit.process.id":process_id.to_string(),"orbit.process.spec":spec.spec(input.node_id, &runtime)?},
-            "database":{"driver":input.driver}
+            "database":{"driver":input.driver,"owner_labels":["orbit.managed","orbit.container.kind","orbit.process.id"],
+                "volume_owner_label":"orbit.database.server.id"}
         }
     });
     let operation = tx

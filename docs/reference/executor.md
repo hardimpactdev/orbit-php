@@ -357,8 +357,8 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `ufw.ensure_rule` | One ufw rule, port or route; with the tuple fields its full tuple, owned by its exact comment (feature `ufw.ensure_rule_tuple`); receipt-fenced (feature `ufw.ensure_rule_fenced`); with a deny, a CIDR and a position (feature `ufw.ensure_rule_placed`) | Built; [its contract](#the-firewall-family) | The `ufw route allow` call inside `instance.clone`; the rule removals of `instance.destroy` |
 | `ufw.rule.list` | The ufw rules whose comment starts with one prefix, or which carry no comment when the prefix is empty. Results are typed or flagged unaddressable, read only | Built; [its contract](#the-firewall-family) | The rule list of `instance.destroy` |
 | `user.tty.read` | Whether one session or one tty is active, read only | Built | The session and tty a restart reads on a service's processes |
-| `valkey.acl_file.ensure` | Publish a managed Valkey ACL and reconcile its exact live run | Built | |
 | `valkey.acl_file.create` | Exclusively publish a sealed initial Valkey ACL in an empty dedicated volume | Built | |
+| `valkey.acl_file.ensure` | Publish a managed Valkey ACL and reconcile its exact live run | Built | |
 | `valkey.acl_user.ensure` | One Valkey default ACL user and its persisted entry | Built | |
 | `valkey.config.read` | The database count of one exact Valkey run | Built | |
 | `valkey.endpoint.authenticate` | Authenticate and require PONG at one exact run’s published Valkey TCP endpoint | Built | |

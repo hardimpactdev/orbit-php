@@ -25,6 +25,8 @@ enum Driver {
 #[serde(deny_unknown_fields)]
 pub(super) struct Database {
     driver: Driver,
+    owner_labels: [String; 3],
+    volume_owner_label: String,
     scrub: Option<Run>,
 }
 
@@ -107,16 +109,18 @@ fn owned_id<'a>(profile: &Profile, found: &'a Value) -> Result<&'a str, Failure>
         .filter(|id| valid_id(id))
         .ok_or_else(stale)?;
     let labels = &found["Config"]["Labels"];
-    let owner = ["orbit.managed", "orbit.container.kind", "orbit.process.id"];
+    let database = profile.database.as_ref().ok_or_else(stale)?;
+    let owner = &database.owner_labels;
     if found["Name"] != format!("/{}", profile.name)
         || found["HostConfig"]["AutoRemove"] != false
         || found["HostConfig"]["Privileged"] != false
         || owner.iter().any(|key| {
             profile
                 .labels
-                .get(*key)
-                .is_none_or(|value| labels[*key] != *value)
+                .get(key)
+                .is_none_or(|value| labels[key] != *value)
         })
+        || (owner[0] == owner[1] || owner[0] == owner[2] || owner[1] == owner[2])
     {
         return Err(stale());
     }
@@ -138,8 +142,14 @@ fn verify_mount(profile: &Profile, found: &Value, path: &Path) -> Result<(), Fai
                 observed.len() == bindings.len()
                     && bindings.iter().all(|binding| {
                         observed.iter().any(|item| {
-                            item["HostIp"] == binding.ip().to_string()
-                                && item["HostPort"] == binding.port().to_string()
+                            item["HostIp"]
+                                .as_str()
+                                .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
+                                == Some(binding.ip())
+                                && item["HostPort"]
+                                    .as_str()
+                                    .and_then(|port| port.parse::<u16>().ok())
+                                    == Some(binding.port())
                         })
                     })
             })
@@ -158,7 +168,14 @@ fn volume(
     let checked = if let Some(found) = existing {
         // A pre-migration Process can attest its own unlabelled volume. A labelled volume must still name this server.
         owned_id(profile, found)?;
-        let path = profile.volume.attached_database_path(docker)?;
+        let path = profile.volume.attached_database_path(
+            docker,
+            &profile
+                .database
+                .as_ref()
+                .ok_or_else(stale)?
+                .volume_owner_label,
+        )?;
         verify_mount(profile, found, &path)?;
         path
     } else {
@@ -248,12 +265,19 @@ pub(super) fn converge(
         start(docker, id)?;
         let found = inspect(docker, id)?;
         profile.verify(&found, id, &digest, &path)?;
-        if database.has_startup_env(&found)? != !env.is_empty() {
+        if database.has_startup_env(&found)? == env.is_empty() {
             return Err(stale());
         }
         run(docker, id, &found)
     })();
-    if result.is_err() {
+    if result.is_err()
+        && inspect(docker, id).is_ok_and(|found| {
+            matches!(
+                found["State"]["Status"].as_str(),
+                Some("created" | "exited")
+            )
+        })
+    {
         let _ = docker.request("DELETE", &format!("/containers/{id}?v=false&force=true"));
     }
     result

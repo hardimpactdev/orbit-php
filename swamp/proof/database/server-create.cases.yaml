@@ -325,12 +325,12 @@ cases:
     timeout: 240
     summary: An outside listener prevents the first start. The next create uses the same server, Process, volume and pinned image.
     setup:
-      - server_create_start_fault: {slug: proof-dbsc-failed, port: 23314}
+      - events_listen: *listen
+      - server_create_start_fault: {slug: proof-dbsc-failed, port: 23314, save: {operation: first}}
       - server_create_facts:
           slug: proof-dbsc-failed
           save: {server: server, process: process, image: image}
           expect: [{path: status, equals: failed}, {path: volume_present, equals: true}, {path: running, equals: false}]
-      - events_listen: *listen
     act:
       - api:
           method: POST
@@ -345,6 +345,10 @@ cases:
           slug: proof-dbsc-failed
           expect: [{path: server, equals: "${server}"}, {path: process, equals: "${process}"}, {path: image, equals: "${image}"}]
       - events: *success_events
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${first}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${first}"}, {path: data.data.status, equals: failed}]}
 
   - id: pending-busy
     batch: database

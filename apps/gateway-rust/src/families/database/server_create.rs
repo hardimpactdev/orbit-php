@@ -766,7 +766,7 @@ pub(super) static ENGINE: worker::Definition = worker::Definition {
             let processes = tx
                 .query(
                     "update processes set status='active',desired_state='running',runtime_config=?,
-                working_directory=?,restart_policy='unless-stopped',updated_at=? where id=?",
+                working_directory=?,restart_policy='unless-stopped',failed_step=null,error_code=null,updated_at=? where id=?",
                 )
                 .bind(intent["runtime"].to_string())
                 .bind(intent["profile"]["working_directory"].as_str())
@@ -793,7 +793,8 @@ pub(super) static ENGINE: worker::Definition = worker::Definition {
                 "wait-healthy" | "wait-initial-valkey" => "Wait until healthy",
                 _ => "Check the admin login",
             };
-            tx.query("update database_servers set status='failed',failed_step=?,error_code=?,updated_at=? where id=? and status<>'active'")
+            tx.query("update database_servers set status=case when status='active' then 'active' else 'failed' end,
+                failed_step=?,error_code=?,updated_at=? where id=?")
                 .bind(public_step).bind(code).bind(engine::now())
                 .bind(intent["server_id"].as_i64().ok_or_else(intent_invalid)?).statement().await?;
             Ok(public_step)

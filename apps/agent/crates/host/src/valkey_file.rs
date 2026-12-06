@@ -60,14 +60,20 @@ impl Drop for AclUser {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DefaultAccess {
+    Open,
+    Protected,
+}
+
 fn password_hash(password: &str) -> Result<String, Failure> {
     database_run::validate_password(password)?;
     Ok(format!("{:x}", Sha256::digest(password.as_bytes())))
 }
 
-fn acl(credentials: &Credentials, default_open: bool) -> Result<Zeroizing<String>, Failure> {
+fn acl(credentials: &Credentials, access: DefaultAccess) -> Result<Zeroizing<String>, Failure> {
     use std::fmt::Write as _;
-    let default = if default_open {
+    let default = if access == DefaultAccess::Open {
         "nopass".to_owned()
     } else {
         format!("#{}", password_hash(&credentials.password)?)
@@ -151,7 +157,7 @@ fn publish(
     std::fs::File::open("/dev/urandom")
         .and_then(|mut source| source.read_exact(&mut random))
         .map_err(|_| failed())?;
-    let staging = format!(".orbit-acl-{:032x}", u128::from_ne_bytes(random));
+    let staging = format!(".acl-{:032x}", u128::from_ne_bytes(random));
     let source = format!("/proc/self/fd/{}", file.as_raw_fd());
     check_identity()?;
     linkat(CWD, source, directory, &staging, AtFlags::SYMLINK_FOLLOW).map_err(|_| failed())?;
@@ -182,7 +188,12 @@ fn directory(path: &Path) -> Result<std::os::fd::OwnedFd, Failure> {
 pub fn valkey_acl_file_ensure(order: &VerifiedOrder, key: &Path) -> Result<Value, Failure> {
     let input: Input = database_run::input(order)?;
     let mut credentials: Credentials = database_run::secret(order, key)?;
-    let text = acl(&credentials, input.default_open)?;
+    let access = if input.default_open {
+        DefaultAccess::Open
+    } else {
+        DefaultAccess::Protected
+    };
+    let text = acl(&credentials, access)?;
     let password = Zeroizing::new(std::mem::take(&mut credentials.password));
     let expected = input
         .run
@@ -244,12 +255,7 @@ pub fn valkey_acl_file_ensure(order: &VerifiedOrder, key: &Path) -> Result<Value
                 client = verification;
             }
         }
-        verify_users(
-            &mut client,
-            &password,
-            &credentials.users,
-            input.default_open,
-        )?;
+        verify_users(&mut client, &password, &credentials.users, access)?;
         Ok(json!({"reloaded":true}))
     })?;
     if live["restart"] == true {
@@ -269,12 +275,7 @@ pub fn valkey_acl_file_ensure(order: &VerifiedOrder, key: &Path) -> Result<Value
         loop {
             let verified = new_run.attest(|socket, deadline| {
                 let mut client = Client::authenticate(socket, deadline, "default", &password)?;
-                verify_users(
-                    &mut client,
-                    &password,
-                    &credentials.users,
-                    input.default_open,
-                )?;
+                verify_users(&mut client, &password, &credentials.users, access)?;
                 Ok(json!({"restarted":true}))
             });
             if verified.is_ok() || Instant::now() >= deadline {
@@ -299,7 +300,7 @@ fn verify_users(
     client: &mut Client,
     password: &str,
     users: &BTreeMap<String, AclUser>,
-    default_open: bool,
+    access: DefaultAccess,
 ) -> Result<(), Failure> {
     let live = client.command(&["ACL", "LIST"])?;
     let rows = live
@@ -314,7 +315,10 @@ fn verify_users(
         .ok_or_else(failed)?;
     let hash = password_hash(password)?;
     if rows.len() != users.len() + 1
-        || !saved_user(default, (!default_open).then_some(hash.as_str()))
+        || !saved_user(
+            default,
+            (access == DefaultAccess::Protected).then_some(hash.as_str()),
+        )
     {
         return Err(failed());
     }

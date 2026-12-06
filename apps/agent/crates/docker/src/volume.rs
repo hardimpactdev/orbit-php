@@ -174,15 +174,20 @@ impl DedicatedVolume {
     }
 
     pub(crate) fn local_path(&self, docker: &NodeSystem) -> Result<std::path::PathBuf, Failure> {
-        self.path(docker, false)
+        self.path(docker, None)
     }
 
     /// The caller attests the exact Process and its attached mount before using this path.
-    pub(crate) fn attached_database_path(&self, docker: &NodeSystem) -> Result<std::path::PathBuf, Failure> {
-        self.path(docker, true)
+    pub(crate) fn attached_database_path(
+        &self, docker: &NodeSystem, owner_label: &str,
+    ) -> Result<std::path::PathBuf, Failure> {
+        if !self.labels.contains_key(owner_label) {
+            return Err(invalid("missing ownership label"));
+        }
+        self.path(docker, Some(owner_label))
     }
 
-    fn path(&self, docker: &NodeSystem, attached: bool) -> Result<std::path::PathBuf, Failure> {
+    fn path(&self, docker: &NodeSystem, owner_label: Option<&str>) -> Result<std::path::PathBuf, Failure> {
         self.check()?;
         let refused = || {
             Failure::new(
@@ -211,9 +216,8 @@ impl DedicatedVolume {
                     .is_none_or(|options| !options.is_empty()))
             || path.to_str() != body["Mountpoint"].as_str()
             || !read_labels(&body).is_ok_and(|labels| {
-                labels == self.labels || (attached && (labels.is_empty()
-                    || labels.get("orbit.database.server.id").is_some_and(|id|
-                        self.labels.get("orbit.database.server.id") == Some(id))))
+                labels == self.labels || owner_label.is_some_and(|owner|
+                    labels.is_empty() || labels.get(owner).is_some_and(|id| self.labels.get(owner) == Some(id)))
             })
         {
             return Err(refused());

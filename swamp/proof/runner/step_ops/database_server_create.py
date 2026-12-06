@@ -49,7 +49,7 @@ switch ($argv[2]) {
     return []
 
 
-@registry.step("server_create_start_fault", ("setup",), {"slug", "port"}, set(), lock="global")
+@registry.step("server_create_start_fault", ("setup",), {"slug", "port", "save"}, set(), lock="global")
 def start_fault(run, args):
     port = int(args["port"])
     # The listener models a non-Orbit process. It leaves no file or credential on the Node.
@@ -87,6 +87,7 @@ def start_fault(run, args):
         run.evidence_text("start-fault.json", json.dumps(facts, indent=2) + "\n")
         if facts["http"] != 202 or facts["status"] != "failed" or facts["error_code"] != "database.server_start_failed":
             return [f"database server start fault: {facts}"]
+        run.names[args["save"]["operation"]] = operation["id"]
     finally:
         listener.finish(5)
         run.background.remove(listener)
@@ -119,7 +120,7 @@ if ($server->status->value === 'active' && $driver !== 'redis') {
     $dsn = "$driver:host=$host;port={$server->port};dbname=$database";
     $options = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 8];
     if ($driver === 'mysql') {
-        $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = false;
+        $options += [Pdo\Mysql::ATTR_SSL_CIPHER => 'HIGH', Pdo\Mysql::ATTR_SSL_VERIFY_SERVER_CERT => false];
     }
     try {
         $pdo = new PDO($dsn, $admin, $credential, $options);
@@ -134,7 +135,8 @@ if ($server->status->value === 'active' && $driver !== 'redis') {
         new PDO($dsn, $admin, 'orbit-wrong-password', $options);
         $wrong = false;
     } catch (PDOException $error) {
-        $wrong = in_array($error->getCode(), ['28P01', '28000'], true);
+        $wrong = in_array((string) $error->getCode(), ['28P01', '28000', '1045'], true)
+            || preg_match('/password authentication failed|access denied for user/i', $error->getMessage()) === 1;
     }
 }
 echo json_encode([
