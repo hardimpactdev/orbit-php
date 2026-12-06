@@ -197,9 +197,10 @@ def runtime(run, args):
     if result.returncode:
         raise Infra("database server close runtime: Docker inspect failed")
     started, mounts = result.stdout.strip().split(" ", 1)
-    volumes = [entry["Name"] for entry in json.loads(mounts) if entry["Type"] == "volume" and entry["Destination"] == "/data"]
+    volumes = [entry for entry in json.loads(mounts) if entry["Type"] == "volume" and entry["Destination"] == "/data"]
     if len(volumes) != 1:
         raise Infra("database server close runtime: expected one Valkey data volume")
+    volume = volumes[0]
     script = r"""
 import json, re, sys
 from pathlib import Path
@@ -225,12 +226,12 @@ print(json.dumps({
     'inode': facts.st_ino,
 }))
 """
-    path = f"/var/lib/docker/volumes/{volumes[0]}/_data/users.acl"
+    path = volume["Source"] + "/users.acl"
     result = run.fleet.sh("app-dev", shlex.join(["python3", "-I", "-c", script, path, mode]))
     if result.returncode:
         raise Infra("database server close runtime: saved ACL readback failed")
     facts = json.loads(result.stdout)
-    facts.update(id=container, started_at=json.loads(started), volume=volumes[0])
+    facts.update(id=container, started_at=json.loads(started), volume=volume["Name"])
     run.evidence_text(f"valkey-runtime-{mode}-{run.calls}.json", json.dumps(facts) + "\n")
     if mode in {"before", "drift"}:
         if not hasattr(run, "close_runtimes"):
