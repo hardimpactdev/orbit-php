@@ -315,7 +315,8 @@ pub fn valkey_acl_user_ensure(
     let live = live_user(&mut client)?;
     let (flags, passwords) = acl_fields(&live)?;
     let closed = closed_password(flags, passwords, &hash)?;
-    if input.mode == AclMode::Close || has_text(flags, "nopass") {
+    let drain_required = input.mode == AclMode::Close || has_text(flags, "nopass");
+    if drain_required {
         require_drained(&mut client)?;
     }
     if closed && saved_user(&saved, Some(&hash)) {
@@ -358,6 +359,7 @@ pub fn valkey_acl_user_ensure(
         &saved,
         &rotation.new_password,
         &hash,
+        drain_required,
     )
 }
 
@@ -368,6 +370,7 @@ fn repair_acl(
     saved: &str,
     password: &str,
     hash: &str,
+    drain_required: bool,
 ) -> Result<Value, Failure> {
     let candidate = replace_default_password(saved, hash)?;
     let live = client.command(&["ACL", "LIST"])?.array()?;
@@ -382,6 +385,9 @@ fn repair_acl(
             "valkey.acl_conflict",
             "another ACL user differs from its saved entry",
         ));
+    }
+    if drain_required {
+        require_drained(client)?;
     }
     rewrite_acl(run, path, saved, &candidate)?;
     match client.command(&["ACL", "LOAD"])? {
@@ -405,6 +411,9 @@ fn repair_acl(
         }
         reply => {
             reply.ok()?;
+            if drain_required {
+                require_drained(client)?;
+            }
             let mut verification = Client::login(run, password)?;
             read_saved(run, path, &mut verification, hash)
         }
