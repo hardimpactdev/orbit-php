@@ -1338,7 +1338,7 @@ pub(crate) async fn request_signed_read(
     }
     if line["operation"] != format!("{operation}:{name}")
         || line["action"] != action
-        || line["target"] != step.target
+        || line["target"] != target
     {
         return Err(fail("engine.receipt_mismatch"));
     }
