@@ -73,7 +73,7 @@ impl TrackingRoute<'_> {
             && let Some(router) = self.secondary.iter().find(|router| router.node == node)
         {
             let mut site = self.proxy(router, upstream);
-            site.secondary = router.cluster_router;
+            site.secondary = true;
             sites.push(site);
         }
         sites
