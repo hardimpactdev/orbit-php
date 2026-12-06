@@ -249,6 +249,8 @@ impl Run for Families {
             Action::DatabaseOwnerRead => database(order, |key| orbit_executor_host::database_owner_read(order, key)),
             Action::DatabaseRemovalDrop => database(order, |key| orbit_executor_host::database_removal_drop(order, key)),
             Action::DatabaseRemovalRead => database(order, |key| orbit_executor_host::database_removal_read(order, key)),
+            Action::DatabaseRoleEnsure => database(order, |key| orbit_executor_host::database_role_ensure(order, key)),
+            Action::DatabaseRoleRead => database(order, |key| orbit_executor_host::database_role_read(order, key)),
             Action::DatabaseSchemaCreate => database(order, |key| orbit_executor_host::database_schema_create(order, key)),
             Action::PostgresAclEnsure => database(order, |key| orbit_executor_host::postgres_acl_ensure(order, key)),
             Action::PostgresAclRead => database(order, |key| orbit_executor_host::postgres_acl_read(order, key)),

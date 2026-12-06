@@ -62,9 +62,9 @@ When registration or update fails field validation, HTTP 422 returns the fields 
 | `GET` | `/api/v1/database-connections/{slug}/schema` | List the columns of every table (202). |
 | `GET` | `/api/v1/database-connections/{slug}/describe/{table}` | List the columns of one table (202). |
 
-Writes that change a Node return an [Operation](/reference/operations) with HTTP 202. The CLI follows the Operation automatically; pass `--idempotency-key` to retry safely after a lost start response. Server-targeted actions that still run on Swamp refuse a Node without a stored SSH host key (`swamp.ssh_target_unavailable`) before recording anything. Managed create, removal and import use the server Node's executor. If the Gateway does not route one of those actions to Rust or the Node cannot run it, Orbit returns `database.executor_unavailable` (409) before recording an Operation or database intent. Create and user creation refuse while removal targets the same server, and removal refuses while creation is unfinished.
+Writes that change a Node return an [Operation](/reference/operations) with HTTP 202. The CLI follows the Operation automatically; pass `--idempotency-key` to retry safely after a lost start response. Server-targeted actions that still run on Swamp refuse a Node without a stored SSH host key (`swamp.ssh_target_unavailable`) before recording anything. Managed create, removal, import and user creation use the server Node's executor. If the Gateway does not route one of those actions to Rust or the Node cannot run it, Orbit returns `database.executor_unavailable` (409) before recording an Operation or database intent. Create and user creation refuse while removal targets the same server, and removal refuses while creation is unfinished.
 
-User creation takes `username`, `password`, optional `read_only`, and optional `replication` (strict booleans, default `false`). List responses include `replication` without passwords. [Add a user](/reference/database-servers#add-a-user) and [Logical replication users](/reference/database-servers#logical-replication-users) describe the SQL grants and WAL requirements.
+User creation takes `username`, `password`, optional `read_only`, and optional `replication` (strict booleans, default `false`). The executor verifies the user’s own TCP login and grants before the Operation succeeds and the user record is stored. Follow the Operation after the HTTP 202 reply. List responses include `replication` and omit passwords. [Add a user](/reference/database-servers#add-a-user) and [Logical replication users](/reference/database-servers#logical-replication-users) describe the SQL grants and WAL requirements.
 
 Deletion of a managed connection drops its databases and the users only it records, on the server Node's executor. It never drops a name Orbit cannot prove is its own: for a connection that was ever created, such a name fails the Operation with `database.ownership_unproven`. See [Remove a database](/reference/database-servers#remove-a-database). Deletion returns `database.connection_attached` (409) while an Instance still uses the connection, and `database_connection.required_by_ai_router` (409) while [AI router setup](/reference/ai-router#follow-the-cache-connection) uses it. The AI router guard stays active even when the extension switch is off; teardown releases it.
 
@@ -86,11 +86,13 @@ A managed connection's driver, Node, host, port, database name, username, and pa
 | `database.in_use` | Operation | A session or dependency blocks managed database removal. Nothing is dropped. |
 | `database.ownership_unproven` | Operation | A managed removal found a name Orbit cannot prove is its own on a connection that was created. Nothing is dropped, and the result lists the names. |
 | `database.destroy_incomplete` | Operation | A name the removal dropped is still on the server. |
-| `database.executor_unavailable` | 409 | The server Node cannot run the managed create or removal on its executor, or the server is a Valkey server. Nothing is recorded. |
+| `database.executor_unavailable` | 409 | Rust or the server Node cannot run the managed operation on its executor. Nothing is recorded. |
 | `database.server_missing` | 404 | No server has that slug. |
 | `database.server_inactive` | 409 | The server is not active yet. |
 | `database.slug_conflict` | 409 | Another connection has the slug. |
-| `database.name_conflict` | 409 | The server already has a database or user with the derived name. |
+| `database.name_conflict` | 409 | The name belongs to someone else. A user Orbit did not record needs this connection’s exact attempt tag. |
+| `database.user_login_failed` | Operation | The new user’s own login or grants failed verification. |
+| `database.wal_level_not_logical` | Operation | The executor found a non-logical WAL level before writing a PostgreSQL replication role. |
 | `database.user_reserved` | 422 | The derived user name is the server's admin login or a system role, such as `root` or `postgres`. |
 | `database.driver_unsupported` | 422 | `instance_id` names an Instance, but the server is a `redis` server. |
 | `database.acl_rules_invalid` | 422 | Valkey refused a key pattern or rule. |

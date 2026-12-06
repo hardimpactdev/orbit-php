@@ -256,10 +256,6 @@
   "operation-database-server-destroy": {
    "Check it is gone": "unreviewed"
   },
-  "operation-database-user-create": {
-   "Check logical WAL": "unreviewed",
-   "Check the user": "unreviewed"
-  },
   "operation-dependency-merge": {
    "Read changed files": "unreviewed",
    "Read exact contents": "unreviewed",

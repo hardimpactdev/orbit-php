@@ -81,7 +81,8 @@ fn steps_for(def: &Definition, intent: &Value) -> &'static [StepDefinition] {
 
 /// Whether a step is a kind's read that runs outside the journal: `database.read`'s read, which keeps no answer on the Node.
 fn unjournaled_read(kind: &str, step: &str) -> bool {
-    kind == super::read::KIND && step == super::read::READ_STEP
+    (kind == super::read::KIND && step == super::read::READ_STEP)
+        || (kind == super::user_create::KIND && step == "check-role")
 }
 
 /// Whether a step is a kind's polled read.
@@ -280,19 +281,7 @@ async fn load(
     let mut ready_ms = state["engine"]["admitted_ms"]
         .as_i64()
         .ok_or_else(|| invalid("engine.intent_invalid"))?;
-    let mut plan = steps_for(def, &intent).to_vec();
-    if def.kind == super::user_create::KIND {
-        let inventory = step(tx, id, super::user_create::INVENTORY).await?;
-        if inventory.status == "done" {
-            let proof = decode(
-                inventory
-                    .output
-                    .as_deref()
-                    .ok_or_else(|| invalid("engine.evidence_missing"))?,
-            )?;
-            plan.extend(super::user_create::after_inventory(&proof)?);
-        }
-    }
+    let plan = steps_for(def, &intent);
     for (index, spec) in plan.iter().enumerate() {
         let original = step(tx, id, spec.name).await?;
         let (spec, step) = if original.status == "skipped" && recovers(def) {
@@ -316,9 +305,7 @@ async fn load(
                 fence,
                 step,
                 spec,
-                final_step: index + 1 == plan.len()
-                    && !(def.kind == super::user_create::KIND
-                        && spec.name == super::user_create::INVENTORY),
+                final_step: index + 1 == plan.len(),
                 previous,
                 ready_ms,
             }));
@@ -354,7 +341,9 @@ fn within_replay_window(first: i64, expiry: i64) -> bool {
 /// The kinds whose mutating step resumes under a recovery name when its outcome is unknown: database.create (same attempt)
 /// and database.destroy (same identities).
 fn recovers(def: &Definition) -> bool {
-    def.kind == super::create::worker::KIND || def.kind == super::destroy::KIND
+    def.kind == super::create::worker::KIND
+        || def.kind == super::destroy::KIND
+        || def.kind == super::user_create::KIND
 }
 
 fn recovery_of(def: &Definition, spec: &StepDefinition) -> Option<StepDefinition> {
@@ -362,6 +351,8 @@ fn recovery_of(def: &Definition, spec: &StepDefinition) -> Option<StepDefinition
         super::create::worker::recovery(spec)
     } else if def.kind == super::destroy::KIND {
         super::destroy::worker::recovery(spec)
+    } else if def.kind == super::user_create::KIND {
+        super::user_create::recovery(spec)
     } else {
         None
     }
@@ -370,6 +361,7 @@ fn recovery_of(def: &Definition, spec: &StepDefinition) -> Option<StepDefinition
 fn mutates(kind: &str, action: Action) -> bool {
     (kind == super::create::worker::KIND && super::create::worker::mutates(action))
         || (kind == super::destroy::KIND && super::destroy::worker::mutates(action))
+        || (kind == super::user_create::KIND && action == Action::DatabaseRoleEnsure)
 }
 
 /// Whether the Operation's status also broadcasts on private-orbit, as PHP does for these endpoints.
@@ -520,6 +512,7 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         }
         _ => None,
     };
+    let mut private = None;
     let (wire, nonce, expires) = bus::sign_order_with(
         id,
         run.spec.name,
@@ -532,18 +525,30 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
                 return credential.seal(payload);
             }
             if let Some((recipient, secret)) = secret {
-                let envelope = json!({"binding":{
-                    "action":payload.action, "operation":payload.operation.as_str(),
-                    "node":payload.node.as_str(), "nonce":payload.nonce.to_string(), "input":payload.input,
-                },"secret":secret});
-                payload.input["sealed"] = json!(
-                    orbit_executor_core::seal::seal(&recipient, envelope.to_string().as_bytes())
-                        .map_err(|_| invalid("database.credentials_unavailable"))?
-                );
+                seal_secret(payload, &recipient, secret)?;
+                if run.spec.action == Action::DatabaseRoleEnsure {
+                    use sha2::{Digest as _, Sha256};
+
+                    let sealed = payload.input["sealed"].take();
+                    let ciphertext = sealed
+                        .as_str()
+                        .ok_or_else(|| invalid("database.credentials_unavailable"))?;
+                    let digest = hex::encode(Sha256::digest(ciphertext.as_bytes()));
+                    payload
+                        .input
+                        .as_object_mut()
+                        .ok_or_else(|| invalid("engine.intent_invalid"))?
+                        .remove("sealed");
+                    payload.input["private_secret"] = json!({"blob":{"sha256":digest}});
+                    private = Some(json!({"blob":{"content":sealed}}));
+                }
             }
             Ok(())
         },
     )?;
+    if let Some(mut private) = private {
+        bus::put_content(run.op.node_id, &mut private).await?;
+    }
     {
         let _writer = bus::WRITER.lock().await;
         let mut tx = gateway_db()?.begin().await?;
@@ -580,6 +585,22 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         wire.into_bytes(),
     )
     .await
+}
+
+pub(super) fn seal_secret(
+    payload: &mut orbit_nats::machine::OrderPayload,
+    recipient: &str,
+    secret: Value,
+) -> laravel::Result<()> {
+    let envelope = json!({"binding":{
+        "action":payload.action, "operation":payload.operation.as_str(),
+        "node":payload.node.as_str(), "nonce":payload.nonce.to_string(), "input":payload.input,
+    },"secret":secret});
+    payload.input["sealed"] = json!(
+        orbit_executor_core::seal::seal(recipient, envelope.to_string().as_bytes())
+            .map_err(|_| invalid("database.credentials_unavailable"))?
+    );
+    Ok(())
 }
 
 async fn finish(
@@ -653,14 +674,6 @@ async fn finish_failure(
     public_step: &str,
     detail: Option<Value>,
 ) -> laravel::Result<()> {
-    if run.op.kind == super::user_create::KIND
-        && run
-            .previous
-            .as_ref()
-            .is_some_and(|proof| proof["role_oid"].is_u64())
-    {
-        run.state["engine"]["hold_resource"] = json!(true);
-    }
     let failed = (status == "failed").then_some(public_step);
     let mut result = failed.map_or_else(|| json!([]), |_| json!({"error_code":code}));
     if let (Some(result), Some(Value::Object(detail))) = (result.as_object_mut(), detail) {
@@ -872,32 +885,10 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
                 // Retry the same journal identity when the attempt cannot establish fresh execution.
                 return Ok(());
             }
-            if (def.kind == super::user_create::KIND
-                && run.spec.action == Action::PostgresRoleCreate)
-                || (def.kind == super::create::worker::KIND
-                    && run.spec.action == Action::DatabaseOwnerCreate)
-            {
-                run.state["engine"]["hold_resource"] = json!(true);
-            }
             let code = (run.spec.failure_code)(None);
             fail_run(&mut tx, id, def, &mut run, "failed", code).await?;
             return tx.commit().await;
         };
-        if proof["name_taken"] == true
-            && def.kind == super::user_create::KIND
-            && name == super::user_create::ROLE_ABSENCE
-        {
-            fail_run(
-                &mut tx,
-                id,
-                def,
-                &mut run,
-                "failed",
-                "database.name_conflict",
-            )
-            .await?;
-            return tx.commit().await;
-        }
         if def.kind == super::destroy::KIND
             && let Some((code, detail)) = super::destroy::worker::refusal(&proof)
         {
@@ -917,10 +908,6 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
             return tx.commit().await;
         }
         settle_step(&mut tx, &run, Some(&proof), None).await?;
-        if def.kind == super::user_create::KIND && name == super::user_create::INVENTORY {
-            let suffix = super::user_create::after_inventory(&proof)?;
-            record_steps(&mut tx, id, node, &run.step.target, Some(&name), &suffix).await?;
-        }
         if run.final_step {
             return finish_receipt(tx, id, def, &mut run, &proof).await;
         }

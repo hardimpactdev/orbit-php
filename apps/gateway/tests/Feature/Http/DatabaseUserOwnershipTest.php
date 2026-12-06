@@ -23,7 +23,6 @@ uses(LazilyRefreshDatabase::class);
  * database:user:create runs as the server's admin and sets the named user's password and grants. A user belongs to one
  * connection, so the command refuses every name that belongs to someone else before any Operation is recorded: the
  * admin login and the engine's system roles, the owner of any connection, and a user another connection recorded.
- * On the server, the batch refuses an account that Orbit has no record of for this connection.
  */
 
 beforeEach(function (): void {
@@ -111,22 +110,25 @@ it('refuses a name that is not a plain identifier before any run', function (str
     'too long' => [str_repeat('a', 33)],
 ]);
 
-it('creates a new user behind the server guard, without the password in the Operation', function (string $driver) use ($create): void {
-    $response = $create($driver, 'reporting')->assertAccepted()->assertJsonPath('data.kind', 'database_user.create');
-    $operation = Operation::query()->findOrFail($response->json('data.id'));
-    $intent = DatabaseExecutionIntent::recorded($operation->input['intent_id']);
-    $input = $intent->payload['commands']['database-apply']['input'];
-    $apply = app(DatabaseStatements::class)->user($input, $input['payload']['password'], $input['payload']['salt'])['apply'];
+it('refuses HTTP user creation without the Rust route before recording anything', function (string $driver) use ($create): void {
+    $create($driver, 'reporting')->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
 
-    expect($input['known_user'])->toBeFalse()
-        ->and($apply)->toContain('database.name_conflict')
-        ->and(strpos($apply, 'database.name_conflict'))->toBeLessThan(strpos($apply, $driver === 'mysql' ? 'CREATE USER' : 'CREATE ROLE'))
-        ->and($response->getContent())->not->toContain('caller-secret-sentinel')
-        ->and(json_encode($operation->input))->not->toContain('caller-secret-sentinel')
-        ->and(json_encode($operation->result))->not->toContain('caller-secret-sentinel')
-        ->and($intent->payload['commands']['database-apply']['protected'])->toBe(['payload'])
-        ->and($intent->payload['commands']['database-apply']['redactions'])->toBe(['caller-secret-sentinel']);
+    expect(Operation::query()->count())->toBe(0)
+        ->and(DatabaseExecutionIntent::query()->count())->toBe(0)
+        ->and(DatabaseUser::query()->where('username', 'reporting')->exists())->toBeFalse();
 })->with(['mysql', 'pgsql']);
+
+it('refuses MCP user creation without the Rust route before recording anything', function (): void {
+    $reply = $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
+        'params' => ['name' => 'database-user-create', 'arguments' => [
+            'database_connection' => 'shop-pgsql', 'username' => 'reporting', 'password' => 'caller-secret-sentinel',
+        ]],
+    ])->assertOk()->assertJsonPath('result.isError', true);
+    expect($reply->getContent())->toContain('database.executor_unavailable')
+        ->and(Operation::query()->count())->toBe(0)
+        ->and(DatabaseExecutionIntent::query()->count())->toBe(0)
+        ->and(DatabaseUser::query()->where('username', 'reporting')->exists())->toBeFalse();
+});
 
 it('keeps database user reads on PHP when Rust owns admission', function (): void {
     config(['orbit.rust_families' => 'database_user', 'orbit.rust_socket' => '/test/database.sock']);
@@ -138,30 +140,17 @@ it('keeps database user reads on PHP when Rust owns admission', function (): voi
     Http::assertNothingSent();
 });
 
-it('updates a user this connection recorded', function (string $driver) use ($create): void {
-    $response = $create($driver, 'shop_move')->assertAccepted();
-    $operation = Operation::query()->findOrFail($response->json('data.id'));
-    $input = DatabaseExecutionIntent::recorded($operation->input['intent_id'])->payload['commands']['database-apply']['input'];
+it('preserves a recorded user when the Rust route is unavailable', function (string $driver) use ($create): void {
+    $user = DatabaseUser::query()->where('username', 'shop_move')
+        ->where('database_connection_id', DatabaseConnection::query()->where('slug', "shop-{$driver}")->value('id'))
+        ->firstOrFail();
+    $before = $user->getRawOriginal();
+    $create($driver, 'shop_move')->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
 
-    expect($input['known_user'])->toBeTrue()->and($input['username'])->toBe('shop_move')
-        ->and(json_encode($operation->input))->not->toContain('caller-secret-sentinel');
+    expect($user->fresh()->getRawOriginal())->toBe($before)
+        ->and(Operation::query()->count())->toBe(0)
+        ->and(DatabaseExecutionIntent::query()->count())->toBe(0);
 })->with(['mysql', 'pgsql']);
-
-it('stops a MySQL batch on an account this connection did not record', function (): void {
-    $input = ['driver' => 'mysql', 'username' => 'stranger', 'database' => 'shop', 'owner_username' => 'shop_owner',
-        'read_only' => false, 'replication' => false, 'known_user' => false];
-    $apply = app(DatabaseStatements::class)->user($input, 'p', base64_encode('0123456789abcdef'))['apply'];
-    $guard = "SELECT 1 FROM mysql.user WHERE User='stranger'";
-
-    // The marker names the refusal. The stop statement fails on any server, whatever tables its users made, so the
-    // batch stops before CREATE USER and ALTER USER.
-    expect($apply)->toStartWith("SELECT 'database.name_conflict' FROM DUAL WHERE EXISTS ({$guard});\n"
-        ."SET @orbit_guard = IF(EXISTS ({$guard}), 'DO (SELECT 1 UNION ALL SELECT 2)', 'DO 0');\n"
-        ."PREPARE orbit_guard FROM @orbit_guard;\nEXECUTE orbit_guard;\nDEALLOCATE PREPARE orbit_guard;\nCREATE USER IF NOT EXISTS 'stranger'@'%'")
-        ->and(app(DatabaseStatements::class)->user([...$input, 'known_user' => true], 'p', base64_encode('0123456789abcdef'))['apply'])
-        ->toStartWith("CREATE USER IF NOT EXISTS 'stranger'@'%'")
-        ->and($apply)->not->toContain('orbit_name_conflict');
-});
 
 it('stops a MySQL database create with a statement no table can satisfy', function (): void {
     $create = app(DatabaseStatements::class)->create(['driver' => 'mysql', 'username' => 'shop', 'databases' => ['shop'], 'test_prefix' => null,
@@ -190,16 +179,6 @@ it('registers and unregisters a record-only connection without a Rust route', fu
     expect(DatabaseConnection::query()->where('slug', 'local')->exists())->toBeFalse()
         ->and(Operation::query()->count())->toBe(0)
         ->and(DatabaseExecutionIntent::query()->count())->toBe(0);
-});
-
-it('runs one user create per server at a time', function () use ($create): void {
-    $create('mysql', 'reporting')->assertAccepted();
-
-    $this->postJson('/api/v1/database-connections/blog-mysql/users', ['username' => 'reporting', 'password' => 'other-secret-sentinel'])
-        ->assertStatus(409)->assertJsonPath('error.code', 'operation.target_busy');
-    $create('pgsql', 'reporting')->assertAccepted();
-
-    expect(Operation::query()->where('kind', 'database_user.create')->count())->toBe(2);
 });
 
 it('keeps a managed SQL connection on its own database and user', function (string $driver, array $patch): void {
