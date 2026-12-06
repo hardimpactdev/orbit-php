@@ -1316,6 +1316,17 @@ pub(crate) async fn request_read_at(
         success: None,
     };
     let (wire, _, _) = sign(operation, &step, input).await?;
+    request_signed_read(operation, node, name, action, target, wire).await
+}
+
+pub(crate) async fn request_signed_read(
+    operation: i64,
+    node: i64,
+    name: &str,
+    action: &str,
+    target: &str,
+    wire: String,
+) -> laravel::Result<Option<Value>> {
     let (client, _) = bus().await?;
     let reply = client
         .request(subjects::node_reads(&node_id(node)?), wire.into())
@@ -1326,8 +1337,8 @@ pub(crate) async fn request_read_at(
         return Ok(None);
     }
     if line["operation"] != format!("{operation}:{name}")
-        || line["action"] != step.action
-        || line["target"] != step.target
+        || line["action"] != action
+        || line["target"] != target
     {
         return Err(fail("engine.receipt_mismatch"));
     }

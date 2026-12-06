@@ -130,6 +130,8 @@ A managed create on MySQL or PostgreSQL runs on the server Node's executor, with
 
 The Node must be able to run the create: the server's Docker Process is running, the Node's database recipient is enrolled and its executor reports the create actions. Otherwise Orbit answers `database.executor_unavailable` (409) before it records anything. A definitive failure releases the server fence. An ambiguous write resumes under the same creation attempt and keeps the fence until the executor confirms the effect.
 
+SQL writes to a managed PostgreSQL or MySQL connection run on the server Node's executor. Orbit verifies the exact Docker run and uses the connection's own database login. The write shares the server fence with managed create, import and removal. [Direct SQL writes](/reference/database-connections#direct-sql-writes)
+
 Passing `--instance` on MySQL or PostgreSQL also creates `<name>_test` and a parallel test pool `<name>_test_test_1..N` (`--test-processes=N`, default 8, range 1–32), attaches the connection under `DB`, and records the Instance as owner. The pool count is fixed at creation; see [Test databases](/reference/database-connections#test-databases). To have the database ready before Instance setup runs, pass `--database-server` to [`instance:create`](/domains/applications#database-on-a-server) instead.
 
 PostgreSQL creation also accepts `--locale=C.UTF-8` or `--locale=C` (builtin locale provider, `TEMPLATE template0`, UTF8). Omitting it inherits the image default, and the choice is fixed at creation. MySQL, Valkey, and external registrations refuse `--locale`.

@@ -14,8 +14,7 @@ final readonly class OperationKinds
     /**
      * Kinds the Gateway runs or closes itself, with no Swamp run: the WebSocket registry tasks, the executor proof, which closes when its
      * no-op result reaches its waiter, a nested-fleet clone's fleet wait, which runs only on the engine (InstanceFleetOperation), and
-     * the database read, which runs only on the executor through the Rust Gateway's `database` family; without that family PHP
-     * refuses it (ReadDatabaseConnectionAction).
+     * database reads and writes, which run on the executor through the Rust Gateway's `database` family.
      */
     private const array GatewayJobs = [
         'websocket.sync' => ['executor' => 'gateway'],
@@ -35,6 +34,7 @@ final readonly class OperationKinds
         'tasks.cancel' => ['executor' => 'gateway'],
         'tasks.maintenance_finish' => ['executor' => 'gateway'],
         'database.read' => ['executor' => 'gateway'],
+        'database.write' => ['executor' => 'gateway'],
         'database_server.close' => ['executor' => 'gateway'],
     ];
 

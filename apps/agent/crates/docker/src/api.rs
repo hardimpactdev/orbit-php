@@ -334,6 +334,35 @@ pub(crate) fn encode(text: &str) -> String {
 }
 
 impl NodeSystem {
+    /// Checks whether Docker can prove that the recorded container run has ended.
+    ///
+    /// # Errors
+    /// Refuses a malformed identity or an inconclusive Docker response.
+    pub fn exact_run_ended(&self, id: &str, started_at: &str) -> Result<bool, Failure> {
+        use crate::container::started;
+
+        let unavailable = || {
+            Failure::new(
+                "docker.run_unverified",
+                "the recorded container run could not be checked",
+            )
+        };
+        if !full_id(id) {
+            return Err(unavailable());
+        }
+        let original = started(started_at).ok_or_else(unavailable)?;
+        let (status, found) = self.read_fields::<ContainerRun>(&format!("/containers/{id}/json"))?;
+        if status == 404 {
+            return Ok(true);
+        }
+        let found = found
+            .filter(|found| found.id == id)
+            .ok_or_else(unavailable)?;
+        let current = started(&found.state.started_at).ok_or_else(unavailable)?;
+        Ok(current > original
+            || (current == original && matches!(found.state.status.as_str(), "exited" | "dead")))
+    }
+
     /// Returns the init PID of the exact running container, without retaining its environment or other configuration.
     ///
     /// # Errors
@@ -439,11 +468,7 @@ impl NodeSystem {
                 "the named container run is unavailable",
             )
         };
-        if id.len() != 64
-            || !id
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !full_id(id) {
             return Err(stale());
         }
         let (_, found) = self.read_fields::<ExactContainer>(&format!("/containers/{id}/json"))?;
@@ -459,6 +484,17 @@ impl NodeSystem {
         }
         Ok(found)
     }
+}
+
+fn full_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ContainerRun {
+    id: String,
+    state: ExactState,
 }
 
 #[derive(serde::Deserialize)]
@@ -539,7 +575,7 @@ mod exact_run_tests {
                 "HostConfig": {"NetworkMode": mode},
                 "Config": {"Env": ["FIXTURE_SECRET=ignored"]},
             });
-            with_inspect(&id, &body, |api| {
+            with_inspect(&id, 200, &body, |api| {
                 assert_eq!(
                     api.exact_running_pid(&id, started_at).ok(),
                     accepted.then_some(2345)
@@ -568,7 +604,7 @@ mod exact_run_tests {
                 "HostConfig": {"NetworkMode": "backend"},
                 "NetworkSettings": {"Networks": networks},
             });
-            with_inspect(&id, &body, |api| {
+            with_inspect(&id, 200, &body, |api| {
                 assert_eq!(api.exact_running_ipv4(&id, start).ok(), expected);
             });
         }
@@ -601,7 +637,7 @@ mod exact_run_tests {
             (6380, "10.45.0.3:42731", false),
             (6381, "10.45.0.3:42731", false),
         ] {
-            with_inspect(&id, &body, |api| {
+            with_inspect(&id, 200, &body, |api| {
                 assert_eq!(
                     api.exact_published_tcp(&id, started_at, port, endpoint.parse().unwrap())
                         .ok(),
@@ -611,7 +647,44 @@ mod exact_run_tests {
         }
     }
 
-    fn with_inspect(id: &str, body: &serde_json::Value, check: impl FnOnce(NodeSystem)) {
+    #[test]
+    fn drain_requires_docker_evidence_that_the_exact_run_ended() {
+        let id = "a".repeat(64);
+        let start = "2026-12-02T10:00:00.900Z";
+        for (returned_id, observed_start, state, status, expected) in [
+            (id.as_str(), start, "running", 200, Some(false)),
+            (id.as_str(), start, "paused", 200, Some(false)),
+            (id.as_str(), start, "exited", 200, Some(true)),
+            (
+                id.as_str(),
+                "2026-12-02T10:00:00.901Z",
+                "running",
+                200,
+                Some(true),
+            ),
+            (
+                id.as_str(),
+                "2026-12-02T10:00:00.899Z",
+                "exited",
+                200,
+                Some(false),
+            ),
+            ("different", start, "exited", 200, None),
+            (id.as_str(), "invalid", "running", 200, None),
+            ("", "", "", 404, Some(true)),
+            ("", "", "", 500, None),
+        ] {
+            let body = json!({
+                "Id": returned_id,
+                "State": {"Status": state, "StartedAt": observed_start, "Pid": 2345},
+            });
+            with_inspect(&id, status, &body, |api| {
+                assert_eq!(api.exact_run_ended(&id, start).ok(), expected);
+            });
+        }
+    }
+
+    fn with_inspect(id: &str, status: u16, body: &serde_json::Value, check: impl FnOnce(NodeSystem)) {
         let directory = tempfile::tempdir().expect("socket directory");
         let socket = directory.path().join("docker.sock");
         let listener = UnixListener::bind(&socket).expect("mock Docker socket");
@@ -629,7 +702,8 @@ mod exact_run_tests {
                         break;
                     }
                 }
-                write!(stream, "HTTP/1.0 200 OK\r\n\r\n{body}").expect("inspect response");
+                let response = format!("HTTP/1.0 {status} mock\r\n\r\n{body}");
+                stream.write_all(response.as_bytes()).expect("inspect response");
             });
             check(NodeSystem::new(
                 &socket,
