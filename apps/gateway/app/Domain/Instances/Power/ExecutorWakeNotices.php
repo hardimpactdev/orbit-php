@@ -22,7 +22,8 @@ final readonly class ExecutorWakeNotices
     public function record(Operation $operation, RecordEventType $type, array $notice, string $channel): void
     {
         DB::table(self::Table)->insert(['operation_id' => $operation->id, 'type' => $type->value, 'channel' => $channel,
-            'notice' => json_encode($notice, JSON_THROW_ON_ERROR)]);
+            // The installed schema requires this value. The relay treats each row as an ordinary wake notice.
+            'notice' => json_encode($notice, JSON_THROW_ON_ERROR), 'reconcile_conn' => false]);
     }
 
     public function pending(): bool

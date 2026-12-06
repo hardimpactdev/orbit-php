@@ -5,7 +5,6 @@ declare(strict_types=1);
 use App\Domain\Operations\OperationStatus;
 use App\Models\Operation;
 use Illuminate\Database\Migrations\Migration;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -56,9 +55,6 @@ return new class extends Migration
             DB::unprepared('DROP TRIGGER IF EXISTS operations_version_admission');
             (require __DIR__.'/2027_03_08_000004_pin_operation_versions.php')->installAdmissionFence();
             Schema::dropIfExists('conn_launch_intents');
-            if (Schema::hasColumn('executor_wake_notices', 'reconcile_conn')) {
-                Schema::table('executor_wake_notices', static fn (Blueprint $table) => $table->dropColumn('reconcile_conn'));
-            }
         });
     }
 
@@ -67,7 +63,6 @@ return new class extends Migration
         DB::transaction(function (): void {
             (require __DIR__.'/2027_03_07_000000_create_conn_launch_intents_table.php')->up();
             (require __DIR__.'/2027_03_08_000005_fence_conn_launch_retries.php')->up();
-            Schema::table('executor_wake_notices', static fn (Blueprint $table) => $table->boolean('reconcile_conn')->default(false));
         });
     }
 };

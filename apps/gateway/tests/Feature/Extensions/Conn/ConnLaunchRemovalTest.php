@@ -45,7 +45,6 @@ it('has no launch kind, worker or intent schema on a fresh install', function ()
             ->and(app(DirectOperation::class)->definition($kind))->toBeNull();
     }
     expect(Schema::hasTable('conn_launch_intents'))->toBeFalse()
-        ->and(Schema::hasColumn('executor_wake_notices', 'reconcile_conn'))->toBeFalse()
         ->and(DB::table('sqlite_schema')->where('name', 'operations_version_launch_retry')->exists())->toBeFalse()
         ->and(DB::table('sqlite_schema')->where('name', 'operations_version_admission')->value('sql'))->not->toContain('conn.launch');
 });
