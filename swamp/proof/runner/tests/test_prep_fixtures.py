@@ -88,6 +88,9 @@ class PrepFixtureTest(unittest.TestCase):
         self.assertEqual(run.names, {'before': 'abc'})
         self.assertNotIn('.Config.Env', run.fleet.sh.call_args.args[1])
         self.assertNotIn('.Config.Healthcheck.Test', run.fleet.sh.call_args.args[1])
+        command = run.fleet.sh.call_args.args[1]
+        self.assertIn('index .State "Health"', command)
+        self.assertIn('index .Config "Healthcheck"', command)
 
     def test_missing_unit_is_a_fact_when_manager_reports_not_found(self):
         run = fake_run(done('LoadState=not-found\nMainPID=0\n', 1))
@@ -199,6 +202,9 @@ class PrepFixtureTest(unittest.TestCase):
                 for case in planned.cases:
                     self.assertTrue(case.setup, case.id)
                     self.assertNotIn('cli', [step.name for step in spec.case_steps(case)])
+                    for step in case.setup:
+                        if step.name == 'env_host_fixture':
+                            self.assertRegex(step.args['name'], r'^[a-z]+$')
 
     def test_guest_probe_distinguishes_closed_socket_from_missing_guest(self):
         run = fake_run()

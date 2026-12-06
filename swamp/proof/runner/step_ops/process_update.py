@@ -15,8 +15,8 @@ SYSTEMD_PROPERTIES = {
 }
 DOCKER_FORMAT = (
     'Id={{.Id}}\nImage={{.Image}}\nState={{.State.Status}}\n'
-    '{{if .State.Health}}Health={{.State.Health.Status}}{{end}}\n'
-    '{{if .Config.Healthcheck}}Healthcheck=true{{end}}\n'
+    '{{with index .State "Health"}}Health={{.Status}}{{end}}\n'
+    '{{with index .Config "Healthcheck"}}Healthcheck=true{{end}}\n'
     '{{range .Mounts}}{{if eq .Type "volume"}}{{println "Volume=" .Name}}{{end}}{{end}}'
 )
 

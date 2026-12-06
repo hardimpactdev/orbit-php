@@ -18,7 +18,7 @@ fixtures:
   attached-process:
     params: {}
     steps:
-    - env_host_fixture: {name: proc-attachment, save: instance}
+    - env_host_fixture: {name: procattachment, save: instance}
     - api:
         method: POST
         path: processes
@@ -146,11 +146,11 @@ cases:
       method: POST
       path: processes
       body: {target_type: node, target_id: '${app-dev.id}', name: proof-systemd-stale-env, runtime: systemd, start: true,
-        command: [/bin/sleep, infinity], environment: {PROOF_MODE: current}}
+        command: [/bin/sleep, infinity]}
       key: prep-systemd-stale-env-0
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       save: {data.target_id: pid}
-  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-systemd-stale-env, kind: historic-digest}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-systemd-stale-env, kind: historic-digests}
   - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests,
           equals: 2}, {path: other, equals: 0}]}
   act: []
@@ -440,11 +440,11 @@ cases:
       method: POST
       path: processes
       body: {target_type: node, target_id: '${app-dev.id}', name: proof-partial, runtime: systemd, start: true,
-        command: [/bin/sleep, infinity], environment: {PROOF_MODE: current}}
+        command: [/bin/sleep, infinity]}
       key: prep-partial-cleanup-0
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       save: {data.target_id: pid}
-  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-partial, kind: historic-digest}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-partial, kind: historic-digests}
   - service: {'on': app-dev, name: 'orbit-process-${pid}-proof-partial.service', state: stop}
   - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests,
           equals: 2}, {path: other, equals: 0}]}

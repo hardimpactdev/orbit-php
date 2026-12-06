@@ -19,7 +19,7 @@ fixtures:
   attached-process:
     params: {}
     steps:
-    - env_host_fixture: {name: proc-attachment, save: instance}
+    - env_host_fixture: {name: procattachment, save: instance}
     - api:
         method: POST
         path: processes
@@ -346,17 +346,18 @@ cases:
 - id: env-file-cleanup
   batch: fresh-fleet
   covers: []
-  summary: Create the first managed env and rotate it through product update. Record the base count.
+  summary: Rotate product Docker env with a labelled historical digest file. Record the base count.
   timeout: 1800
   setup:
   - api:
       method: POST
       path: processes
-      body: {target_type: node, target_id: '${app-dev.id}', name: proof-cleanup, runtime: systemd, start: true,
-        command: [/bin/sleep, infinity], environment: {PROOF_MODE: before}}
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-cleanup, runtime: docker, start: true, command: [
+          sleep, infinity], image: 'busybox:1.36', restart_policy: unless-stopped, environment: {PROOF_MODE: before}}
       key: prep-env-file-cleanup-0
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       save: {data.target_id: pid}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-cleanup, kind: historic-digest}
   - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests,
           equals: 1}, {path: other, equals: 0}]}
   act:
@@ -364,7 +365,7 @@ cases:
       method: PATCH
       path: processes/${pid}
       body: {environment: {PROOF_MODE: after}}
-      key: prep-env-file-cleanup-2
+      key: prep-env-file-cleanup-3
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
   expect:
   - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}]}

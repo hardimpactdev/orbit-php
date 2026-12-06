@@ -36,16 +36,17 @@ except FileNotFoundError:
     print('{"present":false,"digests":0,"other":0}')
     sys.exit(0)
 try:
-    if kind in ('historic-digest', 'digest-link', 'digest-directory', 'unexpected-file'):
-        name = '0' * 64 + '.env'
-        if kind == 'digest-link':
-            # A symlink to a known unrelated file. The runner never reads it.
-            os.symlink('/etc/hostname', name, dir_fd=folder)
-        elif kind == 'digest-directory':
-            os.mkdir(name, mode=0o700, dir_fd=folder)
-        else:
-            if kind == 'unexpected-file':
-                name = 'outside.txt'
+    digest = '0' * 64 + '.env'
+    if kind == 'digest-link':
+        # A symlink to a known unrelated file. The runner never reads it.
+        os.symlink('/etc/hostname', digest, dir_fd=folder)
+    elif kind == 'digest-directory':
+        os.mkdir(digest, mode=0o700, dir_fd=folder)
+    elif kind != 'read':
+        names = ['outside.txt'] if kind == 'unexpected-file' else [digest]
+        if kind == 'historic-digests':
+            names.append('1' * 64 + '.env')
+        for name in names:
             os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
                              0o600, dir_fd=folder))
     entries = os.listdir(folder)
@@ -114,7 +115,7 @@ def process_env_plant(run, args):
     pid = process_id(args['process'])
     name = proof_name(args['name'])
     kind = args['kind']
-    if kind not in ('historic-digest', 'digest-link', 'digest-directory', 'unexpected-file'):
+    if kind not in ('historic-digest', 'historic-digests', 'digest-link', 'digest-directory', 'unexpected-file'):
         raise Infra('process_env_plant: unknown fixture kind')
     owned_process(run, node, pid, name)
     env_directory(run, node, pid, kind)
