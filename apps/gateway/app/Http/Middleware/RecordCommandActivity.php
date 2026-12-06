@@ -83,18 +83,18 @@ final readonly class RecordCommandActivity
         $restoreDeadline = $activation
             ? $this->deadline->startBoundedRequest(ClusterActivationTimeout::ForwardSeconds, ClusterActivationTimeout::CleanupSeconds)
             : $this->deadline->startRequest(Config::float('orbit.command_timeout', 570.0), CommandDeadline::CleanupReserveSeconds);
-        $restoreSqlite = null;
-        $endDeadline = static function () use ($restoreDeadline, &$restoreSqlite): void {
-            try {
-                $restoreSqlite?->__invoke();
-            } finally {
-                $restoreDeadline();
-            }
-        };
+        $endDeadline = $restoreDeadline;
 
         try {
             if ($activation) {
                 $restoreSqlite = app(SqliteCommandDeadline::class)->start();
+                $endDeadline = static function () use ($restoreDeadline, $restoreSqlite): void {
+                    try {
+                        $restoreSqlite();
+                    } finally {
+                        $restoreDeadline();
+                    }
+                };
             }
             $response = $this->record($request, $next, $endDeadline);
         } catch (Throwable $exception) {

@@ -90,8 +90,12 @@ final readonly class NativeAgentCommandRunner implements AdmissionAgentRunner, A
         }
 
         $commandDeadline = app(CommandDeadline::class);
+        $requestLimited = false;
         if ($commandDeadline->isBounded()) {
-            $deadlineSeconds = max(0.0, $commandDeadline->cap($deadlineSeconds ?? (float) $spec->timeoutSeconds) - 0.5);
+            $commandSeconds = min($deadlineSeconds ?? INF, (float) $spec->timeoutSeconds);
+            $remaining = $commandDeadline->cap($commandSeconds);
+            $requestLimited = $remaining < $commandSeconds;
+            $deadlineSeconds = $requestLimited ? max(0.0, $remaining - 0.5) : $remaining;
         }
         $deadline = $deadlineSeconds === null ? null : microtime(true) + $deadlineSeconds;
         $outcome = $this->send($transport, $spec, $pin, $input, $deadline, output: $output, binaryInput: $binaryInput);
@@ -108,6 +112,9 @@ final readonly class NativeAgentCommandRunner implements AdmissionAgentRunner, A
         }
 
         $error = $outcome['error'];
+        if ($requestLimited && $error['code'] === 'agent.deadline_exceeded') {
+            throw $commandDeadline->exceeded();
+        }
         $this->assertKnown($spec, $error['code']);
 
         throw new AgentCommandRefused($command, $error['code'], $error['message'], $error['details']);
