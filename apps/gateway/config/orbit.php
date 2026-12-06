@@ -41,7 +41,6 @@ return [
     'rust_retained_release_sha' => (string) env('ORBIT_RUST_RETAINED_RELEASE_SHA', ''),
     'rust_fleet_cli_nodes' => array_values(array_filter(explode(',', (string) env('ORBIT_RUST_FLEET_CLI_NODES', '')))),
     'rust_task_turn_recipients' => json_decode((string) env('ORBIT_RUST_TASK_TURN_RECIPIENTS', ''), true) ?? [],
-    'rust_task_publish_recipients' => json_decode((string) env('ORBIT_RUST_TASK_PUBLISH_RECIPIENTS', ''), true) ?? [],
     'rust_receipt_plans' => array_values(array_filter(explode(',', (string) env('ORBIT_RUST_RECEIPT_PLANS', '')))),
     'schedule_due_concurrency' => (int) env('ORBIT_SCHEDULE_DUE_CONCURRENCY', 1),
     // The Gateway's Schedule material key (docs/reference/gateway-recovery.md#preserve-a-complete-state-set). A set

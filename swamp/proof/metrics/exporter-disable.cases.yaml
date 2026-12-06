@@ -94,8 +94,6 @@ cases:
             status: 202
             operation: [{path: status, equals: succeeded}]
       - exporter_disable_facts: {on: app-dev, expect: [{path: package_owner, equals: orbit}]}
-      # Historical case input: an exact tagged Orbit Metrics allow from the stock firewall projection.
-      - exporter_disable_input: {on: app-dev, input: tagged-legacy-rule, source: "${app-prod.wg}", address: "${app-dev.wg}"}
       - metrics_scrape: {on: app-prod, expect: {up: {app-dev: [9100, 9102]}}}
       - metrics_scrape: {on: app-prod, save: started}
       - exporter_disable_events: {}

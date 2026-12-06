@@ -127,6 +127,8 @@ Containers and task workloads never hold CLIProxyAPI's real key or reach its man
 
 Apply or remove the guard with `orbit ai-router:task-guard [--remove]` (`POST /api/v1/ai-router/task-guard`, Operation `ai_router.task_guard`, locked by `ai_router_guard:<router-node>`).
 
+The signed install seals the task key and the anchor key to the router Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). A Node without that key keeps the stock admission.
+
 ### The guard follows its config
 
 After a Gateway release's fleet phase settles, the `ai_router_guard` [follow-up phase](/reference/gateway-recovery#follow-up-phases) compares the installed guard's config digest and reapplies the guard if it changed. It then compares each installed Node forwarder's Caddyfile with the release's version and reapplies changed forwarders one at a time. This updates routes such as the GitHub token route even when the guard itself is current.

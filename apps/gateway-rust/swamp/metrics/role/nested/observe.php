@@ -289,7 +289,10 @@ try {
         file_put_contents("$base/keys/signing", base64_encode(sodium_crypto_sign_secretkey($signing)));
         file_put_contents("$base/keys/public", base64_encode(sodium_crypto_sign_publickey($signing)));
         file_put_contents("$base/keys/recipient.key", sodium_crypto_box_secretkey($recipient));
-        file_put_contents("$base/keys/recipients.json", json_encode([1 => base64_encode(sodium_crypto_box_publickey($recipient))], JSON_THROW_ON_ERROR));
+        $recorded = DB::table('nodes')->where('id', 1)->update([
+            'executor_database_recipient' => base64_encode(sodium_crypto_box_publickey($recipient)),
+        ]);
+        requireObservation($recorded === 1, 'recipient-recorded');
         exit;
     }
     if ($mode === 'nats-config') {
