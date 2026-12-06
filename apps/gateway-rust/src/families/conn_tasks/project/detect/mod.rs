@@ -3,6 +3,7 @@
 //! the differential corpus (`corpus/`) checks it against the TypeScript.
 
 mod cache;
+pub(super) mod groups;
 mod inventory;
 mod js;
 mod manifests;

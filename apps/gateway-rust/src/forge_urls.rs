@@ -105,6 +105,31 @@ impl ForgeUrls {
     }
 }
 
+/// The non-empty value of `key` in the worker's env file, read now under the same ownership rules; the process environment
+/// when the process names no env file. Laravel reads its config from the same file (`env()`), so both sides see one value.
+pub fn setting(key: &str) -> Option<String> {
+    let found = match std::env::var_os(ENVIRONMENT) {
+        Some(path) => setting_in(Path::new(&path), key),
+        None => std::env::var(key).ok(),
+    };
+    found.filter(|value| !value.is_empty())
+}
+
+fn setting_in(path: &Path, key: &str) -> Option<String> {
+    let source = File::open(path).ok()?;
+    let metadata = source.metadata().ok()?;
+    // SAFETY: geteuid has no preconditions or pointer arguments.
+    let owner = unsafe { libc::geteuid() };
+    if !metadata.is_file() || metadata.uid() != owner || metadata.mode() & 0o022 != 0 || metadata.len() > MAX_ENV_BYTES {
+        return None;
+    }
+    dotenvy::from_read_iter(source.take(MAX_ENV_BYTES + 1))
+        .filter_map(Result::ok)
+        .filter(|(name, _)| name == key)
+        .last()
+        .map(|(_, value)| value)
+}
+
 /// Whether `origin` is an origin these settings accept: `https://host[:port]`, or `http://` on 127.0.0.0/8 or `[::1]`.
 pub fn valid(origin: &str) -> bool {
     if origin.len() > 253 {

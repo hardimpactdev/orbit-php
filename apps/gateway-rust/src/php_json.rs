@@ -9,6 +9,20 @@ pub fn encode(value: &Value) -> String {
     out
 }
 
+/// `json_encode(json_decode($json, true))`: what PHP stores after decoding a document into arrays, where an empty object
+/// becomes an empty list.
+pub fn encode_assoc(value: &Value) -> String {
+    fn assoc(value: &Value) -> Value {
+        match value {
+            Value::Object(map) if map.is_empty() => Value::Array(Vec::new()),
+            Value::Object(map) => Value::Object(map.iter().map(|(key, item)| (key.clone(), assoc(item))).collect()),
+            Value::Array(items) => Value::Array(items.iter().map(assoc).collect()),
+            scalar => scalar.clone(),
+        }
+    }
+    encode(&assoc(value))
+}
+
 /// Preserve struct field order while matching PHP's default wire escapes.
 pub fn encode_ordered(value: &impl serde::Serialize) -> Result<String, serde_json::Error> {
     use std::fmt::Write as _;

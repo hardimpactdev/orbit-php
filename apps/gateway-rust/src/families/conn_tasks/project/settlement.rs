@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::{
     RoutineIntent, Snapshot, configured,
     detect::{
+        groups,
         run::{Admitted, Prepared, run},
         write::write,
     },
@@ -148,6 +149,7 @@ async fn project(
     now: &str,
     detect: Option<Result<Prepared, &'static str>>,
 ) -> laravel::Result<Result<Value, &'static str>> {
+    let mut admitted: Option<groups::Admitted> = None;
     let (snapshot, mut result) = match row.kind.as_str() {
         "project.routine" => {
             let intent: RoutineIntent = serde_json::from_str(&row.input).map_err(|_| mismatch())?;
@@ -161,26 +163,64 @@ async fn project(
         "project.detect" => {
             let intent: DetectIntent = serde_json::from_str(&row.input).map_err(|_| mismatch())?;
             // The policy check is part of the run: a Project it does not configure fails with its own code.
-            if intent.open || intent.project.id != row.target_id {
+            if intent.project.id != row.target_id {
                 return Err(mismatch());
             }
-            match detect.ok_or_else(mismatch)? {
+            let prepared = match detect.ok_or_else(mismatch)? {
                 Err(code) => return Ok(Err(code)),
-                Ok(prepared) => {
-                    let result = write(tx, row.target_id, &prepared, now).await?;
-                    (intent.project, result)
+                Ok(prepared) => prepared,
+            };
+            // Admission is planned before the inspection is written: an ambiguous match fails the run with nothing written.
+            let request = prepared.request.clone().filter(|_| intent.open);
+            let plan = match &request {
+                Some(request) if settings_match(tx, &intent.project).await? => {
+                    match groups::plan(tx, row.target_id, request).await? {
+                        Err(code) => return Ok(Err(code)),
+                        Ok(plan) => Some(plan),
+                    }
                 }
+                _ => None,
+            };
+            let mut result = write(tx, row.target_id, &prepared, now).await?;
+            if let Some(request) = &request {
+                result["requests"] = json!([request]);
             }
+            if let (Some(request), Some(plan)) = (&request, plan) {
+                let models = models(tx, row.target_id, &prepared.gateway_models).await?;
+                admitted = Some(groups::apply(tx, row.target_id, request, plan, &models, now).await?);
+            }
+            (intent.project, result)
         }
         "project.observe" => observe(tx, id, row, state, now).await?,
         _ => return Err(mismatch()),
     };
 
-    result["admitted_group_ids"] = json!([]);
+    result["admitted_group_ids"] = json!(admitted.as_ref().map(|admitted| admitted.group_ids.clone()).unwrap_or_default());
     if !settings_match(tx, &snapshot).await? {
         result["admission_blocked"] = json!("project_settings_changed");
+    } else if let Some(blocked) = admitted.and_then(|admitted| admitted.blocked) {
+        result["admission_blocked"] = json!(blocked);
     }
     Ok(Ok(result))
+}
+
+/// `TaskAgent::resolveProject` for the model of each role: the Project's own default (any string), then the Gateway's
+/// non-empty env value, then the built-in default (config/orbit.php `tasks.copy_agents`).
+async fn models(
+    tx: &mut AnyTransaction<'_>,
+    project: i64,
+    (implementer, reviewer): &(Option<String>, Option<String>),
+) -> laravel::Result<(String, String)> {
+    let (own_implementer, own_reviewer) = tx
+        .query("select task_implementer_model, task_reviewer_model from projects where id = ?")
+        .bind(project)
+        .select_one_as::<(Option<String>, Option<String>)>()
+        .await?
+        .unwrap_or((None, None));
+    let resolve = |own: Option<String>, gateway: &Option<String>| {
+        own.or_else(|| gateway.clone()).unwrap_or_else(|| "claude-opus-5-5".to_owned())
+    };
+    Ok((resolve(own_implementer, implementer), resolve(own_reviewer, reviewer)))
 }
 
 pub(super) async fn advance(id: i64, deadline_event: bool) -> laravel::Result<()> {
@@ -436,7 +476,13 @@ async fn settle(
             None => row.started_at.or_else(|| Some(now.clone())),
         };
         match outcome {
-            Ok(result) => ("succeeded", None, Some(result), start, None),
+            Ok(result) => {
+                // As admit() does: the Operation names the maintenance group it admitted last.
+                if let Some(group) = result["admitted_group_ids"].as_array().and_then(|ids| ids.last()) {
+                    state["maintenance_group_id"] = group.clone();
+                }
+                ("succeeded", None, Some(result), start, None)
+            }
             Err(code) => (
                 "failed",
                 Some(code),
@@ -725,6 +771,8 @@ mod tests {
                     registries_checked_at: None,
                     updates: None,
                     fetched: Vec::new(),
+                    request: None,
+                    gateway_models: (None, None),
                 })
             })
         };

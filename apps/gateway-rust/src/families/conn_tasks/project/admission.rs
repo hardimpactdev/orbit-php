@@ -230,15 +230,6 @@ async fn admit(
         ));
     }
     if mode == Maintenance::Inspect {
-        // Opening maintenance groups from an inspection comes with slice B; until then nothing is recorded.
-        if open {
-            return Ok(error(
-                StatusCode::CONFLICT,
-                "project.open_unavailable",
-                "An inspection cannot open maintenance groups yet; inspect without open.",
-                json!({}),
-            ));
-        }
         if !worker_available || orbit_gateway::forge_urls::ForgeUrls::read().is_err() {
             return Ok(executor_unavailable());
         }

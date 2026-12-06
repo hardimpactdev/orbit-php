@@ -51,6 +51,10 @@ pub(crate) struct Prepared {
     /// Set with the registries check.
     pub(crate) updates: Option<(Vec<UpdateTarget>, Vec<Blocked>)>,
     pub(crate) fetched: Vec<RegistryFacts>,
+    /// With `open` and at least one target: the package group request settlement admits.
+    pub(crate) request: Option<Value>,
+    /// The Gateway's model of each role from its env file (`ORBIT_TASKS_COPY_<ROLE>_MODEL`), read before any lock.
+    pub(crate) gateway_models: (Option<String>, Option<String>),
 }
 
 /// The last inspection of the Project: its manifests and sources, and whether the registry check is due.
@@ -317,6 +321,11 @@ pub(crate) async fn run(
         registries_checked_at: None,
         updates: None,
         fetched: Vec::new(),
+        request: None,
+        gateway_models: (
+            orbit_gateway::forge_urls::setting("ORBIT_TASKS_COPY_IMPLEMENTER_MODEL"),
+            orbit_gateway::forge_urls::setting("ORBIT_TASKS_COPY_REVIEWER_MODEL"),
+        ),
     };
     if !check_due && changed.is_empty() {
         return Ok(Ok(prepared));
@@ -348,7 +357,14 @@ pub(crate) async fn run(
     for fact in &fetched {
         facts.insert(fact.key(), fact.clone());
     }
-    prepared.updates = Some(updates(&project, &checked_sources, &facts, now));
+    let found = updates(&project, &checked_sources, &facts, now);
+    if open {
+        let Some(entry) = super::policy::policy_entry(admitted.id) else {
+            return Ok(Err(NOT_CONFIGURED));
+        };
+        prepared.request = super::request::package_request(&project, &entry, &prepared.commit, &found.0);
+    }
+    prepared.updates = Some(found);
     prepared.registries_checked_at = Some(iso_string(now));
     prepared.fetched = fetched;
     Ok(Ok(prepared))
