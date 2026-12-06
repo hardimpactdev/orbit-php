@@ -43,13 +43,16 @@ impl Deadline {
         Duration::from_millis(self.0.saturating_sub(now_ms()).try_into().unwrap_or(0))
     }
 
-    pub(super) fn check(self) -> laravel::Result<()> {
+    pub(in crate::families::conn_tasks) fn check(self) -> laravel::Result<()> {
         if self.remaining().is_zero() {
             return Err(laravel::abort_with(503, "conn.gateway_unavailable"));
         }
         Ok(())
     }
-    pub(super) async fn commit(self, tx: laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    pub(in crate::families::conn_tasks) async fn commit(
+        self,
+        tx: laravel::db::AnyTransaction<'_>,
+    ) -> laravel::Result<()> {
         self.check()?;
         tx.commit().await
     }

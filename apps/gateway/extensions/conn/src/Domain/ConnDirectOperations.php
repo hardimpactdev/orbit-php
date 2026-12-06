@@ -11,13 +11,6 @@ final readonly class ConnDirectOperations implements DirectOperationContribution
 {
     public function definitions(): array
     {
-        $kinds = array_fill_keys(['conn.gateway_sessions_revoke'], [
-            'workflow' => 'operation-conn-direct', 'projection' => ConnCleanupProjection::class, 'result_hook' => ConnDirectResult::class,
-            'workflow_inputs' => true,
-            'terminal_result' => ['job' => 'conn', 'step' => 'Revoke old sessions', 'native' => true,
-                'captures' => ['revocation_receipts' => ['job' => 'conn', 'step' => 'Revoke old sessions']]],
-            'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^conn-pairing-revoke-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$']],
-        ]);
         $kinds['conn.pairing_create'] = ['workflow' => 'operation-conn-pairing-create',
             'projection' => ConnPairingProjection::class, 'workflow_inputs' => true,
             'terminal_result' => ['job' => 'cleanup', 'step' => 'Confirm pairing', 'native' => true,

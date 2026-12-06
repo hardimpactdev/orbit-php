@@ -94,6 +94,7 @@ impl Run for Families {
             Action::CaTrustEnsure => host(order, orbit_executor_host::trust_ensure, applied),
             Action::CgroupBusyRead => host(order, orbit_executor_host::cgroup_busy_read, json),
             Action::ConfigApply => host(order, orbit_executor_host::config_apply, applied),
+            Action::ConnAccessRevoke => database(order, |key| orbit_executor_host::revoke_access(order, key)),
             Action::ConnGuestProjectInspect => host(order, orbit_executor_host::guest_project_inspect, json),
             Action::ConnGuestSessionIssue => host(order, orbit_executor_host::guest_session_issue, json),
             Action::ConnGuestThreadRead => conn_message(order, orbit_executor_host::guest_thread_read),

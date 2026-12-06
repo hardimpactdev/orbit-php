@@ -630,7 +630,7 @@ describe('Conn OpenAPI contract', function (): void {
         // 8. Conn realtime show (NATS PROFILE_NOTICES discovery)
         assert_response_matches_openapi(openapi_http($caller, 'GET', '/api/v1/conn/realtime'), 'GET', '/api/v1/conn/realtime', 200, $covered);
 
-        // 10-15. Environments: list, register, renew, cleanup, session, unregister
+        // 10-15. Environments: list, register, renew, session, unregister
         assert_response_matches_openapi(openapi_http($caller, 'GET', '/api/v1/conn/environments'), 'GET', '/api/v1/conn/environments', 200, $covered);
         assert_response_matches_openapi(openapi_http($caller, 'POST', '/api/v1/conn/environments', [
             'environment_id' => 'env-host-reg',
@@ -645,8 +645,8 @@ describe('Conn OpenAPI contract', function (): void {
         assert_response_matches_openapi($renew, 'POST', '/api/v1/conn/environments/{environment}/renew', 409, $covered);
         expect($renew->json('error.code'))->toBe('conn.executor_unavailable')
             ->and(Operation::query()->where('kind', 'conn.environment_renew')->exists())->toBeFalse();
-        assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/environments/{$containerEnv->environment_id}/sessions/cleanup"), 'POST', '/api/v1/conn/environments/{environment}/sessions/cleanup', 202, $covered);
-        Operation::query()->where('kind', 'conn.gateway_sessions_revoke')->update(['status' => OperationStatus::Succeeded->value, 'lock_key' => null]);
+        openapi_http($caller, 'POST', "/api/v1/conn/environments/{$containerEnv->environment_id}/sessions/cleanup")->assertNotFound();
+        expect(Operation::query()->where('kind', 'conn.gateway_sessions_revoke')->exists())->toBeFalse();
 
         // Held session (200 with ConnHeldSession)
         ConnPairing::query()->create([

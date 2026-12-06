@@ -241,13 +241,10 @@ def main():
             for expected, actual in zip(stock[2], routed[2], strict=True):
                 compare_progress(expected, actual)
     merge_only = len(sys.argv) > 2 and sys.argv[2] == "broadcast-project-merge"
-    cleanup_only = len(sys.argv) > 2 and sys.argv[2] == "broadcast-conn-cleanup"
     pairing_only = len(sys.argv) > 2 and sys.argv[2] == "broadcast-conn-pairing-create"
     revocation_only = len(sys.argv) > 2 and sys.argv[2] == "broadcast-conn-pairing-revoke"
     project_actions = ("inspect", "routine")
-    if cleanup_only:
-        project_actions = ("cleanup",)
-    elif pairing_only:
+    if pairing_only:
         project_actions = ("pairing-create",)
     elif revocation_only:
         project_actions = ("pairing-revoke",)
@@ -259,9 +256,7 @@ def main():
         php_project = project_capture(path / "php", project_actions)
         rust_project = project_capture(path / "rust", project_actions)
         assert canonical(php_project) == canonical(rust_project), ("Project frames differ", php_project, rust_project)
-    if cleanup_only:
-        print("conn-cleanup-broadcast-parity=matched")
-    elif pairing_only:
+    if pairing_only:
         print("conn-pairing-create-broadcast-parity=matched")
     elif revocation_only:
         print("conn-pairing-revoke-broadcast-parity=matched")

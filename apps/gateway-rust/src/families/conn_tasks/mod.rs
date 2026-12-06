@@ -1,4 +1,5 @@
 use laravel::routing::Routing;
+pub(crate) mod access_revoke;
 pub(crate) mod conn;
 #[allow(
     unused_imports,

@@ -9,7 +9,7 @@ Bootstrapped the pinned PHP console kernel using in-memory SQLite and array cach
 | Kind | Loaded admission surface | Stock execution owner |
 | --- | --- | --- |
 | `conn.environment_renew` | `POST /conn/environments/{environment}/renew`, hourly Conn renewal command | `operation-conn-environment-renew`, then cleanup and due held renewals |
-| `conn.gateway_sessions_revoke` | `POST /conn/environments/{environment}/sessions/cleanup`, registration and owed-work hooks | `operation-conn-direct` invoking the session branch of `operation-conn-pairing-revoke` |
+| `conn.gateway_sessions_revoke` | Registration, Instance lifecycle and renewal, sweep and owed work | Signed `conn.access.revoke` Host action |
 | `conn.launch` | `POST /conn/launches`, separate Conn show/cancel/retry | PHP coordinator and linked children |
 | `conn.launch_dispatch` | Private coordinator child | `operation-conn-launch` in send or recovery mode |
 | `conn.launch_inspect` | Private coordinator child | `operation-conn-launch` in inspect mode |

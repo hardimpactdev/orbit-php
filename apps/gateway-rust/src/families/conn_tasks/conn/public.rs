@@ -1,6 +1,5 @@
 mod cancel;
 mod cancel_create;
-mod cleanup;
 pub(crate) mod create_alias;
 pub(crate) mod destroy_alias;
 pub(crate) mod development_unit;
@@ -38,10 +37,6 @@ pub(in crate::families::conn_tasks) fn register(routing: &mut laravel::routing::
             launch::control::retry,
         );
         route.post(
-            "/v1/conn/environments/{environment}/sessions/cleanup",
-            cleanup::cleanup,
-        );
-        route.post(
             "/v1/conn/environments/{environment}/renew",
             async |parts, body| relay::Command::Renew.handle(parts, body).await,
         );
@@ -60,7 +55,7 @@ pub(in crate::families::conn_tasks) fn register(routing: &mut laravel::routing::
     });
 }
 
-pub(super) async fn enabled() -> laravel::Result<bool> {
+pub(in crate::families::conn_tasks) async fn enabled() -> laravel::Result<bool> {
     Ok(gateway_db()?
         .query("select value from settings where scope_type = 'gateway' and scope_id = 0 and key = 'extension.conn.enabled' and is_secret = 0")
         .scalar::<String>().await?.as_deref() == Some("1"))

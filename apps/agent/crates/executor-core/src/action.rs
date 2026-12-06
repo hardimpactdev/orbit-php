@@ -198,6 +198,8 @@ actions! {
     /// Apply one set of configuration files that share a lock: guard, write, validate, load, and roll back on failure
     /// (ADR 0271 N3). Its target is the Node, so the Node's sets apply one at a time.
     ConfigApply = "config.apply", Host, Node, fenced;
+    /// Revoke selected access on one registered Conn provider without touching the authenticating session.
+    ConnAccessRevoke = "conn.access.revoke", Host, Node, fenced, at_most_once;
     /// Inspect one existing Conn project, recording a witness for its server state and sealing its provider catalogue.
     ConnGuestProjectInspect = "conn.guest_project.inspect", Host, Node, fenced, at_most_once, issues_once;
     /// Issue one session in a local guest, with the credential sealed to the order's recipient. Its target is the Node.

@@ -430,7 +430,7 @@ impl<R: Run> Executor<R> {
             return Ok(reply(&key, outcome, Source::Ran));
         }
         let mut input = order.input().clone();
-        if matches!(key.action, Action::ConnGuestThreadRead | Action::ConnGuestThreadSend | Action::DatabaseSqlWrite | Action::GrafanaAdminPasswordRotate) {
+        if matches!(key.action, Action::ConnAccessRevoke | Action::ConnGuestThreadRead | Action::ConnGuestThreadSend | Action::DatabaseSqlWrite | Action::GrafanaAdminPasswordRotate) {
             // None of these actions is replayed after its open record. Only the live verified order can open its envelope,
             // so the journal never holds a ciphertext beside the key that opens it.
             if let Some(input) = input.as_object_mut() {

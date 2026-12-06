@@ -12,6 +12,7 @@ use App\Domain\Nodes\NodeRemovalHook;
 use App\Domain\Nodes\NodeRemovalRecords;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\DirectOperation;
+use App\Domain\Operations\OperationOutcome;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Projects\ProjectSourceAccess;
 use App\Domain\Projects\ProjectType;
@@ -47,13 +48,13 @@ use Orbit\Extensions\Conn\Actions\RegisterConnEnvironmentAction;
 use Orbit\Extensions\Conn\Actions\RevokeConnPairingsAction;
 use Orbit\Extensions\Conn\Actions\UnregisterConnEnvironmentAction;
 use Orbit\Extensions\Conn\Data\RegisterConnEnvironmentData;
-use Orbit\Extensions\Conn\Domain\ConnCleanupProjection;
 use Orbit\Extensions\Conn\Domain\ConnEnvironmentRemoval;
 use Orbit\Extensions\Conn\Domain\ConnHeldSessions;
 use Orbit\Extensions\Conn\Domain\ConnHeldSessionSweep;
 use Orbit\Extensions\Conn\Domain\ConnInstanceLifecycle;
 use Orbit\Extensions\Conn\Domain\ConnNodeAccessRemoval;
 use Orbit\Extensions\Conn\Domain\ConnNodeRemoval;
+use Orbit\Extensions\Conn\Domain\ConnOperationCompletion;
 use Orbit\Extensions\Conn\Domain\ConnOwedWork;
 use Orbit\Extensions\Conn\Domain\ConnRevocationProjection;
 use Orbit\Extensions\Conn\Domain\ConnSessionHoldProjection;
@@ -69,6 +70,7 @@ use Orbit\Extensions\Conn\Models\ConnPairing;
 use Orbit\Extensions\Conn\Models\ConnProfile;
 use Orbit\Extensions\Conn\Models\ConnProfileBinding;
 use Symfony\Component\Yaml\Yaml;
+use Tests\Support\ConnCleanupWorkerFixture;
 use Tests\Support\SwampNodeFixture;
 
 use function Pest\Laravel\freezeTime;
@@ -234,13 +236,12 @@ function revokes(): array
     return Operation::query()->where('kind', 'conn.pairing_revoke')->orderBy('id')->get()->all();
 }
 
-/** Ends a cleanup that failed or was interrupted. */
-function endCleanup(Operation $operation, string $status): Operation
+/** Simulate a terminal cleanup before testing what the owed-work loop admits next. */
+function endCleanup(Operation $operation, string $status): void
 {
-    $operation->forceFill(['status' => OperationStatus::Running, 'state' => ['swamp_run_id' => HeldRun]])->save();
-
-    return app(ConnCleanupProjection::class)->apply($operation->fresh(), ['run_id' => HeldRun, 'status' => $status,
-        'started_at' => now()->subSeconds(2)->toIso8601String(), 'finished_at' => now()->toIso8601String(), 'result' => [], 'failure' => ['detail' => null]]);
+    $operation->forceFill(['status' => OperationStatus::from($status), 'lock_key' => null, 'finished_at' => now()])->save();
+    $outcome = $status === 'interrupted' ? OperationOutcome::interrupted() : OperationOutcome::failed('conn.revocation_failed');
+    app(ConnOperationCompletion::class)->complete($operation, $outcome);
 }
 
 function cleanups(): array
@@ -932,6 +933,7 @@ describe('owed work without the hourly tick', function (): void {
     });
 
     it('carries a cleanup that waited for a hold forward from its rows, and admits it once the server is free', function (): void {
+        ConnCleanupWorkerFixture::fake();
         $hold = app(AdmitConnSessionHoldAction::class)->hold(heldNode('tablet', '10.44.0.79'), $this->environment);
         $this->environment->forceFill(['cleanup_version' => 2, 'cleanup_completed_version' => 1])->save();
         // The Gateway restarts: only the rows carry the cleanup.
@@ -947,6 +949,7 @@ describe('owed work without the hourly tick', function (): void {
     });
 
     it('admits an interrupted cleanup again for the same revision', function (): void {
+        ConnCleanupWorkerFixture::fake();
         $this->environment->forceFill(['cleanup_version' => 2, 'cleanup_completed_version' => 1])->save();
         app(ConnOwedWork::class)->advance($this->environment->id);
 
@@ -1008,6 +1011,7 @@ describe('the owed work reconcile, with the hourly tick disabled', function (): 
     });
 
     it('admits a failed cleanup again once the retry window passed', function (): void {
+        ConnCleanupWorkerFixture::fake();
         $this->environment->forceFill(['cleanup_version' => 2, 'cleanup_completed_version' => 1])->save();
         $this->artisan('conn:owed-work:advance')->assertSuccessful();
         endCleanup(cleanups()[0], 'failed');
@@ -1105,6 +1109,7 @@ describe('held sessions on a registered host server', function (): void {
     });
 
     it('starts the registration cleanup that waited for a running hold at the hold\'s end', function (): void {
+        ConnCleanupWorkerFixture::fake();
         $hold = app(AdmitConnSessionHoldAction::class)->hold($this->phone, $this->hostServer);
         $this->hostServer->forceFill(['cleanup_version' => 2, 'cleanup_completed_version' => 1])->save();
         app(ConnOwedWork::class)->advance($this->hostServer->id);
@@ -1606,6 +1611,7 @@ describe('hardening of held sessions on registered servers', function (): void {
     });
 
     it('cleans up for the Gateway Node a host server whose registering Node was removed', function (): void {
+        ConnCleanupWorkerFixture::fake();
         $registrar = heldNode('registrar', '10.44.0.80');
         $hostServer = heldHostServer($registrar, 'orphan');
         $hostServer->forceFill(['cleanup_version' => 2, 'cleanup_completed_version' => 1])->save();
@@ -1747,9 +1753,6 @@ describe('owed revokes of an unregistered host server, after review', function (
         connServer('0.4.2');
         // The server registers again with the kept bearer, holds a newer session, and is unregistered again before any reconcile.
         $again = ($this->register)('private-admin-host');
-        // Its registration cleanup ran.
-        endCleanup(cleanups()[0], 'failed');
-        $again->forceFill(['cleanup_completed_version' => $again->cleanup_version])->save();
         endHold(app(AdmitConnSessionHoldAction::class)->hold($this->phone, $again));
         $newer = ConnPairing::query()->where('conn_environment_id', $again->id)->where('held', true)->sole();
         app(UnregisterConnEnvironmentAction::class)->execute($this->phone, 'env-host');
@@ -2132,6 +2135,7 @@ describe('owed revokes and registration races, after the second review', functio
     });
 
     it('admits no cleanup, and throws nothing, for a server unregistered after the owed work read it', function (): void {
+        ConnCleanupWorkerFixture::fake();
         $this->hostServer->forceFill(['cleanup_version' => 2, 'cleanup_completed_version' => 1])->save();
         $removed = false;
         ConnEnvironment::retrieved(function (ConnEnvironment $environment) use (&$removed): void {

@@ -12,10 +12,9 @@ Add `mod conn;` without the test gate in `src/families/conn_tasks/mod.rs` and ca
 | `/v1/private/conn/session-hold/link` | `conn.session_hold` | Link ID and expiry with an encrypted intermediate credential |
 | `/v1/private/conn/session-hold/redeem` | `conn.session_hold` | Link and held session metadata with an encrypted owner-bound bearer |
 | `/v1/private/conn/pairing-revoke` | `conn.pairing_revoke` | Session and link receipts with ordered completed indices |
-| `/v1/private/conn/gateway-sessions-revoke` | `conn.gateway_sessions_revoke` | Revoked count and echoed cleanup revision |
 | `/v1/private/conn/launch/settle` | `conn.launch` | Next coordination action for the bound child, run, and message |
 
-Engine registration requires an `advance` implementation that loads and reserves the durable operation, opens its admitted credential snapshot, and applies the terminal projection. The generic `ENGINE_HANDLERS` registry can then match the exact owned operation kinds. The four direct operations have no machine receipt transition. The launch settlement handler takes a settled child and the execution-copy retirement state. Launch still requires a provider transport that sends and reads the exact first message under the guest-local incarnation witness.
+Engine registration requires an `advance` implementation that loads and reserves the durable operation, opens its admitted credential snapshot, and applies the terminal projection. The generic `ENGINE_HANDLERS` registry can then match the exact owned operation kinds. The three direct provider operations have no machine receipt transition. Gateway session cleanup uses the signed execution path documented in [Gateway engine](/reference/gateway-engine). The launch settlement handler takes a settled child and the execution-copy retirement state. Launch still requires a provider transport that sends and reads the exact first message under the guest-local incarnation witness.
 
 ## Provider and settlement boundaries
 

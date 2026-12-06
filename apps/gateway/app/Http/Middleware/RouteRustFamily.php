@@ -60,7 +60,6 @@ final readonly class RouteRustFamily
             'database:describe' => ['database', 'database.read'],
         ],
         'POST' => [
-            'conn:environment:cleanup' => ['conn', 'conn.gateway_sessions_revoke'],
             'conn:environment:renew' => ['conn', 'conn.environment_renew'],
             'conn:instance:create' => ['conn', 'instance.create'],
             'conn:instance:destroy' => ['conn', 'instance.destroy'],
