@@ -35,7 +35,7 @@ Every command accepts `--json`. Cluster and Node arguments are numeric IDs. The 
 
 Destructive Cluster commands take `--force` as consent. The confirmation names the resolved Cluster and the affected Node when detaching a member. Interactive confirmation starts at No. Declining, Ctrl-C or EOF stops before mutation. A pipe or `--json` never supplies consent and requires `--force`.
 
-A new Cluster is `inactive`. Membership, name, and TLD can be prepared while it is inactive without changing any traffic. Activating a Cluster that has a TLD, or giving an active Cluster a TLD, is the routing cutover: it requires exactly one active Router and reconciles every affected Route before the change becomes authoritative.
+A new Cluster is `inactive`. Membership, name, and TLD can be prepared while it is inactive without changing any traffic. Activating a Cluster that has a TLD, or giving an active Cluster a TLD, is the routing cutover: it requires exactly one active Router and reconciles every affected Route before the change becomes authoritative. If [activation](/cli/cluster/activate) returns `cluster.activation_timeout`, repeat it to finish convergence.
 
 ## Placement and TLDs
 

@@ -68,12 +68,14 @@ Orbit resolves the `vpn` and `gateway` holders from `active` or `provisioning` N
 
 ## Cluster Router addresses
 
+[Cluster activation](/cli/cluster/activate) keeps the old Route placement serving while private DNS answers expire. If activation reaches its deadline during this grace period, a repeat uses the saved DNS move time and withdraws the old placement after grace.
+
 The listener selects the Cluster Router's LAN address for a query when:
 
 - The Cluster is active and its Router has a `lan_ip`.
 - The requester's WireGuard source IP belongs to an active member of that Cluster with its own `lan_ip`.
 
-All other requesters receive the Router's WireGuard address. If a LAN path breaks, Orbit does not fall back to WireGuard; fix the LAN path or clear `lan_ip` and reconverge.
+All other requesters receive the Router's WireGuard address, including when a workload Node has its own proxy for the Route's container or the Router also holds the Ingress role. If a LAN path breaks, Orbit does not fall back to WireGuard; fix the LAN path or clear `lan_ip` and reconverge.
 
 For an exact Cluster Route hostname with a Router site, private DNS uses that site even when the workload proxies to a container or the Router also serves as Ingress. During a Router replacement, the incoming site can serve traffic while private DNS still answers with the current Router until the replacement reaches DNS publication.
 

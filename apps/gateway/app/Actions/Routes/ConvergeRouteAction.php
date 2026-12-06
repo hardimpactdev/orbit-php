@@ -12,6 +12,7 @@ use App\Domain\Instances\Environment\InstanceEnvironmentRouteDomain;
 use App\Domain\Instances\Environment\InstanceRouteEnvironmentSynchronizer;
 use App\Domain\Instances\InstanceSourceProfileGuard;
 use App\Domain\Instances\InstanceState;
+use App\Domain\Routes\BoundedRouteDnsGrace;
 use App\Domain\Routes\RouteDomain;
 use App\Domain\Routes\RouteDomainProjector;
 use App\Domain\Routes\RoutePlacement;
@@ -25,11 +26,13 @@ use App\Domain\Routes\RouteStatus;
 use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Shared\StoredInteger;
 use App\Domain\WebSocket\WebSocketRouteSelection;
+use App\Infrastructure\Processes\CommandDeadline;
 use App\Models\Cluster;
 use App\Models\Instance;
 use App\Models\Route;
 use App\Models\RouteRemovalResidue;
 use App\Models\RouteTarget;
+use Carbon\CarbonInterface;
 use Closure;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -81,7 +84,7 @@ final readonly class ConvergeRouteAction
                 return Route::query()->with('targets')->findOrFail($pending->routeId);
             }
 
-            $this->dnsAnswers->waitAfter(Route::query()->find($pending->routeId)?->transition_dns_moved_at);
+            $this->waitForDnsGrace(Route::query()->find($pending->routeId)?->transition_dns_moved_at);
 
             $failure = $pending->failure;
             if ($failure instanceof Throwable) {
@@ -119,7 +122,7 @@ final readonly class ConvergeRouteAction
             return;
         }
 
-        $this->dnsAnswers->waitAfter(...$pending->map(static fn (Route $route) => $route->transition_dns_moved_at)->all());
+        $this->waitForDnsGrace(...$pending->map(static fn (Route $route) => $route->transition_dns_moved_at)->all());
 
         foreach ($pending as $route) {
             $this->owned($this->targetIds($route), fn (): ?Route => $this->completePlacementOwned($route->id));
@@ -170,6 +173,18 @@ final readonly class ConvergeRouteAction
         );
     }
 
+    private function waitForDnsGrace(?CarbonInterface ...$movedAt): void
+    {
+        $deadline = app(CommandDeadline::class);
+        if ($deadline->isBounded()) {
+            new BoundedRouteDnsGrace($this->dnsAnswers, $deadline)->waitAfter(...$movedAt);
+
+            return;
+        }
+
+        $this->dnsAnswers->waitAfter(...$movedAt);
+    }
+
     private function assertNativeAnalytics(Route $route): void
     {
         if ($route->isAnalyticsTracking()) {
@@ -190,6 +205,12 @@ final readonly class ConvergeRouteAction
      */
     private function owned(array $targetIds, callable $operation): mixed
     {
+        if (app(CommandDeadline::class)->isBounded()) {
+            // The Cluster activation owner is held by the caller. Commit Route checkpoints
+            // under the projection owner before publication workers read them.
+            return $this->owner->run($operation(...));
+        }
+
         return $this->environmentOperations->run(
             $targetIds,
             fn (): mixed => $this->owner->run($operation(...)),
@@ -367,6 +388,10 @@ final readonly class ConvergeRouteAction
                 >= $this->forwardRank(RouteReplacementStep::DatabaseCutover);
 
         if ($route->domain === $domain && $route->replaced_by_route_id === null && ! $placementChanged && ! $placementRetry) {
+            if (app(CommandDeadline::class)->isBounded() && $placement?->clusterId !== null) {
+                $this->reconcileLivePlacement($route, $allowGenerated);
+            }
+
             return $route;
         }
 
@@ -561,6 +586,9 @@ final readonly class ConvergeRouteAction
                 );
             }
         } catch (Throwable $exception) {
+            if (app(CommandDeadline::class)->isBounded() && app(CommandDeadline::class)->causedTimeout($exception)) {
+                throw $exception;
+            }
             $this->recordFailure($replacement, $failureStep, $this->errorCode($exception));
 
             if (
@@ -581,6 +609,17 @@ final readonly class ConvergeRouteAction
         }
 
         return $this->cleanup($replacement->refresh(), $route->refresh(), $targets);
+    }
+
+    private function reconcileLivePlacement(Route $route, bool $allowGenerated): void
+    {
+        foreach ($this->eligibleTargets($route, allowGenerated: $allowGenerated) as $instance) {
+            $this->projection->prepareCleanup($instance, $route);
+            $this->projection->prepareFirewallPolicy($instance, $route);
+            $this->projection->prepareWorkloadCaddy($instance, $route, $route);
+            $this->projection->verifyWorkload($instance, $route);
+            $this->projection->prepareRouterCaddy($instance, $route, $route);
+        }
     }
 
     /** @param list<int> $expectedTargetIds */
@@ -891,6 +930,9 @@ final readonly class ConvergeRouteAction
             $failureStep = 'database-cutover';
             $this->cutoverPlacement($route, $placement);
         } catch (Throwable $exception) {
+            if (app(CommandDeadline::class)->isBounded() && app(CommandDeadline::class)->causedTimeout($exception)) {
+                throw $exception;
+            }
             $this->recordFailure($route, $failureStep, $this->errorCode($exception));
 
             if (
@@ -987,6 +1029,10 @@ final readonly class ConvergeRouteAction
     {
         if ($route->replacement_step === RouteReplacementStep::Cleanup) {
             return $this->withdrawPlacement($route, $candidate, $targets);
+        }
+
+        if (app(CommandDeadline::class)->isBounded() && $route->transition_dns_moved_at !== null) {
+            throw new PlacementWithdrawalPending($route->id);
         }
 
         try {

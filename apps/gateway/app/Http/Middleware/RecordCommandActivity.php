@@ -7,6 +7,7 @@ namespace App\Http\Middleware;
 use App\Data\Instances\InstanceRemovalData;
 use App\Domain\Activity\ActivityInputRedaction;
 use App\Domain\AppDev\RuntimeConvergenceException;
+use App\Domain\Clusters\ClusterActivationTimeout;
 use App\Domain\Doctor\DoctorFamily;
 use App\Domain\Firewall\FirewallOperationException;
 use App\Domain\Instances\Deployment\DeploymentRelease;
@@ -29,6 +30,7 @@ use App\Http\Responses\RendersApiError;
 use App\Infrastructure\Activity\ActivityShutdownFinalizer;
 use App\Infrastructure\Activity\CommandActivityInputSanitizer;
 use App\Infrastructure\Activity\CommandActivityTargetResolver;
+use App\Infrastructure\Database\SqliteCommandDeadline;
 use App\Infrastructure\Processes\CommandDeadline;
 use App\Infrastructure\Processes\CommandResult;
 use App\Models\Activity;
@@ -77,14 +79,33 @@ final readonly class RecordCommandActivity
 
     public function handle(Request $request, Closure $next): Response
     {
-        $endDeadline = $this->deadline->startRequest(Config::float('orbit.command_timeout', 570.0), CommandDeadline::CleanupReserveSeconds);
+        $activation = $request->routeIs('cluster:activate');
+        $restoreDeadline = $activation
+            ? $this->deadline->startBoundedRequest(
+                ClusterActivationTimeout::ForwardSeconds,
+                ClusterActivationTimeout::CleanupSeconds,
+                ClusterActivationTimeout::ActivitySeconds,
+            )
+            : $this->deadline->startRequest(Config::float('orbit.command_timeout', 570.0), CommandDeadline::CleanupReserveSeconds);
+        $endDeadline = $restoreDeadline;
 
         try {
+            if ($activation) {
+                $restoreSqlite = app(SqliteCommandDeadline::class)->start();
+                $endDeadline = static function () use ($restoreDeadline, $restoreSqlite): void {
+                    try {
+                        $restoreSqlite();
+                    } finally {
+                        $restoreDeadline();
+                    }
+                };
+            }
             $response = $this->record($request, $next, $endDeadline);
         } catch (Throwable $exception) {
+            $failure = $this->activationFailure($request, $exception);
             $endDeadline();
 
-            throw $exception;
+            throw $failure;
         }
 
         if (! $response instanceof StreamedResponse) {
@@ -154,12 +175,21 @@ final readonly class RecordCommandActivity
             if ($activity->command !== 'instance:sleep'
                 || ! $exception instanceof ResourceOperationException
                 || $exception->errorCode !== 'instance.executor_unavailable') {
-                $this->fail($activity, $request, $exception, $startedAt);
+                $this->fail($activity, $request, $this->activationFailure($request, $exception), $startedAt);
             }
             $shutdown?->disarm();
 
             throw $exception;
         }
+    }
+
+    private function activationFailure(Request $request, Throwable $exception): Throwable
+    {
+        if ($request->routeIs('cluster:activate') && ! $exception instanceof ClusterActivationTimeout && $this->deadline->causedTimeout($exception)) {
+            return new ClusterActivationTimeout($exception);
+        }
+
+        return $exception;
     }
 
     /** @param Closure(): void $endDeadline */
@@ -287,7 +317,23 @@ final readonly class RecordCommandActivity
             return;
         }
 
-        $this->saveActivity($activity, $request);
+        try {
+            $save = fn () => $this->saveActivity($activity, $request);
+            if ($request->routeIs('cluster:activate')) {
+                $this->deadline->finalizeActivity($save);
+            } else {
+                $this->deadline->cleanup($save);
+            }
+        } catch (Throwable $exception) {
+            if (! $this->deadline->isBounded() || ! $this->deadline->causedTimeout($exception)) {
+                throw $exception;
+            }
+
+            Log::warning('Cluster activation Activity could not be saved within its deadline.', [
+                'request_id' => $activity->request_id,
+                'exception' => $exception::class,
+            ]);
+        }
     }
 
     private function saveActivity(Activity $activity, Request $request): void
