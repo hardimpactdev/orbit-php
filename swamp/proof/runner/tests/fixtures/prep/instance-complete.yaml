@@ -1,0 +1,451 @@
+# Standalone base fixture job. Pass this file explicitly with runner.py job --file.
+# Setup asserts prerequisites. The operation proof asserts cutover outcomes.
+command: instance:complete
+chart: instance/complete
+target: app-dev
+sources:
+- gateway
+baseline:
+- operations
+parallel: 1
+rust_families:
+- instance
+batches:
+  conn-renew: {summary: Restore a fresh nested fleet for prepared-no-work., budget_seconds: 3600}
+  automatic-product-handoff: {summary: Restore a fresh nested fleet for automatic-product-handoff., budget_seconds: 3600}
+  explicit-retry: {summary: Restore a fresh nested fleet for explicit-retry., budget_seconds: 3600}
+  reserved-finalize: {summary: Restore a fresh nested fleet for reserved-finalize., budget_seconds: 3600}
+  prepublished-route: {summary: Restore a fresh nested fleet for prepublished-route., budget_seconds: 3600}
+  vite-no-demand: {summary: Restore a fresh nested fleet for vite-no-demand., budget_seconds: 3600}
+  vite-demand: {summary: Restore a fresh nested fleet for vite-demand., budget_seconds: 3600}
+  nested-fleet: {summary: Restore a fresh nested fleet for nested-fleet., budget_seconds: 3600}
+  conn-task-copy: {summary: Restore a fresh nested fleet for conn-task-copy., budget_seconds: 3600}
+  failed-process-retry: {summary: Restore a fresh nested fleet for failed-process-retry., budget_seconds: 3600}
+  publication-fault: {summary: Restore a fresh nested fleet for publication-fault., budget_seconds: 3600}
+  cancel-held: {summary: Restore a fresh nested fleet for cancel-held., budget_seconds: 3600}
+  default-refusal: {summary: Restore a fresh nested fleet for default-refusal., budget_seconds: 3600}
+  active-refusal: {summary: Restore a fresh nested fleet for active-refusal., budget_seconds: 3600}
+  missing-registration: {summary: Restore a fresh nested fleet for missing-registration., budget_seconds: 3600}
+  busy-or-access: {summary: Restore a fresh nested fleet for busy-or-access., budget_seconds: 3600}
+  missing-executor: {summary: Restore a fresh nested fleet for missing-executor., budget_seconds: 3600}
+fixtures:
+  webtest-default:
+    params: {}
+    steps:
+    - api:
+        method: GET
+        path: projects
+        expect: {status: 200}
+        save: {'data[slug=webtest].id': project}
+    - api:
+        method: GET
+        path: instances/2
+        expect: {status: 200, json: [{path: data.project.slug, equals: webtest}, {path: data.name, equals: default},
+            {path: data.status, equals: active}]}
+        save: {data.id: instance}
+  clone:
+    params: {}
+    steps:
+    - renew_fixture: {repository: 'https://github.com/laravel/prompts.git', branch: main}
+cases:
+- id: prepared-no-work
+  batch: conn-renew
+  covers: []
+  summary: Use the existing public clone helper and verify its original completed child.
+  timeout: 1800
+  setup:
+  - use: clone
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120,
+      save: {complete.id: complete}}
+  act: []
+  expect: []
+- id: automatic-product-handoff
+  batch: automatic-product-handoff
+  covers: []
+  summary: Create from the seeded webtest default and check automatic completion linkage.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-complete-auto}
+      key: prep-automatic-product-handoff-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+  act: []
+  expect: []
+- id: explicit-retry
+  batch: explicit-retry
+  covers: []
+  summary: Labelled source-resolved history with a real ended create and registered clone.
+  timeout: 1800
+  setup:
+  - use: clone
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+  - instance_completion_retry_fixture: {instance: '${instance}', registration: keep}
+  act: []
+  expect: []
+- id: reserved-finalize
+  batch: reserved-finalize
+  covers: []
+  summary: Create a real Conn reservation and wait for readiness without reading its pairing.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: POST
+      path: extensions/conn/enable
+      body: {}
+      expect: {status: 200}
+  - api:
+      method: POST
+      path: conn/projects/${project}/reservations
+      body: {}
+      key: prep-reserved-finalize-2
+      as: app-dev
+      expect: {status: 202}
+      save: {data.id: reservation, data.instance_id: instance}
+  - conn_reservation_ready_fixture: {reservation: '${reservation}', seconds: 480}
+  - api:
+      method: POST
+      path: conn/reservations/${reservation}/finalize
+      body: {name: proof-finalized}
+      key: prep-reserved-finalize-4
+      as: app-dev
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  act: []
+  expect:
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: finalize.status, equals: succeeded}], wait: 120}
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+- id: services-db-route
+  batch: database
+  covers: []
+  summary: Admit a Process definition, database server and new Route on the public clone request.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: POST
+      path: projects/${project}/process-definitions
+      body: {name: proof-worker, environments: [development], spec: {runtime: systemd, command: [/bin/sleep, infinity]}}
+      expect: {status: 201}
+      save: {data.id: definition}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-complete-work, domain: prep-complete.orbit,
+        database_server: proof-pgsql}
+      key: prep-services-db-route-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  act: []
+  expect: []
+- id: prepublished-route
+  batch: prepublished-route
+  covers: []
+  summary: Build a clone with a published Route and retain it in the historical retry state.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-complete-published, domain: prep-published.orbit}
+      key: prep-prepublished-route-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+  - instance_completion_retry_fixture: {instance: '${instance}', registration: keep}
+  act: []
+  expect: []
+- id: vite-no-demand
+  batch: vite-no-demand
+  covers: []
+  summary: Admit a product development Vite Process definition and a clone without a demand request.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: POST
+      path: projects/${project}/process-definitions
+      body: {name: proof-web-vite, environments: [development], spec: {runtime: systemd, command: [/usr/bin/npm,
+            run, dev], preset: vite}}
+      expect: {status: 201}
+      save: {data.id: definition}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-complete-vite}
+      key: prep-vite-no-demand-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  act: []
+  expect: []
+- id: vite-demand
+  batch: vite-demand
+  covers: []
+  summary: Prepare the same product Vite definition and real clone Route for the demand case.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: POST
+      path: projects/${project}/process-definitions
+      body: {name: proof-web-vite, environments: [development], spec: {runtime: systemd, command: [/usr/bin/npm,
+            run, dev], preset: vite}}
+      expect: {status: 201}
+      save: {data.id: definition}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-complete-demand, domain: prep-demand.orbit}
+      key: prep-vite-demand-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  act: []
+  expect: []
+- id: nested-fleet
+  batch: nested-fleet
+  covers: []
+  summary: Create through the product nested-fleet Project setting and observe the nested image.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: PATCH
+      path: projects/${project}
+      body: {nested_fleet: true}
+      expect: {status: 200}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-complete-fleet}
+      key: prep-nested-fleet-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  - instance_guest_facts: {instance: '${instance}', expect: [{path: nested, equals: true}]}
+  act: []
+  expect:
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: fleet.status, equals: succeeded}], wait: 120}
+- id: conn-task-copy
+  batch: conn-task-copy
+  covers: []
+  summary: Use the task control proof product path to admit a copy with its parent linkage.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: extensions/ai-router/enable
+      body: {}
+      expect: {status: 200}
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: prep-complete-cache, driver: redis, host: 10.45.0.2, port: 6399, database: '0'}
+      expect: {status: 201}
+  - api:
+      method: POST
+      path: ai-router
+      body: {node_id: 3, cache_connection: prep-complete-cache, cliproxy_url: 'http://10.45.0.2:8317', cliproxy_management_key: proof-inert-management-key}
+      expect: {status: 201}
+  - api:
+      method: POST
+      path: ai-router/task-guard
+      body: {}
+      key: prep-conn-task-copy-3
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - api:
+      method: POST
+      path: extensions/tasks/enable
+      body: {}
+      expect: {status: 200}
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: POST
+      path: tasks
+      body: {project_id: '${project}', title: Prep completion copy, status: todo}
+      expect: {status: 201}
+      save: {data.id: group}
+  - api:
+      method: POST
+      path: tasks/${group}/start
+      body: {}
+      key: prep-conn-task-copy-7
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  act: []
+  expect:
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+- id: failed-process-retry
+  batch: failed-process-retry
+  covers: []
+  summary: Use a deliberately failing development Process definition admitted through the API.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: POST
+      path: projects/${project}/process-definitions
+      body: {name: proof-crash, environments: [development], spec: {runtime: systemd, command: [/bin/false]}}
+      expect: {status: 201}
+      save: {data.id: definition}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-complete-crash}
+      key: prep-failed-process-retry-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  act: []
+  expect:
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: failed}], wait: 120}
+- id: publication-fault
+  batch: publication-fault
+  covers: []
+  summary: Arm the existing Caddy validation fault before creating the routed clone.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - caddy_validate_fault: {'on': gateway}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-complete-caddy, domain: prep-caddy.orbit}
+      key: prep-publication-fault-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  act:
+  - caddy_validate_fault: {'on': gateway, clear: true}
+  expect: []
+- id: cancel-held
+  batch: cancel-held
+  covers: []
+  summary: Prepare a source-resolved clone, then hold the product completion request for cancellation.
+  timeout: 1800
+  setup:
+  - use: clone
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+  - instance_completion_retry_fixture: {instance: '${instance}', registration: keep}
+  - service: {'on': app-dev, name: orbit-executor, state: pause}
+  - api:
+      method: POST
+      path: instances/${instance}/complete
+      body: {}
+      key: prep-cancel-held-4
+      as: app-dev
+      expect: {status: 202}
+      save: {data.id: complete}
+  - fixture_operation_checkpoint: {operation: '${complete}', status: running, seconds: 45}
+  act:
+  - service: {'on': app-dev, name: orbit-executor, state: resume}
+  expect: []
+- id: default-refusal
+  batch: default-refusal
+  covers: []
+  summary: Select the product default with no clone lineage.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  act: []
+  expect: []
+- id: active-refusal
+  batch: active-refusal
+  covers: []
+  summary: Select the already active clone from its normal product create.
+  timeout: 1800
+  setup:
+  - use: clone
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+  act: []
+  expect: []
+- id: missing-registration
+  batch: missing-registration
+  covers: []
+  summary: Labelled lineage variant drops the registration only after real clone creation.
+  timeout: 1800
+  setup:
+  - use: clone
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+  - instance_completion_retry_fixture: {instance: '${instance}', registration: missing}
+  act: []
+  expect: []
+- id: busy-or-access
+  batch: busy-or-access
+  covers: []
+  summary: Hold competing completion and prepare alternate caller with its grant removed.
+  timeout: 1800
+  setup:
+  - use: clone
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+  - instance_completion_retry_fixture: {instance: '${instance}', registration: keep}
+  - api:
+      method: DELETE
+      path: nodes/${app-dev.id}/access/${app-prod.id}
+      expect: {status: 200}
+  - service: {'on': app-dev, name: orbit-executor, state: pause}
+  - api:
+      method: POST
+      path: instances/${instance}/complete
+      body: {}
+      key: prep-busy-or-access-5
+      as: app-dev
+      expect: {status: 202}
+      save: {data.id: complete}
+  - fixture_operation_checkpoint: {operation: '${complete}', status: running, seconds: 45}
+  act:
+  - service: {'on': app-dev, name: orbit-executor, state: resume}
+  expect: []
+- id: missing-executor
+  batch: missing-executor
+  covers: []
+  summary: Prepare source-resolved history, then mask required host action family.
+  timeout: 1800
+  setup:
+  - use: clone
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+  - instance_completion_retry_fixture: {instance: '${instance}', registration: keep}
+  - executor_families: {'on': app-dev, without: [host]}
+  act: []
+  expect: []

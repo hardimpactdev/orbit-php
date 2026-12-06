@@ -263,6 +263,26 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `process_compare` | `expect` | Record the timings of the process lane's steps in the evidence. |
 | `unit_facts` | `setup`, `expect` | One systemd unit on the Node `on` as process:create leaves it: its load, active, sub and file state and `User=`, and its file under `/etc/systemd/system` (presence, mode, owner, and the `marker` line X-Orbit-Process-ID). `expect` checks paths of those facts. |
 | `unit_plant` | `setup`, `act` | Labelled case input. `strip_marker` removes the Process ownership marker. `remove` deletes the unit file and reloads systemd. |
+| `process_env_plant`, `process_env_facts` | `setup`, `act`; `setup`, `expect` | Model a historical digest entry or an outside entry in a proof Process's env directory. Read entry counts without following links or exposing env data. |
+| `process_retired_fixture`, `process_unit_start_fault` | `setup`; `setup`, `act` | Retain a product unit as labelled retired runtime history after a switch, or force its next start to fail with an outside drop-in. |
+| `process_runtime_facts`, `process_image_fixture_facts` | `setup`, `expect` | Read live unit and container identity, storage and health. Record which test images Docker held before setup. |
+| `process_unread_reply` | `setup`, `act` | Submit a public update or delete of a disposable Process and discard its accepted response. Replay the same key with the API step. |
+
+### Instance fixture preparation
+
+| Step | Phase | Purpose |
+| --- | --- | --- |
+| `historical_migration_checkout` | `setup` | Make a labelled older checkout from public source under the fixture Project, including a monorepo variant. The migrate API prepares the guest. |
+| `instance_guest_plant`, `instance_guest_facts` | `setup`, `act`; `setup`, `expect` | Model historical env and app account shapes in the canonical guest. Read safe metadata, account memberships and unit state. |
+| `instance_guest_refresh_fault`, `instance_env_key_drift` | `setup`, `act` | Make the guest web unit fail its next start, or change one test key's name while a connection environment Operation is held. |
+| `instance_guest_listener`, `instance_guest_tcp` | `setup`, `act`; `setup`, `expect` | Bind a time-limited outside listener or check TCP connectivity from the product guest. |
+| `instance_guest_power_fixture`, `instance_guest_move_fixture` | `setup`, `act` | Model an outside stop or identity change in the guest's nested Incus project. |
+| `instance_node_service_outside_fixture` | `setup` | Model a competing listener, a foreign unit or a partial withdrawal on the exact attached socket. |
+| `fixture_operation_checkpoint` | `setup`, `act`, `expect` | Wait for an already-blocked Operation or engine step to report the required state. |
+| `instance_completion_facts`, `instance_completion_retry_fixture` | `setup`, `expect`; `setup` | Read linkage and status from recorded lifecycle Operations. Model a historical source-resolved retry on a product clone. |
+| `conn_reservation_ready_fixture` | `setup` | Wait for a product reservation to become ready without reading its pairing. |
+| `mailpit_smtp`, `mailpit_inbox` | `setup`, `expect`; `expect` | Probe or send over the guest loopback and confirm delivery of the proof subject on the Mailpit Node. |
+| `mailpit_dnat_fault`, `mailpit_reserved_config_fixture` | `setup`, `act`; `setup` | Withdraw and restore the exact SMTP translation, or exercise the reserved port policy in an isolated Gateway process. |
 
 ### Vault
 

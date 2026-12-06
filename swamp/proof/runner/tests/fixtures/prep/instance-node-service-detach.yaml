@@ -1,0 +1,394 @@
+# Standalone base fixture job. Pass this file explicitly with runner.py job --file.
+# Setup asserts prerequisites. The operation proof asserts cutover outcomes.
+command: instance:node-service:detach
+chart: instance/node-service-detach
+target: app-dev
+sources:
+- gateway
+baseline:
+- operations
+parallel: 1
+rust_families:
+- instance
+batches:
+  checkout-record: {summary: Restore a fresh nested fleet for checkout-record., budget_seconds: 3600}
+  local-unshared: {summary: Restore a fresh nested fleet for local-unshared., budget_seconds: 3600}
+  local-shared: {summary: Restore a fresh nested fleet for local-shared., budget_seconds: 3600}
+  remote-unshared: {summary: Restore a fresh nested fleet for remote-unshared., budget_seconds: 3600}
+  remote-mixed: {summary: Restore a fresh nested fleet for remote-mixed., budget_seconds: 3600}
+  large-survivor-list: {summary: Restore a fresh nested fleet for large-survivor-list., budget_seconds: 3600}
+  foreign-listener: {summary: Restore a fresh nested fleet for foreign-listener., budget_seconds: 3600}
+  foreign-unit: {summary: Restore a fresh nested fleet for foreign-unit., budget_seconds: 3600}
+  interrupted-withdrawal: {summary: Restore a fresh nested fleet for interrupted-withdrawal., budget_seconds: 3600}
+  stopped: {summary: Restore a fresh nested fleet for stopped., budget_seconds: 3600}
+  busy: {summary: Restore a fresh nested fleet for busy., budget_seconds: 3600}
+  wrong-target: {summary: Restore a fresh nested fleet for wrong-target., budget_seconds: 3600}
+  wrong-access: {summary: Restore a fresh nested fleet for wrong-access., budget_seconds: 3600}
+  missing-executor: {summary: Restore a fresh nested fleet for missing-executor., budget_seconds: 3600}
+fixtures:
+  checkout-with-target:
+    params: {}
+    steps:
+    - api:
+        method: GET
+        path: projects
+        expect: {status: 200}
+        save: {'data[slug=webtest].id': project}
+    - historical_migration_checkout: {project: '${project}', name: detachsock, layout: ordinary, save: {instance: instance}}
+    - process_image_fixture_facts: {'on': app-dev, images: ['busybox:1.36']}
+    - api:
+        method: POST
+        path: processes
+        body: {target_type: node, target_id: '${app-dev.id}', name: proof-local-endpoint, runtime: docker, start: true,
+          command: [httpd, -f, -p, '8080'], image: 'busybox:1.36', restart_policy: unless-stopped, ports: ['0.0.0.0:18483:8080/tcp']}
+        key: prep-detach-local-3
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        save: {data.target_id: pid}
+    - api:
+        method: POST
+        path: instances/${instance}/node-service-targets
+        body: {process_id: '${pid}', port: 18483, host_env_key: FIXTURE_HOST, port_env_key: FIXTURE_PORT}
+        expect: {status: 200}
+        save: {data.id: target}
+  local-guest:
+    params: {}
+    steps:
+    - use: checkout-with-target
+    - api:
+        method: POST
+        path: instances/${instance}/migrate
+        body: {}
+        key: prep-detach-guest-1
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  remote-endpoint:
+    params: {}
+    steps:
+    - api:
+        method: POST
+        path: nodes/${app-prod.id}/roles
+        body: {role: database}
+        key: prep-remote-endpoint-0
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    - process_image_fixture_facts: {'on': app-prod, images: ['busybox:1.36']}
+    - api:
+        method: POST
+        path: processes
+        body: {target_type: node, target_id: '${app-prod.id}', name: proof-remote-endpoint, runtime: docker, start: true,
+          command: [httpd, -f, -p, '8080'], image: 'busybox:1.36', restart_policy: unless-stopped, ports: ['${app-prod.wg}:18484:8080/tcp']}
+        key: prep-remote-endpoint-2
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        save: {data.target_id: remote}
+cases:
+- id: checkout-record
+  batch: checkout-record
+  covers: []
+  summary: Attach through the public API to a labelled legacy checkout.
+  timeout: 1800
+  setup:
+  - use: checkout-with-target
+  act: []
+  expect: []
+- id: local-unshared
+  batch: local-unshared
+  covers: []
+  summary: Attach before migration and confirm connectivity from the running guest.
+  timeout: 1800
+  setup:
+  - use: local-guest
+  - instance_guest_tcp: {instance: '${instance}', host: 127.0.0.1, port: 18483, expect: open}
+  act: []
+  expect: []
+- id: local-shared
+  batch: local-shared
+  covers: []
+  summary: Create two references to one local endpoint before the product migrates the checkout.
+  timeout: 1800
+  setup:
+  - use: checkout-with-target
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SHARED_HOST, port_env_key: SHARED_PORT}
+      expect: {status: 200}
+      save: {data.id: sibling}
+  - api:
+      method: POST
+      path: instances/${instance}/migrate
+      body: {}
+      key: prep-local-shared-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - instance_guest_tcp: {instance: '${instance}', host: 127.0.0.1, port: 18483, expect: open}
+  act: []
+  expect: []
+- id: remote-unshared
+  batch: remote-unshared
+  covers: []
+  summary: Converge Docker on the remote fixture Node and attach its WireGuard endpoint before migrate.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - historical_migration_checkout: {project: '${project}', name: detachremote, layout: ordinary, save: {instance: instance}}
+  - use: remote-endpoint
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${remote}', port: 18484, host_env_key: FIXTURE_HOST, port_env_key: FIXTURE_PORT}
+      expect: {status: 200}
+      save: {data.id: target}
+  - api:
+      method: POST
+      path: instances/${instance}/migrate
+      body: {}
+      key: prep-remote-unshared-4
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - instance_guest_tcp: {instance: '${instance}', host: '${app-prod.wg}', port: 18484, expect: open}
+  act: []
+  expect: []
+- id: remote-mixed
+  batch: remote-mixed
+  covers: []
+  summary: Attach both local and remote before migrating one checkout.
+  timeout: 1800
+  setup:
+  - use: checkout-with-target
+  - use: remote-endpoint
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${remote}', port: 18484, host_env_key: REMOTE_HOST, port_env_key: REMOTE_PORT}
+      expect: {status: 200}
+      save: {data.id: remote_target}
+  - api:
+      method: POST
+      path: instances/${instance}/migrate
+      body: {}
+      key: prep-remote-mixed-3
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - instance_guest_tcp: {instance: '${instance}', host: 127.0.0.1, port: 18483, expect: open}
+  - instance_guest_tcp: {instance: '${instance}', host: '${app-prod.wg}', port: 18484, expect: open}
+  act: []
+  expect: []
+- id: large-survivor-list
+  batch: large-survivor-list
+  covers: []
+  summary: Attach seventeen additional distinct references through the product API.
+  timeout: 1800
+  setup:
+  - use: checkout-with-target
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_0_HOST, port_env_key: SURVIVOR_0_PORT}
+      expect: {status: 200}
+      save: {data.id: target_0}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_1_HOST, port_env_key: SURVIVOR_1_PORT}
+      expect: {status: 200}
+      save: {data.id: target_1}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_2_HOST, port_env_key: SURVIVOR_2_PORT}
+      expect: {status: 200}
+      save: {data.id: target_2}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_3_HOST, port_env_key: SURVIVOR_3_PORT}
+      expect: {status: 200}
+      save: {data.id: target_3}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_4_HOST, port_env_key: SURVIVOR_4_PORT}
+      expect: {status: 200}
+      save: {data.id: target_4}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_5_HOST, port_env_key: SURVIVOR_5_PORT}
+      expect: {status: 200}
+      save: {data.id: target_5}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_6_HOST, port_env_key: SURVIVOR_6_PORT}
+      expect: {status: 200}
+      save: {data.id: target_6}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_7_HOST, port_env_key: SURVIVOR_7_PORT}
+      expect: {status: 200}
+      save: {data.id: target_7}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_8_HOST, port_env_key: SURVIVOR_8_PORT}
+      expect: {status: 200}
+      save: {data.id: target_8}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_9_HOST, port_env_key: SURVIVOR_9_PORT}
+      expect: {status: 200}
+      save: {data.id: target_9}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_10_HOST, port_env_key: SURVIVOR_10_PORT}
+      expect: {status: 200}
+      save: {data.id: target_10}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_11_HOST, port_env_key: SURVIVOR_11_PORT}
+      expect: {status: 200}
+      save: {data.id: target_11}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_12_HOST, port_env_key: SURVIVOR_12_PORT}
+      expect: {status: 200}
+      save: {data.id: target_12}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_13_HOST, port_env_key: SURVIVOR_13_PORT}
+      expect: {status: 200}
+      save: {data.id: target_13}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_14_HOST, port_env_key: SURVIVOR_14_PORT}
+      expect: {status: 200}
+      save: {data.id: target_14}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_15_HOST, port_env_key: SURVIVOR_15_PORT}
+      expect: {status: 200}
+      save: {data.id: target_15}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: SURVIVOR_16_HOST, port_env_key: SURVIVOR_16_PORT}
+      expect: {status: 200}
+      save: {data.id: target_16}
+  - api:
+      method: POST
+      path: instances/${instance}/migrate
+      body: {}
+      key: prep-large-survivor-list-18
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  act: []
+  expect: []
+- id: foreign-listener
+  batch: foreign-listener
+  covers: []
+  summary: Put a labelled foreign listener into the bound guest after product migration.
+  timeout: 1800
+  setup:
+  - use: local-guest
+  - instance_node_service_outside_fixture: {instance: '${instance}', port: 18483, kind: listener}
+  act: []
+  expect: []
+- id: foreign-unit
+  batch: foreign-unit
+  covers: []
+  summary: Preserve a labelled outside guest unit while exercising the same monitored guest path.
+  timeout: 1800
+  setup:
+  - use: local-guest
+  - instance_node_service_outside_fixture: {instance: '${instance}', port: 18483, kind: unit}
+  act: []
+  expect: []
+- id: interrupted-withdrawal
+  batch: interrupted-withdrawal
+  covers: []
+  summary: Model a labelled prior partial withdrawal of the owned product socket.
+  timeout: 1800
+  setup:
+  - use: local-guest
+  - instance_node_service_outside_fixture: {instance: '${instance}', port: 18483, kind: partial-withdrawal}
+  act: []
+  expect: []
+- id: stopped
+  batch: stopped
+  covers: []
+  summary: Use the bound guest after an outside stop.
+  timeout: 1800
+  setup:
+  - use: local-guest
+  - instance_guest_power_fixture: {instance: '${instance}', state: stop}
+  act: []
+  expect: []
+- id: busy
+  batch: busy
+  covers: []
+  summary: Hold real lifecycle work before trying to detach.
+  timeout: 1800
+  setup:
+  - use: local-guest
+  - api:
+      method: PUT
+      path: instances/${instance}/environment/PROOF_PENDING
+      body: {value: before}
+      expect: {status: 200}
+  - service: {'on': app-dev, name: orbit-executor, state: pause}
+  - api:
+      method: POST
+      path: instances/${instance}/environment/sync
+      body: {}
+      key: prep-busy-3
+      expect: {status: 202}
+      save: {data.id: op}
+  - fixture_operation_checkpoint: {operation: '${op}', status: running, seconds: 45}
+  act:
+  - service: {'on': app-dev, name: orbit-executor, state: resume}
+  expect: []
+- id: wrong-target
+  batch: wrong-target
+  covers: []
+  summary: Create two different checkout targets through the API to test an Instance mismatch.
+  timeout: 1800
+  setup:
+  - use: checkout-with-target
+  - env_host_fixture: {name: detachother, save: other}
+  - api:
+      method: POST
+      path: instances/${other}/node-service-targets
+      body: {process_id: '${pid}', port: 18483, host_env_key: OTHER_HOST, port_env_key: OTHER_PORT}
+      expect: {status: 200}
+      save: {data.id: wrong_target}
+  act: []
+  expect: []
+- id: wrong-access
+  batch: wrong-access
+  covers: []
+  summary: Attach and migrate before removing the alternate fixture caller grant.
+  timeout: 1800
+  setup:
+  - use: local-guest
+  - api:
+      method: DELETE
+      path: nodes/${app-dev.id}/access/${app-prod.id}
+      expect: {status: 200}
+  act: []
+  expect: []
+- id: missing-executor
+  batch: missing-executor
+  covers: []
+  summary: Attach and migrate before masking the required executor family.
+  timeout: 1800
+  setup:
+  - use: local-guest
+  - executor_families: {'on': app-dev, without: [host]}
+  act: []
+  expect: []

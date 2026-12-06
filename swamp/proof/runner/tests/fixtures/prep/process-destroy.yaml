@@ -1,0 +1,496 @@
+# Standalone base fixture job. Pass this file explicitly with runner.py job --file.
+# Setup asserts prerequisites. The operation proof asserts cutover outcomes.
+command: process:destroy
+chart: process/destroy
+target: app-dev
+sources:
+- gateway
+baseline:
+- operations
+parallel: 1
+batches:
+  analytics-owned: {summary: Restore a fresh nested fleet for analytics-owned., budget_seconds: 3600}
+  wrong-caller: {summary: Restore a fresh nested fleet for wrong-caller., budget_seconds: 3600}
+  busy: {summary: Restore a fresh nested fleet for busy., budget_seconds: 3600}
+  missing-executor: {summary: Restore a fresh nested fleet for missing-executor., budget_seconds: 3600}
+  cancel-held: {summary: Restore a fresh nested fleet for cancel-held., budget_seconds: 3600}
+fixtures:
+  attached-process:
+    params: {}
+    steps:
+    - env_host_fixture: {name: proc-attachment, save: instance}
+    - api:
+        method: POST
+        path: processes
+        body: {target_type: node, target_id: '${app-dev.id}', name: proof-attached, runtime: docker, start: true,
+          command: [httpd, -f, -p, '8080'], image: 'busybox:1.36', restart_policy: unless-stopped, ports: ['0.0.0.0:18483:8080/tcp']}
+        key: prep-attach-1
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        save: {data.target_id: pid}
+    - api:
+        method: POST
+        path: instances/${instance}/node-service-targets
+        body: {process_id: '${pid}', port: 18483, host_env_key: FIXTURE_HOST, port_env_key: FIXTURE_PORT}
+        expect: {status: 200}
+        save: {data.id: target}
+cases:
+- id: systemd-running
+  batch: fresh-fleet
+  covers: []
+  summary: Provision and observe the running host unit.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-unit-running, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-systemd-running-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-unit-running.service',
+      expect: [{path: state, equals: active}]}
+  act: []
+  expect: []
+- id: systemd-stopped
+  batch: fresh-fleet
+  covers: []
+  summary: Provision and observe the stopped host unit.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-unit-stopped, runtime: systemd, start: false,
+        command: [/bin/sleep, infinity]}
+      key: prep-systemd-stopped-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-unit-stopped.service',
+      expect: [{path: state, equals: inactive}]}
+  act: []
+  expect: []
+- id: systemd-failed
+  batch: fresh-fleet
+  covers: []
+  summary: Provision and observe the failed host unit.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-unit-failed, runtime: systemd, start: false,
+        command: [/bin/sleep, infinity]}
+      key: prep-systemd-failed-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_unit_start_fault: {'on': app-dev, process: '${pid}', name: proof-unit-failed, action: install}
+  - api:
+      method: POST
+      path: processes/${pid}/start
+      body: {}
+      key: prep-systemd-failed-2
+      expect: {status: 202, operation: [{path: status, equals: failed}]}
+  - process_unit_start_fault: {'on': app-dev, process: '${pid}', name: proof-unit-failed, action: clear}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-unit-failed.service',
+      expect: [{path: state, equals: failed}]}
+  act: []
+  expect: []
+- id: docker-running
+  batch: fresh-fleet
+  covers: []
+  summary: Provision a live or retained Docker container with a named volume.
+  timeout: 1800
+  setup:
+  - process_image_fixture_facts: {'on': app-dev, images: ['busybox:1.36']}
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-box-running, runtime: docker, start: true,
+        command: [sleep, infinity], image: 'busybox:1.36', restart_policy: unless-stopped, volumes: [{source: proof-process-data,
+            target: /data}]}
+      key: prep-docker-running-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-box-running', expect: [
+        {path: volumes, equals: [proof-process-data]}], save: {id: original}}
+  act: []
+  expect: []
+- id: docker-stopped
+  batch: fresh-fleet
+  covers: []
+  summary: Provision a live or retained Docker container with a named volume.
+  timeout: 1800
+  setup:
+  - process_image_fixture_facts: {'on': app-dev, images: ['busybox:1.36']}
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-box-stopped, runtime: docker, start: false,
+        command: [sleep, infinity], image: 'busybox:1.36', restart_policy: unless-stopped, volumes: [{source: proof-process-data,
+            target: /data}]}
+      key: prep-docker-stopped-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-box-stopped', expect: [
+        {path: volumes, equals: [proof-process-data]}], save: {id: original}}
+  act: []
+  expect: []
+- id: systemd-stale-env
+  batch: fresh-fleet
+  covers: []
+  summary: Labelled historical digest or foreign env entry alongside the product Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-systemd-stale-env, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity], environment: {PROOF_MODE: current}}
+      key: prep-systemd-stale-env-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-systemd-stale-env, kind: historic-digest}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests,
+          equals: 2}, {path: other, equals: 0}]}
+  act: []
+  expect: []
+- id: docker-historical-env
+  batch: fresh-fleet
+  covers: []
+  summary: Labelled historical digest or foreign env entry alongside the product Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-docker-historical-env, runtime: docker,
+        start: true, command: [sleep, infinity], image: 'busybox:1.36', restart_policy: unless-stopped}
+      key: prep-docker-historical-env-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-docker-historical-env, kind: historic-digest}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests,
+          equals: 1}, {path: other, equals: 0}]}
+  act: []
+  expect: []
+- id: env-digest-link
+  batch: fresh-fleet
+  covers: []
+  summary: Labelled historical digest or foreign env entry alongside the product Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-env-digest-link, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-env-digest-link-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-digest-link, kind: digest-link}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests,
+          equals: 0}, {path: other, equals: 1}]}
+  act: []
+  expect: []
+- id: env-digest-directory
+  batch: fresh-fleet
+  covers: []
+  summary: Labelled historical digest or foreign env entry alongside the product Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-env-digest-directory, runtime: docker, start: true,
+        command: [sleep, infinity], image: 'busybox:1.36', restart_policy: unless-stopped}
+      key: prep-env-digest-directory-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-digest-directory, kind: digest-directory}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests,
+          equals: 0}, {path: other, equals: 1}]}
+  act: []
+  expect: []
+- id: env-unexpected-name
+  batch: fresh-fleet
+  covers: []
+  summary: Labelled historical digest or foreign env entry alongside the product Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-env-unexpected-name, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-env-unexpected-name-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-unexpected-name, kind: unexpected-file}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests,
+          equals: 0}, {path: other, equals: 1}]}
+  act: []
+  expect: []
+- id: retired-runtime
+  batch: fresh-fleet
+  covers: []
+  summary: Restore the product-created unit as labelled historical retired state after a real switch.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-retired, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-retired-runtime-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_retired_fixture: {'on': app-dev, process: '${pid}', name: proof-retired, action: capture}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: {runtime: docker, image: 'busybox:1.36', command: [sleep, infinity]}
+      key: prep-retired-runtime-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - process_retired_fixture: {'on': app-dev, process: '${pid}', name: proof-retired, action: restore}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-retired.service',
+      expect: [{path: state, equals: active}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-retired', expect: [
+        {path: state, equals: running}]}
+  act: []
+  expect: []
+- id: attached-service
+  batch: fresh-fleet
+  covers: []
+  summary: Create the Node Process and attach it through the API.
+  timeout: 1800
+  setup:
+  - use: attached-process
+  act: []
+  expect: []
+- id: custom-route
+  batch: fresh-fleet
+  covers: []
+  summary: Publish an independent custom proxy for the Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-routed, runtime: docker, start: true, command: [
+          httpd, -f, -p, '8080'], image: 'busybox:1.36', restart_policy: unless-stopped, ports: ['0.0.0.0:18482:8080/tcp']}
+      key: prep-custom-route-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - api:
+      method: POST
+      path: routes
+      body: {domain: prep-process-route.orbit, node_id: '${app-dev.id}', process_id: '${pid}'}
+      key: prep-custom-route-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: route}
+  act: []
+  expect: []
+- id: database-owned
+  batch: fresh-fleet
+  covers: []
+  summary: Provision a live Valkey Database-server Process.
+  timeout: 1800
+  setup:
+  - process_image_fixture_facts: {'on': app-dev, images: ['valkey/valkey:8.1', 'valkey/valkey:8.0']}
+  - api:
+      method: POST
+      path: database-servers
+      body: {slug: proof-valkey, driver: redis, node_id: '${app-dev.id}', tag: '8.1', port: 16379}
+      key: prep-database-owned-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - api:
+      method: GET
+      path: database-servers/proof-valkey
+      expect: {status: 200, json: [{path: data.status, equals: active}]}
+      save: {data.process_id: pid}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-valkey', expect: [
+        {path: healthcheck, equals: true}, {path: health, equals: healthy}], save: {id: container, image_id: image}}
+  act: []
+  expect: []
+- id: analytics-owned
+  batch: analytics-owned
+  covers: []
+  summary: Provision the existing Analytics role fixture and find its managed Process.
+  timeout: 1800
+  setup:
+  - analytics_fixture: {'on': app-dev}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect: {status: 200}
+      save: {'data[name=plausible].id': pid}
+  act: []
+  expect: []
+- id: wrong-caller
+  batch: wrong-caller
+  covers: []
+  summary: Provision the Process and remove the competing fixture caller grant.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-caller, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-wrong-caller-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - api:
+      method: DELETE
+      path: nodes/${app-dev.id}/access/${app-prod.id}
+      expect: {status: 200}
+  act: []
+  expect: []
+- id: busy
+  batch: busy
+  covers: []
+  summary: Hold a product restart behind a paused executor.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-busy, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-busy-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - service: {'on': app-dev, name: orbit-executor, state: pause}
+  - api:
+      method: POST
+      path: processes/${pid}/restart
+      body: {}
+      key: prep-busy-2
+      expect: {status: 202}
+      save: {data.id: held}
+  - fixture_operation_checkpoint: {operation: '${held}', status: running, seconds: 45}
+  act:
+  - service: {'on': app-dev, name: orbit-executor, state: resume}
+  - fixture_operation_checkpoint: {operation: '${held}', status: succeeded, seconds: 45}
+  expect: []
+- id: missing-executor
+  batch: missing-executor
+  covers: []
+  summary: Provision a Process before removing the needed capability.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-thin, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-missing-executor-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - executor_families: {'on': app-dev, without: [host]}
+  act: []
+  expect: []
+- id: foreign-unit
+  batch: fresh-fleet
+  covers: []
+  summary: Labelled outside owner removes the product unit marker.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-foreign, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-foreign-unit-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - unit_plant: {'on': app-dev, unit: 'orbit-process-${pid}-proof-foreign.service', kind: strip_marker}
+  act: []
+  expect: []
+- id: foreign-container
+  batch: fresh-fleet
+  covers: []
+  summary: Labelled outside replacement uses the product container name.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-replaced, runtime: docker, start: true,
+        command: [sleep, infinity], image: 'busybox:1.36', restart_policy: unless-stopped}
+      key: prep-foreign-container-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - container_plant: {'on': app-dev, name: 'orbit-process-${pid}-proof-replaced', kind: foreign}
+  act: []
+  expect: []
+- id: partial-cleanup
+  batch: fresh-fleet
+  covers: []
+  summary: Labelled interruption leaves a stopped owned unit and a historical leftover digest.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-partial, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity], environment: {PROOF_MODE: current}}
+      key: prep-partial-cleanup-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-partial, kind: historic-digest}
+  - service: {'on': app-dev, name: 'orbit-process-${pid}-proof-partial.service', state: stop}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests,
+          equals: 2}, {path: other, equals: 0}]}
+  act: []
+  expect: []
+- id: cancel-held
+  batch: cancel-held
+  covers: []
+  summary: Open a fenced product request under a deterministic hold and inspect the Operation.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-cancel, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-cancel-held-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - service: {'on': app-dev, name: orbit-executor, state: pause}
+  - api:
+      method: POST
+      path: processes/${pid}/restart
+      body: {}
+      key: prep-cancel-held-2
+      expect: {status: 202}
+      save: {data.id: held}
+  - fixture_operation_checkpoint: {operation: '${held}', status: running, seconds: 45}
+  act:
+  - service: {'on': app-dev, name: orbit-executor, state: resume}
+  - fixture_operation_checkpoint: {operation: '${held}', status: succeeded, seconds: 45}
+  expect: []
+- id: destroy-replay
+  batch: fresh-fleet
+  covers: []
+  summary: Submit one DELETE, discard its reply and replay the key against the public route.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-destroy-replay, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-destroy-replay-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_unread_reply: {'on': app-dev, process: '${pid}', name: proof-destroy-replay, method: DELETE, key: prep-drop-destroy}
+  act:
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: prep-drop-destroy
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  expect: []

@@ -1,0 +1,323 @@
+# Standalone base fixture job. Pass this file explicitly with runner.py job --file.
+# Setup asserts prerequisites. The operation proof asserts cutover outcomes.
+command: env:connection-environment
+chart: env/connection-environment
+target: app-dev
+sources:
+- gateway
+baseline:
+- operations
+parallel: 1
+rust_families:
+- instance
+batches:
+  websocket: {summary: Restore a fresh nested fleet for websocket-empty-keys., budget_seconds: 3600}
+  composed-proxy: {summary: Restore a fresh nested fleet for composed-proxy., budget_seconds: 3600}
+  malformed-env: {summary: Restore a fresh nested fleet for malformed-env., budget_seconds: 3600}
+  foreign-env-link: {summary: Restore a fresh nested fleet for foreign-env-link., budget_seconds: 3600}
+  wrong-guest: {summary: Restore a fresh nested fleet for wrong-guest., budget_seconds: 3600}
+  value-set-drift: {summary: Restore a fresh nested fleet for value-set-drift., budget_seconds: 3600}
+  after-edit-retry: {summary: Restore a fresh nested fleet for after-edit-retry., budget_seconds: 3600}
+  stopped: {summary: Restore a fresh nested fleet for stopped., budget_seconds: 3600}
+  lifecycle-busy: {summary: Restore a fresh nested fleet for lifecycle-busy., budget_seconds: 3600}
+  missing-executor: {summary: Restore a fresh nested fleet for missing-executor., budget_seconds: 3600}
+  wrong-access: {summary: Restore a fresh nested fleet for wrong-access., budget_seconds: 3600}
+fixtures:
+  webtest-default:
+    params: {}
+    steps:
+    - api:
+        method: GET
+        path: projects
+        expect: {status: 200}
+        save: {'data[slug=webtest].id': project}
+    - api:
+        method: GET
+        path: instances/2
+        expect: {status: 200, json: [{path: data.project.slug, equals: webtest}, {path: data.name, equals: default},
+            {path: data.status, equals: active}]}
+        save: {data.id: instance}
+  pending-env:
+    params: {}
+    steps:
+    - use: webtest-default
+    - api:
+        method: PUT
+        path: instances/${instance}/environment/PROOF_PENDING
+        body: {value: before}
+        expect: {status: 200}
+cases:
+- id: database-pending-active
+  batch: database
+  covers: []
+  summary: Attach a real managed database to Laravel and put a pending key through the public environment API.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: POST
+      path: projects/${project}/process-definitions
+      body: {name: proof-env-worker, environments: [development], spec: {runtime: systemd, command: [/bin/sleep,
+            infinity]}}
+      expect: {status: 201}
+      save: {data.id: definition}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-env-active}
+      key: prep-database-pending-active-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
+  - api:
+      method: POST
+      path: database-connections
+      body: {instance_id: '${instance}', slug: proof-connection-env, server: proof-pgsql}
+      key: prep-database-pending-active-4
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - api:
+      method: PUT
+      path: instances/${instance}/environment/PROOF_PENDING
+      body: {value: before}
+      expect: {status: 200}
+  - instance_guest_facts: {instance: '${instance}', expect: [{path: env.type, equals: file}]}
+  act: []
+  expect: []
+- id: websocket-empty-keys
+  batch: websocket
+  covers: []
+  summary: Create and attach a real websocket app, sync it, then detach it to leave network cleanup.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - api:
+      method: POST
+      path: websocket-apps
+      body: {name: proof-connection-env}
+      key: prep-websocket-empty-keys-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - api:
+      method: PUT
+      path: instances/${instance}/websocket-apps/proof-connection-env
+      body: {}
+      expect: {status: 200}
+  - api:
+      method: POST
+      path: instances/${instance}/environment/sync
+      body: {}
+      key: prep-websocket-empty-keys-3
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.id: op}
+  - api:
+      method: DELETE
+      path: instances/${instance}/websocket-apps/proof-connection-env
+      expect: {status: 200}
+  act: []
+  expect: []
+- id: composed-proxy
+  batch: composed-proxy
+  covers: []
+  summary: Migrate a labelled checkout with a real Node service for the composed proxy state.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - historical_migration_checkout: {project: '${project}', name: envproxy, layout: ordinary, save: {instance: instance}}
+  - api:
+      method: POST
+      path: nodes/${app-prod.id}/roles
+      body: {role: database}
+      key: prep-remote-endpoint-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - process_image_fixture_facts: {'on': app-prod, images: ['busybox:1.36']}
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-prod.id}', name: proof-remote-endpoint, runtime: docker, start: true,
+        command: [httpd, -f, -p, '8080'], image: 'busybox:1.36', restart_policy: unless-stopped, ports: ['${app-prod.wg}:18484:8080/tcp']}
+      key: prep-remote-endpoint-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: remote}
+  - api:
+      method: POST
+      path: instances/${instance}/node-service-targets
+      body: {process_id: '${remote}', port: 18484, host_env_key: FIXTURE_HOST, port_env_key: FIXTURE_PORT}
+      expect: {status: 200}
+      save: {data.id: target}
+  - api:
+      method: POST
+      path: instances/${instance}/migrate
+      body: {}
+      key: prep-composed-proxy-6
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - instance_guest_tcp: {instance: '${instance}', host: '${app-prod.wg}', port: 18484, expect: open}
+  act: []
+  expect: []
+- id: malformed-env
+  batch: malformed-env
+  covers: []
+  summary: Start with env sync then label an outside malformed historical assignment.
+  timeout: 1800
+  setup:
+  - use: pending-env
+  - api:
+      method: POST
+      path: instances/${instance}/environment/sync
+      body: {}
+      key: prep-malformed-env-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.id: op}
+  - instance_guest_plant: {instance: '${instance}', kind: malformed-env}
+  - api:
+      method: PUT
+      path: instances/${instance}/environment/PROOF_PENDING
+      body: {value: after}
+      expect: {status: 200}
+  act: []
+  expect: []
+- id: foreign-env-link
+  batch: foreign-env-link
+  covers: []
+  summary: Labelled outside link is installed only after real env sync.
+  timeout: 1800
+  setup:
+  - use: pending-env
+  - api:
+      method: POST
+      path: instances/${instance}/environment/sync
+      body: {}
+      key: prep-foreign-env-link-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.id: op}
+  - instance_guest_plant: {instance: '${instance}', kind: foreign-env-link}
+  - api:
+      method: PUT
+      path: instances/${instance}/environment/PROOF_PENDING
+      body: {value: after}
+      expect: {status: 200}
+  - instance_guest_facts: {instance: '${instance}', expect: [{path: env.type, equals: link}]}
+  act: []
+  expect: []
+- id: wrong-guest
+  batch: wrong-guest
+  covers: []
+  summary: Displace the bound product guest before the identity check, then restore it.
+  timeout: 1800
+  setup:
+  - use: pending-env
+  - instance_guest_move_fixture: {instance: '${instance}', action: displace}
+  act:
+  - instance_guest_move_fixture: {instance: '${instance}', action: restore}
+  expect: []
+- id: value-set-drift
+  batch: value-set-drift
+  covers: []
+  summary: Prepare two distinct public env writes and the separate executor hold before claim.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - api:
+      method: PUT
+      path: instances/${instance}/environment/PROOF_PENDING
+      body: {value: before}
+      expect: {status: 200}
+  - service: {'on': app-dev, name: orbit-executor, state: pause}
+  - api:
+      method: POST
+      path: instances/${instance}/environment/sync
+      body: {}
+      key: prep-value-set-drift-3
+      expect: {status: 202}
+      save: {data.id: op}
+  - fixture_operation_checkpoint: {operation: '${op}', status: running, seconds: 45}
+  - instance_env_key_drift: {instance: '${instance}', operation: '${op}'}
+  act:
+  - service: {'on': app-dev, name: orbit-executor, state: resume}
+  expect: []
+- id: after-edit-retry
+  batch: after-edit-retry
+  covers: []
+  summary: Let the product write the first value, then queue a second pending change and arm the guest failure.
+  timeout: 1800
+  setup:
+  - use: pending-env
+  - api:
+      method: POST
+      path: instances/${instance}/environment/sync
+      body: {}
+      key: prep-after-edit-retry-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.id: op}
+  - api:
+      method: PUT
+      path: instances/${instance}/environment/PROOF_LATER
+      body: {value: after}
+      expect: {status: 200}
+  - instance_guest_refresh_fault: {instance: '${instance}', action: install}
+  act:
+  - instance_guest_refresh_fault: {instance: '${instance}', action: clear}
+  expect: []
+- id: stopped
+  batch: stopped
+  covers: []
+  summary: Outside Incus stop happens after product setup.
+  timeout: 1800
+  setup:
+  - use: pending-env
+  - instance_guest_power_fixture: {instance: '${instance}', state: stop}
+  act: []
+  expect: []
+- id: lifecycle-busy
+  batch: lifecycle-busy
+  covers: []
+  summary: Hold a real environment sync with app-dev executor paused.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - api:
+      method: PUT
+      path: instances/${instance}/environment/PROOF_PENDING
+      body: {value: before}
+      expect: {status: 200}
+  - service: {'on': app-dev, name: orbit-executor, state: pause}
+  - api:
+      method: POST
+      path: instances/${instance}/environment/sync
+      body: {}
+      key: prep-lifecycle-busy-3
+      expect: {status: 202}
+      save: {data.id: op}
+  - fixture_operation_checkpoint: {operation: '${op}', status: running, seconds: 45}
+  act:
+  - service: {'on': app-dev, name: orbit-executor, state: resume}
+  expect: []
+- id: missing-executor
+  batch: missing-executor
+  covers: []
+  summary: Lose the required host family after the pending key exists.
+  timeout: 1800
+  setup:
+  - use: pending-env
+  - executor_families: {'on': app-dev, without: [host]}
+  act: []
+  expect: []
+- id: wrong-access
+  batch: wrong-access
+  covers: []
+  summary: Remove the alternate fixture caller grant before sync.
+  timeout: 1800
+  setup:
+  - use: pending-env
+  - api:
+      method: DELETE
+      path: nodes/${app-dev.id}/access/${app-prod.id}
+      expect: {status: 200}
+  act: []
+  expect: []

@@ -1,0 +1,408 @@
+# Standalone base fixture job. Pass this file explicitly with runner.py job --file.
+# Setup asserts prerequisites. The operation proof asserts cutover outcomes.
+command: instance:mail:update
+chart: instance/mail-update
+target: app-dev
+sources:
+- gateway
+baseline:
+- operations
+parallel: 1
+rust_families:
+- instance
+batches:
+  smtp-and-edit: {summary: Restore a fresh nested fleet for smtp-and-edit., budget_seconds: 3600}
+  monorepo: {summary: Restore a fresh nested fleet for monorepo., budget_seconds: 3600}
+  already-smtp-replay: {summary: Restore a fresh nested fleet for already-smtp-replay., budget_seconds: 3600}
+  missing-mailer: {summary: Restore a fresh nested fleet for missing-mailer., budget_seconds: 3600}
+  ambiguous-mailer: {summary: Restore a fresh nested fleet for ambiguous-mailer., budget_seconds: 3600}
+  crlf-mailer: {summary: Restore a fresh nested fleet for crlf-mailer., budget_seconds: 3600}
+  foreign-env-link: {summary: Restore a fresh nested fleet for foreign-env-link., budget_seconds: 3600}
+  foreign-mail-unit: {summary: Restore a fresh nested fleet for foreign-mail-unit., budget_seconds: 3600}
+  foreign-v4-port: {summary: Restore a fresh nested fleet for foreign-v4-port., budget_seconds: 3600}
+  foreign-v6-port: {summary: Restore a fresh nested fleet for foreign-v6-port., budget_seconds: 3600}
+  legacy-app-account: {summary: Restore a fresh nested fleet for legacy-app-account., budget_seconds: 3600}
+  nested-app-memberships: {summary: Restore a fresh nested fleet for nested-app-memberships., budget_seconds: 3600}
+  interrupted-refresh: {summary: Restore a fresh nested fleet for interrupted-refresh., budget_seconds: 3600}
+  dnat-drift: {summary: Restore a fresh nested fleet for dnat-drift., budget_seconds: 3600}
+  checkout: {summary: Restore a fresh nested fleet for checkout., budget_seconds: 3600}
+  production: {summary: Restore a fresh nested fleet for production., budget_seconds: 3600}
+  missing-endpoint: {summary: Restore a fresh nested fleet for missing-endpoint., budget_seconds: 3600}
+  stopped: {summary: Restore a fresh nested fleet for stopped., budget_seconds: 3600}
+  busy: {summary: Restore a fresh nested fleet for busy., budget_seconds: 3600}
+  missing-executor: {summary: Restore a fresh nested fleet for missing-executor., budget_seconds: 3600}
+  access: {summary: Restore a fresh nested fleet for access., budget_seconds: 3600}
+  reserved-port: {summary: Restore a fresh nested fleet for reserved-port., budget_seconds: 3600}
+fixtures:
+  webtest-default:
+    params: {}
+    steps:
+    - api:
+        method: GET
+        path: projects
+        expect: {status: 200}
+        save: {'data[slug=webtest].id': project}
+    - api:
+        method: GET
+        path: instances/2
+        expect: {status: 200, json: [{path: data.project.slug, equals: webtest}, {path: data.name, equals: default},
+            {path: data.status, equals: active}]}
+        save: {data.id: instance}
+  mailpit:
+    params: {}
+    steps:
+    - process_image_fixture_facts: {'on': app-dev, images: ['axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d']}
+    - api:
+        method: POST
+        path: processes
+        body: {target_type: node, target_id: '${app-dev.id}', name: mailpit, runtime: docker, start: true, command: [
+            --smtp, '0.0.0.0:1025'], image: 'axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d',
+          restart_policy: unless-stopped, ports: ['0.0.0.0:1025:1025/tcp', '127.0.0.1:18025:8025/tcp']}
+        key: prep-mailpit-1
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        save: {data.target_id: pid}
+  mail-log:
+    params: {}
+    steps:
+    - api:
+        method: PUT
+        path: instances/${instance}/environment/MAIL_MAILER
+        body: {value: log}
+        expect: {status: 200}
+    - api:
+        method: POST
+        path: instances/${instance}/environment/sync
+        body: {}
+        key: prep-mail-log-1
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        save: {data.id: op}
+    - instance_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}
+cases:
+- id: smtp-and-edit
+  batch: smtp-and-edit
+  covers: []
+  summary: Render log mode with env APIs, create Mailpit, and exercise the real SMTP fixture.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  act:
+  - api:
+      method: POST
+      path: instances/${instance}/mail
+      body: {}
+      key: prep-smtp-and-edit-3
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.id: mail}
+  expect:
+  - mailpit_smtp: {instance: '${instance}', port: 1025, save: {subject: mail_low}}
+  - mailpit_smtp: {instance: '${instance}', port: 2525, save: {subject: mail_high}}
+  - mailpit_inbox: {'on': app-dev, subject: '${mail_low}'}
+  - mailpit_inbox: {'on': app-dev, subject: '${mail_high}'}
+- id: monorepo
+  batch: monorepo
+  covers: []
+  summary: Migrate a labelled historical monorepo checkout, then render the workspace env and provision Mailpit.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - historical_migration_checkout: {project: '${project}', name: mailmono, layout: monorepo, save: {instance: instance}}
+  - api:
+      method: POST
+      path: instances/${instance}/migrate
+      body: {}
+      key: prep-monorepo-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - use: mail-log
+  - use: mailpit
+  act: []
+  expect: []
+- id: already-smtp-replay
+  batch: already-smtp-replay
+  covers: []
+  summary: Generate SMTP mode using env update and sync before the unchanged and replay requests.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - api:
+      method: PUT
+      path: instances/${instance}/environment/MAIL_MAILER
+      body: {value: smtp}
+      expect: {status: 200}
+  - api:
+      method: POST
+      path: instances/${instance}/environment/sync
+      body: {}
+      key: prep-already-smtp-replay-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.id: op}
+  - instance_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: smtp}]}
+  - use: mailpit
+  act: []
+  expect: []
+- id: missing-mailer
+  batch: missing-mailer
+  covers: []
+  summary: Labelled historical .env has no mailer line.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_plant: {instance: '${instance}', kind: missing-mailer}
+  - instance_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: missing}]}
+  act: []
+  expect: []
+- id: ambiguous-mailer
+  batch: ambiguous-mailer
+  covers: []
+  summary: Labelled historical .env has duplicate mailer lines.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_plant: {instance: '${instance}', kind: ambiguous-mailer}
+  - instance_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: ambiguous}]}
+  act: []
+  expect: []
+- id: crlf-mailer
+  batch: crlf-mailer
+  covers: []
+  summary: Labelled historical .env uses CRLF line endings.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_plant: {instance: '${instance}', kind: crlf-mailer}
+  act: []
+  expect: []
+- id: foreign-env-link
+  batch: foreign-env-link
+  covers: []
+  summary: Labelled outside .env link after product sync.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_plant: {instance: '${instance}', kind: foreign-env-link}
+  - instance_guest_facts: {instance: '${instance}', expect: [{path: env.type, equals: link}]}
+  act: []
+  expect: []
+- id: foreign-mail-unit
+  batch: foreign-mail-unit
+  covers: []
+  summary: Labelled foreign SMTP socket unit in the product guest.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_plant: {instance: '${instance}', kind: foreign-mail-unit}
+  act: []
+  expect: []
+- id: foreign-v4-port
+  batch: foreign-v4-port
+  covers: []
+  summary: Competing guest IPv4 listener on the actual SMTP socket.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_listener: {instance: '${instance}', port: 1025, family: v4, action: install}
+  act: []
+  expect: []
+- id: foreign-v6-port
+  batch: foreign-v6-port
+  covers: []
+  summary: Competing guest IPv6 listener on the actual SMTP socket.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_listener: {instance: '${instance}', port: 2525, family: v6, action: install}
+  act: []
+  expect: []
+- id: legacy-app-account
+  batch: legacy-app-account
+  covers: []
+  summary: Labelled old account after product container setup.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_plant: {instance: '${instance}', kind: old-app-account}
+  - instance_guest_facts: {instance: '${instance}', expect: [{path: old_app_account, equals: true}]}
+  act: []
+  expect: []
+- id: nested-app-memberships
+  batch: nested-app-memberships
+  covers: []
+  summary: Use the product nested image and model a retained guest missing one app membership.
+  timeout: 1800
+  setup:
+  - api:
+      method: GET
+      path: projects
+      expect: {status: 200}
+      save: {'data[slug=webtest].id': project}
+  - api:
+      method: PATCH
+      path: projects/${project}
+      body: {nested_fleet: true}
+      expect: {status: 200}
+  - api:
+      method: POST
+      path: instances
+      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-nested-mail, branch: main}
+      key: prep-nested-app-memberships-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: instance}
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_plant: {instance: '${instance}', kind: nested-app-memberships}
+  - instance_guest_facts: {instance: '${instance}', expect: [{path: nested, equals: true}]}
+  act: []
+  expect: []
+- id: interrupted-refresh
+  batch: interrupted-refresh
+  covers: []
+  summary: Prepare a real SMTP edit and an outside app-account fault for the refresh boundary.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_refresh_fault: {instance: '${instance}', action: install}
+  act:
+  - instance_guest_refresh_fault: {instance: '${instance}', action: clear}
+  expect: []
+- id: dnat-drift
+  batch: dnat-drift
+  covers: []
+  summary: Temporarily withdraw only the product Mailpit SMTP DNAT rule.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - mailpit_dnat_fault: {'on': app-dev, process: '${pid}', action: install}
+  act:
+  - mailpit_dnat_fault: {'on': app-dev, process: '${pid}', action: clear}
+  expect: []
+- id: checkout
+  batch: checkout
+  covers: []
+  summary: Use a labelled older checkout with no container runtime.
+  timeout: 1800
+  setup:
+  - env_host_fixture: {name: mailrefusal, save: instance}
+  - use: mailpit
+  act: []
+  expect: []
+- id: production
+  batch: production
+  covers: []
+  summary: Use the existing production fixture and a development Mailpit endpoint.
+  timeout: 1800
+  setup:
+  - env_prod_fixture: {save: instance}
+  - use: mailpit
+  act: []
+  expect: []
+- id: missing-endpoint
+  batch: missing-endpoint
+  covers: []
+  summary: Prepare the live instance without a configured Mailpit Process.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  act: []
+  expect: []
+- id: stopped
+  batch: stopped
+  covers: []
+  summary: Labelled outside Incus stop after a successful product env sync.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - instance_guest_power_fixture: {instance: '${instance}', state: stop}
+  act: []
+  expect: []
+- id: busy
+  batch: busy
+  covers: []
+  summary: Start genuine competing environment work while the app-dev executor is paused.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - api:
+      method: PUT
+      path: instances/${instance}/environment/PROOF_PENDING
+      body: {value: before}
+      expect: {status: 200}
+  - service: {'on': app-dev, name: orbit-executor, state: pause}
+  - api:
+      method: POST
+      path: instances/${instance}/environment/sync
+      body: {}
+      key: prep-busy-5
+      expect: {status: 202}
+      save: {data.id: op}
+  - fixture_operation_checkpoint: {operation: '${op}', status: running, seconds: 45}
+  act:
+  - service: {'on': app-dev, name: orbit-executor, state: resume}
+  expect: []
+- id: missing-executor
+  batch: missing-executor
+  covers: []
+  summary: Provision guest and endpoint before taking away host actions.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - executor_families: {'on': app-dev, without: [host]}
+  act: []
+  expect: []
+- id: access
+  batch: access
+  covers: []
+  summary: Provision guest and endpoint before removing the alternate fixture caller grant.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - use: mailpit
+  - api:
+      method: DELETE
+      path: nodes/${app-dev.id}/access/${app-prod.id}
+      expect: {status: 200}
+  act: []
+  expect: []
+- id: reserved-port
+  batch: reserved-port
+  covers: []
+  summary: Exercise the reserved-port configuration with the real product Instance in an isolated Gateway process.
+  timeout: 1800
+  setup:
+  - use: webtest-default
+  - use: mail-log
+  - mailpit_reserved_config_fixture: {instance: '${instance}'}
+  act: []
+  expect: []
