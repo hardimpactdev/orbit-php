@@ -7,6 +7,7 @@ namespace App\Http\Middleware;
 use App\Data\Instances\InstanceRemovalData;
 use App\Domain\Activity\ActivityInputRedaction;
 use App\Domain\AppDev\RuntimeConvergenceException;
+use App\Domain\Clusters\ClusterActivationTimeout;
 use App\Domain\Doctor\DoctorFamily;
 use App\Domain\Firewall\FirewallOperationException;
 use App\Domain\Instances\Deployment\DeploymentRelease;
@@ -29,6 +30,7 @@ use App\Http\Responses\RendersApiError;
 use App\Infrastructure\Activity\ActivityShutdownFinalizer;
 use App\Infrastructure\Activity\CommandActivityInputSanitizer;
 use App\Infrastructure\Activity\CommandActivityTargetResolver;
+use App\Infrastructure\Database\SqliteCommandDeadline;
 use App\Infrastructure\Processes\CommandDeadline;
 use App\Infrastructure\Processes\CommandResult;
 use App\Models\Activity;
@@ -77,14 +79,29 @@ final readonly class RecordCommandActivity
 
     public function handle(Request $request, Closure $next): Response
     {
-        $endDeadline = $this->deadline->startRequest(Config::float('orbit.command_timeout', 570.0), CommandDeadline::CleanupReserveSeconds);
+        $activation = $request->routeIs('cluster:activate');
+        $restoreDeadline = $activation
+            ? $this->deadline->startBoundedRequest(ClusterActivationTimeout::ForwardSeconds, ClusterActivationTimeout::CleanupSeconds)
+            : $this->deadline->startRequest(Config::float('orbit.command_timeout', 570.0), CommandDeadline::CleanupReserveSeconds);
+        $restoreSqlite = null;
+        $endDeadline = static function () use ($restoreDeadline, &$restoreSqlite): void {
+            try {
+                $restoreSqlite?->__invoke();
+            } finally {
+                $restoreDeadline();
+            }
+        };
 
         try {
+            if ($activation) {
+                $restoreSqlite = app(SqliteCommandDeadline::class)->start();
+            }
             $response = $this->record($request, $next, $endDeadline);
         } catch (Throwable $exception) {
+            $failure = $this->activationFailure($request, $exception);
             $endDeadline();
 
-            throw $exception;
+            throw $failure;
         }
 
         if (! $response instanceof StreamedResponse) {
@@ -146,16 +163,34 @@ final readonly class RecordCommandActivity
                 return $this->deferStreamCompletion($activity, $request, $response, $startedAt, $shutdown, $endDeadline);
             }
 
-            $this->complete($activity, $request, $response, $startedAt);
+            $this->deadline->cleanup(fn () => $this->complete($activity, $request, $response, $startedAt));
             $shutdown?->disarm();
 
             return $response;
         } catch (Throwable $exception) {
-            $this->fail($activity, $request, $exception, $startedAt);
-            $shutdown?->disarm();
+            $failure = $this->activationFailure($request, $exception);
+            try {
+                $this->deadline->cleanup(fn () => $this->fail($activity, $request, $failure, $startedAt));
+                $shutdown?->disarm();
+            } catch (Throwable $recordFailure) {
+                if (! $failure instanceof ClusterActivationTimeout) {
+                    throw $recordFailure;
+                }
 
-            throw $exception;
+                Log::warning('Cluster activation timeout Activity could not be completed.', ['exception' => $recordFailure::class]);
+            }
+
+            throw $failure;
         }
+    }
+
+    private function activationFailure(Request $request, Throwable $exception): Throwable
+    {
+        if ($request->routeIs('cluster:activate') && ! $exception instanceof ClusterActivationTimeout && $this->deadline->causedTimeout($exception)) {
+            return new ClusterActivationTimeout($exception);
+        }
+
+        return $exception;
     }
 
     /** @param Closure(): void $endDeadline */

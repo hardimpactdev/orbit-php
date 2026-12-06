@@ -28,6 +28,10 @@ final class CommandDeadline
 
     private bool $exceeded = false;
 
+    private bool $bounded = false;
+
+    private bool $cleaning = false;
+
     /** Seconds that callers hold back for later work of their own, such as a rollback; see `holding()`. */
     private float $heldSeconds = 0.0;
 
@@ -158,26 +162,93 @@ final class CommandDeadline
         }
     }
 
+    /**
+     * Limits a synchronous request within its caller's budget. Forward work leaves cleanup time
+     * available only to callers that explicitly enter cleanup.
+     *
+     * @return Closure(): void
+     */
+    public function startBoundedRequest(float $forwardSeconds, float $cleanupSeconds): Closure
+    {
+        $saved = [$this->expiresAt, $this->seconds, $this->cleanupReserveSeconds, $this->exceeded, $this->bounded, $this->cleaning];
+        $now = ($this->clock)();
+        $parentEnd = $this->expiresAt ?? INF;
+        $forwardEnd = min($now + $forwardSeconds, $parentEnd - $this->cleanupReserveSeconds - $this->heldSeconds);
+        $this->expiresAt = min($forwardEnd + $cleanupSeconds + $this->heldSeconds, $parentEnd);
+        $this->cleanupReserveSeconds = max(0.0, $this->expiresAt - $forwardEnd - $this->heldSeconds);
+        $this->seconds = $forwardSeconds + $cleanupSeconds;
+        $this->exceeded = false;
+        $this->bounded = true;
+        $this->cleaning = false;
+
+        return function () use ($saved): void {
+            [$this->expiresAt, $this->seconds, $this->cleanupReserveSeconds, $this->exceeded, $this->bounded, $this->cleaning] = $saved;
+        };
+    }
+
+    public function isBounded(): bool
+    {
+        return $this->bounded;
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure(): T  $operation
+     * @return T
+     */
+    public function cleanup(Closure $operation): mixed
+    {
+        if (! $this->bounded || $this->cleaning) {
+            return $operation();
+        }
+
+        $end = $this->expiresAt;
+        $this->expiresAt = min($end ?? INF, ($this->clock)() + $this->cleanupReserveSeconds);
+        $this->cleaning = true;
+
+        try {
+            return $operation();
+        } finally {
+            $this->expiresAt = $end;
+            $this->cleaning = false;
+        }
+    }
+
+    public function causedTimeout(Throwable $exception): bool
+    {
+        do {
+            if ($exception instanceof ResourceOperationException && $exception->errorCode === 'command.deadline_exceeded') {
+                return true;
+            }
+
+            $exception = $exception->getPrevious();
+        } while ($exception !== null);
+
+        return $this->bounded && $this->remaining() <= 0.001;
+    }
+
     public function clear(): void
     {
         $this->expiresAt = null;
         $this->cleanupReserveSeconds = 0.0;
         $this->exceeded = false;
+        $this->bounded = false;
+        $this->cleaning = false;
+    }
+
+    private function remaining(): float
+    {
+        $remaining = ($this->expiresAt ?? INF) - ($this->clock)() - $this->heldSeconds;
+
+        return ($this->bounded ? $this->cleaning : $this->exceeded)
+            ? $remaining
+            : $remaining - $this->cleanupReserveSeconds;
     }
 
     public function cap(float $localTimeout): float
     {
-        if ($this->expiresAt === null) {
-            return $localTimeout;
-        }
-
-        $remaining = $this->expiresAt - ($this->clock)();
-
-        if (! $this->exceeded) {
-            $remaining -= $this->cleanupReserveSeconds;
-        }
-
-        $remaining -= $this->heldSeconds;
+        $remaining = $this->remaining();
 
         if ($remaining <= 0.0) {
             throw $this->exceeded();

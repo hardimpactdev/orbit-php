@@ -1,0 +1,65 @@
+command: cluster:activate
+chart: cluster/activate
+target: app-prod
+sources: [gateway]
+baseline: [operations]
+cases:
+  - id: wait-out-private-dns-on-retry
+    batch: fresh-fleet
+    covers: []
+    summary: A private Route moves to the Router, but the client budget cannot fit its DNS grace. The old placement serves until the repeat can finish from the stored move time.
+    exclusive: true
+    timeout: 570
+    setup:
+      - cluster_activation_fixture: {member: app-dev}
+      - events_listen: {}
+    act:
+      - cluster_activation_grace_timeout: {}
+    expect:
+      - cluster_activation_facts: {}
+      - events:
+          has:
+            - event: activity.updated
+              where:
+                - {path: data.data.command, equals: "cluster:activate"}
+                - {path: data.data.error_code, equals: cluster.activation_timeout}
+            - event: activity.updated
+              where:
+                - {path: data.data.command, equals: "cluster:activate"}
+                - {path: data.data.status, equals: succeeded}
+  - id: timeout-before-cutover
+    batch: ufw-fault
+    covers: []
+    summary: A blocked Router allow write produces a typed HTTP timeout while the Cluster is inactive. Repeating activation expands the missing rules and preserves the foreign rule.
+    exclusive: true
+    timeout: 570
+    setup:
+      - cluster_activation_fixture: {member: gateway}
+    act:
+      - cluster_activation_firewall_timeout: {stall: allow}
+    expect:
+      - cluster_activation_facts: {}
+  - id: timeout-after-cutover
+    batch: full-list
+    covers: []
+    summary: The Cluster becomes active before a blocked Router prune. MCP returns the same typed timeout. The repeat removes a historical managed rule and keeps the foreign rule.
+    exclusive: true
+    timeout: 570
+    setup:
+      - cluster_activation_fixture: {member: gateway, stale_rule: true}
+    act:
+      - cluster_activation_firewall_timeout: {stall: delete}
+    expect:
+      - cluster_activation_facts: {}
+  - id: timeout-while-caddy-publishes
+    batch: node-down
+    covers: []
+    summary: Stopped publication workers leave a committed Route checkpoint and one pending Caddy Operation. The Cluster stays inactive through the typed timeout. The repeat uses the published revision and finishes.
+    exclusive: true
+    timeout: 570
+    setup:
+      - cluster_activation_fixture: {member: app-dev}
+    act:
+      - cluster_activation_caddy_timeout: {}
+    expect:
+      - cluster_activation_facts: {}

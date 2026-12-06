@@ -15,8 +15,10 @@ use App\Domain\Routes\RouteMutationReconciler;
 use App\Domain\Routes\RouteProvenance;
 use App\Domain\Shared\LifecycleStatus;
 use App\Domain\Shared\ResourceOperationException;
+use App\Infrastructure\Processes\CommandDeadline;
 use App\Models\Cluster;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 final readonly class UpdateClusterAction
@@ -42,7 +44,20 @@ final readonly class UpdateClusterAction
         );
     }
 
-    private function update(int $clusterId, UpdateClusterData $data): Cluster
+    public function activate(Cluster $cluster): Cluster
+    {
+        $data = new UpdateClusterData(
+            nameProvided: false, name: null, tldProvided: false, tld: null,
+            stateProvided: true, state: ClusterState::Active,
+        );
+
+        return $this->routerOperations->run(
+            $cluster->id,
+            fn (): Cluster => $this->update($cluster->id, $data, activation: true),
+        );
+    }
+
+    private function update(int $clusterId, UpdateClusterData $data, bool $activation = false): Cluster
     {
         $current = Cluster::query()->findOrFail($clusterId);
         $stateChanging = $data->stateProvided
@@ -52,11 +67,13 @@ final readonly class UpdateClusterAction
         $proposedTld = $data->tldProvided ? $data->tld : $current->tld;
         $proposedState = $data->state ?? $current->state;
         $tldChanging = $data->tldProvided && $proposedTld !== $current->tld;
-        $selectionChanging = $data->tldProvided || $stateChanging;
+        $convergeState = $activation || $stateChanging;
+        $selectionChanging = $data->tldProvided || $convergeState;
 
-        if ($stateChanging || $tldChanging) {
+        if ($convergeState || $tldChanging) {
             foreach ($this->routeReconciler()->activePrivatePlacementChanges(
                 clusterOverrides: [$clusterId => ['tld' => $proposedTld, 'state' => $proposedState]],
+                activation: $activation,
             ) as $change) {
                 if ($change['route']->isAnalyticsTracking()) {
                     $this->convergeRoute()->assertConvergible($change['route'], $change['domain'], allowGenerated: true);
@@ -70,11 +87,24 @@ final readonly class UpdateClusterAction
             $this->convergeGeneratedPrivateDomains($current, $proposedTld, $current->tld, $proposedState);
         }
 
-        if ($stateChanging) {
-            $this->lanIngress()->expand(
-                clusterOverrides: [$clusterId => ['state' => $data->state]],
-                clusterIds: [$clusterId],
-            );
+        if ($activation) {
+            $this->tldScope->assertClusterTldAvailable($current, $proposedTld, $proposedState);
+            $this->assertActiveRouterIfRequired($current, $proposedTld, $proposedState);
+        }
+
+        try {
+            if ($convergeState) {
+                $this->lanIngress()->expand(
+                    clusterOverrides: [$clusterId => ['state' => $proposedState]],
+                    clusterIds: [$clusterId],
+                );
+            }
+        } catch (Throwable $exception) {
+            if ($activation) {
+                $this->cleanupActivation($clusterId, $exception, dns: false);
+            }
+
+            throw $exception;
         }
 
         try {
@@ -88,7 +118,9 @@ final readonly class UpdateClusterAction
                 );
             }
         } catch (Throwable $exception) {
-            if ($stateChanging) {
+            if ($activation) {
+                $this->cleanupActivation($clusterId, $exception, dns: true);
+            } elseif ($stateChanging) {
                 $this->lanIngress()->prune(clusterIds: [$clusterId]);
             }
 
@@ -96,8 +128,8 @@ final readonly class UpdateClusterAction
         }
 
         try {
-            if ($stateChanging && ! $tldChanging) {
-                $this->convergeActivePrivateRoutes($current, $proposedState, $proposedTld);
+            if ($convergeState && ! $tldChanging) {
+                $this->convergeActivePrivateRoutes($current, $proposedState, $proposedTld, $activation);
             }
 
             $updated = DB::transaction(function () use ($clusterId, $data): Cluster {
@@ -138,12 +170,19 @@ final readonly class UpdateClusterAction
                 return $locked->refresh();
             });
         } catch (Throwable $exception) {
-            if ($selectionChanging) {
-                $this->dnsSelection()->prune(clusterIds: [$clusterId]);
-            }
+            if ($activation) {
+                // Keep both serving placements and their expanded ingress while a Route can resume.
+                if (! app(CommandDeadline::class)->causedTimeout($exception)) {
+                    $this->cleanupActivation($clusterId, $exception, dns: true);
+                }
+            } else {
+                if ($selectionChanging) {
+                    $this->dnsSelection()->prune(clusterIds: [$clusterId]);
+                }
 
-            if ($stateChanging) {
-                $this->lanIngress()->prune(clusterIds: [$clusterId]);
+                if ($stateChanging) {
+                    $this->lanIngress()->prune(clusterIds: [$clusterId]);
+                }
             }
 
             throw $exception;
@@ -153,11 +192,33 @@ final readonly class UpdateClusterAction
             $this->dnsSelection()->prune(clusterIds: [$clusterId]);
         }
 
-        if ($stateChanging) {
+        if ($convergeState) {
             $this->lanIngress()->prune(clusterIds: [$clusterId]);
         }
 
+        if ($activation) {
+            app(CommandDeadline::class)->cap(1.0);
+        }
+
         return $updated;
+    }
+
+    private function cleanupActivation(int $clusterId, Throwable $failure, bool $dns): void
+    {
+        try {
+            app(CommandDeadline::class)->cleanup(function () use ($clusterId, $dns): void {
+                if ($dns) {
+                    $this->dnsSelection()->prune(clusterIds: [$clusterId]);
+                }
+                $this->lanIngress()->prune(clusterIds: [$clusterId]);
+            });
+        } catch (Throwable $cleanupFailure) {
+            Log::warning('Cluster activation cleanup did not finish.', [
+                'cluster_id' => $clusterId,
+                'failure' => $failure::class,
+                'cleanup_failure' => $cleanupFailure::class,
+            ]);
+        }
     }
 
     private function convergeGeneratedPrivateDomains(
@@ -184,12 +245,13 @@ final readonly class UpdateClusterAction
         Cluster $cluster,
         ClusterState $proposedState,
         ?string $proposedTld,
+        bool $activation,
     ): void {
         $overrides = [$cluster->id => ['tld' => $proposedTld, 'state' => $proposedState]];
         $reconciler = $this->routeReconciler();
         $reconciler->validate(clusterOverrides: $overrides);
 
-        $changes = $reconciler->activePrivatePlacementChanges(clusterOverrides: $overrides);
+        $changes = $reconciler->activePrivatePlacementChanges(clusterOverrides: $overrides, activation: $activation);
         $converged = [];
 
         // Every Route is checked before the first one moves, so a refusal leaves them all in place.

@@ -9,6 +9,7 @@ use Orbit\Sdk\Responses\Clusters\ClusterResponse;
 use Saloon\Enums\Method;
 use Saloon\Http\Response;
 
+/** Returns the converged Cluster. Repeat this request after cluster.activation_timeout to finish convergence. */
 final class ActivateClusterRequest extends GatewayRequest
 {
     #[\Override]

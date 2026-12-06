@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Infrastructure\AgentCommands;
 
+use App\Infrastructure\Processes\CommandDeadline;
 use App\Infrastructure\Processes\CommandResult;
 use App\Infrastructure\Processes\ProtectedInput;
 use App\Infrastructure\Ssh\SshConnection;
@@ -88,6 +89,10 @@ final readonly class NativeAgentCommandRunner implements AdmissionAgentRunner, A
             throw new AgentCommandRefused($command, self::InstallFailed, "The pinned agent failed to install on Node [{$node->name}]; run node:converge to repair it.", ['pin' => $pin]);
         }
 
+        $commandDeadline = app(CommandDeadline::class);
+        if ($commandDeadline->isBounded()) {
+            $deadlineSeconds = max(0.0, $commandDeadline->cap($deadlineSeconds ?? (float) $spec->timeoutSeconds) - 0.5);
+        }
         $deadline = $deadlineSeconds === null ? null : microtime(true) + $deadlineSeconds;
         $outcome = $this->send($transport, $spec, $pin, $input, $deadline, output: $output, binaryInput: $binaryInput);
         if (($outcome['error']['code'] ?? null) === self::VersionMismatch) {

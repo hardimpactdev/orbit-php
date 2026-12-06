@@ -1,0 +1,273 @@
+"""Fixtures and evidence for the synchronous Cluster activation endpoint."""
+
+import ipaddress
+import json
+import shlex
+import time
+
+import registry
+from steps import SHIM_DIR, Infra, fleet_module, install_shim, remove_shim, ufw_rows
+
+ROUTER = 'app-prod'
+SQLITE = '/home/orbit/.orbit/gateway.sqlite'
+RETIRED_RULE = 'orbit:router-lan-https:2147483647'
+FOREIGN_RULE = 'proof-cluster-foreign'
+CADDY_WORKERS = [f'orbit-swamp-worker@{worker}.service' for worker in ('a', 'b', 'c')]
+
+
+def call(fleet, method, path, body=None, follow=None):
+    return fleet.api({'method': method, 'path': '/api/v1/' + path, 'body': body,
+                      'headers': {}, 'follow': follow, 'seconds': 300}, timeout=365)
+
+
+def require(answer, status, label):
+    body = answer.get('body') or {}
+    if answer['status'] != status:
+        raise Infra(f'{label}: HTTP {answer["status"]} {(body.get("error") or {}).get("code")}')
+    return body.get('data')
+
+
+def rows(fleet, sql):
+    done = fleet.incus_exec('gateway', ['sqlite3', '-readonly', '-json', '-cmd', '.timeout 3000', SQLITE, sql])
+    if done.returncode:
+        raise Infra(f'Cluster activation facts: {done.stderr.strip()}')
+    return json.loads(done.stdout or '[]')
+
+
+def shell(fleet, node, command):
+    done = fleet.sh(node, command)
+    if done.returncode:
+        raise Infra(f'{node}: Cluster activation fixture failed: {done.stderr.strip()}')
+    return done.stdout
+
+
+def input_rule(fleet, source, comment):
+    # Labelled case input: an older Orbit member rule or an unrelated operator rule already on the Router.
+    address = str(ipaddress.IPv4Address(fleet.nodes[ROUTER]['bridge']))
+    shell(fleet, ROUTER, shlex.join(['ufw', 'allow', 'proto', 'tcp', 'from', source, 'to', address,
+                                    'port', '443', 'comment', comment]))
+    if comment not in shell(fleet, ROUTER, 'ufw status numbered'):
+        raise Infra(f'Router did not report the planted {comment} rule')
+
+
+def stall_firewall(run, verb):
+    # Labelled case input: the real UFW command is held by the runner's existing fault shim.
+    install_shim(run, ROUTER)
+    shell(run.fleet, ROUTER, f'''printf '%s\n' {shlex.quote(verb)} > {SHIM_DIR}/stall.match
+        touch {SHIM_DIR}/stall
+        setsid nohup flock -x {SHIM_DIR}/stall sleep 100 </dev/null >/dev/null 2>&1 &
+        echo $! > {SHIM_DIR}/holder.pid
+        for attempt in 1 2 3 4 5; do
+            flock -n {SHIM_DIR}/stall true || exit 0
+            sleep 0.1
+        done
+        exit 1''')
+
+
+def signal_publication_workers(fleet, signal):
+    # Labelled case input: stop only the disposable worker processes. Admission and the Gateway stay available.
+    shell(fleet, 'gateway', shlex.join(['systemctl', 'kill', '--kill-whom=main', f'--signal={signal}', *CADDY_WORKERS]))
+
+
+def fixture(fleet, member):
+    router = int(fleet.nodes[ROUTER]['node_id'])
+    member_id = int(fleet.nodes[member]['node_id'])
+    cluster = require(call(fleet, 'POST', 'clusters', {'name': 'activation-proof'}), 201, 'create Cluster')['id']
+    for role, node_id in [(ROUTER, router), (member, member_id)]:
+        address = str(ipaddress.IPv4Address(fleet.nodes[role]['bridge']))
+        require(call(fleet, 'PATCH', f'nodes/{node_id}', {'lan_ip': address}), 200, f'set {role} LAN address')
+        require(call(fleet, 'PUT', f'clusters/{cluster}/nodes/{node_id}'), 200, f'attach {role}')
+    answer = call(fleet, 'PUT', f'clusters/{cluster}/router/{router}', follow='data.id')
+    require(answer, 202, 'assign Router')
+    operation = answer.get('operation') or {}
+    if operation.get('status') != 'succeeded':
+        raise Infra(f'Router assignment {operation.get("status")}: {operation.get("failed_step")} {operation.get("error_code")}')
+    routes = rows(fleet, f"""SELECT id, domain FROM routes WHERE status = 'active'
+        AND publication = 'private' AND kind = 'app' AND node_id = {member_id} ORDER BY id""")
+    if member == 'app-dev' and not routes:
+        raise Infra('the product fixture has no active private app Route on app-dev')
+    if member == 'gateway' and routes:
+        raise Infra('the Router-only fixture unexpectedly has a private app Route')
+    return {'cluster': cluster, 'router': router, 'member': member_id, 'routes': routes}
+
+
+@registry.step('cluster_activation_fixture', ('setup',), {'member'}, {'stale_rule'}, lock='global')
+def cluster_activation_fixture(run, args):
+    record = fixture(run.fleet, args['member'])
+    input_rule(run.fleet, '203.0.113.11', FOREIGN_RULE)
+    if args.get('stale_rule'):
+        input_rule(run.fleet, '203.0.113.12', RETIRED_RULE)
+    run.names.update({f'activation_{field}': value for field, value in record.items()})
+    run.evidence_text('cluster-activation-fixture.json', json.dumps(record, indent=2))
+    return []
+
+
+def activate(run, label, mcp=False):
+    cluster = int(run.names['activation_cluster'])
+    if mcp:
+        request = {'method': 'POST', 'path': '/mcp', 'headers': {}, 'body': {
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+            'params': {'name': 'cluster-activate', 'arguments': {'cluster': cluster}},
+        }}
+        answer = run.fleet.api(request, timeout=65)
+        body = answer.get('tool') or {}
+        status = body.get('status', answer['status'])
+        request_id = (body.get('meta') or {}).get('request_id') or answer.get('request_id')
+    else:
+        answer = call(run.fleet, 'POST', f'clusters/{cluster}/activate')
+        body = answer.get('body') or {}
+        status, request_id = answer['status'], answer.get('request_id')
+    result = {'status': status, 'elapsed': answer['secs'], 'request_id': request_id,
+              'state': (body.get('data') or {}).get('state'), 'code': (body.get('error') or {}).get('code')}
+    run.evidence_text(f'cluster-activation-{label}.json', json.dumps(result, indent=2))
+    run.names[f'activation_{label}_request'] = request_id
+    return result
+
+
+def cluster_state(run):
+    cluster = int(run.names['activation_cluster'])
+    return rows(run.fleet, f'SELECT state FROM clusters WHERE id={cluster}')[0]['state']
+
+
+def firewall_comments(run):
+    return shell(run.fleet, ROUTER, 'ufw status numbered')
+
+
+def check_timeout(run, result, state):
+    failures = []
+    if result['status'] != 504 or result['code'] != 'cluster.activation_timeout' or result['elapsed'] >= 60 or not result['request_id']:
+        failures.append(f'expected typed activation timeout before the client deadline: {result}')
+    if cluster_state(run) != state:
+        failures.append(f'Cluster should be {state} after the timeout')
+    return failures
+
+
+def check_activation(run, result):
+    if result['status'] != 200 or result['state'] != 'active' or cluster_state(run) != 'active':
+        return [f'expected completed activation: {result}']
+    return []
+
+
+@registry.step('cluster_activation_firewall_timeout', ('act',), {'stall'}, set(), lock='global')
+def cluster_activation_firewall_timeout(run, args):
+    verb = args['stall']
+    state = 'inactive' if verb == 'allow' else 'active'
+    try:
+        stall_firewall(run, verb)
+        result = activate(run, 'timeout', mcp=verb == 'delete')
+        failures = check_timeout(run, result, state)
+        if verb == 'delete' and RETIRED_RULE not in firewall_comments(run):
+            failures.append('the stalled prune removed the historical rule before the response')
+    finally:
+        remove_shim(run, ROUTER)
+    if failures:
+        return failures
+    return check_activation(run, activate(run, 'retry'))
+
+
+def only_route(run):
+    routes = run.names['activation_routes']
+    if len(routes) != 1:
+        raise Infra('the Cluster activation fixture requires one movable Route')
+    return routes[0]
+
+
+def route_state(run):
+    route = int(only_route(run)['id'])
+    return rows(run.fleet, f'''SELECT node_id, cluster_id, replacement_step, transition_node_id, transition_dns_moved_at
+        FROM routes WHERE id={route}''')[0]
+
+
+def probe_route(run, ip):
+    domain = only_route(run)['domain']
+    probe = ['curl', '--noproxy', '*', '--max-time', '6', '-sS', '--cacert', fleet_module.outer_ca(),
+             '--resolve', f'{domain}:443:{ip}', '-o', '/dev/null', '-w', '%{http_code}', f'https://{domain}/']
+    return run.fleet.must(probe, 'activated Route TLS probe', timeout=9).stdout.strip()
+
+
+@registry.step('cluster_activation_grace_timeout', ('act',), set(), set(), lock='global')
+def cluster_activation_grace_timeout(run, _args):
+    cluster = int(run.names['activation_cluster'])
+    # Labelled case input: spend part of the forward budget in the real Cluster lock, leaving less than DNS TTL.
+    lock = f'/home/orbit/.orbit/locks/cluster-router/cluster-{cluster}.lock'
+    shell(run.fleet, 'gateway', f'''setsid nohup flock -x {lock} sleep 22 </dev/null >/dev/null 2>&1 &
+        for attempt in 1 2 3 4 5; do
+            flock -n {lock} true || exit 0
+            sleep 0.1
+        done
+        exit 1''')
+    failures = check_timeout(run, activate(run, 'timeout'), 'inactive')
+    placement = route_state(run)
+    run.evidence_text('cluster-activation-grace.json', json.dumps(placement, indent=2))
+    member = int(run.names['activation_member'])
+    if placement['cluster_id'] != cluster or placement['transition_node_id'] != member or not placement['transition_dns_moved_at']:
+        return failures + ['the Route must retain the old placement and the DNS move time when grace cannot finish']
+    member_ip = rows(run.fleet, f'SELECT wireguard_ip FROM nodes WHERE id={member}')[0]['wireguard_ip']
+    if probe_route(run, member_ip) != '200':
+        failures.append('the old placement no longer serves during DNS grace')
+    return failures + check_activation(run, activate(run, 'retry'))
+
+
+def caddy_publications(run, cursor):
+    member = int(run.names['activation_member'])
+    return rows(run.fleet, f'''SELECT id, status, json_extract(result, '$.version') AS version FROM operations
+        WHERE id>{cursor} AND kind='route.caddy_converge' AND node_id={member} ORDER BY id''')
+
+
+@registry.step('cluster_activation_caddy_timeout', ('act',), set(), set(), lock='global')
+def cluster_activation_caddy_timeout(run, _args):
+    cursor = int(rows(run.fleet, 'SELECT max(id) AS id FROM operations')[0]['id'])
+    try:
+        signal_publication_workers(run.fleet, 'STOP')
+        failures = check_timeout(run, activate(run, 'timeout'), 'inactive')
+        builds = caddy_publications(run, cursor)
+        checkpoint = route_state(run)
+        run.evidence_text('cluster-activation-caddy-checkpoint.json', json.dumps({'route': checkpoint, 'builds': builds}, indent=2))
+        if (len(builds) != 1 or builds[0]['status'] not in ('queued', 'running', 'waiting')
+                or checkpoint['replacement_step'] is None or checkpoint['node_id'] != run.names['activation_member']):
+            failures.append('expected one pending Caddy Operation and a committed Route checkpoint before Cluster cutover')
+    finally:
+        signal_publication_workers(run.fleet, 'CONT')
+    if failures:
+        return failures
+    end = time.monotonic() + 120
+    while time.monotonic() < end:
+        prior = caddy_publications(run, cursor)[0]
+        if prior['status'] in ('succeeded', 'failed', 'cancelled', 'interrupted'):
+            break
+        time.sleep(1)
+    if prior['status'] != 'succeeded' or not prior['version']:
+        return [f'the restored Caddy Operation did not publish: {prior}']
+    failures = check_activation(run, activate(run, 'retry'))
+    if sum(build['version'] == prior['version'] for build in caddy_publications(run, cursor)) != 1:
+        failures.append('the retry republished the already completed Caddy revision')
+    return failures
+
+
+@registry.step('cluster_activation_facts', ('expect',), set(), set(), lock='global')
+def cluster_activation_facts(run, _args):
+    cluster = int(run.names['activation_cluster'])
+    member = int(run.names['activation_member'])
+    _, live = ufw_rows(run, ROUTER)
+    comments = [row['comment'] for row in live]
+    failures = [f'missing or duplicate Router LAN rule {prefix}:{member}' for prefix in
+                ('orbit:router-lan-https', 'orbit:router-lan-dns-udp', 'orbit:router-lan-dns-tcp')
+                if comments.count(f'{prefix}:{member}') != 1]
+    if FOREIGN_RULE not in comments or RETIRED_RULE in comments:
+        failures.append('the Router should keep the foreign rule and remove the old managed rule')
+    if rows(run.fleet, "SELECT id FROM operations WHERE kind='cluster.activate'"):
+        failures.append('activation wrote an Operation')
+    if not run.names['activation_routes']:
+        return failures
+    route = route_state(run)
+    if route['cluster_id'] != cluster or route['node_id'] is not None or route['transition_node_id'] is not None:
+        failures.append(f'Route did not settle on the Cluster: {route}')
+    domain = only_route(run)['domain']
+    router = rows(run.fleet, f'SELECT wireguard_ip FROM nodes WHERE id={int(run.names["activation_router"])}')[0]['wireguard_ip']
+    answer = shell(run.fleet, 'gateway', shlex.join(['dig', '+short', '+time=2', '+tries=1', f'@{fleet_module.NESTED_GATEWAY}', domain, 'A']))
+    if router not in answer.splitlines():
+        failures.append(f'private DNS did not select the Router for {domain}: {answer.strip()}')
+    reached = probe_route(run, router)
+    if reached != '200':
+        failures.append(f'the activated Route returned HTTP {reached}')
+    return failures

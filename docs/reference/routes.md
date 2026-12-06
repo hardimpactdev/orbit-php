@@ -320,6 +320,8 @@ Route updates never modify checkout source, Nodes, or Clusters. Orbit prepares n
 
 Node/Cluster TLD changes, Cluster activation/deactivation, and Node attach/detach preflight every affected private Route across the fleet before moving any Route (refusing if any active public Route would change domain or scope with `route.reconciliation_required`). Generated Routes recompute domains from the new effective TLD via replacement Routes; explicit Routes keep their domain; custom proxies keep Node scope; analytics tracking hosts follow their Instance's Route.
 
+[Cluster activation](/cli/cluster/activate) commits Route checkpoints before waiting for Caddy publication. The Cluster stays inactive until its Routes serve the intended placements. If the private DNS grace cannot finish within the activation budget, the old placement keeps serving and the repeat continues from the stored DNS move time. HTTP 504 `cluster.activation_timeout` also covers a timeout during cleanup after the Cluster became active. Repeating activation reconciles the live Router rules, DNS and Routes in either state.
+
 ### Replace a Cluster Router
 
 The [receipt-bound Router plan](/reference/gateway-engine#receipt-bound-tool-and-router-plans) can prepare the first Router for a Cluster with no TLD, Routes or eligible LAN rule. It refreshes APT and applies the Caddy and OpenSSL candidates under a Node publication hold. The hold lasts until settlement.
