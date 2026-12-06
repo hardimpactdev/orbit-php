@@ -1,5 +1,9 @@
 //! Typed Valkey reads and a guarded password change for one ACL user.
 
+#[path = "valkey_file.rs"]
+mod file;
+pub use file::valkey_acl_file_ensure;
+
 use std::io::{BufRead as _, BufReader, Read, Seek as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd as _;
@@ -205,7 +209,7 @@ pub fn valkey_endpoint_read(_: &crate::NodeSystem, input: &Value) -> Result<Valu
 
 impl Endpoint {
     fn attest(
-        self,
+        &self,
         check: impl FnOnce(TcpStream, Instant) -> Result<Value, Failure>,
     ) -> Result<Value, Failure> {
         if self.port == 0 || self.endpoint.port() == 0 || self.endpoint.ip().is_unspecified() {
@@ -587,6 +591,8 @@ impl Read for DeadlineRead<'_> {
 enum Resp {
     Pong,
     NoAuth,
+    UnsupportedAclLoad,
+    CommandError,
     Text(String),
     Integer(i64),
     Array(Vec<Resp>),
@@ -648,6 +654,9 @@ fn response(reader: &mut impl Read, depth: u8) -> Result<Resp, Failure> {
         b'+' if line == "PONG" => Ok(Resp::Pong),
         b'+' => Ok(Resp::Text(line.to_owned())),
         b'-' if line.starts_with("NOAUTH ") => Ok(Resp::NoAuth),
+        b'-' if line.starts_with("ERR Unknown subcommand or wrong number of arguments for 'LOAD'") =>
+            Ok(Resp::UnsupportedAclLoad),
+        b'-' => Ok(Resp::CommandError),
         b':' => line.parse().map(Resp::Integer).map_err(|_| failed()),
         b'$' => {
             let size = line

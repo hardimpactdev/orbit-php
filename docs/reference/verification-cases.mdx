@@ -60,7 +60,7 @@ The whole preparation ends with the managed database fixture (`database_fixture`
 2. It adds `RUST_FAMILIES` to the nested Gateway's `ORBIT_RUST_FAMILIES`: `database` and `database_import` (PHP routes the import endpoint through its own family), and `websocket` for the websocket app commands. It restarts the Rust Gateway when the `.env` changed.
 3. It makes the servers `proof-pgsql` and `proof-mysql` on app-dev through `POST /api/v1/database-servers` and follows each Operation to its end.
 
-The servers still ride `database_server.create`'s Swamp workflow until that operation migrates. The stamps cover the `.env`; the job's base check also requires app-dev's recorded recipient and both servers.
+Fixture servers use the Rust-owned `database_server.create` Operation. Its standalone `database:server:create` job covers each engine, executor refusal, replay, retry, and live Valkey ACL repair. The job’s server facts read only safe ownership, runtime and login evidence. The stamps cover the `.env`; the job's base check also requires app-dev's recorded recipient and both servers.
 
 ### The Metrics fixture
 

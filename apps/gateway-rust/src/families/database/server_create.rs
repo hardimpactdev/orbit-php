@@ -1,17 +1,8 @@
 use super::validation;
-use std::{
-    net::{Ipv4Addr, SocketAddr},
-    time::Duration,
-};
+use std::{net::SocketAddr, time::Duration};
 
 use laravel::{
-    axum::{
-        Extension,
-        body::Bytes,
-        extract::ConnectInfo,
-        http::{HeaderMap, StatusCode},
-        response::Response,
-    },
+    axum::http::{HeaderMap, StatusCode},
     db::AnyTransaction,
     routing::Routing,
 };
@@ -28,7 +19,7 @@ use crate::{
     firewall_ingress::PhpIngress,
 };
 
-const KIND: &str = "database_server.create";
+pub(super) const KIND: &str = "database_server.create";
 
 pub(super) fn register(routing: &mut Routing) {
     routing.api(|route| {
@@ -37,135 +28,6 @@ pub(super) fn register(routing: &mut Routing) {
             super::public_server_create::dispatch,
         );
     });
-}
-
-pub(super) async fn admit(
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Extension(ingress): Extension<PhpIngress>,
-    headers: HeaderMap,
-    raw: Bytes,
-) -> Response {
-    let request = activity_http::request_id(&headers);
-    activity_http::gateway_response(KIND, &request, async {
-        if let Some(denied) = authorize(peer).await? {
-            return Ok(denied);
-        }
-        let writer = engine::WRITER.lock().await;
-        let mut tx = gateway_db()?.begin().await?;
-        tx.query("update database_servers set id=id where 0").statement().await?;
-        if let Some(answer) = replay(&mut tx, KIND, &headers, &ingress, &request).await? {
-            return Ok(answer);
-        }
-        let input = match Input::parse(&raw) {
-            Ok(input) => input,
-            Err(answer) => return Ok(answer),
-        };
-        let input = match input.validated(&mut tx).await? {
-            Ok(input) => input,
-            Err(answer) => return Ok(answer),
-        };
-        let Some(node) = tx.query("select name, status, platform, wireguard_ip, lan_ip from nodes where id=?")
-            .bind(input.node_id).select_one_as::<Node>().await? else {
-            return Ok(invalid("node_id", "The selected node id is invalid."));
-        };
-        if let Some(answer) = node.check() {
-            return Ok(answer);
-        }
-        if let Some(server) = server(&mut tx, &input.slug).await? {
-            return Ok(if server.status == "removing" {
-                reject(StatusCode::CONFLICT, "database.server_removing", "The server has an unfinished removal intent.")
-            } else if server.node_id != input.node_id || server.driver != input.driver
-                || server.tag != input.tag || server.port != i64::from(input.port) {
-                reject(StatusCode::CONFLICT, "database.server_slug_conflict", &format!(
-                    "Database server [{}] already exists with a different Node, driver, tag or port.", input.slug))
-            } else {
-                outside_scope()
-            });
-        }
-        let Some(digest) = approved_digest(input.node_id).filter(|_| input.driver == "redis" && input.tag == "8.1") else {
-            return Ok(outside_scope());
-        };
-        if tx.query("select id from operations where target_type='node' and target_id=?
-            and kind in ('node.remove','node.role_remove') and status in ('queued','running','waiting') limit 1")
-            .bind(input.node_id).scalar::<i64>().await?.is_some() {
-            return Ok(reject(StatusCode::CONFLICT, "operation.target_busy", "Another Operation owns this target."));
-        }
-        if tx.query("select id from processes where owner_type=? and owner_id=? and name=?")
-            .bind(r"App\Models\Node").bind(input.node_id).bind(&input.slug).scalar::<i64>().await?.is_some() {
-            return Ok(reject(StatusCode::CONFLICT, "process.name_conflict", "A Process already owns this name on the Node."));
-        }
-        let ports = tx.query(r"select p.name, port.value as mapping from processes p, json_each(p.runtime_config, '$.ports') port
-             where p.runtime='docker' and port.type='text' and (
-               (p.owner_type='App\Models\Node' and p.owner_id=?) or
-               (p.owner_type in ('App\Models\Instance','instance') and p.owner_id in (select id from instances where node_id=?))
-             )")
-            .bind(input.node_id).bind(input.node_id).select_as::<PublishedPort>().await?;
-        if let Some(process) = ports.into_iter().find(|row| published_port(&row.mapping) == Some(input.port)) {
-            return Ok(reject(StatusCode::CONFLICT, "database.server_port_in_use", &format!(
-                "Process [{}] on Node [{}] already publishes port {}.", process.name, node.name, input.port)));
-        }
-        if super::credentials::recipient_in(&mut tx, input.node_id).await?.is_none() || !executor_ready(input.node_id).await {
-            tx.rollback().await?;
-            drop(writer);
-            return Ok(blocked(input.node_id, &ACTIONS, "fresh private Valkey provisioning").await);
-        }
-        let now = engine::now();
-        let endpoints = node.endpoints(input.port).ok_or_else(intent_invalid)?;
-        let volume = format!("orbit-{}-data", input.slug);
-        let ports: Vec<_> = endpoints.iter().map(|endpoint| format!("{endpoint}:6379")).collect();
-        let config = runtime_config(&volume, &ports);
-        let spec = spec_hash(&config, input.node_id)?;
-        let mut random = [0u8; 24];
-        getrandom::fill(&mut random).map_err(|_| intent_invalid())?;
-        let password = laravel::crypt::encrypt_string(&hex::encode(random)).map_err(|_| intent_invalid())?;
-        let server_id = tx.query("insert into database_servers
-            (slug,node_id,tag,port,root_password,status,driver,private_endpoints_managed,created_at,updated_at)
-            values (?,?,?,?,?,'provisioning','redis',1,?,?) returning id")
-            .bind(&input.slug).bind(input.node_id).bind(&input.tag).bind(i64::from(input.port))
-            .bind(password).bind(&now).bind(&now).insert_returning_id().await?.ok_or_else(intent_invalid)?;
-        let process_id = tx.query("insert into processes
-            (owner_type,owner_id,name,runtime,working_directory,runtime_config,restart_policy,desired_state,status,created_at,updated_at)
-            values (?,?,?,'docker','/data',?,'unless-stopped','running','provisioning',?,?) returning id")
-            .bind(r"App\Models\Node").bind(input.node_id).bind(&input.slug).bind(config)
-            .bind(&now).bind(&now).insert_returning_id().await?.ok_or_else(intent_invalid)?;
-        tx.query("update database_servers set process_id=? where id=?")
-            .bind(process_id).bind(server_id).statement().await?;
-        let container = format!("orbit-process-{process_id}-{}", input.slug);
-        let volume_identity = json!({"name": volume, "labels": {
-            "orbit.database.server.id": server_id.to_string(),
-            "orbit.database.volume.token": uuid::Uuid::new_v4().to_string()
-        }});
-        let intent = json!({
-            "server_id":server_id, "node_id":input.node_id, "driver":"redis", "process_id":process_id,
-            "created":true, "initialize":false, "container":container, "volume":volume_identity,
-            "endpoint":endpoints[0], "digest":digest,
-            "profile": {
-                "name":container, "image":format!("valkey/valkey@{digest}"), "command":COMMAND,
-                "working_directory":"/data", "volume":volume_identity, "volume_target":"/data",
-                "ports":{"6379":endpoints}, "health_command":["valkey-cli","PING"],
-                "labels":{"orbit.managed":"true","orbit.container.kind":"process",
-                    "orbit.process.id":process_id.to_string(),"orbit.process.spec":spec}
-            }
-        });
-        let keyed = key(&headers, &ingress);
-        let id = tx.query("insert into operations
-            (operation_version,kind,target_type,target_id,node_id,input,state,status,sequence,attempts,
-             triggered_by,request_id,idempotency_key,idempotency_fingerprint,lock_key,created_at,updated_at)
-            values (1,?,'database_server',?,?,?,'[]','queued',1,0,'operator',?,?,?,?,?,?) returning id")
-            .bind(KIND).bind(server_id).bind(input.node_id).bind(intent.to_string()).bind(&request)
-            .bind(keyed.map(|(key,_)| key)).bind(keyed.map(|(_,digest)| digest))
-            .bind(format!("process:{process_id}")).bind(&now).bind(&now)
-            .insert_returning_id().await?.ok_or_else(intent_invalid)?;
-        worker::record_start(&mut tx, id, &ENGINE).await?;
-        crate::firewall_notices::operation(&mut tx, id, true, true).await?;
-        let data = firewall::operation_data(&mut tx, id, false).await?;
-        tx.commit().await?;
-        drop(writer);
-        if engine::publish_start(id).await.is_err() {
-            tracing::error!(operation = id, "Database create start publish was not confirmed");
-        }
-        Ok(accepted(data, &request))
-    }.await)
 }
 
 const CREATE_FIELDS: &[&str] = &["slug", "node_id", "driver", "tag", "port"];
@@ -303,69 +165,6 @@ pub(super) fn published_port(spec: &str) -> Option<u16> {
     let (binding, container) = spec.rsplit_once(':')?;
     port(container)?;
     port(binding.rsplit(':').next()?)
-}
-
-#[derive(laravel::db::FromRow)]
-struct Node {
-    name: String,
-    status: String,
-    platform: String,
-    wireguard_ip: Option<String>,
-    lan_ip: Option<String>,
-}
-
-impl Node {
-    fn endpoints(&self, port: u16) -> Option<Vec<SocketAddr>> {
-        let wireguard = SocketAddr::from((
-            self.wireguard_ip.as_deref()?.parse::<Ipv4Addr>().ok()?,
-            port,
-        ));
-        let mut result = vec![wireguard];
-        if let Some(lan) = self.lan_ip.as_deref().filter(|ip| !ip.is_empty()) {
-            let endpoint = SocketAddr::from((lan.parse::<Ipv4Addr>().ok()?, port));
-            if endpoint != wireguard {
-                result.push(endpoint);
-            }
-        }
-        Some(result)
-    }
-
-    fn check(&self) -> Option<Answer> {
-        let wireguard = self.wireguard_ip.as_deref().unwrap_or_default();
-        if self.platform != "linux" {
-            return Some(reject(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "process.platform_unsupported",
-                &format!(
-                    "Processes are not supported on [{}] nodes yet.",
-                    self.platform
-                ),
-            ));
-        }
-        if self.status != "active" || wireguard.is_empty() {
-            return Some(reject(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "process.target_inactive",
-                &format!("Node [{}] is not active.", self.name),
-            ));
-        }
-        if !private_ipv4(wireguard)
-            || self
-                .lan_ip
-                .as_deref()
-                .is_some_and(|ip| !ip.trim().is_empty() && !private_ipv4(ip))
-        {
-            return Some(invalid(
-                "node_id",
-                "Database publication requires private IPv4 addresses.",
-            ));
-        }
-        None
-    }
-}
-
-fn private_ipv4(address: &str) -> bool {
-    address.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_private())
 }
 
 pub(super) async fn authorize(peer: SocketAddr) -> laravel::Result<Option<Answer>> {
@@ -592,121 +391,113 @@ mod tests {
         assert_eq!(published_port("[::1]:16379:6379/tcp"), Some(16379));
         assert_eq!(published_port("16379:6379"), Some(16379));
         assert_eq!(published_port("6379"), None);
-        assert!(private_ipv4("10.45.0.2"));
-        assert!(!private_ipv4("100.64.0.1"));
     }
 }
 
-const COMMAND: [&str; 7] = [
-    "valkey-server",
-    "--appendonly",
-    "yes",
-    "--dir",
-    "/data",
-    "--aclfile",
-    "/data/users.acl",
-];
-const HEALTH_ARGUMENTS: [&str; 10] = [
-    "--health-cmd",
-    "valkey-cli PING",
-    "--health-interval",
-    "2s",
-    "--health-timeout",
-    "5s",
-    "--health-retries",
-    "3",
-    "--health-start-period",
-    "300s",
-];
-const ACTIONS: [&str; 7] = [
-    "docker.image.ensure",
-    "docker.volume.dedicated",
-    "valkey.acl_file.create",
-    "docker.container.configured.create",
-    "docker.container.configured.health",
-    "valkey.endpoint.read",
-    "valkey.endpoint.authenticate",
-];
+const PULL: &str = "pull-image";
+const START: &str = "start-container";
+const SCRUB: &str = "scrub-container";
+const ACL_PREPARE: &str = "prepare-acl";
+const ACL_REPAIR: &str = "repair-acl";
+const SQL_LOGIN: &str = "check-admin";
+const SQL_FINAL_LOGIN: &str = "check-scrubbed-admin";
 
-fn runtime_config(volume: &str, ports: &[String]) -> String {
-    #[derive(serde::Serialize)]
-    struct Mount<'a> {
-        source: &'a str,
-        target: &'static str,
-        read_only: bool,
-    }
-
-    #[derive(serde::Serialize)]
-    struct Runtime<'a> {
-        image: &'static str,
-        command: [&'static str; 7],
-        environment: [(); 0],
-        ports: &'a [String],
-        volumes: [Mount<'a>; 1],
-    }
-
-    serde_json::to_string(&Runtime {
-        image: "valkey/valkey:8.1",
-        command: COMMAND,
-        environment: [],
-        ports,
-        volumes: [Mount {
-            source: volume,
-            target: "/data",
-            read_only: false,
-        }],
-    })
-    .expect("runtime config contains only JSON primitives")
-}
-
-fn spec_hash(config: &str, node: i64) -> laravel::Result<String> {
-    let health = serde_json::to_string(&HEALTH_ARGUMENTS).expect("fixed health arguments");
-    // Match the PHP renderer's field order and JSON_UNESCAPED_SLASHES.
-    let spec = format!(
-        r#"{{"runtime_config":{config},"working_directory":"/data","restart_policy":"unless-stopped","node_id":{node},"healthcheck_arguments":{health}}}"#
-    );
-    crate::process_admission::digest::spec(spec.as_bytes())
-}
-
-fn approved_digest(node: i64) -> Option<String> {
-    std::env::var(format!("SPIKE_VALKEY_81_DIGEST_{node}"))
-        .ok()
-        .filter(|digest| digest.strip_prefix("sha256:").is_some_and(valid_id))
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn intent_invalid() -> laravel::Error {
+pub(super) fn intent_invalid() -> laravel::Error {
     laravel::abort_with(500, "database.server_intent_invalid")
 }
 
-async fn executor_ready(node: i64) -> bool {
-    tokio::time::timeout(Duration::from_secs(2), engine::node_report(node))
+pub(super) async fn executor_ready(
+    tx: &mut AnyTransaction<'_>,
+    node: i64,
+    driver: &str,
+) -> laravel::Result<bool> {
+    if super::credentials::recipient_in(tx, node).await?.is_none() {
+        return Ok(false);
+    }
+    let report = tokio::time::timeout(Duration::from_secs(2), engine::node_report(node))
         .await
         .ok()
         .and_then(Result::ok)
-        .and_then(|report| serde_json::from_value::<NodeCapabilities>(report).ok())
-        .is_some_and(|report| {
-            ACTIONS.iter().all(|action| {
-                report.actions.iter().any(|entry| entry == action)
-                    && report.node_targets.iter().any(|entry| entry == action)
-            })
-        })
+        .and_then(|report| serde_json::from_value::<NodeCapabilities>(report).ok());
+    let needed = if driver == "redis" {
+        VALKEY_STEPS
+    } else {
+        SQL_STEPS
+    };
+    Ok(report.as_ref().is_some_and(|report| {
+        report
+            .features
+            .iter()
+            .any(|entry| entry == "docker.container.configured_database")
+            && needed
+                .iter()
+                .all(|step| super::create::reports_actions(Some(report), &[step.action]))
+    }))
 }
 
-pub(super) async fn order_secret(intent: &Value) -> laravel::Result<Option<(String, Value)>> {
+pub(super) async fn order_secret(
+    step: &str,
+    intent: &Value,
+) -> laravel::Result<Option<(String, Value)>> {
+    if !matches!(
+        step,
+        START | ACL_PREPARE | ACL_REPAIR | SQL_LOGIN | SQL_FINAL_LOGIN
+    ) {
+        return Ok(None);
+    }
     let node = intent["node_id"].as_i64().ok_or_else(intent_invalid)?;
     let server = intent["server_id"].as_i64().ok_or_else(intent_invalid)?;
+    let driver = intent["driver"].as_str().ok_or_else(intent_invalid)?;
+    if step == START && driver == "redis" {
+        return Ok(None);
+    }
     let recipient = super::credentials::recipient(node)
         .await?
         .ok_or_else(intent_invalid)?;
-    let ciphertext = gateway_db()?
-        .query("select root_password from database_servers where id=? and node_id=? and driver='redis' and default_open=0 and status='provisioning'")
-        .bind(server).bind(node).scalar::<String>().await?.ok_or_else(intent_invalid)?;
+    let db = gateway_db()?;
+    let ciphertext = db
+        .query("select root_password from database_servers where id=? and node_id=? and driver=?")
+        .bind(server)
+        .bind(node)
+        .bind(driver)
+        .scalar::<String>()
+        .await?
+        .ok_or_else(intent_invalid)?;
     let password = laravel::crypt::decrypt_string(&ciphertext).map_err(|_| intent_invalid())?;
-    Ok(Some((recipient, json!({"password":password}))))
+    if password.is_empty() || password.len() > 1024 || password.contains('\0') {
+        return Err(intent_invalid());
+    }
+    let secret = match step {
+        START => {
+            let variable = intent["password_variable"]
+                .as_str()
+                .ok_or_else(intent_invalid)?;
+            let mut env = json!({ (variable): password });
+            if driver == "pgsql" {
+                env["POSTGRES_INITDB_ARGS"] = json!("--auth-local=peer --auth-host=scram-sha-256");
+            }
+            json!({"environment":env})
+        }
+        ACL_PREPARE | ACL_REPAIR => {
+            let rows = db.query("select dc.username, dc.password, du.privileges from database_connections dc
+                left join database_users du on dc.id=du.database_connection_id and dc.username=du.username
+                where dc.database_server_id=? and dc.username not in ('','default') order by dc.id")
+                .bind(server).select_as::<(String, Option<String>, Option<String>)>().await?;
+            let mut users = std::collections::BTreeMap::new();
+            for (name, encrypted, rules) in rows {
+                let password =
+                    laravel::crypt::decrypt_string(&encrypted.ok_or_else(intent_invalid)?)
+                        .map_err(|_| intent_invalid())?;
+                users.insert(
+                    name,
+                    json!({"password":password, "rules":rules.ok_or_else(intent_invalid)?}),
+                );
+            }
+            json!({"password":password, "users":users})
+        }
+        _ => json!({"password":password}),
+    };
+    Ok(Some((recipient, secret)))
 }
 
 fn output(outcome: Outcome) -> Option<Value> {
@@ -716,148 +507,277 @@ fn output(outcome: Outcome) -> Option<Value> {
     serde_json::from_str(&stdout).ok()
 }
 
+fn valid_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn run_identity(outcome: Outcome) -> Option<Value> {
-    let observed = output(outcome)?;
-    let id = observed["id"].as_str().filter(|id| valid_id(id))?;
-    let started = observed["started_at"]
+    let found = output(outcome)?;
+    let id = found["id"].as_str().filter(|id| valid_id(id))?;
+    let started = found["started_at"]
         .as_str()
         .filter(|started| !started.is_empty())?;
     Some(json!({"id":id,"started_at":started}))
 }
 
-fn same_run(previous: &Value, observed: &Value) -> bool {
-    observed["id"] == previous["id"] && observed["started_at"] == previous["started_at"]
+fn run_input(intent: &Value, previous: Option<&Value>) -> laravel::Result<Value> {
+    let run = previous.ok_or_else(intent_invalid)?;
+    Ok(json!({"id":run["id"], "started_at":run["started_at"],
+        "port":intent["container_port"], "endpoint":intent["endpoint"]}))
 }
 
-fn endpoint_input(intent: &Value, previous: Option<&Value>) -> laravel::Result<Value> {
+fn verified(previous: Option<&Value>, observed: &Value, flag: &str) -> Option<Value> {
+    let run = previous?;
+    (observed[flag] == true
+        && observed["id"] == run["id"]
+        && observed["started_at"] == run["started_at"])
+        .then(|| run.clone())
+}
+
+fn health_input(intent: &Value, previous: Option<&Value>) -> laravel::Result<Value> {
     let run = previous.ok_or_else(intent_invalid)?;
+    Ok(json!({"id":run["id"],"started_at":run["started_at"],"profile":intent["profile"]}))
+}
+
+fn login_input(intent: &Value, previous: Option<&Value>) -> laravel::Result<Value> {
+    let run = previous.ok_or_else(intent_invalid)?;
+    let endpoint: SocketAddr = intent["endpoint"]
+        .as_str()
+        .ok_or_else(intent_invalid)?
+        .parse()
+        .map_err(|_| intent_invalid())?;
+    let (admin, database) = if intent["driver"] == "pgsql" {
+        ("postgres", "postgres")
+    } else {
+        ("root", "mysql")
+    };
     Ok(
-        json!({"id":run["id"],"started_at":run["started_at"],"port":6379,"endpoint":intent["endpoint"]}),
+        json!({"driver":intent["driver"], "database":database, "run":{
+            "id":run["id"], "started_at":run["started_at"], "host":endpoint.ip(),
+            "port":endpoint.port(), "container_port":intent["container_port"], "user":admin
+        }}),
     )
 }
 
-fn endpoint_evidence(
+fn login_evidence(_: &Value, previous: Option<&Value>, outcome: Outcome) -> Option<Value> {
+    verified(previous, &output(outcome)?, "authenticated")
+}
+
+fn pull_evidence(intent: &Value, _: Option<&Value>, outcome: Outcome) -> Option<Value> {
+    let proof = output(outcome)?;
+    let reference = proof["reference"].as_str()?;
+    let (repo, digest) = reference.split_once('@')?;
+    let expected = intent["profile"]["image"].as_str()?;
+    let wanted_repo = expected.split([':', '@']).next()?;
+    let actual_repo = repo.strip_prefix("docker.io/").unwrap_or(repo);
+    let actual_repo = actual_repo.strip_prefix("library/").unwrap_or(actual_repo);
+    (actual_repo == wanted_repo
+        && digest.strip_prefix("sha256:").is_some_and(valid_id)
+        && (!expected.contains('@') || expected.split_once('@')?.1 == digest))
+        .then(|| json!({"reference":format!("{wanted_repo}@{digest}")}))
+}
+
+/// Make the selected digest durable before the first container order can use it.
+pub(super) async fn pin_image(
+    tx: &mut AnyTransaction<'_>,
+    operation: i64,
+    step: &str,
     intent: &Value,
-    previous: Option<&Value>,
-    outcome: Outcome,
-    field: &str,
-) -> Option<Value> {
-    let run = previous?;
-    let observed = output(outcome)?;
-    (same_run(run, &observed)
-        && observed["endpoint"] == intent["endpoint"]
-        && observed[field] == true)
-        .then(|| run.clone())
+    evidence: &Value,
+) -> laravel::Result<()> {
+    if step != PULL {
+        return Ok(());
+    }
+    let image = evidence["reference"].as_str().ok_or_else(intent_invalid)?;
+    let process = intent["process_id"].as_i64().ok_or_else(intent_invalid)?;
+    let mut input = intent.clone();
+    input["runtime"]["image"] = json!(image);
+    input["profile"]["image"] = json!(image);
+    let runtime = &input["runtime"];
+    let profile = &input["profile"];
+    let spec = format!(
+        r#"{{"runtime_config":{runtime},"working_directory":{},"restart_policy":"unless-stopped","node_id":{},"healthcheck_arguments":{}}}"#,
+        profile["working_directory"], input["node_id"], input["health_arguments"],
+    );
+    input["profile"]["labels"]["orbit.process.spec"] =
+        json!(crate::process_admission::digest::spec(spec.as_bytes())?);
+    tx.query("update processes set runtime_config=json_set(runtime_config,'$.image',?) where id=?")
+        .bind(image)
+        .bind(process)
+        .statement()
+        .await?;
+    tx.query("update operations set input=? where id=?")
+        .bind(input.to_string())
+        .bind(operation)
+        .statement()
+        .await?;
+    Ok(())
+}
+
+const PULL_STEP: worker::StepDefinition = worker::StepDefinition {
+    name: PULL,
+    action: Action::DockerImagePull,
+    budget_ms: 240_000,
+    resend_ms: 224_000,
+    order_input: |intent, _| Ok(json!({"image":intent["profile"]["image"],"timeout_seconds":210})),
+    evidence: pull_evidence,
+    failure_code: |_| "database.server_image_pull_failed",
+};
+const START_STEP: worker::StepDefinition = worker::StepDefinition {
+    name: START,
+    action: Action::DockerContainerConfiguredCreate,
+    budget_ms: 60_000,
+    resend_ms: 40_000,
+    order_input: |intent, _| Ok(intent["profile"].clone()),
+    evidence: |_, _, outcome| run_identity(outcome),
+    failure_code: |_| "database.server_start_failed",
+};
+const HEALTH_STEP: worker::StepDefinition = worker::StepDefinition {
+    name: "wait-healthy",
+    action: Action::DockerContainerConfiguredHealth,
+    budget_ms: 110_000,
+    resend_ms: 93_000,
+    order_input: health_input,
+    evidence: |_, previous, outcome| verified(previous, &output(outcome)?, "healthy"),
+    failure_code: |_| "database.server_unhealthy",
+};
+const LOGIN_STEP: worker::StepDefinition = worker::StepDefinition {
+    name: SQL_LOGIN,
+    action: Action::DatabaseAdminLoginRead,
+    budget_ms: 35_000,
+    resend_ms: 26_000,
+    order_input: login_input,
+    evidence: login_evidence,
+    failure_code: |_| "database.server_login_failed",
+};
+
+const SQL_STEPS: &[worker::StepDefinition] = &[
+    PULL_STEP,
+    START_STEP,
+    HEALTH_STEP,
+    LOGIN_STEP,
+    worker::StepDefinition {
+        name: SCRUB,
+        order_input: |intent, previous| {
+            let mut profile = intent["profile"].clone();
+            profile["database"]["scrub"] = previous.ok_or_else(intent_invalid)?.clone();
+            Ok(profile)
+        },
+        failure_code: |_| "database.server_scrub_failed",
+        ..START_STEP
+    },
+    worker::StepDefinition {
+        name: "wait-scrubbed",
+        ..HEALTH_STEP
+    },
+    worker::StepDefinition {
+        name: SQL_FINAL_LOGIN,
+        ..LOGIN_STEP
+    },
+];
+
+const VALKEY_STEPS: &[worker::StepDefinition] = &[
+    PULL_STEP,
+    worker::StepDefinition {
+        name: ACL_PREPARE,
+        action: Action::ValkeyAclFileEnsure,
+        budget_ms: 45_000,
+        resend_ms: 32_000,
+        order_input: |intent, _| {
+            Ok(json!({"profile":intent["profile"], "default_open":intent["default_open"]}))
+        },
+        evidence: |_, _, outcome| {
+            (output(outcome)?["prepared"] == true).then(|| json!({"prepared":true}))
+        },
+        failure_code: |_| "database.valkey_acl_failed",
+    },
+    START_STEP,
+    worker::StepDefinition {
+        name: "wait-initial-valkey",
+        ..HEALTH_STEP
+    },
+    worker::StepDefinition {
+        name: ACL_REPAIR,
+        action: Action::ValkeyAclFileEnsure,
+        budget_ms: 70_000,
+        resend_ms: 60_000,
+        order_input: |intent, previous| {
+            Ok(
+                json!({"profile":intent["profile"],"default_open":intent["default_open"],
+            "run":run_input(intent, previous)?}),
+            )
+        },
+        evidence: |_, _, outcome| run_identity(outcome),
+        failure_code: |_| "database.valkey_acl_failed",
+    },
+    HEALTH_STEP,
+    worker::StepDefinition {
+        name: "check-passwordless",
+        action: Action::ValkeyEndpointRead,
+        budget_ms: 30_000,
+        resend_ms: 10_000,
+        order_input: run_input,
+        evidence: |intent, previous, outcome| {
+            let observed = output(outcome)?;
+            let run = previous?;
+            (observed["id"] == run["id"]
+                && observed["started_at"] == run["started_at"]
+                && observed["endpoint"] == intent["endpoint"]
+                && observed["requires_password"].as_bool()
+                    == intent["default_open"].as_bool().map(|open| !open))
+            .then(|| run.clone())
+        },
+        failure_code: |_| "database.server_login_failed",
+    },
+    worker::StepDefinition {
+        name: SQL_LOGIN,
+        action: Action::ValkeyEndpointAuthenticate,
+        budget_ms: 30_000,
+        resend_ms: 10_000,
+        order_input: |intent, previous| Ok(json!({"endpoint":run_input(intent, previous)?})),
+        evidence: login_evidence,
+        failure_code: |_| "database.server_login_failed",
+    },
+];
+
+pub(super) fn steps(intent: &Value) -> &'static [worker::StepDefinition] {
+    if intent["driver"] == "redis" {
+        VALKEY_STEPS
+    } else {
+        SQL_STEPS
+    }
 }
 
 pub(super) static ENGINE: worker::Definition = worker::Definition {
     kind: KIND,
-    fence: |intent| {
-        intent["process_id"]
-            .as_i64()
-            .map(|id| format!("process:{id}"))
-    },
-    steps: &[
-        worker::StepDefinition {
-            name: "pull-image",
-            action: Action::DockerImageEnsure,
-            budget_ms: 150_000,
-            resend_ms: 95_000,
-            order_input: |intent, _| {
-                Ok(
-                    json!({"name":"valkey/valkey","digest":intent["digest"],"state":"present","timeout_seconds":90}),
-                )
-            },
-            evidence: |_, _, outcome| {
-                matches!(outcome, Outcome::Applied { .. }).then(|| json!({"present":true}))
-            },
-            failure_code: |_| "database.server_image_pull_failed",
-        },
-        worker::StepDefinition {
-            name: "dedicate-volume",
-            action: Action::DockerVolumeDedicated,
-            budget_ms: 60_000,
-            resend_ms: 35_000,
-            order_input: |intent, _| Ok(intent["volume"].clone()),
-            evidence: |intent, _, outcome| {
-                (output(outcome)?["name"] == intent["volume"]["name"])
-                    .then(|| json!({"dedicated":true}))
-            },
-            failure_code: |_| "database.valkey_acl_failed",
-        },
-        worker::StepDefinition {
-            name: "write-acl",
-            action: Action::ValkeyAclFileCreate,
-            budget_ms: 45_000,
-            resend_ms: 15_000,
-            order_input: |intent, _| Ok(json!({"volume":intent["volume"],"filename":"users.acl"})),
-            evidence: |_, _, outcome| {
-                (output(outcome)?["created"] == true).then(|| json!({"created":true}))
-            },
-            failure_code: |_| "database.valkey_acl_failed",
-        },
-        worker::StepDefinition {
-            name: "start-container",
-            action: Action::DockerContainerConfiguredCreate,
-            budget_ms: 60_000,
-            resend_ms: 35_000,
-            order_input: |intent, _| Ok(intent["profile"].clone()),
-            evidence: |_, _, outcome| run_identity(outcome),
-            failure_code: |_| "database.server_start_failed",
-        },
-        worker::StepDefinition {
-            name: "wait-healthy",
-            action: Action::DockerContainerConfiguredHealth,
-            budget_ms: 90_000,
-            resend_ms: 65_000,
-            order_input: |intent, previous| {
-                let run = previous.ok_or_else(intent_invalid)?;
-                Ok(
-                    json!({"id":run["id"],"started_at":run["started_at"],"profile":intent["profile"]}),
-                )
-            },
-            evidence: |_, previous, outcome| {
-                let run = previous?;
-                let observed = output(outcome)?;
-                (same_run(run, &observed) && observed["healthy"] == true).then(|| run.clone())
-            },
-            failure_code: |_| "database.server_unhealthy",
-        },
-        worker::StepDefinition {
-            name: "check-passwordless",
-            action: Action::ValkeyEndpointRead,
-            budget_ms: 30_000,
-            resend_ms: 10_000,
-            order_input: endpoint_input,
-            evidence: |intent, previous, outcome| {
-                endpoint_evidence(intent, previous, outcome, "requires_password")
-            },
-            failure_code: |_| "database.server_login_failed",
-        },
-        worker::StepDefinition {
-            name: "check-admin",
-            action: Action::ValkeyEndpointAuthenticate,
-            budget_ms: 30_000,
-            resend_ms: 10_000,
-            order_input: |intent, previous| {
-                Ok(json!({"endpoint":endpoint_input(intent, previous)?}))
-            },
-            evidence: |intent, previous, outcome| {
-                endpoint_evidence(intent, previous, outcome, "authenticated")
-            },
-            failure_code: |_| "database.server_login_failed",
-        },
-    ],
-    project: |tx, intent, _| {
+    fence: |intent| Some(format!("database_server:{}", intent["server_id"].as_i64()?)),
+    steps: SQL_STEPS,
+    project: |tx, intent, evidence| {
         Box::pin(async move {
             let server = intent["server_id"].as_i64().ok_or_else(intent_invalid)?;
             let process = intent["process_id"].as_i64().ok_or_else(intent_invalid)?;
             let now = engine::now();
-            let servers = tx.query("update database_servers set status='active',updated_at=? where id=? and process_id=? and status='provisioning'")
-            .bind(&now).bind(server).bind(process).statement().await?;
-            let processes = tx.query("update processes set status='active',updated_at=? where id=? and status='provisioning'")
-            .bind(&now).bind(process).statement().await?;
-            if servers.rows_affected() != 1 || processes.rows_affected() != 1 {
+            let servers = tx.query("update database_servers set status='active',failed_step=null,error_code=null,updated_at=?
+                    where id=? and process_id=?")
+                .bind(&now).bind(server).bind(process).statement().await?;
+            let processes = tx
+                .query(
+                    "update processes set status='active',desired_state='running',runtime_config=?,
+                working_directory=?,restart_policy='unless-stopped',updated_at=? where id=?",
+                )
+                .bind(intent["runtime"].to_string())
+                .bind(intent["profile"]["working_directory"].as_str())
+                .bind(&now)
+                .bind(process)
+                .statement()
+                .await?;
+            if servers.rows_affected() != 1
+                || processes.rows_affected() != 1
+                || !evidence["id"].is_string()
+            {
                 return Err(intent_invalid());
             }
             Ok(json!({"backend":"active"}))
@@ -866,15 +786,16 @@ pub(super) static ENGINE: worker::Definition = worker::Definition {
     project_failure: Some(|tx, intent, _, step, code| {
         Box::pin(async move {
             let public_step = match step {
-                "pull-image" => "Pull the image",
-                "dedicate-volume" | "write-acl" => "Write the ACL file",
-                "start-container" => "Start the container",
-                "wait-healthy" => "Wait until healthy",
+                PULL => "Pull the image",
+                ACL_PREPARE | ACL_REPAIR => "Write the ACL file",
+                START => "Start the container",
+                SCRUB | "wait-scrubbed" | SQL_FINAL_LOGIN => "Remove the startup password",
+                "wait-healthy" | "wait-initial-valkey" => "Wait until healthy",
                 _ => "Check the admin login",
             };
-            tx.query("update database_servers set status='failed',failed_step=?,error_code=?,updated_at=? where id=? and status='provisioning'")
-            .bind(public_step).bind(code).bind(engine::now())
-            .bind(intent["server_id"].as_i64().ok_or_else(intent_invalid)?).statement().await?;
+            tx.query("update database_servers set status='failed',failed_step=?,error_code=?,updated_at=? where id=? and status<>'active'")
+                .bind(public_step).bind(code).bind(engine::now())
+                .bind(intent["server_id"].as_i64().ok_or_else(intent_invalid)?).statement().await?;
             Ok(public_step)
         })
     }),

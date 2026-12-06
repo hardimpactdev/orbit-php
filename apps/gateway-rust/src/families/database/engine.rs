@@ -74,6 +74,8 @@ fn extension(kind: &str) -> Option<&'static Extension> {
 fn steps_for(def: &Definition, intent: &Value) -> &'static [StepDefinition] {
     if def.kind == super::read::KIND {
         super::read::steps(intent)
+    } else if def.kind == super::server_create::KIND {
+        super::server_create::steps(intent)
     } else {
         def.steps
     }
@@ -509,8 +511,8 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         _ if def.kind == super::user_create::KIND => {
             super::user_create::order_secret(run.spec.action, &run.intent).await?
         }
-        Action::ValkeyAclFileCreate | Action::ValkeyEndpointAuthenticate => {
-            super::server_create::order_secret(&run.intent).await?
+        _ if def.kind == super::server_create::KIND => {
+            super::server_create::order_secret(run.spec.name, &run.intent).await?
         }
         Action::ValkeyAclUserEnsure => {
             super::server_close::order_secret(run.spec.action, &run.intent).await?
@@ -915,6 +917,9 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
             )
             .await?;
             return tx.commit().await;
+        }
+        if def.kind == super::server_create::KIND {
+            super::server_create::pin_image(&mut tx, id, &name, &run.intent, &proof).await?;
         }
         settle_step(&mut tx, &run, Some(&proof), None).await?;
         if def.kind == super::user_create::KIND && name == super::user_create::INVENTORY {

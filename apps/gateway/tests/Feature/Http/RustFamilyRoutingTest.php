@@ -601,6 +601,37 @@ it('forwards database server creation input unchanged', function (string $driver
         && $request->hasHeader('X-Orbit-Ingress-Peer', $this->caller->wireguard_ip));
 })->with(['redis', 'pgsql', 'mysql']);
 
+it('refuses database server create before writes on every PHP fallback route', function (bool $excluded): void {
+    config([
+        'orbit.rust_families' => $excluded ? 'database_server' : '',
+        'orbit.rust_excluded_operations' => $excluded ? 'database_server.create' : '',
+        'orbit.rust_socket' => '/test/database.sock',
+        'app.url' => 'https://gateway.orbit',
+    ]);
+    $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
+    Http::fake();
+    Bus::fake();
+    $body = ['slug' => 'server-new', 'node_id' => $this->target->id, 'driver' => 'redis'];
+    $this->postJson('/api/v1/database-servers', $body, ['X-Orbit-Client' => 'cli'])
+        ->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+
+    $tool = ['name' => 'database-server-create', 'arguments' => $body];
+    foreach (['/mcp', '/mcp/search'] as $endpoint) {
+        $params = $endpoint === '/mcp' ? $tool : ['name' => 'execute_tools', 'arguments' => ['calls' => [$tool]]];
+        $this->postJson('https://gateway.orbit'.$endpoint, [
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => $params,
+        ], ['X-Orbit-Ingress-Peer' => $this->caller->wireguard_ip])
+            ->assertOk()->assertSee('database.executor_unavailable', false);
+    }
+
+    expect(DatabaseServer::query()->count())->toBe(0)
+        ->and(App\Models\Process::query()->count())->toBe(0)
+        ->and(Operation::query()->count())->toBe(0)
+        ->and(Activity::query()->where('command', 'database:server:create')->count())->toBe(0);
+    Bus::assertNotDispatched(StartAdmittedSwampRun::class);
+    Http::assertNothingSent();
+})->with([false, true]);
+
 it('serves database server reads in PHP with the Rust socket configured', function (): void {
     config(['orbit.rust_families' => 'database_server', 'orbit.rust_socket' => '/test/valkey.sock']);
     $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);

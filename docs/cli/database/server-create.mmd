@@ -1,162 +1,35 @@
 sequenceDiagram
-  %% Target design: ADR 0244 task, single-swamp-node, DECISIONS R1-R4 (root password by vault key), docs/reference/database-servers.md. Valkey adoption (--process, --connection) removed.
-  %% Tightened: flow-tighten 2026-11-02, rules 14, 22 (secrets from the vault on stdin, one bounded timeout wait, docker exec -i login; no script read, report or assert step).
-  %% status: draft
+  %% status: reviewed
   %% command: database:server:create
   %% kind: database_server.create
-  autonumber
   %% lane CLI icon=terminal pill=caller tone=gray
   %% lane GW icon=gateway pill=intent tone=blue
-  %% lane SW icon=workflow pill=executes tone=green
-  %% lane N icon=server pill=target tone=amber
-  participant CLI as CLI / MCP<br/>orbit · MCP tools
-  participant GW as Gateway<br/>Laravel API
-  participant SW as Swamp<br/>serve on Node 209
-  participant N as Target Node<br/>reached over ssh
-  CLI->>GW: database:server:create<br/>app-mysql --node=12
-  %%> Command:
-  %%> - `orbit database:server:create app-mysql --node=12`
-  %%> - syntax: `<slug> --node=NODE [--driver=mysql|pgsql|redis] [--tag=TAG] [--port=PORT] [--idempotency-key=KEY] [--json]`
-  %%> Input:
-  %%> - the slug of the Database server as the argument, lowercase kebab, at most 63 characters
-  %%> - the Node, and optionally the driver, the image tag and the port
-  %%> Defaults:
-  %%> - driver `mysql`; a `redis` server runs Valkey
-  %%> - tag `8.4` for mysql, `18` for pgsql, `8.1` for redis
-  %%> - port `3306`, `5432` or `6379`
-  %%> Not included:
-  %%> - adopting an existing Valkey Process with `--process` and `--connection`; both adoptions are done, so the option is removed
-  opt --tag
-    Note over GW: Set the image tag
-    %%> What it changes:
-    %%> - Replace the selected driver's default image tag.
+  %% lane N icon=server pill=executes tone=amber
+  participant CLI as CLI / MCP
+  participant GW as Gateway<br/>Rust admission and worker
+  participant N as Target Node<br/>Orbit executor
+  CLI->>GW: POST /api/v1/database-servers
+  Note over GW: Validate request and qualify executor
+  %%> Checks the active Linux Node, private ports, server slug and live executor capability.
+  %%> Refuses with database.executor_unavailable before recording anything when the capability or recipient is missing.
+  Note over GW: Reserve Server, Process and Operation
+  %%> The server fence protects the durable server credential and volume across retries.
+  GW-->>CLI: HTTP 202 and Operation ID
+  %%> Poll the Operation or follow its events until it settles.
+  GW->>N: Signed pull order over NATS
+  N-->>GW: Pinned image receipt
+  alt Valkey
+    GW->>N: Prepare ACL, start exact run and verify health
+    GW->>N: Apply saved ACL with ACL LOAD
+    %%> Restart the attested container only when its configuration cannot reload the managed file.
+    GW->>N: Verify NOAUTH when closed and authenticated PING
+  else MySQL or PostgreSQL
+    GW->>N: Start with sealed first-start environment if needed
+    GW->>N: Check health and admin TCP login
+    GW->>N: Recreate without password environment on the same volume
+    GW->>N: Recheck health and admin TCP login
   end
-  opt --port
-    Note over GW: Set the private port
-    %%> What it changes:
-    %%> - Replace the selected driver's default published port.
-  end
-  Note over GW: Validate, record server<br/>app-mysql: provisioning · #5150
-  %%> Requirements:
-  %%> - your Node has an access grant to Node 12
-  %%> - Node 12 is an active Linux Node with Docker and a WireGuard address
-  %%> - no other Database server has the slug, or this is the same request again (then it continues)
-  %%> - no other Process on Node 12 publishes port 3306
-  %%> - no removal of app-mysql is unfinished
-  %%> What it does:
-  %%> - generates the root password and stores it encrypted on the Database server record
-  %%> - records the Docker Node Process `app-mysql` with image `mysql:8.4` and volume `orbit-app-mysql-data`
-  %%> - takes the lock for app-mysql, so no database change runs on it at the same time
-  %%> Result:
-  %%> - Database server app-mysql recorded with status provisioning
-  %%> - task #5150 recorded with the full intent
-  %%> - nothing has happened on the Node yet
-  GW->>SW: Store the root password<br/>vault orbit-control-inputs
-  %%> What it does:
-  %%> - writes the first-start line `MYSQL_ROOT_PASSWORD=…` under `database-server-create-start-5150`
-  %%> - writes the login check, the root password line and `SELECT 1`, under `database-server-create-login-5150`
-  %%> - for redis: also writes the ACL file, which holds only password hashes, under `database-server-create-intent-5150`
-  %%> Why:
-  %%> - the password never enters the intent, the run inputs, the Process record, a file or a command argument (R3)
-  %%> - steps read each value whole with `vault.get` and pass it on standard input
-  GW->>SW: Start run, full intent<br/>operation-database-server-create
-  %%> What it does:
-  %%> - starts one Swamp run on serve (Node 209)
-  %%> Inputs:
-  %%> - driver, image, port, container name and volume
-  %%> - the private bindings: Node 12's WireGuard address, and its LAN address when it has one
-  %%> - the vault key names of the password and the ACL file, never the values
-  %%> - Node 12's address and SSH host keys; the SSH identity comes from the `swamp` role
-  GW-->>CLI: 202 Accepted<br/>task #5150
-  %%> What you get:
-  %%> - the task number, at once
-  %%> Next:
-  %%> - the CLI follows the task with `operation:show`
-  SW->>N: Pull the image<br/>cfgmgmt docker_image present
-  %%> How:
-  %%> - Swamp reaches Node 12 from 209 with the official `@swamp/cfgmgmt/docker_image` behavior, `ensure: present`
-  %%> What it does:
-  %%> - pulls `mysql:8.4`; an image that is already present is kept
-  opt --driver
-    Note over GW: Select the server driver
-    %%> What it changes:
-    %%> - replace default mysql with pgsql or redis; choose that driver's image, port and login check
-    %%> - Valkey writes the ACL file and skips the first-start environment and its removal
-    opt selected driver is redis
-      SW->>N: Write the ACL file<br/>@swamp/cfgmgmt/file · 0600
-      %%> What it does:
-      %%> - writes `users.acl` into the data volume with one line for the user `default` and the SHA-256 hash of the admin password
-      %%> - it holds only hashes
-      %%> Why:
-      %%> - Valkey starts only from this file; without it Valkey refuses to start, so a damaged server stays closed
-      %%> Repair:
-      %%> - on an active Valkey server, the same command rebuilds the file from the records, with every ACL user
-    end
-  end
-  SW->>N: Start the container<br/>stdin env · docker run
-  %%> What it does:
-  %%> - starts `app-mysql` with the volume, the health probe and the port bound only on the private addresses, as one `docker run` argv
-  %%> - for mysql and pgsql: `--env-file /dev/stdin` reads `MYSQL_ROOT_PASSWORD` or `POSTGRES_PASSWORD` from `vault.get`; no file holds it
-  %%> - for pgsql it also reads `POSTGRES_INITDB_ARGS=--auth-local=peer --auth-host=scram-sha-256`: the image's initdb would trust the socket and the loopback for every user
-  %%> - for redis: no environment; Valkey runs with `--aclfile /data/users.acl`
-  %%> - a rerun keeps an existing container and continues from it
-  %%> Never:
-  %%> - binds `0.0.0.0`, an IPv6 wildcard or a public address
-  SW->>N: Wait until healthy<br/>@swamp/ssh exec · timeout 60
-  %%> What it does:
-  %%> - one bounded command: `timeout 60` around Docker's health status, read until it reports `healthy`
-  %%> - Docker owns the probe, which uses TCP: MySQL and PostgreSQL accept it only after first-start initialization; 60 s without `healthy` fails the step
-  %%> Why:
-  %%> - Swamp has no wait primitive, so one bounded command waits (Q-WAIT)
-  SW->>N: Check the admin login<br/>docker exec -i · SELECT 1
-  %%> What it does:
-  %%> - one `docker exec -i` that reads the root password from the first stdin line inside the container, logs in over TCP and runs `SELECT 1`
-  %%> - for redis: logs in as `default` and sends `PING`
-  %%> - the Gateway checks the answer, `1` or `PONG`, in the run's native result
-  %%> Why:
-  %%> - only the final server accepts this login, so the next step never recreates a container that is still initializing
-  SW->>N: Remove the first-start env<br/>recreate · wait again
-  %%> When:
-  %%> - the default MySQL create, or PostgreSQL initialization; skipped for Valkey and an active SQL server retry
-  %%> What it does:
-  %%> - one bounded command removes `app-mysql` and starts it again without `--env-file`; the data volume keeps the password
-  %%> - waits for Docker to report it healthy again; this is the end check for mysql and pgsql
-  %%> Result:
-  %%> - the password is absent from the container environment and `docker inspect`
-  alt every step succeeds
-    N-->>SW: healthy, login works
-    %%> Returns:
-    %%> - the container is healthy and the admin login works
-    SW-->>GW: Run succeeded<br/>terminal event
-    %%> How the Gateway learns it:
-    %%> - its shared run reader sees the terminal event; Swamp never calls the Gateway
-    Note over GW: Record result<br/>app-mysql: active · task succeeded
-    %%> Result:
-    %%> - Database server app-mysql becomes active, and its Process runs
-    %%> - task #5150 succeeds
-    %%> - `database:create --server=app-mysql` can now create databases on it
-  else a step fails
-    N--xSW: exit ≠ 0 or unhealthy
-    %%> When:
-    %%> - the pull fails, the container does not become healthy, or the admin login fails
-    SW--xGW: Run failed<br/>error_code, failed step
-    %%> The Gateway reads:
-    %%> - which step failed and its error code, such as `database.server_start_failed`
-    Note over GW: Mark the server failed<br/>task failed · rerun after a fix
-    %%> Result:
-    %%> - Database server app-mysql is marked failed, with the failed step
-    %%> - task #5150 fails
-    %%> On the Node:
-    %%> - the container and the volume stay as they are; there is no rollback
-    %%> - that is safe: a rerun reuses the recorded password, Process and volume
-    %%> Retry:
-    %%> - run the same command again after fixing the cause; it is a new task and continues from the current state
-  end
-  loop every 2 s until terminal
-    CLI->>GW: operation:show #5150
-    %%> What it does:
-    %%> - asks for the task's status every 2 seconds until it has ended
-    GW-->>CLI: status + result
-    %%> Returns:
-    %%> - the current status, and the result once the task has ended
-  end
+  N-->>GW: Signed exact-run receipts
+  GW-->>CLI: Terminal Operation
+  %%> Success marks the Server and Process active.
+  %%> A retry can reuse the original server, credential and volume after a failed start.
