@@ -270,10 +270,13 @@ class PrepFixtureTest(unittest.TestCase):
 
     def test_reservation_wait_does_not_read_pairing(self):
         run = fake_run()
-        with patch.object(instance_complete, 'gateway_rows', side_effect=[[{'state': 'preparing'}], [{'state': 'ready'}]]) as rows:
+        replies = [[{'state': 'open', 'create_status': 'running'}], [{'state': 'open', 'create_status': 'succeeded'}]]
+        with patch.object(instance_complete, 'gateway_rows', side_effect=replies) as rows:
             self.assertEqual(instance_complete.conn_reservation_ready_fixture(
                 run, {'reservation': 'bf64eb09-8280-4b79-b28f-786e7eff902e'}), [])
-        self.assertTrue(all('SELECT state FROM conn_reservations' in call.args[1] for call in rows.call_args_list))
+        for call in rows.call_args_list:
+            self.assertIn('o.id=r.create_operation_id', call.args[1])
+            self.assertNotIn('pairing', call.args[1])
 
     def test_migration_checkout_refuses_to_clone_unrelated_repository(self):
         run = fake_run()

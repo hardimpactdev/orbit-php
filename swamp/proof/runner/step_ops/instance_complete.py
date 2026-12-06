@@ -134,12 +134,22 @@ def conn_reservation_ready_fixture(run, args):
         raise Infra('conn_reservation_ready_fixture: expected seconds from 1 to 600')
     end = time.monotonic() + seconds
     state = None
+    status = None
     while time.monotonic() < end:
-        rows = gateway_rows(run, f"SELECT state FROM conn_reservations WHERE id='{reservation}'")
+        # The API's ready state comes from the create Operation. The row stays open.
+        rows = gateway_rows(run, f"""
+            SELECT r.state, o.status AS create_status
+            FROM conn_reservations r
+            LEFT JOIN operations o ON o.id=r.create_operation_id
+            WHERE r.id='{reservation}' AND datetime(r.expires_at) > CURRENT_TIMESTAMP
+        """)
         state = rows[0]['state'] if rows else None
-        if state == 'ready':
+        status = rows[0]['create_status'] if rows else None
+        if state != 'open':
+            break
+        if status == 'succeeded':
             return []
-        if state != 'preparing':
+        if status in ('failed', 'cancelled', 'interrupted'):
             break
         run.sleep(1)
-    return [f'Conn reservation expected ready, got {state!r}']
+    return [f'Conn reservation expected ready, got state={state!r} create={status!r}']
