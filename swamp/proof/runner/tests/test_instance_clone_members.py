@@ -31,7 +31,8 @@ class CloneMemberProofTest(unittest.TestCase):
             with self.subTest(case=case.id):
                 methods = [(step.args['method'], step.args['path']) for step in case.setup if step.name == 'api']
                 self.assertEqual(methods, [('POST', 'projects/${member_project}/process-definitions'),
-                                           ('POST', 'projects/${member_project}/schedule-definitions')])
+                                           ('POST', 'projects/${member_project}/schedule-definitions'),
+                                           ('PUT', 'instances/${member_candidate}/environment/CLONE_PROOF_VALUE')])
                 self.assertTrue(case.exclusive)
         self.assertIs(steps.FUNCTIONS['prod_clone_member_run'], members.prod_clone_member_run)
 
@@ -73,9 +74,9 @@ class CloneMemberProofTest(unittest.TestCase):
                     'source_definition_id': 'definition-two'}
         self.lane.db.side_effect = [[process], [schedule], [{**process, 'id': 43}], [schedule]]
         self.assertEqual(members.prod_clone_member_facts(self.run, {'name': 'proof', 'command': '731'}), [])
-        self.assertEqual(self.lane.guest.call_args.args[-8:], (
+        self.assertEqual(self.lane.guest.call_args.args[-7:], (
             'orbit-process-42-clone-worker.service', f'orbit-schedule-{SCHEDULE}.service', f'orbit-schedule-{SCHEDULE}.timer',
-            '/etc/orbit/processes/42', 42, SCHEDULE, '731', 'yes',
+            '/home/orbit-app-12/.env', 42, SCHEDULE, '731',
         ))
         with self.assertRaisesRegex(ProofFailure, 'retry replaced the member records'):
             members.prod_clone_member_facts(self.run, {'name': 'proof', 'command': '732'})

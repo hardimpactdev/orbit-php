@@ -34,7 +34,7 @@ uses(LazilyRefreshDatabase::class);
 require_once __DIR__.'/../Domain/Instances/ContainerInstanceHelpers.php';
 
 /** @return array{Instance,Node,array{node_id:int,name:string,preview_name:string},ArrayObject,ArrayObject} */
-function productionCloneMembersFixture(int $planStatus = 200, string $runtime = 'systemd', bool $memberWorker = true, bool $historicalEnv = false): array
+function productionCloneMembersFixture(int $planStatus = 200, string $runtime = 'systemd', bool $memberWorker = true, bool $managedEnv = false): array
 {
     Queue::fake();
     $plan = new ArrayObject;
@@ -84,7 +84,8 @@ function productionCloneMembersFixture(int $planStatus = 200, string $runtime = 
     test()->postJson("/api/v1/projects/{$project->id}/process-definitions", ['name' => 'worker', 'environments' => ['production'],
         'spec' => ['runtime' => $runtime, 'command' => $runtime === 'docker' ? ['sleep', '131'] : ['/bin/sleep', '131'],
             ...($runtime === 'docker' ? ['image' => 'busybox:1.36'] : [])]])->assertCreated();
-    if ($historicalEnv) {
+    // Synthetic input for the binding test. The public API forbids environment on this definition shape.
+    if ($managedEnv) {
         $definition = ProcessDefinition::query()->where('project_id', $project->id)->sole();
         $definition->update(['spec' => [...$definition->spec, 'environment' => ['PROOF_FIXTURE' => 'clone-value']]]);
     }
@@ -133,8 +134,8 @@ it('binds covered members and refreshes the failed Process render on retry', fun
         ->and(Schedule::query()->sole()->id)->toBe($schedule->id);
 });
 
-it('binds historical Process environment bytes only through the keyed path and private content store', function (): void {
-    [$candidate, , $body, , $blobs] = productionCloneMembersFixture(historicalEnv: true);
+it('binds stored managed Process environment bytes through the keyed path and private content store', function (): void {
+    [$candidate, , $body, , $blobs] = productionCloneMembersFixture(managedEnv: true);
     $reply = $this->postJson("/api/v1/instances/{$candidate->id}/clone", $body)->assertAccepted()
         ->assertJsonMissingPath('data.input.rust_clone.members');
     $process = Process::query()->sole();

@@ -17,11 +17,13 @@ def lane_for(run):
     return lane
 
 
-@registry.step('prod_clone_member_project', ('setup',), {'save'}, binds=lambda args: (args['save'],))
+@registry.step('prod_clone_member_project', ('setup',), {'save', 'candidate'},
+               binds=lambda args: tuple(args.values()))
 def prod_clone_member_project(run, args):
     """Expose the Project ID for the public definition API."""
     lane = lane_for(run)
     run.names[args['save']] = lane.project
+    run.names[args['candidate']] = lane.candidates['main']['instance']
     return []
 
 
@@ -97,22 +99,14 @@ UNIT_FACTS = r'''
     grep -qxF "X-Orbit-Schedule-ID=$6" "/etc/systemd/system/$3"
     grep -qxF 'OnCalendar=*-*-* 03:00:00' "/etc/systemd/system/$3"
     grep '^ExecStart=' "$f" | grep -qwF -- "$7"
-    test ! -L "$4" && test "$(stat -c '%u:%g %a' "$4")" = '0:0 700'
-    env=$(sed -n "s|^EnvironmentFile=$4/|$4/|p" "$f")
-    test "${env%/*}" = "$4"
-    printf '%s\n' "${env##*/}" | grep -qxE '[a-f0-9]{64}\.env'
-    test -f "$env" && test ! -L "$env" && test "$(stat -c '%u:%g %a' "$env")" = '0:0 600'
-    grep -qxF 'CLONE_PROOF_VALUE="fixture"' "$env"
-    if [ "$8" = yes ]; then
-      raw=$(sha256sum < "$env")
-      test "${env##*/}" != "${raw%% *}.env"
-    fi
+    grep -qxF "EnvironmentFile=-$4" "$f"
+    grep -qxE 'CLONE_PROOF_VALUE="?fixture"?' "$4"
 '''
 
 
-@registry.step('prod_clone_member_facts', ('act', 'expect'), {'name', 'command'}, {'keyed'})
+@registry.step('prod_clone_member_facts', ('act', 'expect'), {'name', 'command'})
 def prod_clone_member_facts(run, args):
-    """Check durable member rows, marker lines, systemd states and the Process's root-only env file."""
+    """Check durable member rows, marker lines, systemd states and the Process's Instance env reference."""
     lane = lane_for(run)
     name = args['name']
     process, schedule = member_identity(lane, name)
@@ -124,8 +118,9 @@ def prod_clone_member_facts(run, args):
         require(member['source_definition_id'] and member['status'] == expected_status
                 and member['error_code'] == target['error_code'], 'clone member did not settle with its parent')
     require(process['desired_state'] == 'stopped' and schedule['desired_timer_state'] == 'disabled', 'clone member desired state changed')
-    lane.guest(PROD, 'sh', '-eu', '-c', UNIT_FACTS, 'sh', *member_paths(process, schedule), process['id'], schedule['id'],
-               args['command'], 'yes' if args.get('keyed', True) else 'no')
+    unit, service, timer, _ = member_paths(process, schedule)
+    lane.guest(PROD, 'sh', '-eu', '-c', UNIT_FACTS, 'sh', unit, service, timer, f'/home/orbit-app-{lane.project}/.env',
+               process['id'], schedule['id'], args['command'])
     lane.record(f'members-{target["operation"]}', {'process': process, 'schedule': schedule, 'operation': target['operation']})
     return []
 
@@ -136,8 +131,8 @@ PLANT = r'''
     mv -- "$2" "$2.proof-aside"
     case "$4" in
       unit) sed -i '/^X-Orbit-Process-ID=/d' "$1" ;;
-      mode) chmod 0755 "$3" ;;
-      symlink) mv -- "$3" "$3.proof-aside"; ln -s -- "$3.proof-aside" "$3" ;;
+      mode) mkdir -p "${3%/*}"; mkdir -m 0755 -- "$3" ;;
+      symlink) mkdir -m 0700 -- "$3.proof-aside"; ln -s -- "$3.proof-aside" "$3" ;;
       *) exit 2 ;;
     esac
     systemctl daemon-reload
@@ -148,8 +143,7 @@ RESTORE = r'''
     set -eu
     mv -- "$2.proof-aside" "$2"
     case "$4" in
-      mode) chmod 0700 "$3" ;;
-      symlink) unlink "$3"; mv -- "$3.proof-aside" "$3" ;;
+      mode) rmdir -- "$3" ;;
       *) exit 2 ;;
     esac
     systemctl daemon-reload

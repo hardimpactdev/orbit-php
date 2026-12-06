@@ -8,12 +8,12 @@ fixtures:
     summary: Product Process and Schedule definitions for a disposable production clone.
     steps:
       - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
-      - prod_clone_member_project: {save: member_project}
+      - prod_clone_member_project: {save: member_project, candidate: member_candidate}
       - api:
           method: POST
           path: "projects/${member_project}/process-definitions"
           body: {name: clone-worker, environments: [production],
-                 spec: {runtime: systemd, command: [/bin/sleep, "731"], environment: {CLONE_PROOF_VALUE: fixture}}}
+                 spec: {runtime: systemd, command: [/bin/sleep, "731"]}}
           expect: {status: 201}
       - api:
           method: POST
@@ -21,6 +21,11 @@ fixtures:
           body: {name: clone-timer, environments: [production],
                  spec: {command: /usr/bin/true, calendar: "*-*-* 03:00:00", timeout_seconds: 30}}
           expect: {status: 201}
+      - api:
+          method: PUT
+          path: "instances/${member_candidate}/environment/CLONE_PROOF_VALUE"
+          body: {value: fixture}
+          expect: {status: 200}
       - events_listen: {operation_kind: instance.clone}
 # This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
 batches:
@@ -264,12 +269,12 @@ cases:
       - use: members
     act:
       - prod_clone_member_run: {name: envconflict, fault: probe, status: failed, code: instance.clone_publication_failed}
-      # Outside case input. Weaken the Process env directory and set the sibling timer file aside.
+      # Outside case input. Plant a same-path directory in mode 0755 and set the sibling timer file aside.
       - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: plant}
       - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
       - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: check}
       - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: restore}
-      # Outside case input. Replace the Process env directory with a symlink and set the sibling timer file aside again.
+      # Outside case input. Plant a symlink at the env directory path and set the sibling timer file aside again.
       - prod_clone_member_conflict: {name: envconflict, kind: symlink, phase: plant}
       - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
     expect:
