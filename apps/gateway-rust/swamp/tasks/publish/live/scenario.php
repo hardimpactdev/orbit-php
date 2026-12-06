@@ -5,6 +5,9 @@ declare(strict_types=1);
 use App\Domain\Engine\MachineBus;
 use App\Domain\GitHub\GitHubAppCredentials;
 use App\Domain\GitHub\GitHubAppStore;
+use App\Domain\Nodes\NodeConvergeProjection;
+use App\Domain\Nodes\NodeConvergeResult;
+use App\Domain\Operations\OperationStatus;
 use App\Domain\Tasks\TaskExtensionState;
 use App\Infrastructure\Engine\GatewayBus;
 use App\Infrastructure\Engine\NatsCredentials;
@@ -56,6 +59,29 @@ foreach ([
     foreach ($role === 'gateway' ? ['gateway', 'swamp', 'vpn'] : array_filter([$role]) as $assigned) {
         $node->roles()->create(['role' => $assigned, 'status' => 'active']);
     }
+}
+
+// Settle the fixture's executor report through the same projection as a Node converge.
+$recipients = json_decode(file_get_contents(__DIR__.'/executor.recipient.json'), true, flags: JSON_THROW_ON_ERROR);
+$converge = Operation::query()->create([
+    'kind' => 'node.converge', 'target_type' => 'node_footprint', 'target_id' => 210, 'node_id' => 210,
+    'status' => 'running', 'input' => ['_converge' => ['intent' => []]],
+    'state' => ['swamp_run_id' => 'publish-proof-converge'],
+]);
+$converge = app(NodeConvergeProjection::class)->apply($converge, [
+    'run_id' => 'publish-proof-converge', 'status' => 'succeeded',
+    'started_at' => now()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
+    'result' => [
+        'outcome' => 'succeeded', 'changed' => 0, 'elapsed_seconds' => 0, 'cleanup_complete' => true,
+        'tools' => [], 'browser_trust' => [], 'digests' => [],
+        'executor_database_recipient' => $recipients[210],
+        'phases' => array_map(static fn (string $name): array => [
+            'name' => $name, 'status' => 'succeeded', 'changed' => 0, 'elapsed_seconds' => 0,
+        ], ['input', ...NodeConvergeResult::Skippable, 'check']),
+    ],
+]);
+if ($converge->status !== OperationStatus::Succeeded || Node::query()->findOrFail(210)->executor_database_recipient !== $recipients[210]) {
+    throw new RuntimeException('Publish fixture converge did not record the executor recipient.');
 }
 
 foreach ([209, 210] as $serving) {
