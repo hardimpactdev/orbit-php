@@ -1,6 +1,6 @@
 sequenceDiagram
   %% Target design: docs/reference/rollout-base-inventory.md; ADR 0271 and docs/reference/gateway-engine.md (execution).
-  %% Engine flow (phase 1): the Rust engine sends typed point reads to the Node's executor over NATS and builds the services receipt. Router and swamp profiles, and a Node whose executor lacks a read, get 409 node.executor_unavailable before anything is recorded. No Swamp path.
+  %% Engine flow (phase 1): the Rust engine sends typed point reads to the Node's executor over NATS and builds the services or router receipt. The swamp profile, and a Node whose executor lacks a read of its profile, get 409 node.executor_unavailable before anything is recorded. No Swamp path.
   %% status: draft
   %% kind: node.base_inventory
   autonumber
@@ -18,19 +18,21 @@ sequenceDiagram
   %%> Requirements:
   %%> - your Node has an access grant to Node 17
   %%> - its roles choose the profile: database, websocket or analytics → services; router → router; swamp → swamp
-  %%> - only services runs; router and swamp get `node.executor_unavailable`
+  %%> - services and router run; swamp retires with Swamp and gets `node.executor_unavailable`
   %%> Freezes:
-  %%> - the expected base file digests, the WebSocket port and the backing containers
+  %%> - the expected base file digests; for services, the WebSocket port and the backing containers
   %%> - the agent verifiers, encrypted: the current one and a rekey's pending one
   G-->>U: 202 Accepted<br/>Operation
   G->>N: Typed reads<br/>file, unit, package, docker
   %%> What it reads:
-  %%> - files with digests, units, running binaries, packages, containers, the WebSocket listener
+  %%> - files with digests, units, running binaries, packages
+  %%> - services: containers and the WebSocket listener
+  %%> - router: the `orbit` WireGuard device and link, the `nf_tables` ruleset and the Caddyfile, each as one digest; netlink reads, never a private key
   %%> - the agent key with `file.private.match`: only a boolean leaves the Node
   N-->>G: Observations<br/>missing or read_error per item
   Note over G: Build the receipt<br/>validate · add Doctor
   %%> Result:
-  %%> - the stock services receipt and Doctor evidence from ingested facts
+  %%> - the stock services or router receipt and Doctor evidence from ingested facts
   %%> - the encrypted verifiers leave the Operation's input
   U->>G: Read Operation
   G-->>U: Inventory<br/>agent and Doctor evidence

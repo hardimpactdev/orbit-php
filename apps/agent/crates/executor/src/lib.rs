@@ -226,8 +226,10 @@ impl Run for Families {
             Action::MysqlDump => host(order, orbit_executor_host::mysql_dump, json),
             Action::MysqlRestore => host(order, orbit_executor_host::mysql_restore, applied),
             Action::NetnsEnsure => host(order, orbit_executor_host::netns_ensure, json),
+            Action::NetworkLinkRead => netread(order, orbit_executor_firewall::netread::link_read),
             Action::NftChainRead => host(order, orbit_executor_host::nft_chain_read, json),
             Action::NftCounterRead => host(order, orbit_executor_host::nft_counter_read, json),
+            Action::NftRulesetRead => netread(order, orbit_executor_firewall::netread::ruleset_read),
             Action::NftTableEnsure => host(order, orbit_executor_host::nft_table_ensure, applied),
             Action::PackageEnsure => host(order, orbit_executor_host::package_ensure, applied),
             Action::PackageRead => host(order, orbit_executor_host::package_read, json),
@@ -321,6 +323,7 @@ impl Run for Families {
             Action::WireguardLinkRead => host(order, orbit_executor_host::wireguard_link_read, json),
             Action::WireguardPeersEnsure => host(order, orbit_executor_host::wireguard_peers_ensure, applied),
             Action::WireguardDnsHookEnsure => host(order, orbit_executor_host::wireguard_dns_hook_ensure, applied),
+            Action::WireguardDeviceRead => netread(order, orbit_executor_firewall::netread::device_read),
             Action::WireguardPeersRead => host(order, orbit_executor_host::wireguard_peers_read, json),
         }
     }
@@ -704,6 +707,26 @@ fn ufw(order: &VerifiedOrder) -> Outcome {
                 Outcome::failed(failure.code)
             }
         }
+}
+
+/// One netlink read of the router inventory (`network.link.read`, `nft.ruleset.read`, `wireguard.device.read`). A failure's
+/// code goes to the Gateway, its detail only to the log; an answer too large for one reply fails.
+fn netread<T: serde::Serialize>(
+    order: &VerifiedOrder,
+    read: fn(&serde_json::Value) -> Result<T, orbit_executor_firewall::Failure>,
+) -> Outcome {
+    read(order.input()).map_or_else(
+        |failure| {
+            log(&format!("{} {} failed: {} {}", order.action(), order.operation(), failure.code, failure.detail));
+            Outcome::failed(failure.code)
+        },
+        |answer| {
+            bounded_output(serde_json::json!(answer).to_string()).unwrap_or_else(|bytes| {
+                log(&format!("{} {} failed: network.output_too_large {bytes} bytes", order.action(), order.operation()));
+                Outcome::failed("network.output_too_large")
+            })
+        },
+    )
 }
 
 /// `ufw.rule.list`: the added rules under one comment prefix as JSON in the receipt's output. It changes nothing.

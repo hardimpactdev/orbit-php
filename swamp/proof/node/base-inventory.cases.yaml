@@ -15,8 +15,8 @@ baseline: [operations]
 parallel: 1
 
 uncovered:
-  "case:router-profile": "The router profile reads WireGuard, nftables and the Caddy publication; it answers node.executor_unavailable until its stacked PR adds those native reads. The refusal is covered by the admission tests."
   "case:swamp-profile": "The swamp profile retires with Swamp and answers node.executor_unavailable; the admission tests cover the refusal."
+  "case:router-digest-stability": "Two captures cannot compare a saved digest in one case: the runner saves response fields, not Operation results. The executor tests prove the ruleset digest ignores counters, handles and dynamic set elements."
   "case:node-access-required": "Needs a caller without a grant to the Gateway Node; the runner's API caller is the fleet operator. The admission tests cover the 403."
 
 # This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
@@ -25,6 +25,12 @@ batches:
     summary: >-
       As fresh-fleet. The nested Gateway Node holds the websocket role, so its base inventory runs the services profile on its
       executor; the cases only read.
+  base-inventory-router:
+    summary: >-
+      As base-inventory. A case makes app-prod the Router of a new Cluster through cluster:router:set and converges its base,
+      so no other case may share it.
+    # The Router preparation and the base converge took about 12 minutes in the role proofs; x 1.5 plus the reset and setup bounds.
+    budget_seconds: 3000
   base-inventory-refusal:
     summary: As base-inventory. A case restarts the Gateway Node's executor without its host family, so no other case may share it.
   base-inventory-pending:
@@ -174,3 +180,49 @@ cases:
     expect:
       - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]}
       - agent_key: {on: gateway, expect: [{path: disk, equals: pending}, {path: pending, equals: true}, {path: leaked, equals: false}]}
+
+  - id: router-capture
+    batch: base-inventory-router
+    covers: [main, succeeded]
+    timeout: 1800
+    summary: >-
+      A Router's capture runs on the executor: app-prod becomes the Cluster's Router through the product, and its capture
+      answers the router receipt with the WireGuard, firewall and Caddy publication digests read over netlink and file reads.
+    setup:
+      - api: {method: POST, path: clusters, body: {name: proof-router}, save: {data.id: cluster}, expect: {status: 201}}
+      - api: {method: PUT, path: "clusters/${cluster}/nodes/${app-prod.id}", expect: {status: 200}}
+      - api:
+          method: PUT
+          path: "clusters/${cluster}/router/${app-prod.id}"
+          key: proof-base-inventory-router-set
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      # The base converge gives app-prod's executor the host family of every managed Linux Node, with the netlink reads.
+      - cli: {run: [node:converge, "${app-prod.id}", --base], expect: {exit: 0, status: succeeded}}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-prod.id}/base-inventory"
+          key: proof-base-inventory-router
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: node.base_inventory}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: error_code, equals: null}
+              - {path: result.profile, equals: router}
+              - {path: result.wireguard.status, equals: ok}
+              - {path: result.firewall.status, equals: ok}
+              - {path: result.publication.status, equals: ok}
+              - {path: 'result.units."caddy.service".active', equals: active}
+              - {path: result.agent_secret_match.match, equals: true}
+              - {path: result.agent_running.status, equals: ok}
+              - {path: result.websocket_ready, absent: true}
+    expect:
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: lock_key, equals: null}

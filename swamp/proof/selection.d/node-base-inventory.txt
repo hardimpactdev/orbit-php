@@ -1,2 +1,5 @@
 swamp/proof/node/base-inventory.cases.yaml               node:base-inventory
 apps/gateway-rust/src/families/node_tool/inventory.rs    node:base-inventory
+apps/gateway-rust/src/families/node_tool/inventory_receipt.rs  node:base-inventory
+apps/gateway-rust/src/families/node_tool/base_inventory_receipt.json  node:base-inventory
+apps/agent/crates/firewall/src/netread.rs  node:base-inventory

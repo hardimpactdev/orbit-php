@@ -1,4 +1,4 @@
-//! `node.base_inventory` on the executor (phase 1): the services profile, read with typed, signed point reads over the
+//! `node.base_inventory` on the executor (phase 1): the services and router profiles, read with typed, signed point reads over the
 //! Node's NATS read subject and assembled here in the stock receipt's shape (`base_inventory_receipt.json`). Nothing on the
 //! Node runs a program for it beyond what each read action itself does. Reads only; a missing file, unit or container is
 //! an observation (`missing`), and a failed read is `read_error`, as the retired collector reported them.
@@ -22,7 +22,8 @@ use crate::{
 
 const KIND: &str = "node.base_inventory";
 pub(crate) const PLAN: &str = "node.base_inventory.executor.v1";
-const PROFILE: &str = "services";
+const SERVICES: &str = "services";
+const ROUTER: &str = "router";
 
 pub(super) const HANDLER: EngineHandler = EngineHandler {
     supports: |kind| kind == KIND,
@@ -36,7 +37,8 @@ const EXECUTOR: &str = "/usr/local/libexec/orbit-executor";
 const AGENT_UNIT: &str = "orbit-agent.service";
 const EXECUTOR_UNIT: &str = "orbit-executor.service";
 const SYSCTL: &str = "/etc/sysctl.d/60-orbit-nonlocal-bind.conf";
-const PUBLIC: &[&str] = &[
+/// The public files of every profile: their digests go in the receipt.
+const COMMON_PUBLIC: &[&str] = &[
     AGENT,
     "/etc/orbit/agent/config.toml",
     "/etc/orbit/agent/ca.pem",
@@ -48,6 +50,9 @@ const PUBLIC: &[&str] = &[
     "/etc/apt/apt.conf.d/53orbit-reboot-due",
     "/etc/needrestart/conf.d/50-orbit.conf",
     "/usr/local/lib/orbit/reboot-due",
+];
+/// The services profile's further public files: the executor's and the WebSocket unit.
+const SERVICES_PUBLIC: &[&str] = &[
     EXECUTOR,
     "/etc/orbit/executor/gateway.pub",
     "/etc/orbit/executor/node",
@@ -57,25 +62,42 @@ const PUBLIC: &[&str] = &[
     "/etc/sudoers.d/orbit-executor-relay",
     "/etc/systemd/system/orbit-websocket.service",
 ];
-const METADATA: &[&str] = &[
+/// The files of every profile whose metadata alone goes in the receipt.
+const COMMON_METADATA: &[&str] = &[
     "/etc/orbit/agent",
     SECRET,
     "/root/.orbit/config.json",
     "/run/orbit-executor.sock",
+];
+const SERVICES_METADATA: &[&str] = &[
     "/usr/local/libexec",
     "/etc/orbit/executor",
     "/var/lib/orbit/executor",
     "/var/lib/orbit/executor/journal",
 ];
-const UNITS: &[&str] = &[
+/// The router profile reads the executor binary's metadata only, as the retired collector's common files did.
+const ROUTER_METADATA: &[&str] = &[EXECUTOR];
+const COMMON_UNITS: &[&str] = &[
     AGENT_UNIT,
     EXECUTOR_UNIT,
     "apt-daily.timer",
     "apt-daily-upgrade.timer",
     "wg-quick@orbit.service",
+];
+const SERVICES_UNITS: &[&str] = &[
     "docker.service",
     "containerd.service",
     "orbit-websocket.service",
+];
+const ROUTER_UNITS: &[&str] = &[
+    "caddy.service",
+    "orbit-node-worker.service",
+    "docker.service",
+    "containerd.service",
+    "incus.service",
+    "dnsmasq.service",
+    "systemd-resolved.service",
+    "orbit-cluster-dns.service",
 ];
 const POWERSYNC: &[&str] = &[
     "orbit-process-264-powersync-hauzer-dev",
@@ -83,12 +105,24 @@ const POWERSYNC: &[&str] = &[
     "orbit-process-267-powersync-mealou",
     "orbit-process-268-powersync-hauzer",
 ];
-const ACTIVE_PATTERNS: &[&str] = &[
+const SERVICES_ACTIVE: &[&str] = &[
     "postgresql*.service",
     "mysql*.service",
     "clickhouse*.service",
     "plausible*.service",
 ];
+const ROUTER_ACTIVE: &[&str] = &[
+    "php*-fpm.service",
+    "orbit-process-*.service",
+    "incus*.service",
+    "orbit-*-dns*.service",
+    "orbit-*-ingress*.service",
+];
+/// The router's Caddyfile, and the first line Orbit's Node Caddy build writes in it.
+const CADDYFILE: &str = "/etc/caddy/Caddyfile";
+const CADDY_HEADER: &str = "# Managed by Orbit: Node Caddy build";
+/// The WireGuard interface every managed Node joins.
+const WIREGUARD: &str = "orbit";
 const PACKAGES: &[&str] = &["unattended-upgrades", "needrestart"];
 const READ_ERROR: &str = "read_error";
 const MISSING: &str = "missing";
@@ -121,6 +155,64 @@ fn active_name(name: &str) -> bool {
                         .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b))
                 })
         })
+}
+
+fn unit_chars(middle: &str) -> bool {
+    !middle.is_empty()
+        && middle
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b))
+}
+
+/// The active services the router profile lists: PHP-FPM pools, Process units, Incus, and Orbit's DNS and ingress units.
+fn router_active_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".service") else {
+        return false;
+    };
+    let php = stem
+        .strip_prefix("php")
+        .and_then(|rest| rest.strip_suffix("-fpm"))
+        .is_some_and(|version| {
+            !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        });
+    let process = stem.strip_prefix("orbit-process-").is_some_and(|rest| {
+        rest.split_once('-').is_some_and(|(id, unit)| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && unit_chars(unit)
+        })
+    });
+    let incus = stem
+        .strip_prefix("incus")
+        .is_some_and(|rest| rest.is_empty() || unit_chars(rest));
+    // `orbit-<any>-dns<any>` or `orbit-<any>-ingress<any>`, as the collector's pattern: the marker may follow `orbit-` at once.
+    let orbit = stem.strip_prefix("orbit-").is_some_and(|rest| {
+        unit_chars(rest) && (rest.contains("-dns") || rest.contains("-ingress"))
+    });
+    php || process || incus || orbit
+}
+
+/// The canonical text of a value: object keys sorted at every depth, so the same state always hashes the same.
+fn canonical(value: &Value) -> String {
+    match value {
+        Value::Object(fields) => {
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort();
+            let inner: Vec<String> = keys
+                .into_iter()
+                .map(|key| format!("{}:{}", Value::String(key.clone()), canonical(&fields[key])))
+                .collect();
+            format!("{{{}}}", inner.join(","))
+        }
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(canonical).collect::<Vec<_>>().join(",")
+        ),
+        other => other.to_string(),
+    }
+}
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(text.as_bytes()))
 }
 
 /// `orbit-process-<id>-<name>`, a Docker Process's container.
@@ -165,7 +257,10 @@ struct Intent {
     node_id: i64,
     profile: String,
     expected: BTreeMap<String, String>,
+    /// The services profile's WebSocket port; 0 for the router profile.
+    #[serde(default)]
     websocket_port: u16,
+    #[serde(default)]
     backing_containers: Vec<String>,
     /// `Crypt::encryptString` of `[operation, node, [current, pending|null]]`: the agent verifiers, never stored readable.
     verifiers: String,
@@ -676,7 +771,7 @@ fn account_group(names: &Names, name: &str) -> Value {
         .map_or_else(missing, |gid| ok(json!({"id": gid})))
 }
 
-/// The services capture: every read of the retired collector's services profile, in its receipt shape.
+/// The capture: every read of the retired collector's services or router profile, in its receipt shape.
 async fn collect(
     reader: &mut Reader,
     intent: &Intent,
@@ -725,9 +820,16 @@ async fn collect(
         Err(Unread) => read_error(),
     };
 
+    let router = intent.profile == ROUTER;
     let mut files = Map::new();
-    let mut paths: Vec<(&str, bool)> = PUBLIC.iter().map(|path| (*path, true)).collect();
-    paths.extend(METADATA.iter().map(|path| (*path, false)));
+    let mut paths: Vec<(&str, bool)> = COMMON_PUBLIC.iter().map(|path| (*path, true)).collect();
+    paths.extend(COMMON_METADATA.iter().map(|path| (*path, false)));
+    if router {
+        paths.extend(ROUTER_METADATA.iter().map(|path| (*path, false)));
+    } else {
+        paths.extend(SERVICES_PUBLIC.iter().map(|path| (*path, true)));
+        paths.extend(SERVICES_METADATA.iter().map(|path| (*path, false)));
+    }
     paths.sort_by_key(|(path, _)| *path);
     for (path, public) in paths {
         let observation = match reader.read("file.read", json!({"path": path})).await {
@@ -738,7 +840,10 @@ async fn collect(
     }
 
     let mut units = Map::new();
-    for name in UNITS {
+    for name in COMMON_UNITS
+        .iter()
+        .chain(if router { ROUTER_UNITS } else { SERVICES_UNITS })
+    {
         units.insert((*name).to_owned(), unit(reader, name).await);
     }
     let agent_running = running(
@@ -779,7 +884,7 @@ async fn collect(
     let active_services = match reader
         .read(
             "systemd.unit.active_list",
-            json!({"patterns": ACTIVE_PATTERNS, "timeout_seconds": 5}),
+            json!({"patterns": if router { ROUTER_ACTIVE } else { SERVICES_ACTIVE }, "timeout_seconds": 5}),
         )
         .await
     {
@@ -793,7 +898,8 @@ async fn collect(
                         .collect()
                 })
                 .unwrap_or_default();
-            if names_found.len() > 128 || !names_found.iter().all(|name| active_name(name)) {
+            let listed = |name: &String| if router { router_active_name(name) } else { active_name(name) };
+            if names_found.len() > 128 || !names_found.iter().all(listed) {
                 read_error()
             } else {
                 let mut found = Map::new();
@@ -807,6 +913,26 @@ async fn collect(
         Err(Unread) => read_error(),
     };
 
+    let agent_secret_match = secret_match(reader, &files[SECRET], verifiers).await;
+    let cli = cli(reader, &names, &intent.expected).await;
+    let sysctl = sysctl(reader).await;
+    let mut report = json!({
+        "node_id": intent.node_id, "profile": intent.profile, "captured_at": captured_at,
+        "os": os, "architecture": architecture, "kernel": kernel, "boot_id": boot_id, "uptime": uptime,
+        "files": files, "units": units, "cli": cli, "sysctl": sysctl, "packages": packages,
+        "apt_cache": apt_cache,
+        "orbit_env_group": account_group(&names, "orbit-env"),
+        "agent_secret_match": agent_secret_match,
+        "agent_running": agent_running, "executor_running": executor_running,
+        "active_services": active_services,
+    });
+    if router {
+        report["wireguard"] = wireguard(reader).await;
+        report["firewall"] = firewall(reader).await;
+        report["publication"] = publication(reader).await;
+        return Ok(report);
+    }
+
     let mut powersync = Map::new();
     for name in POWERSYNC {
         powersync.insert((*name).to_owned(), container(reader, name).await);
@@ -815,7 +941,7 @@ async fn collect(
     for name in &intent.backing_containers {
         backing.insert(name.clone(), container(reader, name).await);
     }
-    let websocket_ready = match reader
+    report["websocket_ready"] = match reader
         .read(
             "http.probe",
             json!({"url": format!("http://127.0.0.1:{}/", intent.websocket_port), "budget_ms": 5_000, "status": "any"}),
@@ -825,24 +951,76 @@ async fn collect(
         Ok(_) => ok(json!({"ready": true})),
         Err(Unread) => ok(json!({"ready": false})),
     };
-    let agent_secret_match = secret_match(reader, &files[SECRET], verifiers).await;
-    let cli = cli(reader, &names, &intent.expected).await;
-    let sysctl = sysctl(reader).await;
+    report["backing_containers"] = Value::Object(backing);
+    report["executor_relay_user"] = account_user(&names, "orbit-executor-relay");
+    report["executor_relay_group"] = account_group(&names, "orbit-executor-relay");
+    report["powersync"] = Value::Object(powersync);
+    Ok(report)
+}
 
-    Ok(json!({
-        "node_id": intent.node_id, "profile": PROFILE, "captured_at": captured_at,
-        "os": os, "architecture": architecture, "kernel": kernel, "boot_id": boot_id, "uptime": uptime,
-        "files": files, "units": units, "cli": cli, "sysctl": sysctl, "packages": packages,
-        "apt_cache": apt_cache,
-        "orbit_env_group": account_group(&names, "orbit-env"),
-        "agent_secret_match": agent_secret_match,
-        "agent_running": agent_running, "executor_running": executor_running,
-        "active_services": active_services, "websocket_ready": websocket_ready,
-        "backing_containers": backing,
-        "executor_relay_user": account_user(&names, "orbit-executor-relay"),
-        "executor_relay_group": account_group(&names, "orbit-executor-relay"),
-        "powersync": powersync,
-    }))
+/// The router's `WireGuard` state as one digest: the device's public key, port and peers (allowed IPs, keepalive, endpoint)
+/// and the link's MTU, state, addresses and routes, from `wireguard.device.read` and `network.link.read`. No private key is
+/// read: the device read never answers one.
+async fn wireguard(reader: &mut Reader) -> Value {
+    let link = reader
+        .read("network.link.read", json!({"interface": WIREGUARD}))
+        .await;
+    let device = reader
+        .read("wireguard.device.read", json!({"interface": WIREGUARD}))
+        .await;
+    match (link, device) {
+        (Ok(link), Ok(device)) if link["state"] == "absent" || device["state"] == "absent" => {
+            missing()
+        }
+        (Ok(link), Ok(device))
+            if link["state"] == "present"
+                && device["state"] == "present"
+                && link["kind"] == "wireguard" =>
+        {
+            let state = json!([
+                device["public_key"],
+                device["listen_port"],
+                link["mtu"],
+                link["up"],
+                link["addresses"],
+                link["routes"],
+                device["peers"],
+            ]);
+            ok(json!({"sha256": sha256_hex(&canonical(&state))}))
+        }
+        _ => read_error(),
+    }
+}
+
+/// The digest of the whole `nf_tables` ruleset, from `nft.ruleset.read` on the Node.
+async fn firewall(reader: &mut Reader) -> Value {
+    match reader.read("nft.ruleset.read", json!({})).await {
+        Ok(answer) => answer["sha256"]
+            .as_str()
+            .filter(|sha| digest(sha))
+            .map_or_else(read_error, |sha| ok(json!({"sha256": sha}))),
+        Err(Unread) => read_error(),
+    }
+}
+
+/// The Caddyfile's digest, when it is a plain file that Orbit's Node Caddy build wrote: its first line says so.
+async fn publication(reader: &mut Reader) -> Value {
+    let head = match reader.content(CADDYFILE, 256).await {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return missing(),
+        Err(Unread) => return read_error(),
+    };
+    let first = head.split(|b| *b == b'\n').next().unwrap_or_default();
+    if String::from_utf8_lossy(first).trim() != CADDY_HEADER {
+        return read_error();
+    }
+    match reader.read("file.read", json!({"path": CADDYFILE})).await {
+        Ok(answer) if answer["type"] == "file" => answer["sha256"]
+            .as_str()
+            .filter(|sha| digest(sha))
+            .map_or_else(read_error, |sha| ok(json!({"sha256": sha}))),
+        _ => read_error(),
+    }
 }
 
 fn failed(code: &str) -> Value {
@@ -859,8 +1037,8 @@ fn checked(row: &engine::OpRow, state: &Value) -> laravel::Result<(Value, Intent
         || state["engine"]["plan"] != PLAN
         || state["swamp_run_id"] != format!("engine-{}", row.id)
         || row.lock_key.is_some()
-        || intent.profile != PROFILE
-        || saved["profile"] != PROFILE
+        || ![SERVICES, ROUTER].contains(&intent.profile.as_str())
+        || saved["profile"] != intent.profile.as_str()
         || intent.backing_containers.len() > 64
         || !intent
             .backing_containers
@@ -1110,3 +1288,48 @@ mod tests {
 }
 
 crate::families::engine_handler!(HANDLER);
+
+#[cfg(test)]
+mod router_tests {
+    use serde_json::json;
+
+    use super::{canonical, router_active_name, sha256_hex};
+
+    #[test]
+    fn lists_only_the_router_services_the_collector_listed() {
+        for name in [
+            "php8.4-fpm.service",
+            "orbit-process-12-web.service",
+            "incus.service",
+            "incus-user.service",
+            "orbit-cluster-dns.service",
+            "orbit--dns.service",
+            "orbit-edge-ingress.service",
+        ] {
+            assert!(router_active_name(name), "{name}");
+        }
+        for name in [
+            "php-fpm.service",
+            "orbit-process-x-web.service",
+            "orbit-dns.service",
+            "postgresql.service",
+            "orbit-cluster-dns.socket",
+            "orbit-a b-dns.service",
+        ] {
+            assert!(!router_active_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_wireguard_digest_does_not_depend_on_key_order() {
+        let a = json!([{"b": 1, "a": [2, {"y": 1, "x": 0}]}]);
+        let b = json!([{"a": [2, {"x": 0, "y": 1}], "b": 1}]);
+        assert_eq!(canonical(&a), canonical(&b));
+        assert_eq!(sha256_hex(&canonical(&a)), sha256_hex(&canonical(&b)));
+        assert_ne!(
+            canonical(&a),
+            canonical(&json!([{"a": [{"x": 0, "y": 1}, 2], "b": 1}])),
+            "array order counts"
+        );
+    }
+}

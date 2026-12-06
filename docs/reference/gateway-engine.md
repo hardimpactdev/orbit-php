@@ -1242,6 +1242,8 @@ The `instance.rollback` receipt plan selects a retained AppProd guest on an alre
 
 The services capture runs in the Rust engine without SSH. It sends typed point reads to the Node's executor, builds the stock receipt and validates it before the finish. It drops the encrypted verifiers when the capture ends. PHP adds Doctor evidence from independently ingested facts. [Rollout base inventory](/reference/rollout-base-inventory)
 
+The router profile runs the same way on a Router Node. It reads the Router's nftables ruleset digest, its links and its WireGuard device over netlink, and never a private key. PHP admits it only when the Node's executor reports every router read and feature. [Router network reads](/reference/executor#router-network-reads)
+
 #### Node operations using the Swamp SSH identity
 
 PHP binds the target, host pin, deadline and Rust owner before publishing an engine start. The worker runs on the Swamp identity holder and opens a fresh pinned SSH session for each admitted read. PHP projects the committed finish and can recover a finish while the worker is offline. [Gateway settings](/reference/gateway-environment#rust-development-sockets)
