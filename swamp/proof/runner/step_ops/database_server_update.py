@@ -52,6 +52,12 @@ if ($mode === 'legacy-connection') {
     echo 'ok';
     exit;
 }
+if ($mode === 'invalid-admin-credential') {
+    Illuminate\Support\Facades\DB::table('database_servers')->where('id', $server->id)
+        ->update(['root_password' => 'proof-invalid-ciphertext']);
+    echo 'ok';
+    exit;
+}
 if ($mode === 'hold-fence') {
     App\Models\Operation::create([
         'kind' => 'database_server.create', 'target_type' => 'database_server',
@@ -69,7 +75,7 @@ if (!$stream) {
     failFixture('Valkey socket: '.$error);
 }
 stream_set_timeout($stream, 5);
-$expectedOpen = $mode === 'verify-open' || $mode === 'hold-open';
+$expectedOpen = in_array($mode, ['verify-open', 'hold-open', 'deny-config'], true);
 $plain = command($stream, 'PING');
 if ($expectedOpen ? $plain !== '+PONG' : !str_starts_with($plain, '-NOAUTH')) {
     failFixture('passwordless PING did not match the fixture access state');
@@ -88,6 +94,9 @@ if ($mode === 'adopt-open') {
         failFixture('the labelled historical default ACL could not be saved');
     }
     $server->update(['default_open' => true]);
+}
+if ($mode === 'deny-config' && command($stream, 'ACL', 'SETUSER', 'default', '-config') !== '+OK') {
+    failFixture('the labelled live ACL fault could not be applied');
 }
 
 if ($mode === 'hold-open' || $mode === 'hold-closed') {
@@ -124,6 +133,21 @@ def fixture(run, args):
     if result.returncode or result.stdout.strip() != "ok":
         error = next((line for line in result.stderr.splitlines() if line.startswith("Fixture: ")), "")
         raise Infra(f"database server close fixture: exit {result.returncode} {error}".rstrip())
+    return []
+
+
+@registry.step("server_close_worker_unavailable", ("setup",), set(), set(), lock="global")
+def worker_unavailable(run, _args):
+    """Deny the listener's worker socket access while leaving the public listener running."""
+    socket = "/run/orbit-gateway-rust-worker/public-engine.sock"
+    acl = "setfacl -m u:orbit-gateway-listener:"
+    check = f"test -S {socket} && getfacl -cp {socket} | grep -Fx 'user:orbit-gateway-listener:rw-'"
+    if run.fleet.sh("gateway", check).returncode:
+        raise Infra("database server close fixture: expected the listener's worker socket ACL")
+    fault = run.fleet.background("gateway", "exec sleep 300", f"{acl}rw- {socket}")
+    run.background.append(fault)
+    if run.fleet.sh("gateway", f"{acl}--- {socket}").returncode:
+        raise Infra("database server close fixture: could not deny worker socket access")
     return []
 
 

@@ -110,6 +110,8 @@ The API endpoint is `PATCH /api/v1/database-servers/{database_server}` with `{"r
 
 An accepted close returns HTTP 202. Follow the Operation for the result. If another client is connected as `default` on an open server, the Operation fails with `database.server_in_use`. The client stays connected and the server stays open. Otherwise the executor saves the password requirement and probes the published endpoint. Orbit sets `default_open` to false after a passwordless `PING` returns `NOAUTH`.
 
+Repeat the same HTTP request with its `Idempotency-Key` to get the original Operation. Reusing the key with a different target or body returns `409 operation.idempotency_conflict`.
+
 A repeat close verifies the live and saved ACL and repeats the endpoint probe. It preserves existing authenticated `default` sessions when the ACL is correct. If the ACL has drifted and the executor can still authenticate, it repairs the file and tries `ACL LOAD` first. If Valkey lacks `ACL LOAD`, the executor can restart the verified container after checking for other `default` sessions.
 
 ## Create a database on a server
