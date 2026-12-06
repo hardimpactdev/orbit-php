@@ -3817,9 +3817,11 @@ The `process` family holds `process.environment.prune`. Its four previous action
 
 App-dev enables the family through `NodeExecutorInput::RoleFamilies`. The prune order targets the Node. Input has a positive integer `process_id` and an optional `keep_digest`, a lowercase 64-digit hexadecimal digest without the `.env` suffix.
 
-The executor opens `/etc/orbit/processes/<id>` without following symlinks. It checks every immediate entry before removing anything. Each must be a root-owned regular file with mode `0600` and a filename of 64 lowercase hexadecimal digits and `.env`. Orbit accepts both keyed HMAC names and older SHA-256 names by shape. A systemd owner marker, when present, must name this Process. Docker files from the older writer have no marker. An outside entry fails with `process.env_entry_invalid`. With `keep_digest`, it leaves the named file and the directory. With the digest omitted, it removes every matching file and the empty directory. An absent directory is already pruned.
+The executor opens `/etc/orbit/processes/<id>` without following symlinks. It checks every immediate entry before removing anything. Environment files must be root-owned regular files with mode `0600` and a filename of 64 lowercase hexadecimal digits and `.env`. Orbit accepts both keyed HMAC names and older SHA-256 names by shape. A systemd owner marker, when present, must name this Process. Docker files from the older writer have no marker.
 
-The receipt contains `removed_files` and `removed_directory`. Filenames and file contents stay on the Node. This action is a named exception to the explicit path rule because the shared order accepts a Process ID for the one fixed environment namespace.
+The executor also removes root-owned regular files left by the sealed environment writer with the exact scratch name `.entry.partial-<pid>-<nanos:08x><counter:04x>`. Prune takes the same directory lock as the writer. An unexpected entry fails with `process.env_entry_invalid`. With `keep_digest`, it leaves the named environment file and the directory. With the digest omitted, it removes every matching file and the empty directory. An absent directory is already pruned.
+
+The receipt contains `removed_files` (including scratch files) and `removed_directory`. Filenames and file contents stay on the Node. This action is a named exception to the explicit path rule because the shared order accepts a Process ID for the one fixed environment namespace.
 
 #### Features of the process family
 

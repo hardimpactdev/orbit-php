@@ -1,9 +1,9 @@
 //! Prune environment files from one Process directory without traversing links.
 
 use std::ffi::{CStr, CString};
-
+use std::fs::File;
 use std::io::Read as _;
-use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 
 use rustix::fs::{fstat, openat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags, Stat};
@@ -26,7 +26,7 @@ struct Input {
 /// The effects, without filenames or environment contents.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct PrunedEnvironment {
-    /// Number of digest-named files unlinked by this call.
+    /// Number of digest files and abandoned writer files unlinked by this call.
     pub removed_files: u64,
     /// Whether this call removed the directory.
     pub removed_directory: bool,
@@ -71,16 +71,18 @@ pub fn process_environment_prune(
     };
     let leaf = entry.path.file_name().ok_or_else(invalid_entry)?;
     let folder = match open_directory(&entry.folder, leaf) {
-        Ok(folder) => folder,
+        Ok(folder) => File::from(folder),
         Err(Errno::NOENT) => return Ok(PrunedEnvironment::default()),
         Err(error) => return Err(folder_error(error)),
     };
+    // Share the sealed writer's directory lock so its active scratch file cannot be pruned.
+    folder.try_lock().map_err(failed)?;
     prune(&entry, &folder, &input, system.root_ids())
 }
 
 fn prune(
     entry: &Entry,
-    folder: &OwnedFd,
+    folder: &File,
     input: &Input,
     root: (u32, u32),
 ) -> Result<PrunedEnvironment, Failure> {
@@ -117,7 +119,7 @@ fn prune(
         let Some(current) = stat(folder, name.as_c_str()).map_err(failed)? else {
             continue;
         };
-        if !owned_file(&current, root) || identity(&before) != identity(&current) {
+        if !root_file(&current, root.0) || identity(&before) != identity(&current) {
             return Err(invalid_entry());
         }
         match unlinkat(folder, name.as_c_str(), AtFlags::empty()) {
@@ -156,19 +158,21 @@ fn entries(
         if matches!(name.to_bytes(), b"." | b"..") {
             continue;
         }
-        let valid_name = name
-            .to_str()
-            .ok()
-            .and_then(|name| name.strip_suffix(".env"))
-            .is_some_and(valid_digest);
-        if !valid_name {
+        let leaf = name.to_str().map_err(|_| invalid_entry())?;
+        let scratch = sealed_writer_scratch(leaf);
+        if !scratch && !leaf.strip_suffix(".env").is_some_and(valid_digest) {
             return Err(invalid_entry());
         }
         if let Some(current) = stat(folder, name.as_c_str()).map_err(failed)? {
-            if !owned_file(&current, root) {
+            if !root_file(&current, root.0) {
                 return Err(invalid_entry());
             }
-            check_marker(folder, &name, &current, marker)?;
+            if !scratch {
+                if current.st_gid != root.1 || current.st_mode & 0o7777 != 0o600 {
+                    return Err(invalid_entry());
+                }
+                check_marker(folder, &name, &current, marker)?;
+            }
             files.push((name, current));
         }
     }
@@ -207,14 +211,35 @@ fn check_marker(
     Ok(())
 }
 
-fn owned_file(stat: &Stat, root: (u32, u32)) -> bool {
-    FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-        && (stat.st_uid, stat.st_gid) == root
-        && stat.st_mode & 0o7777 == 0o600
+fn root_file(stat: &Stat, uid: u32) -> bool {
+    FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && stat.st_uid == uid
 }
 
 fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && DIGEST.is_match(digest)
+}
+
+// private_file::replace stages the sealed write with fs::scratch("entry", "partial", ...).
+fn sealed_writer_scratch(name: &str) -> bool {
+    let Some((pid, suffix)) = name
+        .strip_prefix(".entry.partial-")
+        .and_then(|tail| tail.split_once('-'))
+    else {
+        return false;
+    };
+    let Some((nanos, count)) = suffix.split_at_checked(8) else {
+        return false;
+    };
+    let (Ok(pid), Ok(nanos), Ok(count)) = (
+        pid.parse::<u32>(),
+        u32::from_str_radix(nanos, 16),
+        u64::from_str_radix(count, 16),
+    ) else {
+        return false;
+    };
+    pid > 0
+        && nanos < 1_000_000_000
+        && name == format!(".entry.partial-{pid}-{nanos:08x}{count:04x}")
 }
 
 fn invalid_entry() -> Failure {

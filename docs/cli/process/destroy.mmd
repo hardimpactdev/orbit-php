@@ -49,7 +49,7 @@ sequenceDiagram
       %%> For systemd this includes the boot link, fragment, failed state, jobs and runtime.
       %%> For Docker the executor checks the pinned ID and exact name and keeps named volumes.
       R->>N: Prune environment files<br/>process.environment.prune
-      %%> Require a regular digest file with the expected owner and mode. An outside entry fails with process.env_entry_invalid.
+      %%> Require a regular digest file with the expected owner and mode, or a root-owned regular file with Orbit's exact env scratch name. An unexpected entry fails with process.env_entry_invalid.
       alt Verified success
         R-->>GW: Succeeded
         GW->>GW: Delete Process<br/>emit process.deleted

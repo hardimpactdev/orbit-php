@@ -1,9 +1,10 @@
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, OpenOptionsExt as _};
 
 use super::*;
 
 const DIGEST_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DIGEST_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SCRATCH_NAME: &str = ".entry.partial-123-123456780000";
 
 fn private_dir(path: &Path) {
     fs::create_dir_all(path).unwrap();
@@ -68,6 +69,56 @@ fn prune_keeps_the_requested_digest_and_destroy_removes_the_rest() {
 }
 
 #[test]
+fn prune_removes_abandoned_sealed_writer_files_in_both_modes() {
+    let fake = Fake::new();
+    let folder = fake.path("/etc/orbit/processes/23");
+    private_dir(&folder);
+    let kept = folder.join(format!("{DIGEST_A}.env"));
+    private_env(&kept, "kept");
+    let (scratch, _) = crate::fs::scratch(&folder.join("entry"), "partial", |path| {
+        fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+    })
+    .unwrap();
+    // The writer can stop after writing just part of the Process marker.
+    fs::write(&scratch, "# Orbit Process ").unwrap();
+    let update = json!({"process_id": 23, "keep_digest": DIGEST_A});
+    {
+        let writer = fs::File::open(&folder).unwrap();
+        writer.try_lock().unwrap();
+        assert_eq!(
+            process_environment_prune(&fake, &update).unwrap_err().code,
+            "file.ensure_failed"
+        );
+        assert!(scratch.exists());
+    }
+
+    assert_eq!(
+        process_environment_prune(&fake, &update).unwrap(),
+        PrunedEnvironment {
+            removed_files: 1,
+            removed_directory: false,
+        }
+    );
+    assert!(kept.is_file());
+    assert!(!scratch.exists());
+
+    // The writer's counter field grows after 0xffff.
+    private_env(&folder.join(".entry.partial-123-1234567810000"), "");
+    assert_eq!(
+        process_environment_prune(&fake, &json!({"process_id": 23})).unwrap(),
+        PrunedEnvironment {
+            removed_files: 2,
+            removed_directory: true,
+        }
+    );
+    assert!(!folder.exists());
+}
+
+#[test]
 fn prune_refuses_unexpected_entries_before_unlinking_any_file() {
     for outside_kind in [
         "link",
@@ -76,6 +127,9 @@ fn prune_refuses_unexpected_entries_before_unlinking_any_file() {
         "root-link",
         "wrong-marker",
         "wrong-mode",
+        "scratch-link",
+        "scratch-folder",
+        "scratch-lookalike",
     ] {
         let fake = Fake::new();
         let outside = fake.path("/other");
@@ -94,6 +148,9 @@ fn prune_refuses_unexpected_entries_before_unlinking_any_file() {
                 "link" => symlink(&outside_file, bad).unwrap(),
                 "folder" => fs::create_dir(bad).unwrap(),
                 "wrong-marker" => private_env(&bad, "# Orbit Process 24\n"),
+                "scratch-link" => symlink(&outside_file, folder.join(SCRATCH_NAME)).unwrap(),
+                "scratch-folder" => fs::create_dir(folder.join(SCRATCH_NAME)).unwrap(),
+                "scratch-lookalike" => private_env(&folder.join(format!("{SCRATCH_NAME}.tmp")), ""),
                 "wrong-mode" => {
                     private_env(&bad, "outside");
                     fs::set_permissions(&bad, fs::Permissions::from_mode(0o644)).unwrap();
