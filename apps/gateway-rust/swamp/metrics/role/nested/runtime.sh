@@ -131,7 +131,6 @@ else
     printf '{"url":"nats://%s:14222"}\n' "$GATEWAY_ADDRESS" >/etc/orbit/executor/nats.json
     export ORBIT_RUST_ENGINE_SOCKET="$base/engine/worker.sock" ORBIT_RUST_RECEIPT_PLANS=metrics.enable,metrics.disable
     export SPIKE_NATS_URL="nats://$GATEWAY_ADDRESS:14222" SPIKE_NATS_SEED_FILE="$base/keys/gateway"
-    export ORBIT_DATABASE_RECIPIENTS="$(<"$base/keys/recipients.json")"
     export ORBIT_RUST_METRICS_PACKAGE_VERSIONS
     ORBIT_RUST_METRICS_PACKAGE_VERSIONS=$(python3 - <<'PYTHON'
 import json
