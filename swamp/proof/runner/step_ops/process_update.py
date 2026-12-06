@@ -12,6 +12,7 @@ SYSTEMD_PROPERTIES = {
     'ActiveState': 'state', 'InvocationID': 'invocation', 'MainPID': 'main_pid',
     'ControlPID': 'control_pid', 'ControlGroup': 'cgroup', 'Job': 'job',
     'UnitFileState': 'boot_policy', 'LoadState': 'load_state',
+    'SubState': 'sub_state',
 }
 DOCKER_FORMAT = (
     'Id={{.Id}}\nImage={{.Image}}\nState={{.State.Status}}\n'
