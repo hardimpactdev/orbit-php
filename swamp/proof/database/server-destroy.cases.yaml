@@ -293,7 +293,8 @@ cases:
             - *created_activity
             - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
             - {event: operation.updated, where: [{path: channel, equals: "private-operation.${op}"}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
-            - {event: activity.updated, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:destroy"}, {path: data.data.status, equals: failed}]}
+            # The command Activity settles on the 202 (CommandAudit::finish); the failure shows on the Operation.
+            - *terminal_activity
 
   - id: incompatible-process
     batch: fresh-fleet
@@ -362,7 +363,8 @@ cases:
             - *created_activity
             - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
             - {event: operation.updated, where: [{path: channel, equals: "private-operation.${op}"}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
-            - {event: activity.updated, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:destroy"}, {path: data.data.status, equals: failed}]}
+            # The command Activity settles on the 202 (CommandAudit::finish); the failure shows on the Operation.
+            - *terminal_activity
 
   - id: executor-unavailable
     batch: fresh-fleet
