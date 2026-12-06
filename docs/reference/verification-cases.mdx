@@ -96,7 +96,7 @@ The `vault` batch's setup (`vault_fixture` in `fleet.py`) changes nothing that t
 2. It adds `vault` to the nested Gateway's `ORBIT_RUST_FAMILIES` and restarts the Rust Gateway when the `.env` changed. Then it enables the `vault` extension through `POST /api/v1/extensions/vault/enable`.
 3. Case input, someone else's service: Vaultwarden 1.37.5, pinned by image digest, on app-dev's loopback port 18222, with its data in `/var/lib/orbit-proof/vaultwarden`.
 4. It makes the private custom proxy Route `vault-proof.orbit` to that port through `POST /api/v1/routes` and follows its Operation. The Gateway's CA signs the Route's certificate.
-5. Case input: it registers a disposable account with an organization, a collection and an API key through the Route (`tools/swamp-proof-guest/vault-seed.mjs`). The credentials stay in a 0600 file of the nested Gateway's `orbit` user.
+5. Case input: it registers a disposable account with an organization, its collection, a second collection and an API key through the Route (`tools/swamp-proof-guest/vault-seed.mjs`). The credentials stay in a 0600 file of the nested Gateway's `orbit` user.
 
 The batch then stops the nested Gateway's scheduler (`orbit-gateway-schedule.service`). Its minute-scheduled `vault:sync` starts as soon as a setup is configured and would take the Vault lock between cases. `vault.sync` has its own proof.
 
@@ -329,6 +329,8 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `vault_credentials` | `setup` | Binds the fixture account for the case's requests: `${vault_url}`, `${vault_client_id}`, `${vault_client_secret}`, `${vault_master_password}`, `${vault_organization}` and `${vault_collection}`. The api evidence stores `client_secret` and `master_password` as `[REDACTED]`. |
 | `vault_facts` | `setup`, `expect` | Reads what vault:setup left (`tools/swamp-proof-guest/vault-facts.php` on the nested Gateway): the stored configuration's public fields and whether its secrets are the fixture account's, the verification time, the last error and the count of sealed snapshots. With `operation`, it also reads that Operation's owner, plan and status. With `activity: latest`, it reads the newest vault:setup Activity row. `vault_items` counts the ciphers, and `vault_devices` the devices the account logged in from, in Vaultwarden's own store. `leaks` says where a fixture secret, or a `wrong` text the case sent, appears: the Gateway's tables (apart from its encrypted settings), its journal, the kept Reverb events and its logs. No secret leaves the guests. |
 | `vault_fixture` | Batch setup | The [Vault fixture](#the-vault-fixture). |
+| `vault_items` | `setup`, `expect` | The person on the other side of Orbit reads the collection with the test-only checker `tools/swamp-proof-guest/vault-items.py` on the nested Gateway, logged in as the fixture account that `vault_credentials` bound (on stdin). Per source: its live and trashed item IDs, collections, installation mark, and whether its password is the one the case expects (`passwords`). `save` binds values. It prints no field value. |
+| `vault_plant` | `setup`, `act` | Case input by the person on the other side of Orbit, with the same checker: a second collection, their own or a marked item, a share into another collection, a manual edit, or an item in the trash. One kind per step. It prints no field value. |
 
 ### WebSocket
 

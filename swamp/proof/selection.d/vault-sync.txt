@@ -1,0 +1,4 @@
+apps/gateway-rust/src/families/core_ops/vault_catalog.rs vault:sync
+swamp/proof/vault/sync.cases.yaml                        vault:sync
+swamp/proof/runner/step_ops/vault_sync.py                vault:sync
+tools/swamp-proof-guest/vault-items.py                   vault:sync

@@ -1080,7 +1080,7 @@ it('keeps the exact approved arguments options and defaults', function (): void 
             'json' => false,
         ]],
         'vault:status' => [[], ['json' => false]],
-        'vault:sync' => [[], ['idempotency-key' => null, 'json' => false]],
+        'vault:sync' => [[], ['confirm-deletes' => false, 'idempotency-key' => null, 'json' => false]],
         'vault:destroy' => [[], ['keep-items' => false, 'yes' => false, 'idempotency-key' => null, 'json' => false]],
     ];
     $globalOptions = [

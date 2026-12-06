@@ -47,8 +47,14 @@ swamp/**                                         none: no case yet
 # The firewall commands. Shared code lists every command that uses it.
 swamp/extensions/behaviors/operations/firewall/**          firewall:allow firewall:deny firewall:remove
 swamp/ansible/tasks/firewall*.yml                          firewall:allow firewall:deny firewall:remove
-tools/swamp-proof-guest/vault-facts.php                    vault:setup
+tools/swamp-proof-guest/vault-facts.php                    vault:setup vault:sync
 tools/swamp-proof-guest/vault-seed.mjs                     vault:setup
+# The Vault engine worker and the pinned CLI serve vault:setup and vault:sync; each command's own lines are in selection.d/.
+apps/gateway-rust/src/families/core_ops/vault_public.rs  vault:setup vault:sync
+apps/gateway-rust/src/families/core_ops/vault_worker.rs  vault:setup vault:sync
+apps/gateway-rust/src/families/core_ops/vault_session.rs vault:setup vault:sync
+apps/gateway-rust/src/families/core_ops/vault_result.rs  vault:setup vault:sync
+swamp/ansible/files/gateway-web/orbit-bw-install         vault:setup vault:sync
 # process:create of a Node Docker Process and a managed systemd environment (slice A2): the tag pull, and the sealed environment
 # the analytics replacement container shares.
 apps/agent/crates/docker/src/process*.rs                   analytics:update process:create
