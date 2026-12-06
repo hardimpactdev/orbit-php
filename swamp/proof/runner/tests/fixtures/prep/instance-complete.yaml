@@ -196,8 +196,8 @@ cases:
   - api:
       method: POST
       path: projects/${project}/process-definitions
-      body: {name: proof-web-vite, environments: [development], spec: {runtime: systemd, command: [/usr/bin/npm,
-            run, dev], preset: vite}}
+      body: {name: proof-web-vite, environments: [development], spec: {runtime: systemd, preset: vite, preset_version: 1,
+          command: [vite, '--host=0.0.0.0', '--port=5173', '--strictPort']}}
       expect: {status: 201}
       save: {data.id: definition}
   - api:
@@ -223,8 +223,8 @@ cases:
   - api:
       method: POST
       path: projects/${project}/process-definitions
-      body: {name: proof-web-vite, environments: [development], spec: {runtime: systemd, command: [/usr/bin/npm,
-            run, dev], preset: vite}}
+      body: {name: proof-web-vite, environments: [development], spec: {runtime: systemd, preset: vite, preset_version: 1,
+          command: [vite, '--host=0.0.0.0', '--port=5173', '--strictPort']}}
       expect: {status: 201}
       save: {data.id: definition}
   - api:
@@ -287,7 +287,13 @@ cases:
   - api:
       method: POST
       path: tasks
-      body: {project_id: '${project}', title: Prep completion copy, status: todo}
+      body:
+        project_id: '${project}'
+        title: Prep completion copy
+        status: todo
+        orchestration: external
+        brief: "**Problem:**\n- The proof needs a task group with its own copy.\n\n**Expected outcome:**\n- The copy reaches completion.\n\n**Guardrails:**\n- Decided: fixture only."
+        deliverables: [{id: check, type: command, description: Verify the task copy., command: 'true'}]
       expect: {status: 201}
       save: {data.id: group}
   - api:
@@ -295,8 +301,12 @@ cases:
       path: tasks/${group}/start
       body: {}
       key: prep-conn-task-copy-7
-      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
-      save: {data.target_id: instance}
+      expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: kind, equals: instance.create}]}
+  - api:
+      method: GET
+      path: tasks/${group}
+      expect: {status: 200}
+      save: {data.taskable_id: instance}
   act: []
   expect:
   - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
