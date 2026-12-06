@@ -7,9 +7,11 @@ namespace App\Actions\DatabaseConnections;
 use App\Domain\Broadcasting\RecordEventBroadcaster;
 use App\Domain\Broadcasting\RecordEventType;
 use App\Domain\DatabaseConnections\DatabaseConnectionRemovalGuard;
+use App\Domain\DatabaseConnections\DatabaseWriteFence;
 use App\Domain\Shared\ResourceOperationException;
 use App\Models\DatabaseConnection;
 use Illuminate\Container\Attributes\Tag;
+use Illuminate\Support\Facades\DB;
 
 final readonly class DestroyDatabaseConnectionAction
 {
@@ -37,7 +39,10 @@ final readonly class DestroyDatabaseConnectionAction
             throw new ResourceOperationException('database.executor_unavailable', 'The Gateway executor cannot remove a managed database.', 409);
         }
 
-        $connection->delete();
+        DB::transaction(static function () use ($connection): void {
+            DatabaseWriteFence::assertIdle($connection);
+            $connection->delete();
+        });
         $this->broadcaster->broadcast(RecordEventType::DatabaseDeleted, $connection->id, ['id' => $connection->id, 'slug' => $connection->slug]);
     }
 }

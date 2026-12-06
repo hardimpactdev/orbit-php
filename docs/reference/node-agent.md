@@ -36,6 +36,8 @@ Managed PostgreSQL creation also needs the database read and create actions and 
 
 Database reads (`database.read`) require `database.sql.read` from the host family. A managed MySQL or PostgreSQL read also needs a Docker family report that supports journaled container inspection. An external database's read runs on the Gateway Node, and a SQLite read runs as the file's owner in a helper process. The read itself runs outside the journal and keeps no answer on the Node. A Node without them answers `database.executor_unavailable`. [Database reads](/reference/executor#database-reads)
 
+SQL writes require the host family to report `database.sql.write` and `database.sql.write_receipt`. Managed writes also need the Docker family's exact-run inspection. The owner-dropped SQLite helper handles writes on the file's Node. An older executor receives no write order. [Database writes](/reference/executor#database-writes)
+
 Managed PostgreSQL create recovery requires both `postgres.role.create_attempt` and `postgres.database.create_attempt` in the Node capability report. The executor checks the attempt and exact ownership before accepting a prior write as part of the current Operation.
 
 A host executor reporting `config.caddy_staged_publication` can validate a staged Caddyfile, promote it under a revision guard, and reload the named service. [Staged Caddy publication](/reference/executor#staged-caddy-publication)

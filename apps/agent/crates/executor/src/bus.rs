@@ -802,6 +802,7 @@ mod tests {
             "ufw.rule.list_untagged",
         ]),
         ("host", &[
+            "database.sql.write_receipt",
             "account.ensure_assigned",
             "account.ensure_guest_member",
             "account.read_group",
