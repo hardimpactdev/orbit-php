@@ -108,6 +108,10 @@ cases:
       body: {}
       expect: {status: 200}
   - api:
+      method: PUT
+      path: nodes/${app-dev.id}/access/${app-dev.id}
+      expect: {status: 200}
+  - api:
       method: POST
       path: conn/projects/${project}/reservations
       body: {}
