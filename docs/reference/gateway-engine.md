@@ -287,7 +287,11 @@ The `database` family routes the full SQL query endpoint and the catalog reads (
 
 A read (`database.read`) runs on the engine. On a managed PostgreSQL or MySQL server it is an exact-run container read, then `database.sql.read` on the server Node's executor. A registered external database's read is one `database.sql.read` step on the Gateway Node's executor, and a SQLite file's read one step on the file's Node ([Database reads](/reference/executor#database-reads)). A query's SQL waits encrypted in the execution intent and reaches only the order's sealed secret. A read has no Swamp workflow: without the `database` family, PHP refuses it with `database.executor_unavailable` (409).
 
-A write (`database.write`) still starts its native Swamp workflow on the admitted Node, or on the Swamp Node for an external SQL connection. Imports run in the executor on the Database server's Node, which streams the plain or gzip dump into the database over the server's published port ([Managed database import](#managed-database-import)). Operation progress and Activity use the same public channels and payloads throughout settlement.
+### SQL writes and imports
+
+A write (`database.write`) runs through NATS and the journaled `database.sql.write` action. It uses the same three placements as a read and keeps the SQL and login in an encrypted intent until settlement. The Gateway refuses an unavailable executor before admission. A write that may have been sent holds its fence while the executor can still act. Recovery uses the same Operation, step and target identity. The durable receipt returns the count, or the Operation reports `database.write_outcome_unknown` after the recovery window.
+
+Imports run in the executor on the Database server's Node, which streams the plain or gzip dump into the database over the server's published port ([Managed database import](#managed-database-import)). Operation progress and Activity use the same public channels and payloads throughout settlement.
 
 The private Rust worker can stage execution copies in Swamp over the authenticated vault transport. It reads the current run credential from the Gateway environment file for each copy, so credential renewal takes effect without a restart. The worker reads the [forge and registry origins](/reference/gateway-environment#forge-and-registry-origins) from the same file at each use. The public Rust listener does not receive the credential or the environment file path.
 
@@ -1150,6 +1154,8 @@ For a 5xx from those Rust handlers, the `orbit-gateway-rust` service journal rec
 A failed socket connect returns HTTP 503 `firewall.gateway_unavailable` and records one failed PHP Activity. An ambiguous socket failure returns 503 and leaves Activity ownership with Rust. A connection whose request never reaches the Rust handler may have no Activity. An Operation may already exist if Rust admitted the write before the reply was lost. A client can retry with the same idempotency key and request body across a switchback. Keep the engine worker available until its admitted work settles.
 
 The `route` entry in `ORBIT_RUST_FAMILIES` selects Rust admission and execution for private Route mutations and manual Caddy publication. The handler accepts creation of a new root Route, an in-TLD hostname change of a published root Route, withdrawal of a published secondary Route, and retargeting a published web-root Route between checkouts on the same development Node. For a manual build or a target change, the Node executor must support publishing Caddy from a staged file. Requests outside the selected mutation's scope return HTTP 422. Route reads and target clearing use PHP.
+
+For creates and hostname changes, the Rust plan ensures each directory of the managed account’s certificate copy before it writes the leaf. The same directory steps repair root ownership left by older publication.
 
 Tool and Cluster writes enter the PHP controllers, which validate the request and admit Operations under the applicable Tool or Cluster hold.
 

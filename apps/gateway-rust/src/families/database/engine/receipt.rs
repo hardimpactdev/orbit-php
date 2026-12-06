@@ -25,7 +25,8 @@ pub(super) fn outcome(line: &Value, run: &Run) -> Option<Outcome> {
                         && super::super::create::worker::mutates(run.spec.action))
                     // An import's interrupted start ends the run, its state unknown.
                     && run.op.kind != super::super::import::KIND
-                    && run.op.kind != super::super::server_create::KIND)
+                    && run.op.kind != super::super::server_create::KIND
+                    && run.spec.action != orbit_executor_core::action::Action::DatabaseSqlWrite)
                 || code.starts_with("blob.") =>
         {
             None

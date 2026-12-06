@@ -1,4 +1,5 @@
 //! An ordinary private, single-Node create from the captured route_create plan.
+use crate::route_publication::certificates::{ACCOUNT_LEAF_DIRECTORIES, account_leaf_directory};
 use orbit_executor_core::action::Action;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -239,15 +240,12 @@ pub(crate) fn build_site(plan: &Value, staged_caddy: bool) -> laravel::Result<Ve
         }
         graph.host("reload", Action::ConfigApply, 180_000, 15_000);
     }
-    for part in [
-        "cert-0",
-        "current-0",
-        "folder-0",
-        "key-0",
-        "copy-0",
-        "copylink-0",
-    ] {
-        graph.host(part, Action::FileEnsure, 60_000, 15_000);
+    for part in ["cert", "current"]
+        .into_iter()
+        .chain(ACCOUNT_LEAF_DIRECTORIES)
+        .chain(["key", "copy", "copylink"])
+    {
+        graph.host(&format!("{part}-0"), Action::FileEnsure, 60_000, 15_000);
     }
     graph.host("trust", Action::CaTrustEnsure, 120_000, 15_000);
     graph.host("read-caddy", Action::FileRead, 30_000, 15_000);
@@ -518,7 +516,21 @@ fn site_input(
             "root",
             "root",
         ),
-        "folder-0" | "key-0" | "copy-0" | "copylink-0" => {
+        part if part
+            .strip_suffix("-0")
+            .is_some_and(|kind| ACCOUNT_LEAF_DIRECTORIES.contains(&kind)) =>
+        {
+            let account = account(0)?;
+            account_leaf_directory(
+                part.trim_end_matches("-0"),
+                text(&account, "home")?,
+                text(leaf, "scope")?,
+                text(leaf, "target")?,
+                text(&account, "user")?,
+                text(&account, "group")?,
+            )?
+        }
+        "key-0" | "copy-0" | "copylink-0" => {
             let account = account(0)?;
             let home = text(&account, "home")?.trim_end_matches('/');
             let user = text(&account, "user")?;
@@ -527,9 +539,6 @@ fn site_input(
             let copy = format!("{home}/.orbit/certificates/{}", text(leaf, "scope")?);
             let folder = format!("{copy}/{target}");
             match part {
-                "folder-0" => {
-                    json!({"path":folder,"state":"directory","owner":owner("root","root","0755")})
-                }
                 "key-0" => {
                     json!({"path":format!("{folder}/key.pem"),"state":"file","source_path":format!("{directory}/key.pem"),"owner":owner(user,group,"0600")})
                 }
@@ -809,6 +818,27 @@ mod tests {
         outputs.insert("site-2-account-0".into(), StepOutput {
             output: Some(json!({"state":"present","user":"orbit","group":"work","gid":42,"home":"/home/orbit"}).to_string()), done_ms: Some(1),
         });
+        let mut after = "site-2-current-0".to_owned();
+        for (part, suffix, mode) in [
+            ("orbitdir", "", "0755"),
+            ("certdir", "/certificates", "0755"),
+            ("scopedir", "/certificates/app-instance-1", "0755"),
+            ("versions", "/certificates/app-instance-1/versions", "0700"),
+            (
+                "folder",
+                "/certificates/app-instance-1/versions/0123456789abcdef",
+                "0700",
+            ),
+        ] {
+            let name = format!("site-2-{part}-0");
+            let step = graph.iter().find(|step| step.name == name).unwrap();
+            assert_eq!(step.after, [after]);
+            assert_eq!(
+                input(&plan, step, &outputs).unwrap().unwrap(),
+                json!({"state":"directory", "path":format!("/home/orbit/.orbit{suffix}"), "owner":owner("orbit", "work", mode)})
+            );
+            after = name;
+        }
         let key = input(
             &plan,
             graph

@@ -45,6 +45,14 @@ final readonly class CancelOperationAction
             if ($operation->status->terminal() || ProjectRustSettlement::hasCompletedProvider($operation)) {
                 return;
             }
+            if ($operation->kind === 'database.write' && Engine::owns($operation)) {
+                if ($operation->cancel_requested_at === null) {
+                    $this->store->change($operation, ['cancel_requested_at' => now()]);
+                    DB::afterCommit(static fn () => app(Engine::class)->cancel($operation));
+                }
+
+                return;
+            }
             if (ExecutorFence::holds($operation)) {
                 throw new ResourceOperationException('executor.already_started', 'The signed power action has started and cannot be cancelled.', 409);
             }
@@ -93,7 +101,7 @@ final readonly class CancelOperationAction
         });
 
         $operation->refresh();
-        if (RustLocalOperation::owns($operation)) {
+        if (RustLocalOperation::owns($operation) || ($operation->kind === 'database.write' && Engine::owns($operation))) {
             return $operation;
         }
         // A kind that left the registry has no run to stop and no reconciler read: the request ends it here.

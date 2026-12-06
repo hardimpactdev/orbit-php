@@ -19,7 +19,7 @@ baseline: [operations]
 parallel: 1
 
 uncovered:
-  "case:write": "database.write is its own operation and PR; a write still runs as before."
+  "case:write": "database.write has its own standalone proof job, database:write."
   "case:password-redaction": "The connection's password is generated and never leaves the Gateway, so no case can select it; the Rust tests prove the result redaction."
   "case:node-access-required": "Need a caller without a grant to the Gateway Node; the runner's API caller is the fleet operator."
 
