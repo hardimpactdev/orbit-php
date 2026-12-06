@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Orbit\Extensions\AiRouter\Domain;
 
+use App\Domain\Metrics\RustMetricsEnableAdmission;
 use App\Domain\Nodes\ManagedNodeEligibility;
 use App\Domain\Nodes\SwampNode;
 use App\Domain\Routes\RouteHostSteps;
@@ -134,9 +135,8 @@ final readonly class RustAiRouterTaskGuardAdmission
     /** @return array<string,array<string,mixed>>|null */
     private function credentials(Node $node): ?array
     {
-        $encoded = config('ai-router.executor_recipients.'.$node->id);
-        $recipient = is_string($encoded) ? base64_decode($encoded, true) : false;
-        if ($recipient === false || strlen($recipient) !== SODIUM_CRYPTO_BOX_PUBLICKEYBYTES) {
+        $recipient = RustMetricsEnableAdmission::recipient($node);
+        if ($recipient === null) {
             return null;
         }
         $task = $this->secrets->task();

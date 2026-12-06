@@ -31,6 +31,7 @@ tokio-postgres = { version = "0.7.15", default-features = false }
 # database.create: one sqlx code path for PostgreSQL and MySQL, rustls (ring) for MySQL's first caching_sha2 login.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "mysql"] }
 zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "hooks", "limits"] }
 
 [dev-dependencies]
 crypto_box = { version = "0.9", default-features = false, features = ["seal", "salsa20", "getrandom", "std"] }

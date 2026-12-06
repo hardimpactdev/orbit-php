@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Actions\DatabaseConnections;
 
-use App\Actions\DatabaseServers\RecordDatabaseOperationAction;
 use App\Domain\DatabaseConnections\DatabaseDriver;
 use App\Domain\DatabaseServers\DatabaseRead;
 use App\Domain\Shared\ResourceOperationException;
@@ -13,15 +12,12 @@ use App\Infrastructure\Processes\DockerProcessRenderer;
 use App\Infrastructure\Swamp\SwampSshExecutionInput;
 use App\Models\DatabaseConnection;
 use App\Models\Operation;
-use Illuminate\Support\Str;
 
 final readonly class ReadDatabaseConnectionAction
 {
-    public function __construct(private RecordDatabaseOperationAction $operations) {}
-
     /**
-     * Record one read. It runs where the database is: in the Database server's container, as the file's owner on the
-     * SQLite Node, or from 209 for a registered external database.
+     * A read runs only on the executor, through the Rust Gateway's `database` family (docs/reference/database-connections.md).
+     * Without that family the PHP Gateway answers its validation, then refuses: it has no other path, and records nothing.
      */
     public function execute(DatabaseConnection $connection, string $mode, string $sql = '', ?string $table = null): Operation
     {
@@ -31,13 +27,8 @@ final readonly class ReadDatabaseConnectionAction
         if ($mode === 'query') {
             DatabaseRead::assertReadable($connection->driver, $sql);
         }
-        [$nodeId, $target] = $this->placement($connection, $sql);
-
-        return $this->operations->execute('database.read', 'database_connection', $connection->id, $nodeId,
-            ['connection_id' => $connection->id, 'driver' => $connection->driver->value, 'connection_node_id' => $connection->node_id, 'mode' => $mode, 'table' => $table],
-            ['database-apply' => ['name' => 'database.read', 'input' => ['target' => $target, 'null' => Str::random(16),
-                'password' => $connection->driver === DatabaseDriver::Sqlite ? '' : ($connection->password ?? ''), 'sql' => $sql],
-                'protected' => ['password', 'sql']]]);
+        throw new ResourceOperationException('database.executor_unavailable',
+            'The Gateway runs database reads only on the executor; select the database family on the Rust Gateway.', 409);
     }
 
     /**

@@ -59,13 +59,10 @@ impl Sql {
         }
     }
 
-    /// The Swamp workflow of a write. A read runs on the executor (`read::ENGINE`), as an import does (`import::ENGINE`).
+    /// The Swamp workflow of a write. A read runs on the executor (`read::ENGINE`), as an import does (`import::ENGINE`), and
+    /// never reaches here.
     fn workflow(&self) -> &'static str {
-        if matches!(self, Self::Write { .. }) {
-            "operation-database-write"
-        } else {
-            "operation-database-read"
-        }
+        "operation-database-write"
     }
 }
 
@@ -656,7 +653,7 @@ pub(crate) async fn commit(
                 _ => unreachable!("a read or an inspection"),
             };
             let (node, plan) =
-                match read_intent(&mut tx, &target, connection, mode, table, sql).await? {
+                match read_intent(&mut tx, &target, connection, &slug, mode, table, sql).await? {
                     Ok(plan) => plan,
                     Err(answer) => return Ok(answer),
                 };
@@ -758,25 +755,24 @@ fn validate_sql<'a>(target: &Target, sql: &'a str, write: bool) -> Result<&'a st
     Ok(sql)
 }
 
-/// Where a read runs: the executor of a managed PostgreSQL or MySQL server's Node. SQLite files and registered external
-/// databases are refused until they move to the executor too. A query's SQL waits encrypted in an execution intent and
-/// reaches only the order's sealed secret.
+/// Where a read runs: the executor of a managed PostgreSQL or MySQL server's Node, of the Gateway Node for a registered
+/// external database, or of a SQLite file's Node. A query's SQL waits encrypted in an execution intent and reaches only the
+/// order's sealed secret.
 async fn read_intent(
     tx: &mut AnyTransaction<'_>,
     target: &Target,
     connection: i64,
+    slug: &str,
     mode: &str,
     table: Option<&str>,
     sql: Option<&str>,
 ) -> laravel::Result<Result<(i64, Value), Answer>> {
     let driver = target.driver.as_str();
     if driver == "sqlite" {
-        return Ok(Err(super::read::executor_unavailable("sqlite_unsupported")));
+        return sqlite_read_intent(tx, target, connection, slug, mode, table, sql).await;
     }
     if target.server.is_none() {
-        return Ok(Err(super::read::executor_unavailable(
-            "external_unsupported",
-        )));
+        return external_read_intent(tx, target, connection, mode, table, sql).await;
     }
     let container = match target.container() {
         Ok(container) => container,
@@ -819,16 +815,107 @@ async fn read_intent(
         "host":host,"port":port,"container_port":if driver == "pgsql" { 5432 } else { 3306 },
         "user":user,"database":database,"read":uuid::Uuid::new_v4().simple().to_string()});
     if let Some(sql) = sql {
-        let sealed = laravel::crypt::encrypt_string(&json!({"sql": sql}).to_string())
-            .map_err(|_| std::io::Error::other("database read intent encryption failed"))?;
-        let now = engine::now();
-        let intent = tx.query("insert into database_execution_intents (target_type,target_id,node_id,payload,created_at,updated_at)
-            values ('database_connection',?,?,?,?,?) returning id")
-            .bind(connection).bind(node).bind(sealed).bind(&now).bind(&now).insert_returning_id().await?
-            .ok_or_else(|| std::io::Error::other("no database read intent id"))?;
-        plan["intent_id"] = json!(intent);
+        plan["intent_id"] = json!(seal_sql(tx, connection, node, sql).await?);
     }
     Ok(Ok((node, plan)))
+}
+
+/// A SQLite file is read on its Node, by the executor's helper as the file's owner: the owner and path rule of the read before
+/// (the production Instance's user, the user whose home holds the path, or the Node's user).
+async fn sqlite_read_intent(
+    tx: &mut AnyTransaction<'_>,
+    target: &Target,
+    connection: i64,
+    slug: &str,
+    mode: &str,
+    table: Option<&str>,
+    sql: Option<&str>,
+) -> laravel::Result<Result<(i64, Value), Answer>> {
+    let (node, file) = match sqlite_placement(tx, target, slug).await? {
+        Ok(placement) => placement,
+        Err(answer) => return Ok(Err(answer)),
+    };
+    if super::read::node_ready(tx, node).await?.is_none() {
+        return Ok(Err(super::read::executor_unavailable("missing_capability")));
+    }
+    let mut plan = json!({"connection_id":connection,"driver":"sqlite","connection_node_id":target.node,
+        "mode":mode,"table":table,"node_id":node,"file":file,"database":null,
+        "read":uuid::Uuid::new_v4().simple().to_string()});
+    if let Some(sql) = sql {
+        plan["intent_id"] = json!(seal_sql(tx, connection, node, sql).await?);
+    }
+    Ok(Ok((node, plan)))
+}
+
+/// A registered external database is read from the Gateway Node, as the clients on it read it before: its executor connects
+/// to the registered host and port. The Node must hold its database recipient key and report the read action.
+async fn external_read_intent(
+    tx: &mut AnyTransaction<'_>,
+    target: &Target,
+    connection: i64,
+    mode: &str,
+    table: Option<&str>,
+    sql: Option<&str>,
+) -> laravel::Result<Result<(i64, Value), Answer>> {
+    let driver = target.driver.as_str();
+    let user = target.username.as_deref().unwrap_or_default();
+    let database = target.database.as_deref().unwrap_or_default();
+    let host = target.host.as_deref().unwrap_or_default();
+    if user.is_empty() || database.is_empty() || host.is_empty() {
+        return Ok(Err(super::read::executor_unavailable(
+            "connection_incomplete",
+        )));
+    }
+    if target
+        .password()
+        .map_or(true, |password| password.is_empty())
+    {
+        return Ok(Err(super::read::executor_unavailable(
+            "credentials_unavailable",
+        )));
+    }
+    let gateway = tx
+        .query("select n.id from nodes n where n.status = 'active' and exists
+            (select 1 from node_roles r where r.node_id = n.id and r.role = 'gateway' and r.status = 'active')
+            order by n.id limit 1")
+        .scalar::<i64>()
+        .await?;
+    let Some(node) = gateway else {
+        return Ok(Err(reject(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "database.node_missing",
+            "The database execution Node is missing.",
+        )));
+    };
+    if super::read::node_ready(tx, node).await?.is_none() {
+        return Ok(Err(super::read::executor_unavailable("missing_capability")));
+    }
+    let port = target
+        .port
+        .unwrap_or(if driver == "pgsql" { 5432 } else { 3306 });
+    let mut plan = json!({"connection_id":connection,"driver":driver,"connection_node_id":target.node,
+        "mode":mode,"table":table,"node_id":node,"external":true,"host":host,"port":port,
+        "user":user,"database":database,"read":uuid::Uuid::new_v4().simple().to_string()});
+    if let Some(sql) = sql {
+        plan["intent_id"] = json!(seal_sql(tx, connection, node, sql).await?);
+    }
+    Ok(Ok((node, plan)))
+}
+
+/// Stores a query's SQL encrypted in an execution intent; only the order's sealed secret carries it on.
+async fn seal_sql(
+    tx: &mut AnyTransaction<'_>,
+    connection: i64,
+    node: i64,
+    sql: &str,
+) -> laravel::Result<i64> {
+    let sealed = laravel::crypt::encrypt_string(&json!({"sql": sql}).to_string())
+        .map_err(|_| std::io::Error::other("database read intent encryption failed"))?;
+    let now = engine::now();
+    Ok(tx.query("insert into database_execution_intents (target_type,target_id,node_id,payload,created_at,updated_at)
+        values ('database_connection',?,?,?,?,?) returning id")
+        .bind(connection).bind(node).bind(sealed).bind(&now).bind(&now).insert_returning_id().await?
+        .ok_or_else(|| std::io::Error::other("no database read intent id"))?)
 }
 
 async fn query_intent(

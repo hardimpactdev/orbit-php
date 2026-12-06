@@ -70,6 +70,15 @@ fn extension(kind: &str) -> Option<&'static Extension> {
     }
 }
 
+/// The steps one Operation of a kind runs. Only `database.read` varies: an external read has no container to inspect.
+fn steps_for(def: &Definition, intent: &Value) -> &'static [StepDefinition] {
+    if def.kind == super::read::KIND {
+        super::read::steps(intent)
+    } else {
+        def.steps
+    }
+}
+
 /// Whether a step is a kind's read that runs outside the journal: `database.read`'s read, which keeps no answer on the Node.
 fn unjournaled_read(kind: &str, step: &str) -> bool {
     kind == super::read::KIND && step == super::read::READ_STEP
@@ -187,14 +196,15 @@ pub(super) async fn record_start(
     {
         return Err(invalid("engine.admission_mismatch"));
     }
-    order_input(def.kind, &def.steps[0], &intent, None)?;
+    let steps = steps_for(def, &intent);
+    order_input(def.kind, &steps[0], &intent, None)?;
     if state.as_array().is_some_and(Vec::is_empty) {
         state = json!({});
     }
     if !state.is_object() {
         return Err(invalid("engine.intent_invalid"));
     }
-    record_steps(tx, id, op.node_id, node.as_str(), None, def.steps).await?;
+    record_steps(tx, id, op.node_id, node.as_str(), None, steps).await?;
     state["swamp_run_id"] = json!(format!("engine-{id}"));
     state["engine"] = json!({"owner":"rust","admitted_ms":bus::now_ms()});
     tx.query("update operations set state=? where id=?")
@@ -270,7 +280,7 @@ async fn load(
     let mut ready_ms = state["engine"]["admitted_ms"]
         .as_i64()
         .ok_or_else(|| invalid("engine.intent_invalid"))?;
-    let mut plan = def.steps.to_vec();
+    let mut plan = steps_for(def, &intent).to_vec();
     if def.kind == super::user_create::KIND {
         let inventory = step(tx, id, super::user_create::INVENTORY).await?;
         if inventory.status == "done" {

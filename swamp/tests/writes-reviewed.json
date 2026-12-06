@@ -1,5 +1,5 @@
 {
- "maxUnreviewed": 142,
+ "maxUnreviewed": 141,
  "nativeDataMethods": {
   "@nckrtl/ansible-input#baseInventorySource": "Validates admitted public metadata and reads the fixed bundled collector.",
   "@nckrtl/analytics-runtime#observe": "Compares supplied container observations and writes only Swamp metadata.",
@@ -256,10 +256,6 @@
   },
   "operation-database-destroy": {
    "Check they are gone": "unreviewed"
-  },
-  "operation-database-read": {
-   "Run the read": "unreviewed",
-   "Run the read on 209": "read-only"
   },
   "operation-database-server-close": {
    "Check default access": "unreviewed",

@@ -17,4 +17,4 @@ orbit database:describe <slug> <table> [--json]
 orbit database:describe app users
 ```
 
-The read runs on the Database server Node's executor as the connection's user. A table name is at most 64 characters: a letter or underscore, then letters, digits or underscores. A SQLite file or a registered external database returns `database.executor_unavailable` for now.
+The read runs on an executor as the connection's user: the Database server's Node, the Gateway Node for a registered external database, or the file's Node for SQLite. A table name is at most 64 characters: a letter or underscore, then letters, digits or underscores.

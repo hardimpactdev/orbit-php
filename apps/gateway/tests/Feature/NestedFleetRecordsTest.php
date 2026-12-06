@@ -34,6 +34,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\InstancePool;
 use Tests\Support\SwampNodeFixture;
 
 uses(LazilyRefreshDatabase::class);
@@ -321,6 +322,7 @@ describe('development create', function (): void {
 
     it('admits a nested-fleet default on a switched-on app-dev Node, in the nested project, from the nested-fleet image', function (): void {
         SwampNodeFixture::ensure();
+        InstancePool::answer();
         $node = containerDefaultNode();
         $node->update(['settings' => [...$node->settings, 'nested_fleet' => true]]);
         $operation = containerCreate(nestedFleetProject(), $node);

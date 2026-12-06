@@ -74,7 +74,7 @@ The private worker advertises Metrics role receipt plans as `metrics.enable.r1` 
 
 The `analytics.enable.r1` plan covers one private tracking host on a stable Router with an existing Plausible site. The worker verifies the site and Stats access, signs the admitted certificate request, and applies the Route publication before checking private TLS. PHP projects the published tracking host while the Operation still owns the Route publication hold.
 
-The opt-in `ai_router.task_guard.r1` plan takes the existing Router fence for a first guard install or a removal without forwarders. It requires the managed WireGuard trust baseline, a distinct enrolled Swamp witness, and an executor recipient from `ORBIT_DATABASE_RECIPIENTS` for install. It binds the witness Node to the TCP observations and the Router to the protected credential, service and firewall steps. The worker checks the local refusal with the task credential and checks the outside source from the admitted witness, without placing the credential in public Operation input or observations.
+The opt-in `ai_router.task_guard.r1` plan takes the existing Router fence for a first guard install or a removal without forwarders. It requires the managed WireGuard trust baseline, a distinct enrolled Swamp witness, and the Router Node's recorded [database recipient key](/reference/executor#the-database-recipient-key) for install. A Node without that key keeps the stock admission. It binds the witness Node to the TCP observations and the Router to the protected credential, service and firewall steps. The worker checks the local refusal with the task credential and checks the outside source from the admitted witness, without placing the credential in public Operation input or observations.
 
 The opt-in `ai_router.model_forwarder.r1` plan uses the same Router fence. First install requires an applied guard generation, an eligible forwarder Node and a distinct outside witness. The worker checks the guard credential slots by digest and installs the forwarder's firewall protections before admitting its source at the guard.
 
@@ -266,9 +266,9 @@ The worker holds the server fence and inspects the exact Docker run. `database.r
 
 The `database` family routes the full SQL query endpoint and the catalog reads (`tables`, `schema` and `describe`) through Rust. The `database_import` family routes the import endpoint, which runs on the engine ([Managed database import](#managed-database-import)). The Rust listener checks access, validates the request and owns idempotent admission. The private Rust worker reads the credentials and commits the protected intent and the Operation.
 
-A read (`database.read`) on a managed PostgreSQL or MySQL server runs on the engine: an exact-run container read, then `database.sql.read` on the server Node's executor ([Database reads](/reference/executor#database-reads)). A query's SQL waits encrypted in the execution intent and reaches only the order's sealed secret.
+A read (`database.read`) runs on the engine. On a managed PostgreSQL or MySQL server it is an exact-run container read, then `database.sql.read` on the server Node's executor. A registered external database's read is one `database.sql.read` step on the Gateway Node's executor, and a SQLite file's read one step on the file's Node ([Database reads](/reference/executor#database-reads)). A query's SQL waits encrypted in the execution intent and reaches only the order's sealed secret. A read has no Swamp workflow: without the `database` family, PHP refuses it with `database.executor_unavailable` (409).
 
-SQLite files and registered external databases answer `database.executor_unavailable` (409) for now. A write (`database.write`) still starts its native Swamp workflow on the admitted Node, or on the Swamp Node for an external SQL connection. Imports run in the executor on the Database server's Node, which streams the plain or gzip dump into the database over the server's published port ([Managed database import](#managed-database-import)). Operation progress and Activity use the same public channels and payloads throughout settlement.
+A write (`database.write`) still starts its native Swamp workflow on the admitted Node, or on the Swamp Node for an external SQL connection. Imports run in the executor on the Database server's Node, which streams the plain or gzip dump into the database over the server's published port ([Managed database import](#managed-database-import)). Operation progress and Activity use the same public channels and payloads throughout settlement.
 
 The private Rust worker can stage execution copies in Swamp over the authenticated vault transport. It reads the current run credential from the Gateway environment file for each copy, so credential renewal takes effect without a restart. The worker reads the [forge and registry origins](/reference/gateway-environment#forge-and-registry-origins) from the same file at each use. The public Rust listener does not receive the credential or the environment file path.
 
@@ -1170,6 +1170,8 @@ The manual development host checkout deploy plan can bind a Rust owner with no d
 
 The optional task copy publication uses the native read provider for the stock copy and dotenv checks. The provider reports the exact start, head, tree and checked object-set digest after scratch cleanup. The Gateway keeps the task-group fence and provider deadline when binding the signed plan. The Node stages a bundle in private scratch and imports the verified candidate. The worker verifies the scope through the branch lease and base observation, then removes the scratch. The Gateway re-reads the open draft and retires the scoped push grant before terminal settlement.
 
+The plan seals the push grant to the Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). A Node without one keeps the stock publish.
+
 #### Process lifecycle receipt plans
 
 `process.start`, `process.stop`, and `process.restart` use the Rust receipt plan for a Node’s own plain unit or container. The executor runs the signed systemd or Docker orders. PHP projects the existing Operation result and Process events.
@@ -1241,6 +1243,8 @@ The `instance.rollback` receipt plan selects a retained AppProd guest on an alre
 #### Node base inventory
 
 The services capture runs in the Rust engine without SSH. It sends typed point reads to the Node's executor, builds the stock receipt and validates it before the finish. It drops the encrypted verifiers when the capture ends. PHP adds Doctor evidence from independently ingested facts. [Rollout base inventory](/reference/rollout-base-inventory)
+
+The router profile runs the same way on a Router Node. It reads the Router's nftables ruleset digest, its links and its WireGuard device over netlink, and never a private key. PHP admits it only when the Node's executor reports every router read and feature. [Router network reads](/reference/executor#router-network-reads)
 
 #### Node operations using the Swamp SSH identity
 

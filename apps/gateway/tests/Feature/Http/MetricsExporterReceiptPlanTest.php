@@ -91,11 +91,11 @@ const MetricsExporterPrometheus = '/etc/orbit/metrics/prometheus.yml';
 const ExporterMemberActions = ['apt.candidates_install', 'config.apply', 'file.delete_if_digest', 'file.download.ensure', 'file.ensure',
     'file.read', 'package.read', 'systemd.manager.ensure', 'systemd.unit.ensure', 'systemd.unit.restart', 'ufw.ensure_rule',
     'docker.container.signal', 'docker.promtool.validate', 'file.overwrite_in_place', 'http.probe'];
-const ExporterFeatures = ['file.download.ensure_expected_digest', 'file.read_content', 'systemd.manager.ensure_files', 'ufw.ensure_rule_untagged_input', 'docker.promtool.validate_rules'];
+const ExporterFeatures = ['file.download.ensure_expected_digest', 'file.read_content', 'systemd.manager.ensure_files', 'ufw.ensure_rule_tuple', 'docker.promtool.validate_rules'];
 
 const ExporterRemovalActions = [...ExporterMemberActions, 'package.ensure', 'systemd.unit.read', 'ufw.rule.list'];
 const ExporterRemovalFeatures = [...ExporterFeatures, 'systemd.unit.read_effective', 'systemd.unit.ensure_expected_identity',
-    'systemd.manager.ensure_force', 'systemd.unit.ensure_reset_failed', 'ufw.rule.list_untagged', 'ufw.ensure_rule_tuple', 'http.probe.body'];
+    'systemd.manager.ensure_force', 'systemd.unit.ensure_reset_failed', 'ufw.rule.list_untagged', 'http.probe.body'];
 
 it('refuses a member whose executor lacks the host actions, recording nothing and pointing to a converge', function (): void {
     exporterNodes(['file.read', 'ufw.ensure_rule'], []);
@@ -133,8 +133,21 @@ it('binds the member and Metrics Node steps under the Metrics fence, with no Swa
         ->and(OperationEngineStep::query()->where('operation_id', $id)->where('name', 'reload-prometheus')->value('success'))->toBe('output')
         ->and($steps['remove-prometheus-candidate']['cleanup_after'])->toBe('stage-prometheus')
         ->and($steps['scrape-target']['input']['contains'])->toBe(['"10.44.0.2:9100"'])
-        ->and(collect($steps)->filter(fn (array $step): bool => $step['action'] === 'ufw.ensure_rule')->every(
-            fn (array $step): bool => $step['input']['comment'] === '' && $step['input']['destination'] === 'any' && $step['input']['source'] === '10.44.0.1'))->toBeTrue()
+        ->and($steps['exporter-rule-0']['input'])->toBe([
+            'route' => false, 'action' => 'allow', 'source' => '10.44.0.1', 'destination' => '10.44.0.2',
+            'port' => '9100', 'protocol' => 'tcp', 'comment' => 'orbit:metrics-node-exporter', 'interface_in' => 'orbit', 'ensure' => 'present',
+        ])
+        ->and($steps['exporter-rule-1']['input']['comment'])->toBe('orbit:metrics-cadvisor')
+        ->and($steps['exporter-rule-2']['input'])->toMatchArray(['comment' => 'orbit:metrics-service-fpm-allow', 'ensure' => 'absent'])
+        ->and($steps['exporter-rule-3']['input'])->toMatchArray(['comment' => 'orbit:metrics-service-caddy-allow', 'ensure' => 'absent'])
+        ->and($steps['exporter-deny-fpm']['input'])->toBe([
+            'route' => false, 'action' => 'deny', 'source' => 'any', 'destination' => '10.44.0.2',
+            'port' => '9114', 'protocol' => 'tcp', 'comment' => 'orbit:metrics-service-fpm-deny', 'interface_in' => 'orbit', 'ensure' => 'absent',
+        ])
+        ->and($steps['exporter-deny-caddy']['input'])->toBe([
+            'route' => false, 'action' => 'deny', 'source' => 'any', 'destination' => '10.44.0.2',
+            'port' => '9103', 'protocol' => 'tcp', 'comment' => 'orbit:metrics-service-caddy-deny', 'interface_in' => 'orbit', 'ensure' => 'absent',
+        ])
         ->and($this->preferences->get($this->member->id))->toBe(ExporterPreference::Enabled);
     Bus::assertNotDispatched(StartAdmittedSwampRun::class);
 });
@@ -340,3 +353,25 @@ it('refuses a foreign managed path before changing the preference, or creating a
     'foreign file' => [exporterFile('[Service]')],
     'symlink' => [['state' => 'present', 'type' => 'symlink']],
 ]);
+
+it('withdraws only the exact tagged Metrics allow and lists older untagged allows as residue', function (): void {
+    $tagged = ['route' => false, 'action' => 'allow', 'source' => '10.44.0.1', 'destination' => '10.44.0.2',
+        'port' => '9100', 'protocol' => 'tcp', 'comment' => 'orbit:metrics-node-exporter', 'interface_in' => 'orbit'];
+    $differing = [...$tagged, 'comment' => 'orbit:metrics-cadvisor', 'port' => '9102', 'destination' => '10.44.0.9'];
+    $legacy = array_diff_key([...$tagged, 'comment' => '', 'destination' => 'any'], ['interface_in' => true]);
+    exporterNodes(ExporterRemovalActions, ExporterRemovalFeatures, observations: [
+        'rules' => ['orbit:metrics-' => [$tagged, $differing], '' => [$legacy]],
+    ]);
+    $this->mock(MachineBus::class)->shouldReceive('publishStart')->once();
+
+    $id = $this->deleteJson('/api/v1/metrics/exporters/'.$this->member->id)->assertAccepted()->json('data.id');
+    $state = Operation::query()->findOrFail($id)->state;
+    $steps = $state['engine']['receipt_plan']['steps'];
+
+    expect($steps['withdraw-allow-0']['input'])->toBe([...$tagged, 'ensure' => 'absent'])
+        ->and($steps)->not->toHaveKey('withdraw-allow-1')
+        ->and($state['exporter_residue'])->toBe([
+            ['rule' => 'orbit:metrics-cadvisor', 'reason' => 'rule_tuple_differs'],
+            ['rule' => $legacy, 'reason' => 'untagged_rule'],
+        ]);
+});

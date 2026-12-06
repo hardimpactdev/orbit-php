@@ -98,7 +98,6 @@ if [[ $owner == rust ]]; then
     as_witness php "$bundle/observe.php" executor-keys "$base" >"$base/executor-keys.log" 2>&1
     export ORBIT_NATS_SEED="$(<"$base/keys/account")" ORBIT_EXECUTOR_SIGNING_KEY="$(<"$base/keys/signing")"
     export ORBIT_EXECUTOR_PUBLIC_KEYS="$(<"$base/keys/public")"
-    export ORBIT_DATABASE_RECIPIENTS="$(<"$base/keys/recipients.json")"
     as_witness php "$bundle/observe.php" nats-config "$base" >"$base/nats.conf" 2>"$base/nats-config.log"
     chown orbit:orbit "$base/nats.conf"
     as_witness "$bundle/nats" -c "$base/nats.conf" >"$base/nats.log" 2>&1 &

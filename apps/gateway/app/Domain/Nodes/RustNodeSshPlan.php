@@ -42,6 +42,17 @@ final readonly class RustNodeSshPlan
         'systemd.unit.read_stability', 'docker.container.read_presence', 'docker.container.read_runtime', 'http.probe.expect',
         'http.probe.status_mode'];
 
+    /** The router profile's reads: the common ones and the netlink reads of its ruleset, WireGuard device and link.
+     * @var list<string>
+     */
+    public const array RouterInventoryActions = ['file.read', 'file.stat', 'file.private.match', 'platform.read', 'machine.kernel.read',
+        'machine.boot.read', 'systemd.unit.read', 'systemd.unit.executable.read', 'systemd.unit.active_list', 'package.read',
+        'nft.ruleset.read', 'network.link.read', 'wireguard.device.read'];
+
+    /** @var list<string> */
+    public const array RouterInventoryFeatures = ['file.read_content', 'file.read_entries', 'systemd.unit.read_runtime',
+        'systemd.unit.read_stability'];
+
     private const string Append = 'ssh.authorized_key.ensure';
 
     public static function owns(Operation $operation): bool
@@ -118,11 +129,18 @@ final readonly class RustNodeSshPlan
         return $operation;
     }
 
-    /** Whether the Rust engine and the Node's executor can run the services inventory's typed reads. */
-    public function inventoryAvailable(int $node): bool
+    /** Whether the engine and the Node's executor can read this profile: `services` or `router`. */
+    public function inventoryAvailable(int $node, string $profile = 'services'): bool
     {
-        return app(RustEngineWorker::class)->supportsLocalPlan(self::Plans[self::Inventory])
-            && app(EngineBus::class)->supportsNodePlan($node, self::InventoryActions, self::InventoryFeatures);
+        [$actions, $features] = match ($profile) {
+            'services' => [self::InventoryActions, self::InventoryFeatures],
+            'router' => [self::RouterInventoryActions, self::RouterInventoryFeatures],
+            default => [null, null],
+        };
+
+        return $actions !== null && $features !== null
+            && app(RustEngineWorker::class)->supportsLocalPlan(self::Plans[self::Inventory])
+            && app(EngineBus::class)->supportsNodePlan($node, $actions, $features);
     }
 
     /**

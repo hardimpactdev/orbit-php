@@ -27,7 +27,7 @@ import terminal  # noqa: E402
 LISTENER = (Path(__file__).resolve().parent / 'listener.py').read_text()
 PROBE = (Path(__file__).resolve().parent / 'probe.py').read_text()
 UFW_SHIM = (Path(__file__).resolve().parents[3] / 'tools/swamp-proof-guest/ufw-shim.sh').read_text()
-UFW_ROW = re.compile(r'^\[\s*(\d+)\]\s+(.+?)\s{2,}(ALLOW|DENY|REJECT|LIMIT)(?: IN| OUT| FWD)?\s{2,}(.+?)(?:\s+#\s*(.*))?$')
+UFW_ROW = re.compile(r'^\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)(?: IN| OUT| FWD)?\s{2,}(.+?)(?:\s+#\s*(.*))?$')
 PROBE_SECONDS = 3
 SHIM_DIR = '/var/tmp/proof-ufw'
 IPV6_PREFIX = 'fd42:232:2::'   # a ULA /64 for the proof bridge; the host part is the last octet of the IPv4 address
@@ -1982,14 +1982,16 @@ def restore_executor_families(run):
     run.executor_families.clear()
 
 
-@registry.step('database_facts', ('setup', 'expect'), set(), {'slug', 'server', 'names', 'role_login', 'tables', 'operation', 'transient_recipient', 'expect'}, lock='read')
+@registry.step('database_facts', ('setup', 'expect'), set(), {'slug', 'server', 'names', 'role_login', 'tables', 'operation', 'absent', 'transient_recipient', 'expect'}, lock='read')
 def database_facts(run, args):
     """What a managed database server really holds, read over its WireGuard endpoint with the credentials the Gateway stores
     (tools/swamp-proof-guest/database-facts.php on the nested Gateway): with `slug`, the connection's owner, databases, grants and
     the owner's own password login; with `server` and `names`, whether a database or owner of each name exists. `expect` checks paths
     of those facts. No credential leaves the guest."""
     if 'operation' in args:
-        request = {'operation': args['operation']}
+        request = {'operation': args['operation'], **({'absent': str(args['absent'])} if 'absent' in args else {})}
+    elif 'absent' in args:
+        raise Infra('database_facts takes absent only with operation')
     elif 'transient_recipient' in args:
         request = {'transient_recipient': nodes_of(run, 'database_facts', args['transient_recipient'])[0]}
     elif 'tables' in args:
@@ -2210,14 +2212,15 @@ def dump_file(run, args):
     return []
 
 
-@registry.step('database_plant', ('setup',), set(), {'server', 'database', 'record', 'legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey'}, lock='global')
+@registry.step('database_plant', ('setup',), set(), {'server', 'database', 'record', 'legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey', 'external', 'save'}, lock='global')
 def database_plant(run, args):
     """Setup only, case inputs Orbit did not make through its current path: someone else's database on a fixture server (`server`,
     `database`), a Database server record on app-dev with no Process (`record`: slug, driver, status), a PostgreSQL connection as the
     Swamp path recorded it (`legacy`), someone else's role (`role`, a MySQL `host` on request), an outside change to a role (`alter`),
-    a CONNECT grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`)
-    and a Valkey connection record (`valkey`), through the same guest program as database_facts."""
-    kinds = [kind for kind in ('legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey') if kind in args]
+    a CONNECT grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`),
+    a Valkey connection record (`valkey`) and someone else's database outside Orbit (`external`: server, name, password), through the
+    same guest program as database_facts. `save` binds facts of the answer, such as the external database's host and port."""
+    kinds = [kind for kind in ('legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey', 'external') if kind in args]
     if len(kinds) > 1:
         raise Infra(f'database_plant takes one kind, not {", ".join(kinds)}')
     if kinds:
@@ -2230,8 +2233,11 @@ def database_plant(run, args):
                + shlex.join(['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/database-facts.php']))
     done = run.fleet.sh('gateway', command, timeout=90, stdin_text=json.dumps(request))
     lines = done.stdout.strip().splitlines()
-    if done.returncode or not lines or not json_line(lines[-1]).get('planted'):
+    planted = json_line(lines[-1]) if lines else {}
+    if done.returncode or not planted.get('planted'):
         raise Infra(f'database_plant: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-300:]}')
+    for path, name in (args.get('save') or {}).items():
+        run.names[name] = json_value(planted, path)
     return []
 
 

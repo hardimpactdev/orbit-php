@@ -8,7 +8,7 @@
 # gateway by their roles, so Swamp installed both exporters before the cases run.
 # Two steps are case inputs, not setup shortcuts: `executor_families` stands for a Node no converge has given the host family, and
 # `prometheus_down` for an outage of Prometheus on the Metrics Node. The case's cleanup puts both back. Exporter changes hold the Metrics
-# fence, so the cases run one at a time, in file order: each starts from the state the one before left.
+# fence, so the cases run one at a time. The runner schedules cases that hold the fleet after those that can share it.
 command: metrics:exporter:enable
 chart: metrics/exporter-enable
 target: app-dev
@@ -52,8 +52,8 @@ cases:
           on: gateway
           family: 4
           rows:
-            - {to: 9100/tcp, action: ALLOW, from: "${app-prod.wg}"}
-            - {to: 9102/tcp, action: ALLOW, from: "${app-prod.wg}"}
+            - {comment: orbit:metrics-node-exporter, action: ALLOW, from: "${app-prod.wg}"}
+            - {comment: orbit:metrics-cadvisor, action: ALLOW, from: "${app-prod.wg}"}
       - metrics_scrape: {on: app-prod, expect: {started: before, up: {gateway: [9100, 9102]}, others_up: true}}
 
   - id: enable-after-disable
@@ -64,6 +64,8 @@ cases:
       each port, and Prometheus scrapes app-dev without a restart while every other target stays up.
     setup:
       - cli: {run: [metrics:exporter:disable, "${app-dev.id}"], expect: {exit: 0, status: succeeded}}
+      # Case input: the pair Swamp left behind before this member stopped exposing FPM metrics.
+      - exporter_legacy_fpm_rules: {on: app-dev, source: "${app-prod.wg}", address: "${app-dev.wg}"}
       - metrics_scrape: {on: app-prod, save: before}
     act:
       - api:
@@ -85,19 +87,29 @@ cases:
           on: app-dev
           family: 4
           rows:
-            - {to: 9100/tcp, action: ALLOW, from: "${app-prod.wg}"}
-            - {to: 9102/tcp, action: ALLOW, from: "${app-prod.wg}"}
+            - {comment: orbit:metrics-node-exporter, action: ALLOW, from: "${app-prod.wg}"}
+            - {comment: orbit:metrics-cadvisor, action: ALLOW, from: "${app-prod.wg}"}
+          absent:
+            - {comment: orbit:metrics-service-fpm-allow}
+            - {comment: orbit:metrics-service-fpm-deny}
       - metrics_scrape: {on: app-prod, expect: {started: before, up: {app-dev: [9100, 9102]}, others_up: true}}
 
   - id: disable-after-rust-enable
     batch: metrics-exporters
     covers: [interop, disable]
-    summary: Disable withdraws the target and removes cAdvisor while preserving the unrecorded distro package and legacy untagged rules.
+    summary: Disable withdraws the target and the tagged allows that enable installed.
     act:
       - cli: {run: [metrics:exporter:disable, "${app-dev.id}"], expect: {exit: 0, status: succeeded}}
     expect:
       - service: {on: app-dev, name: orbit-cadvisor, state: inactive}
       - path_facts: {on: app-dev, path: /etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf, expect: [{path: type, equals: absent}]}
+      - ufw:
+          on: app-dev
+          family: 4
+          rows: []
+          absent:
+            - {comment: orbit:metrics-node-exporter, action: ALLOW, from: "${app-prod.wg}"}
+            - {comment: orbit:metrics-cadvisor, action: ALLOW, from: "${app-prod.wg}"}
       - metrics_scrape: {on: app-prod, expect: {absent: {app-dev: [9100, 9102]}}}
 
   - id: retry-after-mid-plan-failure
@@ -134,8 +146,8 @@ cases:
           on: app-dev
           family: 4
           rows:
-            - {to: 9100/tcp, action: ALLOW, from: "${app-prod.wg}"}
-            - {to: 9102/tcp, action: ALLOW, from: "${app-prod.wg}"}
+            - {comment: orbit:metrics-node-exporter, action: ALLOW, from: "${app-prod.wg}"}
+            - {comment: orbit:metrics-cadvisor, action: ALLOW, from: "${app-prod.wg}"}
       - metrics_scrape: {on: app-prod, expect: {started: restarted, up: {app-dev: [9100, 9102]}, others_up: true}}
 
   - id: enable-gateway-after-swamp-disable
@@ -162,8 +174,8 @@ cases:
           on: gateway
           family: 4
           rows:
-            - {to: 9100/tcp, action: ALLOW, from: "${app-prod.wg}"}
-            - {to: 9102/tcp, action: ALLOW, from: "${app-prod.wg}"}
+            - {comment: orbit:metrics-node-exporter, action: ALLOW, from: "${app-prod.wg}"}
+            - {comment: orbit:metrics-cadvisor, action: ALLOW, from: "${app-prod.wg}"}
       - metrics_scrape: {on: app-prod, expect: {started: before, up: {gateway: [9100, 9102]}, others_up: true}}
 
   - id: enable-mcp
@@ -205,12 +217,13 @@ cases:
 
   - id: foreign-drop-in
     batch: metrics-exporters
+    exclusive: true
     covers: [refused, footprint-foreign, nothing-recorded]
     summary: >-
       A node-exporter drop-in Orbit did not write (no Orbit marker, a digest Orbit never renders) is refused before anything is
       recorded, and the operator's file stays as it was.
     setup:
-      # Case input: an operator's own drop-in at Orbit's managed path. Last in the file, so no later case meets it.
+      # Case input: the operator's drop-in stays in place. Run this case last among the cases that hold the fleet.
       - dump_file:
           on: app-dev
           owner: root
@@ -260,7 +273,7 @@ cases:
           on: app-prod
           family: 4
           rows:
-            - {to: 9100/tcp, action: ALLOW, from: "${gateway.wg}"}
-            - {to: 9102/tcp, action: ALLOW, from: "${gateway.wg}"}
+            - {comment: orbit:metrics-node-exporter, action: ALLOW, from: "${gateway.wg}"}
+            - {comment: orbit:metrics-cadvisor, action: ALLOW, from: "${gateway.wg}"}
       - metrics_scrape: {on: gateway, expect: {started: before, up: {app-prod: [9100, 9102]}, others_up: true}}
       - production_route: {release: prod}

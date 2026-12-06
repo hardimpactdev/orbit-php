@@ -506,10 +506,14 @@ actions! {
     MysqlRestore = "mysql.restore", Host, Node, fenced;
     /// Converge one privately owned network namespace pin, with optional identity guarding.
     NetnsEnsure = "netns.ensure", Host, Node, fenced;
+    /// Read one link's kind, MTU, state, addresses and routes over rtnetlink. Read-only. Its target is the Node.
+    NetworkLinkRead = "network.link.read", Host, Node, read_only;
     /// Compare one guest inet chain's base policy and first rule. Its target is the Node.
     NftChainRead = "nft.chain.read", Host, Node, read_only;
     /// Read the anonymous counters of one inet nftables table (ADR 0271 N3). Read-only. Its target is the Node.
     NftCounterRead = "nft.counter.read", Host, Node, read_only;
+    /// Digest the whole `nf_tables` ruleset of every family over netlink. Read-only. Its target is the Node.
+    NftRulesetRead = "nft.ruleset.read", Host, Node, read_only;
     /// Converge one inet nftables table, or delete it (ADR 0271 N3). Its target is the Node.
     NftTableEnsure = "nft.table.ensure", Host, Node, fenced;
     /// Converge one Debian package to one exact version, or to absent (ADR 0271 N3). Its target is the Node.
@@ -652,6 +656,8 @@ actions! {
     ViteNodeSelect = "vite.node.select", Host, Node, read_only;
     /// Restore and resume a sleeping Instance container.
     Wake = "wake", Power, Instance;
+    /// Read one `WireGuard` device's public key, port, mark and peers over generic netlink; never a private key.
+    WireguardDeviceRead = "wireguard.device.read", Host, Node, read_only;
     /// Replace the managed split-DNS hook of a local peer under the peer writer lock.
     WireguardDnsHookEnsure = "wireguard.dns_hook.ensure", Host, Node, fenced;
     /// Derive the public key of one `WireGuard` private key file.
