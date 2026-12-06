@@ -4,6 +4,7 @@ description: "The Gateway-owned registry of mysql, pgsql, sqlite, and redis conn
 covers:
   - "{swamp/workflows/workflow-operation-database-write.yaml,apps/gateway-rust/{swamp/database/**,src/families/database/**}}"
   - apps/gateway/app/Actions/DatabaseConnections/**
+  - apps/gateway/app/Console/Commands/ReleaseDatabaseWriteFenceCommand.php
   - apps/gateway/app/Domain/DatabaseConnections/**
   - apps/gateway/app/Infrastructure/DatabaseConnections/**
   - apps/gateway/app/Http/Controllers/Api/{DatabaseConnectionsController,DatabaseConnectionAttachmentsController}.php
