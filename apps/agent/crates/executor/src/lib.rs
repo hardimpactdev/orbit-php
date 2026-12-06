@@ -106,7 +106,7 @@ impl Run for Families {
             Action::DirectoryRead => host(order, orbit_executor_host::directory_read, json),
             Action::DirectoryRetire => host(order, orbit_executor_host::directory_retire, applied),
             Action::Discard => self.discard(order),
-            Action::DnsPrivateQuery => host(order, orbit_executor_host::private_dns_query, json),
+            Action::DnsPrivateQuery => host(order, |_, input| orbit_executor_host::private_dns_query(input), json),
             Action::DockerContainerConfiguredCreate => orbit_executor_docker::container_configured_create(order.input()).map_or_else(|failure| docker_failed(order, &failure), json),
             Action::DockerContainerConfiguredHealth => orbit_executor_docker::container_configured_health(order.input()).map_or_else(|failure| docker_failed(order, &failure), json),
             Action::DockerContainerEnsure => docker_ensure(order),
@@ -149,6 +149,9 @@ impl Run for Families {
             Action::FirewallPolicyConfirm => firewall(order, |store, input| store.confirm(input).map(applied)),
             Action::FirewallPolicyRead => firewall(order, |store, _| {
                 store.read().map(|answer| bounded_output(answer.to_string()).unwrap_or_else(|_| Outcome::failed("firewall.output_too_large")))
+            }),
+            Action::FirewallPolicyRulesRemove => firewall(order, |store, input| {
+                store.remove_input_rules(&policy_input(input, bus::read_blob)?).map(applied)
             }),
             Action::GitBlobRead => git(order, orbit_executor_git::blob_read),
             Action::GitBundleEnsure => git(order, orbit_executor_git::bundle_ensure),

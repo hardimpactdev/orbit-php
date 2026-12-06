@@ -151,7 +151,7 @@ final readonly class RecordCommandActivity
 
             return $response;
         } catch (Throwable $exception) {
-            if ($activity->command !== 'instance:sleep'
+            if (! in_array($activity->command, ['instance:sleep', 'instance:unregister'], true)
                 || ! $exception instanceof ResourceOperationException
                 || $exception->errorCode !== 'instance.executor_unavailable') {
                 $this->fail($activity, $request, $exception, $startedAt);
@@ -213,7 +213,7 @@ final readonly class RecordCommandActivity
         $attributes = [...$this->attributes($request), 'status' => 'running'];
 
         // A read is written once, when it ends, and only if it fails or is the sampled one.
-        if ($this->isRead($request) || $attributes['command'] === 'instance:sleep') {
+        if ($this->isRead($request) || in_array($attributes['command'], ['instance:sleep', 'instance:unregister'], true)) {
             return new Activity([...$attributes, 'created_at' => Carbon::now()]);
         }
 
@@ -342,7 +342,7 @@ final readonly class RecordCommandActivity
     ): void {
         $statusCode = $response->getStatusCode();
         $requestErrorCode = $request->attributes->get('orbit.error_code');
-        if ($activity->command === 'instance:sleep' && $statusCode === 409
+        if (in_array($activity->command, ['instance:sleep', 'instance:unregister'], true) && $statusCode === 409
             && $requestErrorCode === 'instance.executor_unavailable') {
             return;
         }

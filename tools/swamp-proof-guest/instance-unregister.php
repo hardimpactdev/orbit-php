@@ -59,6 +59,12 @@ function finishCheckout(array $request): array
         }
         $instance->node_id = $node->id;
     }
+    if (isset($request['php_version'])) {
+        if ($request['php_version'] !== '8.4' || ! $instance->placedOnAppDev()) {
+            throw new InvalidArgumentException('the historical pool fixture needs PHP 8.4 on app-dev');
+        }
+        $instance->selected_php_version = $request['php_version'];
+    }
     $instance->save();
     if (($request['records'] ?? false) === true) {
         // Historical SQLite registration and stored environment records. The backing files were part of the checkout.
@@ -111,6 +117,9 @@ function facts(array $request): array
         'environment' => DB::table('instance_environment_values')->where('instance_id', $id)->count(),
         'removal' => $removal?->id,
         'removal_status' => $removal?->status->value,
+        'route_withdrawn' => $removal?->route_withdrawn_at !== null,
+        'routes' => $instance?->routes()->orderBy('routes.id')->pluck('routes.id')->all() ?? [],
+        'publication_holds' => $operation === null ? null : DB::table('route_publication_holds')->where('operation_id', $operation->id)->count(),
         'complete' => data_get($removal?->unregister_progress, 'complete', []),
         'cron_done' => data_get($removal?->unregister_progress, 'cron_done', []),
         'attempts' => Operation::query()->where('kind', 'instance.unregister')->where('target_id', $id)->count(),

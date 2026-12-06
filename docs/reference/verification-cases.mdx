@@ -306,14 +306,25 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | --- | --- | --- |
 | `unregister_checkout` | setup | A labelled legacy host checkout. Saves file hashes and can omit the commit from the record while retaining Git metadata. |
 | `unregister_checkout_kept` | expect | The checkout still has the same file hashes. |
-| `unregister_timer` | setup | Installs a seeded legacy timer through the Schedule API and captures its fire using the timer host's scoped Run authority. If the first fire is missing, it replays the invocation key from that host against the nested Gateway and records the HTTP status and error code. |
-| `unregister_timer_check` | expect | The timer is absent from the manager and disk, or retains its digest after refusal. |
 | `unregister_cron_fire` | setup, expect | A cron fire before unregister, then no new fire and retained history after the next due time. |
 | `unregister_docker_id` | setup | The immutable ID returned by Docker for the named Process. |
-| `unregister_process_absent` | expect | The unit, boot link and optional Docker ID are absent. |
-| `unregister_fault` | setup, act | A labelled case input that changes the second owned unit while its stop runs, or restores the saved revision. |
-| `unregister_refusal` | act | HTTP status, error code and request ID on a refusal. Removal and dependency records are unchanged. |
 | `unregister_facts` | act, expect | The removal UUID, retained manifest progress, surviving records and Operation ownership. |
+| `unregister_fault` | setup, act | A labelled case input that changes the second owned unit while its stop runs, or restores the saved revision. |
+| `unregister_foreign_caddy_revision` | setup | Appends a labelled outside edit to a fixture's published Caddyfile. |
+| `unregister_process_absent` | expect | The unit, boot link and optional Docker ID are absent. |
+| `unregister_refusal` | act | HTTP status, error code and request ID on a refusal. Removal and dependency records are unchanged. |
+| `unregister_route_artifacts` | setup, expect | The exact fixture certificate, explicit DNS record and optional pool socket. |
+| `unregister_route_checkout` | setup | A historical host checkout provisioned with the product Project and environment APIs. |
+| `unregister_route_cluster_activate` | setup | Calls Cluster activation over its pinned CA and records the result. |
+| `unregister_route_history` | setup | Labels an admitted Route as a historical placement, partial publication or shared target. |
+| `unregister_route_lan_facts` | setup, expect | The exact Router-to-workload TCP 443 allowance in the live firewall. |
+| `unregister_route_record_lan` | setup | Records the real Node LAN address through the Node API. |
+| `unregister_route_shared_pools` | setup | Both fixture pool scopes and sockets share one PHP-FPM version. |
+| `unregister_route_site_facts` | setup, expect | The host's rendered and loaded Caddy site. |
+| `unregister_route_update_open` | setup | The competing Route update is still open. |
+| `unregister_routed` | act | HTTP admission, private Reverb subscription acknowledgment and keyed MCP poll. |
+| `unregister_timer` | setup | Installs a seeded legacy timer through the Schedule API and captures its fire using the timer host's scoped Run authority. If the first fire is missing, it replays the invocation key from that host against the nested Gateway and records the HTTP status and error code. |
+| `unregister_timer_check` | expect | The timer is absent from the manager and disk, or retains its digest after refusal. |
 
 
 ### Process
@@ -411,7 +422,11 @@ Run `python3 swamp/proof/runner/runner.py job instance:unregister` in a fresh mi
 | Timer and cron | A retained timer on an independent app-prod host and an Instance cron trigger. Both fire before unregister, then stop firing past their next due time. Timer files, link and manager state are checked. |
 | Refusals | A foreign timer marker, a missing executor on the recorded timer host, and placements with existing refusal contracts. |
 | Partial cleanup | A Process unit changes during stop. The removal stays failed and retains confirmed progress. Retry keeps the same removal ID and sends steps for the unfinished groups. |
-| Routed checkout | Route withdrawal remains with Swamp through U1. Its Rust proof belongs to U2. |
+| Private Route and previous Node | Caddy, scoped leaf and exact private DNS records go. The inherited TLD, unrelated sites and sibling records stay. |
+| Shared PHP-FPM pool file | The departing scope and socket go after Caddy withdrawal. The sibling scope and socket keep serving. |
+| Cluster, LAN and Ingress | Verify the workload and edge participants and their exact firewall tuples. The Router and public Ingress cases wait for Cluster activation. |
+| Ownership and busy refusals | An ambiguous target, held Node, outdated executor or foreign revision refuses before a new removal is recorded. |
+| Retry with a sibling | A failed withdrawal retains its removal UUID. A separately published sibling survives the retry on the unconfirmed Node. |
 
 
 `swamp/proof/task/sync.cases.yaml` proves `task:sync` of a task copy the same way. The `sync_fixture` step is `clone_fixture` with the `tasks.sync` route enabled too. The `sync_copy` step creates a sibling and a clone through the engine, binds the clone to a new external group as its copy, as `task:start` leaves one, and gives it a local branch, staged, unstaged, untracked and stashed work and a stale `origin/<default>`. Each `task_sync` step moves that ref back, posts `tasks/{group}/sync`, and checks that only the ref moved, to the mirror head the result names, with no root-owned file, no credential form in the copy's processes, files or Git configuration or in the Operation record, no base scratch, and the sibling unchanged. Its `receipt` fault drops the fetch receipt; its `held-ref` fault holds the ref's lock so the import fails after the fetch, then retries. The `sync_compare` step compares the signed and Swamp syncs of the same copy.

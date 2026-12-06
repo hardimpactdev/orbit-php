@@ -1,4 +1,4 @@
-//! Route-free checkout removal and settlement of previously admitted bare checkouts.
+//! Checkout removal and settlement of previously admitted bare checkouts.
 use orbit_nats::machine::{NodeCapabilities, Outcome, Receipt};
 use serde_json::{Value, json};
 
@@ -372,6 +372,7 @@ crate::families::engine_handler!(crate::families::EngineHandler {
 });
 
 crate::families::local_plan!(PLAN);
+crate::families::local_plan!("instance.unregister.r2");
 crate::firewall_notices::activity_command!("instance:unregister");
 
 #[cfg(test)]

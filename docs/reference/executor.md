@@ -225,6 +225,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `firewall.policy.apply` | A Node's whole firewall policy as one `inet` nftables table, loaded in one atomic netlink batch behind a fixed lockout floor; enforce or shadow; optionally pending until confirmed | Built; [its contract](#the-nftables-policy) | `ufw.ensure_rule` and the ufw writes of roles, Instances and converge, once the Gateway sends whole policies (phase 1, PR 1b and 2) |
 | `firewall.policy.confirm` | One pending policy generation, promoted to applied | Built; [its contract](#the-nftables-policy) | |
 | `firewall.policy.read` | That table read back: its identity, rule comments, would-drop flows and lifecycle state, read only | Built; [its contract](#the-nftables-policy) | `ufw.rule.list` and the agent's `ufw` fact |
+| `firewall.policy.rules.remove` | A scoped removal of exact input rules from a settled native policy, with guarded retention checks and live readback | Built; [its contract](#the-nftables-policy) | Route withdrawal of unused native openings |
 | `git.blob.read` | A UTF-8 byte range from one regular blob at a full commit ID | Built ([contract](#read-a-blob-at-a-pinned-commit)) | Retained Gateway release compatibility reads |
 | `git.bundle.ensure` | One bundle file of one ref, written on the Node from a local or guest repository | Built ([the git family](#the-git-family)) | The bundle export of `instance.sync_base` |
 | `git.checkout` | The branch of one work tree: checked out, renamed, reset or cleaned | Built | `instance.checkout`, the branch rename of `instance.names` |
@@ -454,6 +455,7 @@ The executor implements these action families today. Only `proof.noop` meets the
 | `proof.noop` | `proof` | No-op diagnostic targeting the Node |
 | `sleep`, `wake`, `discard` | `power` | Signed container freeze, memory restore/unfreeze, and plan cleanup |
 | `firewall.policy.apply`, `firewall.policy.confirm`, `firewall.policy.read` | `firewall` | A Node's whole policy as one nftables table over netlink; pending, confirm and rollback; read-back |
+| `firewall.policy.rules.remove` | `firewall` | Checks exact retained and obsolete input rules in the active native policy, removes only the named matching rules and verifies the live table |
 | `ufw.ensure_rule` | `firewall` | Idempotent UFW rule add/remove with post-change table verification |
 | `ufw.rule.list` | `firewall` | Reads the added rules under one comment prefix as typed rules; changes nothing |
 | `tls.ensure_csr` | `route` | Creates the RSA 2048 key once and returns a CSR (`output`) for a domain, in-process (rcgen); folder, owner, modes and subject come from the input |
@@ -639,6 +641,8 @@ A pending policy rolls back to `applied.json`. Without one, a ufw Node loses the
 At executor start, a table that differs from `applied.json` is reloaded. At boot, a unit that the Gateway installs with the migration runs `orbit-agent execute firewall-restore <table> <interface> <port>` after `nftables.service` (whose `/etc/nftables.conf` flushes the ruleset) and before the network. It drops a pending policy and loads `applied.json`. On an `nft` Node without one, it loads the floor alone with both chains' policy drop, so forwarding stops but SSH over `WireGuard` stays open.
 
 `firewall.policy.read` answers `{"status": {...}, "live": {"mode", "hash", "rules": {"input": [...], "forward": [...]}}, "would_drop": {"packets", "flow_count", "flows": [...]}}`, with at most 256 flows, each `{chain, iifname, saddr, protocol, dport}` (`dport` 0 for a protocol without ports).
+
+The guarded `firewall.policy.rules.remove` order takes `retain` and `remove` lists of exact input rules. It requires a settled native enforcing policy and checks each supplied rule against the policy and the live table under the policy lock. A retained rule must be present. An obsolete rule may already be absent. Removal retains rule order and the rest of the policy, advances the generation and verifies the settled rules through netlink.
 
 The Node's backend flag is `/etc/orbit/firewall-backend`. The migration writes `nft` there after it disables ufw. Then the executor refuses `ufw.ensure_rule` with `firewall.backend_nft`, the locked ufw frontend (`swamp/ansible/files/node-ufw.py`) refuses every command but a read, `enable` included, and the Gateway's bootstrap (`gateway-swamp.yml`) neither adds ufw rules nor enables ufw. Until then ufw stays the Node's firewall and these actions are inert.
 

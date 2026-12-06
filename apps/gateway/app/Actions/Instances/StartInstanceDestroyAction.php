@@ -18,10 +18,8 @@ use App\Domain\Instances\InstanceLifecycleInput;
 use App\Domain\Instances\InstanceRemovalKind;
 use App\Domain\Instances\InstanceRemovalStatus;
 use App\Domain\Instances\InstanceSourceLayout;
-use App\Domain\Instances\InstanceUnregisterCleanup;
 use App\Domain\Instances\InstanceState;
 use App\Domain\Instances\RustInstanceDestroy;
-use App\Domain\Instances\RustInstanceUnregister;
 use App\Domain\Nodes\Storage\CheckoutRemovalBoundary;
 use App\Domain\Nodes\Storage\ManagedCheckoutOverlap;
 use App\Domain\Nodes\Storage\ProtectedPathCatalog;
@@ -111,14 +109,6 @@ final readonly class StartInstanceDestroyAction
      */
     public function admit(Instance $instance, array $snapshot, string $kind, ?string $caller, ?string $requestId, ?int $completion = null, ?Closure $within = null, bool $removeSchedulesAtStart = false): Operation
     {
-        if ($kind === StartInstanceUnregisterAction::Kind) {
-            if (($rust = app(RustInstanceUnregister::class)->admit($instance, $snapshot, $caller, $requestId)) !== null) {
-                return $rust;
-            }
-            if ($instance->status === InstanceState::Active && $instance->starting_commit === null) {
-                throw InstanceUnregisterCleanup::unverifiedCheckout();
-            }
-        }
         [$prepared] = app(DirectInstanceDestroyIntent::class)->prepare($snapshot);
         // A replication slot makes the drop fail after the fence closed the database; refuse before any effect, also with --force.
         app(InstanceDestroyReplicationSlots::class)->assertNone($prepared);

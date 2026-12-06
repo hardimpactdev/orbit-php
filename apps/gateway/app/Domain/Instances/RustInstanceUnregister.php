@@ -11,6 +11,7 @@ use App\Domain\InstanceMigration\InstanceMigration;
 use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
+use App\Domain\Operations\RoutePublicationHolds;
 use App\Domain\Schedules\NativeSchedules;
 use App\Domain\Schedules\RustScheduleCron;
 use App\Domain\Schedules\ScheduleTrigger;
@@ -27,12 +28,14 @@ use App\Models\Schedule;
 use App\Support\ValidatedData;
 use Illuminate\Support\Facades\DB;
 
-/** Admits route-free checkout removal. The signed graph owns every host effect. */
+/** Admits checkout removal. The signed graph owns every host effect. */
 final readonly class RustInstanceUnregister
 {
     public const string Kind = 'instance.unregister';
 
     private const string Plan = 'instance.unregister.r1';
+
+    private const string RoutePlan = 'instance.unregister.r2';
 
     public function __construct(
         private RustEngineWorker $worker,
@@ -41,27 +44,12 @@ final readonly class RustInstanceUnregister
         private OperationIdempotency $idempotency,
         private StartOperationAction $operations,
         private DirectInstanceDestroyIntent $intent,
+        private InstanceUnregisterRoutes $routes,
+        private RoutePublicationHolds $holds,
     ) {}
 
-    /** @param array<string,mixed> $input */
-    public static function routeFree(array $input): bool
+    public function admit(Instance $instance, ?string $caller, ?string $requestId): Operation
     {
-        return count(InstanceLifecycleInput::members($input)) === 1
-            && data_get($input, 'members.0.route_id') === null && ($input['additional_route_ids'] ?? null) === [];
-    }
-
-    /** @param array<string,mixed> $input */
-    public function admit(Instance $instance, array $input, ?string $caller, ?string $requestId): ?Operation
-    {
-        $rustAdmitted = isset($input['rust_unregister']);
-        // Only a removal with a saved Rust manifest can resume on the Rust worker.
-        if (! $instance->placedOnAppDev() || ! self::routeFree($input)
-            || (! $rustAdmitted && ($instance->status === InstanceState::Removing || ! RustInstanceAdmission::selected('instance:unregister')))) {
-            return null;
-        }
-        if (! $this->worker->supportsLocalPlan(self::Plan)) {
-            throw InstanceUnregisterCleanup::unavailable();
-        }
         $result = DB::transaction(function () use ($instance, $caller, $requestId): Operation|ResourceOperationException {
             if (DB::connection()->getDriverName() === 'sqlite') {
                 // A zero-row write takes the reservation before looking at anything another admission could change.
@@ -78,15 +66,14 @@ final readonly class RustInstanceUnregister
                 throw new ResourceOperationException('instance.unregister_container', 'A container Instance must be destroyed.', 409);
             }
             $snapshot = app(StartInstanceDestroyAction::class)->snapshot($current, false, InstanceRemovalKind::Unregister);
-            if (! self::routeFree($snapshot)) {
-                throw InstanceUnregisterCleanup::conflict();
-            }
+
             return $this->record($current, $snapshot, $caller, $requestId);
         });
 
         if ($result instanceof ResourceOperationException) {
             throw $result;
         }
+
         return $result;
     }
 
@@ -121,19 +108,32 @@ final readonly class RustInstanceUnregister
             }
         }
         $checkout = ValidatedData::string($member['checkout_path']);
-        $binding = ['version' => 1, 'instance' => $instance->id, 'node' => $instance->node_id,
-            'removal' => $snapshot['removal_id'], 'source_digest' => $snapshot['inventory_digest'],
-            'inventory' => $inventory, 'cron' => $cron, ...($commitless ? ['commitless_checkout' => $checkout] : [])];
-        $saved = $snapshot['rust_unregister'] ?? null;
-        $first = $instance->status !== InstanceState::Removing;
-        if (! $first && (! is_array($saved) || ($saved['binding'] ?? null) !== $binding)) {
+        $removalId = ValidatedData::string($snapshot['removal_id']);
+        $removal = $instance->status === InstanceState::Removing ? InstanceRemoval::query()->lockForUpdate()->findOrFail($removalId) : null;
+        $legacy = $removal !== null && ! isset($snapshot['rust_unregister']);
+        $saved = self::savedManifest($removal);
+        if ($legacy && $saved === null && $removal->status !== InstanceRemovalStatus::Failed) {
             throw InstanceUnregisterCleanup::conflict();
         }
-        $removalId = ValidatedData::string($snapshot['removal_id']);
-        $previous = $first ? null : InstanceRemoval::query()->findOrFail($removalId)->unregister_progress;
-        $progress = ['complete' => [], 'cron_done' => [], ...($previous ?? [])];
-        $manifest = $first ? ['binding' => $binding, 'observed' => []] : ValidatedData::object($saved);
+        $first = $saved === null;
+        $routeIds = array_values(array_filter([$member['route_id'] ?? null, ...ValidatedData::integerList($snapshot['additional_route_ids'])]));
+        $routeIds = array_values(array_unique(ValidatedData::integerList($routeIds)));
+        sort($routeIds);
+        if (! $this->worker->supportsLocalPlan($routeIds === [] ? self::Plan : self::RoutePlan)) {
+            throw InstanceUnregisterCleanup::unavailable();
+        }
+        $progress = ['complete' => [], 'cron_done' => [], ...($removal->unregister_progress ?? [])];
         $complete = ValidatedData::stringList($progress['complete']);
+        $routePlan = $this->routes->plan($instance, $routeIds, $removalId, InstanceState::from(ValidatedData::string($member['stored_status'])), $complete, $first ? null : ValidatedData::object(data_get($saved, 'binding.routes', [])),
+            $legacy, $removal?->route_withdrawn_at !== null);
+        $binding = ['version' => $routeIds === [] ? 1 : 2, 'instance' => $instance->id, 'node' => $instance->node_id,
+            'removal' => $removalId, 'source_digest' => $snapshot['inventory_digest'],
+            'inventory' => $inventory, 'cron' => $cron, ...($commitless ? ['commitless_checkout' => $checkout] : []),
+            ...($routeIds === [] ? [] : ['routes' => $routePlan['inventory']])];
+        if ($saved !== null && ($saved['binding'] ?? null) !== $binding) {
+            throw InstanceUnregisterCleanup::conflict();
+        }
+        $manifest = $saved ?? ['binding' => $binding, 'observed' => []];
         $pending = array_diff_key($inventory, array_fill_keys($complete, true));
         $nodes = array_values(array_unique([$instance->node_id, ...ValidatedData::integerList(array_column($pending, 'node'))]));
         if (Node::query()->whereKey($nodes)->where('platform', 'linux')->where('status', LifecycleStatus::Active)->count() !== count($nodes)) {
@@ -143,7 +143,8 @@ final readonly class RustInstanceUnregister
         if ($first && $commitless) {
             $this->cleanup->verifyCommitlessCheckout($instance->node_id, $checkout);
         }
-        $steps = $groups = [];
+        $steps = $routePlan['steps'];
+        $groups = $routePlan['groups'];
         $observed = ValidatedData::object($manifest['observed']);
         if (! $first && ($manifest['digest'] ?? null) !== self::digest($binding, $observed)) {
             throw InstanceUnregisterCleanup::conflict();
@@ -159,14 +160,20 @@ final readonly class RustInstanceUnregister
         }
         $manifest['observed'] = $observed;
         $manifest['digest'] = self::digest($binding, $observed);
-        $participants = array_values(array_unique([$instance->node_id, ...ValidatedData::integerList(array_column($inventory, 'node'))]));
+        $participants = array_values(array_unique([$instance->node_id, ...ValidatedData::integerList(array_column($inventory, 'node')), ...$routePlan['nodes']]));
         $runtime = [
             'processes' => array_map(static fn (Process $process): array => ['process_id' => $process->id], $processes),
             'schedules' => array_map(static fn (Schedule $schedule): array => ['id' => $schedule->id], $schedules),
         ];
         $input = $this->intent->record([...$snapshot, 'rust_unregister' => $manifest, 'unregister_runtime' => $runtime,
             'participant_node_ids' => $participants]);
+        $input['route_engine_hold'] = ['publications' => array_map(static fn (int $id): array => ['node_id' => $id, 'serves_routes' => true], $routePlan['nodes'])];
         $removal = InstanceRemoval::query()->findOrFail(ValidatedData::string($input['removal_id']));
+        if ($legacy && $first) {
+            // The old native intent remains immutable. Persist the new binding beside completed groups.
+            $progress['rust_manifest'] = $manifest;
+            $removal->update(['unregister_progress' => $progress]);
+        }
         // Leave the immutable binding and progress even if Swamp acknowledges only part of the cron cleanup.
         $schedulesById = collect($schedules)->keyBy('id');
         foreach (array_keys($cron) as $id) {
@@ -179,6 +186,7 @@ final readonly class RustInstanceUnregister
             } catch (ResourceOperationException $error) {
                 $removal->update(['status' => InstanceRemovalStatus::Failed, 'current_step' => InstanceRemovalStep::RuntimeCleanup,
                     'failed_step' => InstanceRemovalStep::RuntimeCleanup, 'error_code' => $error->errorCode]);
+
                 return $error;
             }
             $progress['cron_done'] = [...ValidatedData::stringList($progress['cron_done']), $id];
@@ -195,12 +203,14 @@ final readonly class RustInstanceUnregister
             static fn (array $step): int => (int) ceil(ValidatedData::integer($step['budget_ms'] ?? 0) / 1000), $steps)));
         $operation = $this->operations->execute(self::Kind, 'instance', $instance->id, $instance->node_id,
             $input, $caller, $requestId, lockKey: $lock, start: false);
+        $this->holds->holdUnregister($operation, $routePlan['nodes']);
         $this->receipts->bindAcrossNodes($operation, $steps, $participants);
+
         return $operation;
     }
 
     /** @param list<Process> $processes
-     * @param list<Schedule> $schedules
+     * @param  list<Schedule>  $schedules
      */
     private static function assertDependenciesFree(int $instance, array $processes, array $schedules): void
     {
@@ -219,17 +229,26 @@ final readonly class RustInstanceUnregister
     }
 
     /** @param array<string,mixed> $binding
-     * @param array<string,mixed> $observed
+     * @param  array<string,mixed>  $observed
      */
     private static function digest(array $binding, array $observed): string
     {
         return hash('sha256', json_encode([$binding, $observed], JSON_THROW_ON_ERROR));
     }
 
+    /** @return array<string,mixed>|null */
+    public static function savedManifest(?InstanceRemoval $removal): ?array
+    {
+        $manifest = $removal?->native_intent['rust_unregister'] ?? $removal?->unregister_progress['rust_manifest'] ?? null;
+
+        return $manifest === null ? null : ValidatedData::object($manifest);
+    }
+
     public static function ownsInstance(int $instance): bool
     {
         return InstanceRemoval::query()->where('requested_instance_id', $instance)->where('kind', InstanceRemovalKind::Unregister)
             ->whereIn('status', [InstanceRemovalStatus::Removing, InstanceRemovalStatus::Failed])
-            ->whereNotNull('native_intent->rust_unregister')->exists();
+            ->where(static fn ($query) => $query->whereNotNull('native_intent->rust_unregister')
+                ->orWhereNotNull('unregister_progress->rust_manifest'))->exists();
     }
 }

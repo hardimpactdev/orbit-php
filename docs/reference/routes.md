@@ -389,6 +389,10 @@ Pass `--offline` to skip inactive or unreachable Nodes (a VPN Node is never skip
 | `ingress` role | Refused while the Cluster has a public Route. |
 | Cluster Router | Refused while the Cluster owns any Route. |
 
+## Unregister an Instance's Routes
+
+Unregister fences every admitted publication Node, including private DNS, and sends signed guarded writes. Each write compares its observed file revision under the publication lock. A retry renders the unconfirmed Nodes again from current records, excluding the admitted Route IDs. Shared site resources remain in the render while a surviving Route uses them. [Instance withdrawal](/reference/instance-removal#withdraw-routes)
+
 ## Coordinate publication
 
 The Gateway serializes Route writes per Node using publication holds (`route_publication_holds` for exclusive whole-file publishers, `route_withdrawal_holds` for up to 8 concurrent shared writers, at most 4 removals). A competing Route write queues in `waiting` status (FIFO) rather than failing with 409; waiting whole-file renders that detect catalog drift when their turn arrives return `route.publication_stale` (409) for a fresh retry.

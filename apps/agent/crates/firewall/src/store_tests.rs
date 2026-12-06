@@ -295,3 +295,32 @@ fn another_table_under_a_newer_generation_is_refused() {
     other["table"] = json!("other_table");
     assert_eq!(code(f.store().apply(&other)), "firewall.table_conflict");
 }
+
+#[test]
+fn scoped_removal_preserves_another_owner_and_refuses_a_reused_identity() {
+    let f = Fixture::new();
+    let s = f.store();
+    let shared = json!({"comment": "remaining", "action": "accept", "family": "ip", "protocol": "tcp", "dport": "443", "saddr": "10.0.0.8"});
+    let retired = json!({"comment": "departing", "action": "accept", "family": "ip", "protocol": "tcp", "dport": "443", "saddr": "10.0.0.9"});
+    let other = json!({"comment": "other", "action": "accept", "protocol": "tcp", "dport": "8080"});
+    let mut original = input(5, None);
+    original["input"] = json!([shared, other, retired]);
+    s.apply(&original).unwrap();
+    let removal = json!({"retain": [shared], "remove": [retired]});
+    assert_eq!(code(s.remove_input_rules(&removal)), "firewall.policy_unavailable");
+    f.flag("nft");
+
+    let mut foreign = removal.clone();
+    foreign["remove"][0]["saddr"] = json!("10.0.0.10");
+    assert_eq!(code(s.remove_input_rules(&foreign)), "owned_revision_conflict");
+    assert_eq!(f.live_generation(), Some(5));
+
+    assert_eq!(s.remove_input_rules(&removal).unwrap(), 1);
+    assert_eq!(s.remove_input_rules(&removal).unwrap(), 0);
+    assert_eq!(f.live_generation(), Some(6));
+    let live = s.read().unwrap();
+    let rules = live["live"]["rules"]["input"].as_array().unwrap();
+    assert!(rules.contains(&json!("remaining")));
+    assert!(rules.contains(&json!("other")));
+    assert!(!rules.contains(&json!("departing")));
+}

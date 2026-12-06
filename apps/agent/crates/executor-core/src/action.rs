@@ -326,6 +326,8 @@ actions! {
     /// Read Orbit's nftables table back: its identity, rule comments, would-drop flows and lifecycle state. Read-only.
     /// Its target is the Node.
     FirewallPolicyRead = "firewall.policy.read", Firewall, Node, read_only;
+    /// Check exact retained input rules and remove exact obsolete input rules from the active native policy.
+    FirewallPolicyRulesRemove = "firewall.policy.rules.remove", Firewall, Node, fenced;
     /// Read one regular text blob at a full commit ID in a local repository. Its target is the Node.
     GitBlobRead = "git.blob.read", Git, Node, read_only;
     /// Write one bundle file of one ref from one repository, renamed into place only when its bytes differ (ADR 0271 N3).

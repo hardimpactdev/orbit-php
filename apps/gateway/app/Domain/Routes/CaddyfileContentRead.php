@@ -58,7 +58,7 @@ final readonly class CaddyfileContentRead
      *
      * @return array{kind: string, sha256: ?string, content: ?string}
      */
-    public function read(int $node, float $deadline): array
+    public function read(int $node, float $deadline, string $path = RouteWithdrawalSteps::Caddyfile): array
     {
         $now = static fn (): float => hrtime(true) / 1e9;
         $signer = ExecutorOrderSigner::fromConfig();
@@ -69,7 +69,7 @@ final readonly class CaddyfileContentRead
             // Each range is its own request: its order lives as long as its own send, never the whole read's budget.
             $budget = min(self::SendSeconds, $deadline - $now());
             try {
-                $order = $signer->signRead($node, 'file.read', (string) $node, ['path' => RouteWithdrawalSteps::Caddyfile,
+                $order = $signer->signRead($node, 'file.read', (string) $node, ['path' => $path,
                     'content' => ['offset' => $offset, 'length' => self::RangeBytes]], (int) ceil($budget * 1000));
                 $line = $this->reads->read($node, $order, $now() + $budget);
             } catch (Throwable) {

@@ -33,9 +33,9 @@ The command works only on a host checkout development Instance. The Gateway refu
 - an Instance that owns a database on a Database server with `instance.unregister_owned_database`. There is no option to keep the database, so no database is left without an owner. A registered external database or a SQLite file does not refuse; Orbit deletes only its record.
 - a production Instance with `operation.kind_unavailable`.
 
-Admission checks the caller's access grant, the Instance's state, and lifecycle, transfer and migration locks. For a checkout without a Route, the Gateway checks the Rust worker, each participating Node and artifact ownership before removing any cron trigger. A default Instance unregisters like any other host checkout.
+Admission checks the caller's access grant, checkout ownership, and lifecycle, transfer and migration locks. The Gateway checks the Rust worker and every Route, DNS, timer and Process participant before removing a cron trigger or recording the Operation.
 
-The Rust worker withdraws Node timers on their recorded hosts, stops and removes owned Processes, and removes the hibernation markers and Caddy access log. An in-flight Schedule fire can finish. A routed checkout uses the Swamp workflow to withdraw its Route and clean up its related runtime. The Gateway deletes the admitted records after cleanup succeeds. See [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout).
+The Rust worker withdraws the checkout's admitted Routes, including possible artifacts from pending and failed publications. It verifies the loaded Caddy configuration, checks private DNS and removes unused certificates, PHP-FPM scopes and Route firewall openings. It preserves publication still used by a sibling. The worker then removes the checkout's owned timers, Processes and hibernation files. A running Schedule fire can finish. The Gateway deletes the admitted records after cleanup succeeds. [Host checkout removal](/reference/instance-removal#unregister-a-host-checkout)
 
 A failed run keeps the Instance and its removal record. Run unregister with a fresh idempotency key to verify uncertain effects and finish the remaining work. An earlier key returns its earlier Operation. A fresh key after success returns `http.404`. To use the folder with Orbit again, register the checkout.
 
@@ -50,12 +50,15 @@ A failed run keeps the Instance and its removal record. Run unregister with a fr
 | `instance.id_invalid` | The Instance is missing or is not a positive integer, and the CLI cannot prompt. |
 | `input.confirmation_required` | The call cannot prompt and has no `--yes`. |
 | `input.cancelled` | You declined, pressed Ctrl-C, or the input ended. |
+| `instance.executor_unavailable` | A required worker, executor action or native Route firewall backend is unavailable. HTTP 409 before admission. |
+| `route.publication_held` | A Route writer already holds an admitted participant. HTTP 409 before admission. |
+| `owned_revision_conflict` | A live publication file differs from its owned render. HTTP 409 before admission when preflight detects it. |
+| `route.withdrawal_failed` | A signed withdrawal step failed. The removal ID and confirmed progress survive. |
 | `instance.unregister_container` | The Instance is a container Instance. Use `instance:destroy`. HTTP 409 before admission. |
 | `instance.unregister_owned_database` | The Instance owns a database on a Database server. HTTP 409 before admission. |
 | `operation.kind_unavailable` | The Instance is not a host checkout development Instance, such as a production Instance. |
 | `instance.remove_refused` | The Instance is not active, or its Route cannot be withdrawn, such as multiple owning Routes. |
 | `instance.removal_conflict` | Another removal kind owns the Instance, the saved inventory changed, or the checkout or an artifact lacks ownership evidence. HTTP 409 before admission. |
-| `instance.executor_unavailable` | The Rust worker or a participant lacks a required action or feature. HTTP 409 before admission. |
 | `instance.destroy_unsupported` | The Node account is not an unprivileged account, or the placement is a member placement. |
 | `instance.lifecycle_busy` | A migration owns the Instance. |
 | `instance.transfer_incomplete` | An open transfer owns the Instance. Finish or roll it back first. |
@@ -63,8 +66,6 @@ A failed run keeps the Instance and its removal record. Run unregister with a fr
 | `websocket.route_in_use` | The Route has public Reverb attachments. |
 | `analytics.tracking_hosts_exist` | The Instance has analytics tracking hosts. Disable analytics first. |
 | `database.removal_conflict` | A database record that the Instance owns is targeted by another Instance. |
-| `route.withdrawal_node_unavailable` | A Node that serves the Route is unavailable, so the Route cannot be withdrawn. |
-| `route.withdrawal_failed` | Withdrawing the Route failed. The Instance stays. |
 | `instance.removal_incomplete` | Another step failed. The Instance stays. |
 | `http.404` | The Instance is unknown. |
 | `node_access.required` | The caller has no access grant to the Instance's Node. |

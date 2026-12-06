@@ -240,7 +240,6 @@ swamp/tests/instance_node_service_access_test.py
 swamp/tests/instance_power_helper_test.py
 swamp/tests/instance_register_grants_native_test.ts
 swamp/tests/instance_restore_test.ts
-swamp/tests/instance_unregister_test.ts
 swamp/tests/maintenance_inspect_test.ts
 swamp/tests/maintenance_resources_test.ts
 swamp/tests/node_converge_ansible_test.ts

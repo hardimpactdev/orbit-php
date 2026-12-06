@@ -6,7 +6,7 @@ namespace App\Actions\Instances;
 
 use App\Actions\DatabaseConnections\PrepareOwnedDatabaseDestructionAction;
 use App\Domain\Instances\ContainerInstanceDestroy;
-use App\Domain\Instances\InstanceRemovalKind;
+use App\Domain\Instances\RustInstanceUnregister;
 use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Shared\ResourceOperationException;
 use App\Models\Instance;
@@ -20,7 +20,7 @@ final readonly class StartInstanceUnregisterAction
 {
     public const string Kind = 'instance.unregister';
 
-    public function __construct(private StartInstanceDestroyAction $destroy, private OperationIdempotency $idempotency) {}
+    public function __construct(private RustInstanceUnregister $unregister, private OperationIdempotency $idempotency) {}
 
     public function execute(Instance $instance, ?string $caller = null, ?string $requestId = null): Operation
     {
@@ -40,6 +40,6 @@ final readonly class StartInstanceUnregisterAction
         }
         app(ContainerInstanceDestroy::class)->assertAvailable($instance, false);
 
-        return $this->destroy->admit($instance, $this->destroy->snapshot($instance, false, InstanceRemovalKind::Unregister), self::Kind, $caller, $requestId);
+        return $this->unregister->admit($instance, $caller, $requestId);
     }
 }

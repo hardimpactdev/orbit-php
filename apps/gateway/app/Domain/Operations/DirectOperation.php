@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace App\Domain\Operations;
 
-use App\Domain\Instances\Power\InstanceSleep;
 use App\Domain\Engine\RustLocalOperation;
 use App\Domain\Firewall\FirewallEngineFlow;
 use App\Domain\GitHub\NativeGitHubTokenIssuer;
 use App\Domain\Instances\Environment\NativeInstanceEnvironmentImportProjection;
+use App\Domain\Instances\Power\InstanceSleep;
 use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Tasks\TaskRustPublish;
 use App\Infrastructure\Engine\RustReceiptPlan;
@@ -523,7 +523,9 @@ final readonly class DirectOperation
         $operation->refresh();
         if (! self::owns($operation) && ! FirewallEngineFlow::owns($operation)
             && ! (isset($this->receipts[$operation->kind])
-                && (RustReceiptPlan::owns($operation) || NativeInstanceEnvironmentImportProjection::owns($operation)))) {
+                && (RustReceiptPlan::owns($operation) || NativeInstanceEnvironmentImportProjection::owns($operation)
+                    || ($operation->kind === 'instance.unregister' && data_get($operation->state, 'engine.owner') === 'rust'
+                        && data_get($operation->state, 'engine.plan') === 'instance.unregister.host')))) {
             throw new ResourceOperationException('operation.direct_invalid', 'A declared direct Swamp intent is required.', 422);
         }
         $this->assertRun($operation, ValidatedData::string($data['run_id']));

@@ -10,20 +10,26 @@ sequenceDiagram
   participant GW as Gateway<br/>admission, records
   participant Rust as Rust worker
   participant N as Recorded Nodes<br/>signed orders
-  participant SW as Swamp<br/>cron and Routes
+  participant SW as Swamp<br/>cron schedules
   Caller->>GW: Unregister Instance 42
   Note over GW: Check access, placement,<br/>locks and owned artifacts
   %%> The checkout may be an older development Instance with a verified inventory.
   alt Admission refuses
     %% path: refused
     GW-->>Caller: 409 or 503<br/>no Operation
-    %%> The executor must support every required step on the checkout Node and each recorded timer host.
+    %%> The executor must support every required step on the checkout Node and each recorded Route, DNS and timer host.
     %%> An unverified artifact returns instance.removal_conflict.
-  else Route-free checkout
+  else Checkout admitted
     %% path: main
     GW->>SW: Remove cron triggers<br/>workflows and command references
     GW-->>Caller: 202 Accepted<br/>Operation
     GW->>Rust: Bind signed receipt plan
+    opt Checkout has Routes
+      %% path: route
+      Rust->>N: Withdraw Route<br/>guarded revisions
+      N-->>Rust: Verify withdrawal<br/>Caddy, DNS, pool and firewall
+      %%> Keep resources a surviving Route uses. Re-render unconfirmed Nodes from current records on retry.
+    end
     Rust->>N: Withdraw each Node timer<br/>on its recorded host
     %%> Check the Schedule marker and boot link. Stop the timer, let an in-flight service finish, remove the verified files and reload.
     Rust->>N: Remove owned Processes<br/>and hibernation files
@@ -39,19 +45,6 @@ sequenceDiagram
       Note over GW: Keep the removal open<br/>retry with a new key
       %%> Keep the same removal ID. Skip confirmed groups and read uncertain artifacts again.
     end
-  else Swamp removal
-    %% path: route
-    GW->>SW: Start unregister workflow
-    %%> Routed checkouts and retries of legacy removals use this workflow.
-    GW-->>Caller: 202 Accepted<br/>Operation
-    opt Checkout has a Route
-      SW->>N: Withdraw the Route
-      SW->>GW: Release the Route Nodes
-    end
-    SW->>N: Stop, remove Processes
-    SW->>N: Remove hibernation files
-    SW->>N: Check units gone
-    SW-->>GW: Terminal result
   end
   Caller->>GW: Read the Operation
   GW-->>Caller: Status and result

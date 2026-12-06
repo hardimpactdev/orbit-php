@@ -29,6 +29,7 @@ use App\Domain\Instances\InstanceFinalize;
 use App\Domain\Instances\InstanceFleetOperation;
 use App\Domain\Instances\InstanceNodeServiceProcessRemovalGuard;
 use App\Domain\Instances\InstanceOperationAlerts;
+use App\Domain\Instances\InstanceReceiptProjections;
 use App\Domain\Instances\Logs\InstanceLogReader;
 use App\Domain\Instances\NativeInstanceProvisioningSetup;
 use App\Domain\Instances\Power\ContainerIdleSweep;
@@ -91,7 +92,7 @@ final class InstancesServiceProvider extends ServiceProvider
     {
         $this->app->tag([InstanceNodeServiceProcessRemovalGuard::class], ProcessRemovalGuard::class);
         // instance.sync_environment runs only as a Rust receipt plan; this projection settles it.
-        $this->app->tag([InstanceEnvironmentReceiptProjections::class], DirectReceiptContribution::class);
+        $this->app->tag([InstanceEnvironmentReceiptProjections::class, InstanceReceiptProjections::class], DirectReceiptContribution::class);
         $this->app->tag([InstanceFleetOperation::class, InstanceFinalize::class], OperationRecordCoordinator::class);
         $this->app->tag([NativeInstanceProvisioningSetup::class, InstanceDestroyTeardownSecret::class], OperationSecretSource::class);
         $this->app->bind(SwampDependencyReader::class, static fn (): SwampDependencyReader => new WebSocketSwampDependencyReader(

@@ -93,6 +93,7 @@ final readonly class ExecutorOrderSigner
         'firewall.policy.apply',
         'firewall.policy.confirm',
         'firewall.policy.read',
+        'firewall.policy.rules.remove',
         'git.blob.read',
         'git.bundle.ensure',
         'git.checkout',
