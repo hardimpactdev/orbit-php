@@ -3,6 +3,7 @@
 use std::io::{BufRead as _, BufReader, Read, Seek as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -38,8 +39,18 @@ enum ConfigKey {
 struct AclInput {
     run: Target,
     acl_file: String,
+    #[serde(default)]
+    mode: AclMode,
     #[serde(rename = "sealed")]
     _sealed: String,
+}
+
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum AclMode {
+    #[default]
+    Close,
+    VerifyClosed,
 }
 
 #[derive(Deserialize)]
@@ -51,7 +62,10 @@ struct Rotation {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(clippy::struct_field_names, reason = "Match the signed endpoint input fields")]
+#[expect(
+    clippy::struct_field_names,
+    reason = "Match the signed endpoint input fields"
+)]
 struct Endpoint {
     id: String,
     started_at: String,
@@ -279,20 +293,6 @@ pub fn valkey_acl_user_ensure(
     key_path: &Path,
     note: &dyn Fn(&Value) -> Result<(), String>,
 ) -> Result<Value, Failure> {
-    if order.is_recovered() && order.note() != Some(&json!({"started": true})) {
-        return Err(failed());
-    }
-    if order.is_recovered() {
-        return acl_user(order, key_path, note).map_err(|_| unknown());
-    }
-    acl_user(order, key_path, note)
-}
-
-fn acl_user(
-    order: &VerifiedOrder,
-    key_path: &Path,
-    note: &dyn Fn(&Value) -> Result<(), String>,
-) -> Result<Value, Failure> {
     let input: AclInput = database_run::input(order)?;
     if input.run.user != "default" || !acl_path(&input.acl_file) {
         return Err(invalid(
@@ -301,31 +301,28 @@ fn acl_user(
     }
     let rotation: Rotation = database_run::secret(order, key_path)?;
     database_run::validate_password(&rotation.new_password)?;
+    // A replay of a journalled write authenticates with the resulting credential.
+    let login = if order.is_recovered() && order.note() == Some(&json!({"started": true})) {
+        &rotation.new_password
+    } else {
+        &rotation.password
+    };
     let run = Run::attach(&input.run)?;
     let hash = format!("{:x}", Sha256::digest(rotation.new_password.as_bytes()));
-    let wanted = format!("#{hash}");
-    if order.is_recovered() {
-        let mut client = Client::login(&run, &rotation.new_password)?;
+    let mut client = Client::login(&run, login)?;
+    check_file(&mut client, &input.acl_file)?;
+    let saved = saved_file(&run, &input.acl_file)?;
+    let live = live_user(&mut client)?;
+    let (flags, passwords) = acl_fields(&live)?;
+    let closed = closed_password(flags, passwords, &hash)?;
+    if input.mode == AclMode::Close || has_text(flags, "nopass") {
         require_drained(&mut client)?;
+    }
+    if closed && saved_user(&saved, Some(&hash)) {
         return read_saved(&run, &input.acl_file, &mut client, &hash);
     }
 
-    let mut client = Client::login(&run, &rotation.password)?;
-    check_file(&mut client, &input.acl_file)?;
-    let saved = saved_file(&run, &input.acl_file)?;
-    let before = live_user(&mut client)?;
-    let (flags, passwords) = acl_fields(&before)?;
-    if !has_text(flags, "on")
-        || !has_text(flags, "nopass")
-        || !passwords.is_empty()
-        || !saved_user(&saved, None)
-    {
-        return Err(Failure::new(
-            "valkey.acl_conflict",
-            "the default ACL user is not in the expected open state",
-        ));
-    }
-    require_drained(&mut client)?;
+    let live_open = has_text(flags, "on") && has_text(flags, "nopass") && passwords.is_empty();
     run.check()?;
     note(&json!({"started": true})).map_err(|_| {
         Failure::new(
@@ -333,24 +330,175 @@ fn acl_user(
             "the ACL intent could not be recorded",
         )
     })?;
-    run.check()?;
-
-    let mut apply = || -> Result<Value, Failure> {
+    if input.mode == AclMode::Close && live_open && saved_user(&saved, None) {
+        require_drained(&mut client)?;
+        run.check()?;
         client
-            .command(&["ACL", "SETUSER", "default", "resetpass", &wanted])?
-            .ok()?;
-        client.command(&["ACL", "SAVE"])?.ok()?;
+            .command(&[
+                "ACL",
+                "SETUSER",
+                "default",
+                "resetpass",
+                &format!("#{hash}"),
+            ])?
+            .ok()
+            .map_err(|_| unknown())?;
+        client
+            .command(&["ACL", "SAVE"])
+            .and_then(|reply| reply.ok())
+            .map_err(|_| unknown())?;
+        require_drained(&mut client)?;
         let mut verification = Client::login(&run, &rotation.new_password)?;
-        let answer = read_saved(&run, &input.acl_file, &mut verification, &hash)?;
-        drop(verification);
-        run.check()?;
-        client
-            .command(&["CLIENT", "KILL", "USER", "default", "SKIPME", "yes"])?
-            .integer()?;
-        run.check()?;
-        Ok(answer)
-    };
-    apply().map_err(|_| unknown())
+        return read_saved(&run, &input.acl_file, &mut verification, &hash);
+    }
+    repair_acl(
+        &run,
+        &input.acl_file,
+        &mut client,
+        &saved,
+        &rotation.new_password,
+        &hash,
+    )
+}
+
+fn repair_acl(
+    run: &Run<'_>,
+    path: &str,
+    client: &mut Client,
+    saved: &str,
+    password: &str,
+    hash: &str,
+) -> Result<Value, Failure> {
+    let candidate = replace_default_password(saved, hash)?;
+    let live = client.command(&["ACL", "LIST"])?.array()?;
+    let live = live
+        .iter()
+        .map(Resp::text)
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n");
+    // Reload also applies the other ACL entries. Refuse when it would change another user.
+    if other_acl_users(&candidate) != other_acl_users(&live) {
+        return Err(Failure::new(
+            "valkey.acl_conflict",
+            "another ACL user differs from its saved entry",
+        ));
+    }
+    rewrite_acl(run, path, saved, &candidate)?;
+    match client.command(&["ACL", "LOAD"])? {
+        Resp::Error => {
+            require_drained(client)?;
+            let started_at =
+                orbit_executor_docker::NodeSystem::new("/var/run/docker.sock", run.deadline)
+                    .restart_exact_running(&run.target.id, &run.target.started_at)
+                    .map_err(|_| unknown())?;
+            let target = Target {
+                started_at,
+                id: run.target.id.clone(),
+                port: run.target.port,
+                user: run.target.user.clone(),
+            };
+            let restarted = Run::attach(&target)?;
+            let mut verification = Client::login(&restarted, password)?;
+            let mut evidence = read_saved(&restarted, path, &mut verification, hash)?;
+            evidence["restarted"] = json!(true);
+            Ok(evidence)
+        }
+        reply => {
+            reply.ok()?;
+            let mut verification = Client::login(run, password)?;
+            read_saved(run, path, &mut verification, hash)
+        }
+    }
+}
+
+fn other_acl_users(text: &str) -> Vec<Vec<&str>> {
+    let mut users: Vec<_> = text
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_ascii_whitespace().collect();
+            (fields.first() == Some(&"user") && fields.get(1) != Some(&"default")).then_some(fields)
+        })
+        .collect();
+    users.sort_unstable();
+    users
+}
+
+fn replace_default_password(saved: &str, hash: &str) -> Result<String, Failure> {
+    let mut matches = 0;
+    let mut output = String::new();
+    for line in saved.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        if fields.next() != Some("user") || fields.next() != Some("default") {
+            output.push_str(line);
+        } else {
+            matches += 1;
+            output.push_str("user default on #");
+            output.push_str(hash);
+            for field in fields {
+                if matches!(field, "reset" | "resetpass") || field.starts_with(['>', '<', '!']) {
+                    return Err(failed());
+                }
+                if !matches!(field, "on" | "off" | "nopass") && !field.starts_with('#') {
+                    output.push(' ');
+                    output.push_str(field);
+                }
+            }
+        }
+        output.push('\n');
+    }
+    if matches != 1 {
+        return Err(failed());
+    }
+    Ok(output)
+}
+
+fn rewrite_acl(run: &Run<'_>, path: &str, original: &str, candidate: &str) -> Result<(), Failure> {
+    let file = Path::new(path);
+    let parent = file.parent().ok_or_else(failed)?;
+    let name = file.file_name().ok_or_else(failed)?;
+    let dir = openat2(
+        &run.root,
+        parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::IN_ROOT | ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| failed())?;
+    let old = openat2(
+        &dir,
+        name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| failed())?;
+    let metadata = std::fs::File::from(old).metadata().map_err(|_| failed())?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(failed());
+    }
+    let fd_path = Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string());
+    let mut staged = tempfile::NamedTempFile::new_in(&fd_path).map_err(|_| failed())?;
+    staged
+        .write_all(candidate.as_bytes())
+        .map_err(|_| failed())?;
+    rustix::fs::fchown(
+        staged.as_file(),
+        Some(rustix::process::Uid::from_raw(metadata.uid())),
+        Some(rustix::process::Gid::from_raw(metadata.gid())),
+    )
+    .map_err(|_| failed())?;
+    rustix::fs::fchmod(
+        staged.as_file(),
+        Mode::from_bits_truncate(metadata.mode() & 0o777),
+    )
+    .map_err(|_| failed())?;
+    staged.as_file().sync_all().map_err(|_| failed())?;
+    if saved_file(run, path)? != original {
+        return Err(failed());
+    }
+    run.check()?;
+    staged.persist(fd_path.join(name)).map_err(|_| failed())?;
+    rustix::fs::fsync(&dir).map_err(|_| failed())
 }
 
 fn config_value<'a>(values: &'a [Resp], key: &str) -> Result<&'a str, Failure> {
@@ -390,13 +538,16 @@ fn read_saved(
 fn verify_closed_user(client: &mut Client, hash: &str) -> Result<(), Failure> {
     let user = live_user(client)?;
     let (flags, passwords) = acl_fields(&user)?;
-    if !has_text(flags, "on")
-        || has_text(flags, "nopass")
-        || !matches!(passwords, [password] if password.text()? == hash)
-    {
+    if !closed_password(flags, passwords, hash)? {
         return Err(failed());
     }
     Ok(())
+}
+
+fn closed_password(flags: &[Resp], passwords: &[Resp], hash: &str) -> Result<bool, Failure> {
+    Ok(has_text(flags, "on")
+        && !has_text(flags, "nopass")
+        && matches!(passwords, [password] if password.text()? == hash))
 }
 
 fn require_drained(client: &mut Client) -> Result<(), Failure> {
@@ -587,6 +738,7 @@ impl Read for DeadlineRead<'_> {
 enum Resp {
     Pong,
     NoAuth,
+    Error,
     Text(String),
     Integer(i64),
     Array(Vec<Resp>),
@@ -648,6 +800,7 @@ fn response(reader: &mut impl Read, depth: u8) -> Result<Resp, Failure> {
         b'+' if line == "PONG" => Ok(Resp::Pong),
         b'+' => Ok(Resp::Text(line.to_owned())),
         b'-' if line.starts_with("NOAUTH ") => Ok(Resp::NoAuth),
+        b'-' => Ok(Resp::Error),
         b':' => line.parse().map(Resp::Integer).map_err(|_| failed()),
         b'$' => {
             let size = line
@@ -772,9 +925,9 @@ mod tests {
 
     #[test]
     fn failure_does_not_repeat_server_text() {
-        let error = response(&mut b"-ERR sensitive inline credential\r\n".as_slice(), 0)
-            .err()
-            .expect("error");
+        let reply = response(&mut b"-ERR sensitive inline credential\r\n".as_slice(), 0)
+            .expect("opaque reply");
+        let error = reply.ok().expect_err("Valkey error");
         assert_eq!(error.detail, "the guarded Valkey request failed");
         assert!(response(&mut b"$65536\r\n".as_slice(), 0).is_err());
     }
@@ -810,6 +963,18 @@ mod tests {
         assert!(acl_path("/data/users.acl"));
         assert!(!acl_path("/data/../users.acl"));
         assert!(!acl_path("/data//users.acl"));
+    }
+
+    #[test]
+    fn repair_keeps_the_default_rules_and_other_users() {
+        let saved = "user default on nopass ~* &* +@all\nuser sibling on #other ~test*";
+        let fixed = super::replace_default_password(saved, "wanted").unwrap();
+        assert_eq!(
+            fixed,
+            "user default on #wanted ~* &* +@all\nuser sibling on #other ~test*\n"
+        );
+        assert!(saved_user(&fixed, Some("wanted")));
+        assert!(super::replace_default_password("user sibling on #other", "wanted").is_err());
     }
 
     #[test]

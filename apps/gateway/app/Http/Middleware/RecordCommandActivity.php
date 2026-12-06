@@ -132,6 +132,14 @@ final readonly class RecordCommandActivity
             return $response;
         }
 
+        // A close that reaches PHP is a refusal. Only the Rust admission can record it.
+        $route = $request->route();
+        if ($route instanceof Route && $route->named('database:server:update')) {
+            $this->deadline->cap(Config::float('orbit.command_timeout', 570.0));
+
+            return $next($request);
+        }
+
         $activity = $this->start($request);
         // A persisted `running` row is ended at shutdown if a fatal error stops the request first.
         $shutdown = $activity->exists ? ActivityShutdownFinalizer::arm($activity) : null;

@@ -35,6 +35,7 @@ final readonly class OperationKinds
         'tasks.cancel' => ['executor' => 'gateway'],
         'tasks.maintenance_finish' => ['executor' => 'gateway'],
         'database.read' => ['executor' => 'gateway'],
+        'database_server.close' => ['executor' => 'gateway'],
     ];
 
     /** The form of every kind name, `<family>.<verb>` in lower case, such as `instance.deploy`. */

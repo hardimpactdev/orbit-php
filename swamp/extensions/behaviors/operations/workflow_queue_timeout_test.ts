@@ -36,7 +36,6 @@ const roots = [
     "operation-database-write",
     "operation-database-import",
     "operation-database-user-create",
-    "operation-database-server-close",
     "operation-database-connection-update",
     "operation-database-create",
     "operation-database-server-create",

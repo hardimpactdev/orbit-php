@@ -1,0 +1,280 @@
+command: database:server:update
+chart: database/server-update
+target: app-dev
+sources: [gateway]
+parallel: 1
+rust_families: [database_server]
+
+cases:
+  - id: close-open
+    batch: fresh-fleet
+    covers: []
+    summary: Create a real Valkey, then establish the historical passwordless default.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-open, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26401}
+          expect: &succeeded {status: 202, operation: [{path: status, equals: succeeded}]}
+      - server_close_fixture: {slug: proof-dbcl-open, mode: adopt-open}
+      - api: {method: GET, path: database-servers/proof-dbcl-open, expect: &open {status: 200, json: [{path: data.default_open, equals: true}]}}
+      - server_close_fixture: {slug: proof-dbcl-open, mode: verify-open}
+      - server_close_runtime: {slug: proof-dbcl-open, mode: before}
+      - events_listen: &listen {operation_kind: database_server.close}
+    act:
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-open
+          body: &require {require_password: true}
+          save: {data.id: close, meta.request_id: request}
+          expect: &close_succeeded
+            status: 202
+            json: [{path: data.kind, equals: database_server.close}]
+            operation: [{path: status, equals: succeeded}, {path: result.default_open, equals: false}]
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-open, expect: &closed {status: 200, json: [{path: data.default_open, equals: false}]}}
+      - server_close_fixture: {slug: proof-dbcl-open, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-open, mode: closed}
+      - database_facts: &rust_close
+          operation: "${close}"
+          expect:
+            - {path: kind, equals: database_server.close}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: actions, equals: [docker.container.read, valkey.acl_user.ensure, valkey.endpoint.read]}
+      - events: &success_events
+          has:
+            - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${close}"}]}
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${close}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${close}"}, {path: data.id, equals: "${close}"}]}
+            - {event: activity.created, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:update"}]}
+            - {event: activity.updated, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:update"}]}
+
+  - id: already-closed
+    batch: fresh-fleet
+    covers: []
+    summary: A normal product-created Valkey server starts closed.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-closed, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26402}
+          expect: *succeeded
+      - api: {method: GET, path: database-servers/proof-dbcl-closed, expect: *closed}
+      - server_close_fixture: {slug: proof-dbcl-closed, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-closed, mode: before}
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-drift, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26408}
+          expect: *succeeded
+      - server_close_runtime: {slug: proof-dbcl-drift, mode: drift}
+      - events_listen: *listen
+    act:
+      - mcp:
+          tool: database-server-update
+          arguments: {database_server: proof-dbcl-closed, require_password: true}
+          is_error: false
+          save: {operation.id: close}
+          expect:
+            json: [{path: operation.kind, equals: database_server.close}]
+            operation: [{path: status, equals: succeeded}, {path: result.default_open, equals: false}]
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-drift
+          body: *require
+          save: {data.id: repair}
+          expect: *close_succeeded
+    expect:
+      - server_close_runtime: {slug: proof-dbcl-drift, mode: repaired}
+      - server_close_fixture: {slug: proof-dbcl-drift, mode: verify-closed}
+      - server_close_fixture: {slug: proof-dbcl-closed, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-closed, mode: unchanged}
+      - api: {method: GET, path: database-servers/proof-dbcl-closed, expect: *closed}
+      - database_facts: *rust_close
+      - events: *success_events
+
+  - id: already-closed-with-default-client
+    batch: fresh-fleet
+    covers: []
+    summary: Close a historical open server through the product route and hold a real authenticated client through recheck.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-held, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26403}
+          expect: *succeeded
+      - server_close_fixture: {slug: proof-dbcl-held, mode: adopt-open}
+      - api: {method: PATCH, path: database-servers/proof-dbcl-held, body: *require, expect: *succeeded}
+      - api: {method: GET, path: database-servers/proof-dbcl-held, expect: *closed}
+      - server_close_runtime: {slug: proof-dbcl-held, mode: before}
+      - server_close_hold_default: {slug: proof-dbcl-held, access: closed}
+      - events_listen: *listen
+    act:
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-held
+          body: *require
+          save: {data.id: close}
+          expect: *close_succeeded
+    expect:
+      - server_close_default_survives: {}
+      - server_close_fixture: {slug: proof-dbcl-held, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-held, mode: unchanged}
+      - api: {method: GET, path: database-servers/proof-dbcl-held, expect: *closed}
+      - database_facts: *rust_close
+      - events: *success_events
+
+  - id: other-default-client
+    batch: fresh-fleet
+    covers: []
+    summary: A live default client holds the open server and the base refuses to close it.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-blocked, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26404}
+          expect: *succeeded
+      - server_close_fixture: {slug: proof-dbcl-blocked, mode: adopt-open}
+      - server_close_runtime: {slug: proof-dbcl-blocked, mode: before}
+      - server_close_hold_default: {slug: proof-dbcl-blocked, access: open}
+      - events_listen: *listen
+    act:
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-blocked
+          body: *require
+          save: {data.id: close}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.server_in_use}]}
+    expect:
+      - server_close_default_survives: {}
+      - api: {method: GET, path: database-servers/proof-dbcl-blocked, expect: *open}
+      - server_close_fixture: {slug: proof-dbcl-blocked, mode: verify-open}
+      - server_close_runtime: {slug: proof-dbcl-blocked, mode: open}
+      - database_facts:
+          operation: "${close}"
+          expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${close}"}]}
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${close}"}, {path: data.data.status, equals: failed}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${close}"}, {path: data.id, equals: "${close}"}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "database:server:update"}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "database:server:update"}]}
+
+  - id: connection-without-password
+    batch: fresh-fleet
+    covers: []
+    summary: A labelled legacy connection holds a null password on a real open server.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-legacy, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26405}
+          expect: *succeeded
+      - server_close_fixture: {slug: proof-dbcl-legacy, mode: adopt-open}
+      - server_close_fixture: {slug: proof-dbcl-legacy, mode: legacy-connection}
+      - api: {method: GET, path: database-connections/proof-dbcl-legacy-client, expect: {status: 200, json: [{path: data.has_password, equals: false}]}}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-legacy, body: *require, expect: {status: 409, code: database.server_in_use, request: none}}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-legacy, expect: *open}
+      - api: {method: GET, path: database-connections/proof-dbcl-legacy-client, expect: {status: 200, json: [{path: data.has_password, equals: false}]}}
+      - events: &refusal_events
+          has: []
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: database_server.close}]}
+            - {event: operation.updated, where: [{path: data.data.kind, equals: database_server.close}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "database:server:update"}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "database:server:update"}]}
+
+  - id: mysql-server
+    batch: fresh-fleet
+    covers: []
+    summary: Use the active managed MySQL server supplied by fleet preparation.
+    setup:
+      - api: {method: GET, path: database-servers/proof-mysql, expect: {status: 200, json: [{path: data.driver, equals: mysql}, {path: data.status, equals: active}]}}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-mysql, body: *require, expect: {status: 422, code: database.driver_unsupported, request: none}}
+    expect:
+      - api: {method: GET, path: database-servers/proof-mysql, expect: {status: 200, json: [{path: data.status, equals: active}]}}
+      - events: *refusal_events
+
+  - id: inactive
+    batch: fresh-fleet
+    covers: []
+    summary: Plant an inactive historical Valkey record.
+    setup:
+      - database_plant: {record: {slug: proof-dbcl-inactive, driver: redis, status: failed}}
+      - api: {method: GET, path: database-servers/proof-dbcl-inactive, expect: {status: 200, json: [{path: data.status, equals: failed}]}}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-inactive, body: *require, expect: {status: 409, code: database.server_inactive, request: none}}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-inactive, expect: {status: 200, json: [{path: data.status, equals: failed}]}}
+      - events: *refusal_events
+
+  - id: bad-body-missing-server
+    batch: fresh-fleet
+    covers: []
+    summary: Confirm validation takes precedence over lookup for a known-absent slug.
+    setup:
+      - api: {method: GET, path: database-servers/proof-dbcl-missing, expect: {status: 404}}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-missing, body: {require_password: false}, expect: {status: 422, code: validation.failed, request: none}}
+    expect:
+      - events: *refusal_events
+
+  - id: executor-unavailable
+    batch: fresh-fleet
+    covers: []
+    summary: Temporarily clear the app-dev recipient after a real Valkey provision.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-no-key, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26406}
+          expect: *succeeded
+      - server_close_runtime: {slug: proof-dbcl-no-key, mode: before}
+      - database_recipient_clear: {on: app-dev}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-no-key, body: *require, expect: {status: 409, code: database.executor_unavailable, request: none}}
+      - mcp:
+          tool: database-server-update
+          arguments: {database_server: proof-dbcl-no-key, require_password: true}
+          is_error: true
+          expect: {code: database.executor_unavailable, request: none}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-no-key, expect: *closed}
+      - server_close_fixture: {slug: proof-dbcl-no-key, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-no-key, mode: unchanged}
+      - events: *refusal_events
+
+  - id: target-busy
+    batch: fresh-fleet
+    covers: []
+    summary: Establish an open create holding the Process fence without depending on the new close admission.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-busy, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26407}
+          expect: *succeeded
+      - api: {method: GET, path: database-servers/proof-dbcl-busy, save: {data.id: server}, expect: *closed}
+      - server_close_runtime: {slug: proof-dbcl-busy, mode: before}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: pause}
+      - server_close_fixture: {slug: proof-dbcl-busy, mode: hold-fence}
+      - api: {method: GET, path: "operations?kind=database_server.create&target_type=database_server&target_id=${server}", expect: {status: 200, json: [{path: "data[0].status", equals: queued}]}}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-busy, body: *require, expect: {status: 409, code: operation.target_busy, request: none}}
+    expect:
+      - api: {method: GET, path: "operations?kind=database_server.create&target_type=database_server&target_id=${server}", expect: {status: 200, json: [{path: "data[0].status", equals: queued}]}}
+      - api: {method: GET, path: database-servers/proof-dbcl-busy, expect: *closed}
+      - server_close_fixture: {slug: proof-dbcl-busy, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-busy, mode: unchanged}
+      - events: *refusal_events

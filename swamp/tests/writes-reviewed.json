@@ -245,10 +245,6 @@
   "operation-database-destroy": {
    "Check they are gone": "unreviewed"
   },
-  "operation-database-server-close": {
-   "Check default access": "unreviewed",
-   "List default clients": "unreviewed"
-  },
   "operation-database-server-create": {
    "Check the admin login": "unreviewed",
    "Wait until healthy": "unreviewed"

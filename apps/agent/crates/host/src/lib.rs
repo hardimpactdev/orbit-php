@@ -1034,6 +1034,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "account.ensure", &["account.ensure_assigned"]),
     (5, "account.ensure", &["account.ensure_guest_member"]),
     (5, "account.read", &["account.read_group"]),
+    (5, "valkey.acl_user.ensure", &["valkey.acl_user.ensure_verify_closed"]),
     // `laravel.config.cache` without `at`: one host release's existing cache on the Node, as its non-root account.
     (5, "laravel.config.cache", &["laravel.config.cache_node"]),
     (5, "archive.pack", &["archive.pack.checkout", "archive.pack.source_identity"]),
