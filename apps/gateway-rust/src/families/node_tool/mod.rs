@@ -92,6 +92,8 @@ async fn admit(
     if let Some(request) = request {
         let saved: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
             "SELECT o.id, saved.fingerprint, coalesce(o.parent_operation_id,
+                json_extract(o.state, '$.conn_launch_owner'),
+                json_extract(o.input, '$.launch_operation_id'),
                 json_extract(o.input, '$.proof_operation_id'))
             FROM (
                 SELECT id, idempotency_fingerprint AS fingerprint, 0 AS priority

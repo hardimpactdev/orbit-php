@@ -131,7 +131,7 @@ final class OperationIdempotency
         }
 
         $parent ??= $this->parent($kind);
-        $owner = $operation->parent_operation_id ?? $operation->input['proof_operation_id'] ?? null;
+        $owner = $operation->parent_operation_id ?? $operation->state['conn_launch_owner'] ?? $operation->input['launch_operation_id'] ?? $operation->input['proof_operation_id'] ?? null;
         if ($operation !== null && (! $this->matches($operation, $fingerprint) || ($parent !== null && $owner !== $parent->id))) {
             throw new ResourceOperationException(
                 'operation.idempotency_conflict',
