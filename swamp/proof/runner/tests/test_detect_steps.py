@@ -149,3 +149,22 @@ class FactsSettleTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DetectRequestsTest(unittest.TestCase):
+    def test_counts_only_the_inspections_requests_not_another_clients(self):
+        rows = [
+            {'service': 'github', 'method': 'GET', 'path': '/repos/orbit--proof/detect-fixture/installation', 'credential': 'jwt', 'scope': None},
+            {'service': 'github', 'method': 'POST', 'path': '/app/installations/7/access_tokens', 'credential': 'jwt', 'scope': 'contents'},
+            {'service': 'github', 'method': 'GET', 'path': '/repos/orbit--proof/detect-fixture/commits/main', 'credential': 'token', 'scope': 'contents'},
+            # The CI runner collector: its own token, its Actions reads and an App listing.
+            {'service': 'github', 'method': 'POST', 'path': '/app/installations/7/access_tokens', 'credential': 'jwt', 'scope': 'actions'},
+            {'service': 'github', 'method': 'GET', 'path': '/repos/orbit--proof/detect-fixture/actions/runs', 'credential': 'token', 'scope': 'actions'},
+            {'service': 'github', 'method': 'GET', 'path': '/app/installations', 'credential': 'jwt', 'scope': None},
+            {'service': 'github', 'method': 'GET', 'path': '/repos/orbit--proof/detect-fixture/git/trees/a', 'credential': 'none', 'scope': None},
+            {'service': 'packagist', 'method': 'GET', 'path': '/p2/acme/util.json', 'credential': 'none', 'scope': None},
+        ]
+        run = SimpleNamespace(fleet=Mock())
+        run.fleet.sh.return_value = SimpleNamespace(stdout=''.join(json.dumps(row) + '\n' for row in rows), returncode=0)
+        facts = steps.detect_requests(run)
+        self.assertEqual((facts['count'], facts['token_mints'], facts['commit_reads'], facts['unauthenticated_repository_reads']), (4, 1, 1, 1))

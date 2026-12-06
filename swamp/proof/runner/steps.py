@@ -1557,6 +1557,9 @@ def detect_requests(run):
     """The stub's request log since the fixture reset it, as counts and names a case can assert."""
     done = run.fleet.sh('gateway', f'cat {DETECT_STATE}/requests.log 2>/dev/null || :', timeout=30)
     rows = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+    # Other Gateway clients (the minute CI runner collector) also read GitHub through the App, with their own tokens and App
+    # (JWT) calls: count only the inspection's GitHub requests, those of its `contents` token and any unauthenticated read.
+    rows = [row for row in rows if row['service'] != 'github' or row.get('scope') == 'contents' or row['credential'] in ('none', 'invalid')]
     paths = [(row['service'], row['method'], row['path'].split('?')[0], row['credential']) for row in rows]
     packagist = sorted(path[len('/p2/'):-len('.json')] for service, method, path, _ in paths if service == 'packagist' and path.startswith('/p2/'))
     return {
