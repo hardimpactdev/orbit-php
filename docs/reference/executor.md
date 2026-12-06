@@ -1393,7 +1393,9 @@ The action runs outside the journal and the target lock: the Node keeps no answe
 
 PostgreSQL and MySQL run one statement through sqlx. The SQLite helper drops to the named non-root owner before opening the checked file and its sidecars. It can create a missing file in the checked parent and rejects symbolic links, attachments, extensions and file functions. The helper uses rusqlite and reads no result columns.
 
-The executor journals the claim before execution and the outcome before sending the receipt. An identical Operation, step and target can recover that receipt without executing the statement again. An interrupted or unconfirmed write can settle with `database.write_outcome_unknown`. A proven receipt contains only the bound target evidence and a typed count. The Gateway projects `backend: active`, `row_count` and `truncated: false`.
+The executor journals the claim before execution and the outcome before sending the receipt. The claim omits the sealed SQL and login. An identical Operation, step and target can recover the receipt without executing the statement again. A proven receipt contains only the bound target evidence and a typed count. The Gateway projects `backend: active`, `row_count` and `truncated: false`.
+
+PostgreSQL uses a 25-second server-side statement timeout. MySQL uses 25-second row and metadata lock timeouts. If MySQL loses the result or hits the client deadline, the executor uses the same login to cancel its own query and waits for that session to leave the server. An interrupted or unconfirmed write can settle with `database.write_outcome_unknown`. The Gateway waits for the drain deadline after an executor interruption. It keeps the MySQL fence if it cannot confirm the write session stopped.
 
 ##### Managed database import
 

@@ -402,7 +402,12 @@ fn columns(driver: Driver, table: Option<&str>) -> String {
     }
 }
 
-pub(crate) fn pg_options(server: &Server<'_>, password: &str, database: &str) -> PgConnectOptions {
+pub(crate) fn pg_options(
+    server: &Server<'_>,
+    password: &str,
+    database: &str,
+    statement_timeout: &str,
+) -> PgConnectOptions {
     PgConnectOptions::new()
         .host(server.host.trim_start_matches('[').trim_end_matches(']'))
         .port(server.port)
@@ -411,7 +416,7 @@ pub(crate) fn pg_options(server: &Server<'_>, password: &str, database: &str) ->
         .database(database)
         .ssl_mode(PgSslMode::Prefer)
         .options([
-            ("statement_timeout", "30000"),
+            ("statement_timeout", statement_timeout),
             ("idle_in_transaction_session_timeout", "30000"),
         ])
         .disable_statement_logging()
@@ -447,7 +452,7 @@ async fn pg_read(
     database: &str,
     statement: &str,
 ) -> Result<Answer, Failure> {
-    let mut connection = pg_options(server, password, database)
+    let mut connection = pg_options(server, password, database, "30000")
         .connect()
         .await
         .map_err(|_| connect_failed())?;

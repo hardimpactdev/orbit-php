@@ -395,6 +395,10 @@ fn can_stop_before_send(run: &Run) -> bool {
     run.spec.action != Action::PostgresRoleDrop && !is_recovery(run)
 }
 
+fn write_drain_deadline(run: &Run) -> i64 {
+    run.ready_ms.saturating_add(run.spec.budget_ms.saturating_mul(2))
+}
+
 fn next(run: &Run, now: i64, deadline: bool) -> Next {
     let published = run.step.first_order_expires_ms;
     // A polled read changes nothing, so its budget ends the run even after it was sent.
@@ -420,7 +424,7 @@ fn next(run: &Run, now: i64, deadline: bool) -> Next {
         // A fresh expiry is only signed during the first budget. An order admitted just before that cutoff
         // has time to reach the Node and complete before an unknown outcome releases the fence.
         let cutoff = run.ready_ms.saturating_add(run.spec.budget_ms);
-        let drain = cutoff.saturating_add(run.spec.budget_ms);
+        let drain = write_drain_deadline(run);
         if now >= drain {
             return Next::WriteUnknown;
         }
@@ -465,18 +469,11 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
                 return Box::pin(advance(def, id, false)).await;
             }
             Next::WriteUnknown => {
-                fail_run(&mut tx, id, def, &mut run, "failed", super::write::UNKNOWN).await?;
+                fail_undrained_write(&mut tx, id, def, &mut run).await?;
                 return tx.commit().await;
             }
             Next::DrainWrite(at) => {
-                tx.query(
-                    "update operation_engine_steps set resend_at_ms=?,updated_at=? where id=?",
-                )
-                .bind(at)
-                .bind(bus::now())
-                .bind(run.step.id)
-                .statement()
-                .await?;
+                record_write_drain(&mut tx, &run, at).await?;
                 tx.commit().await?;
                 drop(_writer);
                 return bus::schedule_deadline(id, run.spec.name, run.step.sends, at).await;
@@ -641,6 +638,30 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         wire.into_bytes(),
     )
     .await
+}
+
+async fn record_write_drain(tx: &mut AnyTransaction<'_>, run: &Run, at: i64) -> laravel::Result<()> {
+    tx.query("update operation_engine_steps set resend_at_ms=?,updated_at=? where id=?")
+        .bind(at)
+        .bind(bus::now())
+        .bind(run.step.id)
+        .statement()
+        .await?;
+    Ok(())
+}
+
+async fn fail_undrained_write(
+    tx: &mut AnyTransaction<'_>,
+    id: i64,
+    def: &Definition,
+    run: &mut Run,
+) -> laravel::Result<()> {
+    // MySQL's lock waits are individually bounded. A crashed executor cannot prove that the
+    // whole statement or its rollback has stopped, so elapsed time alone cannot release its fence.
+    if run.intent["driver"] == "mysql" {
+        run.state["engine"]["hold_resource"] = json!(true);
+    }
+    fail_run(tx, id, def, run, "failed", super::write::UNKNOWN).await
 }
 
 async fn finish(
@@ -900,6 +921,19 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
         }
         let proof = match outcome {
             orbit_nats::machine::Outcome::Failed { code, .. } => {
+                if run.spec.action == Action::DatabaseSqlWrite
+                    && matches!(code.as_str(), orbit_executor_core::executor::RUN_INTERRUPTED | super::write::DRAIN_UNCONFIRMED)
+                {
+                    let at = write_drain_deadline(&run);
+                    if bus::now_ms() >= at {
+                        fail_undrained_write(&mut tx, id, def, &mut run).await?;
+                        return tx.commit().await;
+                    }
+                    record_write_drain(&mut tx, &run, at).await?;
+                    tx.commit().await?;
+                    drop(_writer);
+                    return bus::schedule_deadline(id, run.spec.name, run.step.sends, at).await;
+                }
                 let ambiguous = matches!(
                     code.as_str(),
                     "postgres.write_outcome_unknown" | "database.write_outcome_unknown"

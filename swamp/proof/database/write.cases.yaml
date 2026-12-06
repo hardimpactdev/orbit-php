@@ -177,6 +177,35 @@ cases:
           body: {sql: 'select id, name from items order by id'}
           expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1', name: one}, {id: '2', name: three}]}]}
 
+  - id: mysql-timeout-drains-write
+    batch: database
+    covers: [mysql, lock-timeout, client-timeout, outcome-unknown]
+    summary: A write denied by an InnoDB row lock and a write cancelled at the client deadline both stop before another write can start.
+    setup:
+      - use: {fixture: registered-external, slug: dbw-my-lock, driver: mysql, server: proof-mysql, database: dbw_my_lock, password: dbw-synthetic-external-lock}
+      # Fault input: an outside transaction holds the target row past the MySQL session's lock deadline.
+      - database_write_mysql_lock: {state: acquire, host: '${external_host}', port: '${external_port}', database: dbw_my_lock, password: dbw-synthetic-external-lock}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-my-lock/query
+          body: {sql: "update items set name = 'late lock write' where id = 1", write: true}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.write_outcome_unknown}]}
+      - database_write_mysql_lock: {state: release, database: dbw_my_lock}
+      # MySQL's SELECT timeout does not apply to this DML expression. The executor must cancel its own live session.
+      - api:
+          method: POST
+          path: database-connections/dbw-my-lock/query
+          body: {sql: "update items set name = concat('late query ', sleep(60)) where id = 1", write: true}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.write_outcome_unknown}]}
+      - use: {fixture: write, slug: dbw-my-lock, sql: "update items set name = 'after drain' where id = 2", count: 1}
+    expect:
+      - api:
+          method: POST
+          path: database-connections/dbw-my-lock/query
+          body: {sql: 'select id, name from items order by id'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1', name: outside}, {id: '2', name: after drain}]}]}
+
   - id: sqlite-denied-file-access
     batch: database
     covers: [sqlite, authorizer, no-follow]

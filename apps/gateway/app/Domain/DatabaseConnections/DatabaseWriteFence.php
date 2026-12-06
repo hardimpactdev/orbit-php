@@ -21,7 +21,8 @@ final class DatabaseWriteFence
         }
         if (Operation::query()->where('kind', 'database.write')->where('target_type', 'database_connection')
             ->where('target_id', $connection->id)
-            ->whereIn('status', [OperationStatus::Queued, OperationStatus::Running, OperationStatus::Waiting])->exists()) {
+            ->where(fn ($query) => $query->whereNotNull('lock_key')
+                ->orWhereIn('status', [OperationStatus::Queued, OperationStatus::Running, OperationStatus::Waiting]))->exists()) {
             throw new ResourceOperationException('operation.target_busy', 'Another Operation owns this target.', 409);
         }
     }

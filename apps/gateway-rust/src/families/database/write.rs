@@ -15,6 +15,7 @@ use crate::{
 pub(super) const KIND: &str = "database.write";
 pub(super) const STEP: &str = "run-write";
 pub(super) const UNKNOWN: &str = "database.write_outcome_unknown";
+pub(super) const DRAIN_UNCONFIRMED: &str = "database.write_drain_unconfirmed";
 const FEATURE: &str = "database.sql.write_receipt";
 
 pub(super) static ENGINE: worker::Definition = worker::Definition {
@@ -163,7 +164,7 @@ pub(super) fn busy() -> Answer {
 
 pub(super) async fn pending(tx: &mut AnyTransaction<'_>, connection: i64) -> laravel::Result<bool> {
     Ok(tx.query("select id from operations where kind='database.write' and target_type='database_connection'
-        and target_id=? and status in ('queued','running','waiting') limit 1")
+        and target_id=? and (lock_key is not null or status in ('queued','running','waiting')) limit 1")
         .bind(connection).scalar::<i64>().await?.is_some())
 }
 

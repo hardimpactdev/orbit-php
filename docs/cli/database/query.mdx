@@ -24,7 +24,7 @@ A stacked statement returns `database.sql_multiple_statements`. Reads and writes
 | --- | --- |
 | `database.executor_unavailable` | Orbit could not admit the write on the Node's executor. No Operation was created. |
 | `database.query_failed` | The statement failed or the executor could not submit it. |
-| `database.write_outcome_unknown` | The statement may have committed. Check the database before making a new write. |
+| `database.write_outcome_unknown` | The statement may have committed. Confirm it has stopped and check its effect before making a new write. |
 
 Reusing the same idempotency key returns the original Operation. See [Direct SQL writes](/reference/database-connections#direct-sql-writes) for placement and backend count rules.
 

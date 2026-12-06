@@ -1,5 +1,6 @@
-"""Outside SQLite locks and redacted receipt observations for database.write cases."""
+"""Outside SQL locks and redacted receipt observations for database.write cases."""
 
+import ipaddress
 import json
 import re
 import shlex
@@ -16,6 +17,15 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute('BEGIN IMMEDIATE')
     print('locked', flush=True)
     time.sleep(120)
+'''
+
+MYSQL_LOCK = '''
+$options = [PDO::ATTR_TIMEOUT => 5, Pdo\\Mysql::ATTR_SSL_CIPHER => 'HIGH', Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT => false];
+$db = new PDO("mysql:host={$argv[1]};port={$argv[2]};dbname={$argv[3]}", $argv[3], $argv[4], $options);
+$db->beginTransaction();
+$db->query('SELECT id FROM items WHERE id = 1 FOR UPDATE');
+echo "locked\\n";
+sleep(90);
 '''
 
 
@@ -44,6 +54,36 @@ def database_write_sqlite_lock(run, args):
     locks[path] = handle
     if not handle.started(10):
         raise Infra('the outside SQLite client did not acquire its lock')
+    return []
+
+
+@registry.step('database_write_mysql_lock', ('setup', 'act'), {'database', 'state'}, {'host', 'port', 'password'})
+def database_write_mysql_lock(run, args):
+    """Hold an InnoDB row lock using the external fixture's own login."""
+    database = str(args['database'])
+    if not re.fullmatch(r'dbw_[a-z0-9_]+', database):
+        raise Infra('database_write_mysql_lock needs an external write-proof database')
+    handle = getattr(run, 'database_write_mysql_lock', None)
+    if args['state'] == 'release' and handle is not None:
+        handle.finish(5)
+        run.background.remove(handle)
+        run.database_write_mysql_lock = None
+        return []
+    if args['state'] != 'acquire' or handle is not None:
+        raise Infra('database_write_mysql_lock needs a fresh acquire or a release')
+    host = str(ipaddress.IPv4Address(args['host']))
+    port = int(args['port'])
+    password = str(args['password'])
+    if not 0 < port <= 65535 or not re.fullmatch(r'dbw-synthetic-[a-z0-9-]+', password):
+        raise Infra('database_write_mysql_lock needs an external write-proof login')
+    unit = 'orbit-proof-lock-' + database.replace('_', '-')
+    command = shlex.join(['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit', unit,
+                          '--uid=orbit', 'php', '-r', MYSQL_LOCK, host, str(port), database, password])
+    handle = run.fleet.background('gateway', command, shlex.join(['systemctl', 'stop', unit]))
+    run.background.append(handle)
+    run.database_write_mysql_lock = handle
+    if not handle.started(10) or handle.ended() is not None:
+        raise Infra('the outside MySQL client did not acquire its lock')
     return []
 
 

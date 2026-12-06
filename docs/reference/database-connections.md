@@ -125,7 +125,9 @@ A read that its Node cannot run on the executor answers `database.executor_unava
 
 The public result contains `backend: active`, `row_count` and `truncated`. PostgreSQL counts from the command tag, MySQL counts changed rows, and SQLite uses `changes()`. A proven write reports `truncated: false`. The executor discards result rows and returns a typed count independently of their size.
 
-A write holds its connection through settlement. Managed writes share the server fence with operations such as import and removal. A missing executor, recipient or Rust route returns `database.executor_unavailable` (409) before admission. A driver rejection fails the Operation with `database.query_failed`. After `database.write_outcome_unknown`, check the target before submitting a new write. Reusing the same idempotency key returns the original Operation.
+A write holds its connection through settlement. A managed write shares the server fence with import and removal, so a write during an import returns `operation.target_busy` (409). A missing executor, recipient or Rust route returns `database.executor_unavailable` (409) before admission. A driver rejection fails the Operation with `database.query_failed`.
+
+After `database.write_outcome_unknown`, confirm the statement has stopped and check its effect before submitting a new write. MySQL may continue executing after its client stops. If Orbit cannot confirm that the MySQL session stopped, the failed Operation keeps its fence. Reusing the same idempotency key returns the original Operation.
 
 ### Dump imports
 
