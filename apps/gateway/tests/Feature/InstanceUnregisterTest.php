@@ -6,6 +6,8 @@ use App\Actions\Instances\StartInstanceDestroyAction;
 use App\Actions\Instances\StartInstanceRestoreAction;
 use App\Actions\Instances\StartInstanceUnregisterAction;
 use App\Domain\Certificates\LeafCertificateSigner;
+use App\Domain\Engine\NodeReadBus;
+use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Instances\InstanceRemovalKind;
 use App\Domain\Instances\InstanceRemovalStatus;
 use App\Domain\Instances\InstanceRemovalStep;
@@ -15,6 +17,8 @@ use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\RoutePublicationHolds;
+use App\Domain\Processes\ProcessLifecycleInput;
+use App\Domain\Processes\ProcessRuntimeDigest;
 use App\Domain\RemotePrograms\ProgramResult;
 use App\Domain\RemotePrograms\RemoteProgramRunner;
 use App\Domain\Routes\RouteStatus;
@@ -25,6 +29,7 @@ use App\Domain\Shared\ResourceOperationException;
 use App\Http\Mcp\ApiDispatcher;
 use App\Http\Mcp\ApiOperationTool;
 use App\Http\Mcp\ToolManifest;
+use App\Infrastructure\Engine\EngineBus;
 use App\Models\Activity;
 use App\Models\DatabaseConnection;
 use App\Models\DatabaseServer;
@@ -36,12 +41,15 @@ use App\Models\Process;
 use App\Models\Project;
 use App\Models\Route;
 use App\Models\Schedule;
+use Basis\Nats\Client;
+use Basis\Nats\Message\Payload;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Request as HttpRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Testing\TestResponse;
 use Laravel\Mcp\Request as McpRequest;
 use Symfony\Component\Yaml\Yaml;
 
@@ -178,7 +186,316 @@ function expectUnregisterRefusal(Closure $call, string $code): void
     }
 }
 
+    it('refuses a route-free request when the Rust worker cannot bind cleanup', function (): void {
+        config()->set('orbit.rust_families', 'instance');
+        config()->set('orbit.rust_socket', '/run/orbit-unregister-test.sock');
+        $this->route->targets()->delete();
+        $this->route->delete();
+        $this->node->accessibleNodes()->attach($this->node);
+
+        $this->withServerVariables(['REMOTE_ADDR' => $this->node->wireguard_ip])
+            ->postJson("/api/v1/instances/{$this->instance->id}/unregister")
+            ->assertConflict()->assertJsonPath('error.code', 'instance.executor_unavailable');
+
+        expect(InstanceRemoval::query()->count())->toBe(0)
+            ->and(Operation::query()->count())->toBe(0)
+            ->and($this->scheduleCalls->count())->toBe(0);
+    });
+
+/**
+ * @param  list<string>  $actions
+ * @param  list<string>  $features
+ * @param  Closure(): TestResponse  $request
+ */
+function withUnregisterExecutor(string $storePath, array $actions, array $features, Closure $request): TestResponse
+{
+    // A private worker reports the identity of the same store. Keep the fixture PDO and its test transaction.
+    $db = DB::connection();
+    $original = $db->getDatabaseName();
+    touch($storePath);
+    $store = stat($storePath);
+    config()->set([
+        'orbit.rust_families' => 'instance',
+        'orbit.rust_socket' => '/test/instance.sock',
+        'orbit.rust_engine_socket' => '/test/engine.sock',
+        'orbit.executor.signing_key' => base64_encode(sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair())),
+    ]);
+    Http::fake(['*/engine/local-plans' => Http::response([
+        'plans' => ['instance.unregister.r1'],
+        'store' => ['device' => $store['dev'], 'inode' => $store['ino']],
+    ])]);
+    $client = new class($actions, $features) extends Client
+    {
+        public function __construct(private array $actions, private array $features) {}
+
+        public function ping(): bool
+        {
+            return true;
+        }
+
+        public function dispatch(string $name, mixed $payload, ?float $timeout = null): mixed
+        {
+            return new Payload(json_encode(['actions' => $this->actions, 'node_targets' => $this->actions,
+                'features' => $this->features], JSON_THROW_ON_ERROR));
+        }
+    };
+    app()->instance(EngineBus::class, new EngineBus(static fn (): Client => $client));
+    $db->setDatabaseName($storePath);
+    try {
+        return $request();
+    } finally {
+        $db->setDatabaseName($original);
+    }
+}
+
 describe('a successful unregister', function (): void {
+    it('requires signed checkout evidence when a legacy Instance has no starting commit', function (bool $hasGit): void {
+        $this->route->targets()->delete();
+        $this->route->delete();
+        $this->process->delete();
+        $this->schedule->delete();
+        $this->sqlite->delete();
+        $this->instance->forceFill(['starting_commit' => null])->save();
+        if (! $hasGit) {
+            (new Filesystem)->deleteDirectory($this->checkout.'/.git');
+        }
+        $this->node->accessibleNodes()->attach($this->node);
+
+        $reads = $this->mock(NodeReadBus::class);
+        $checkout = $this->checkout;
+        $reads->shouldReceive('readAll')->andReturnUsing(static fn (int $node, array $orders): array => array_map(
+            static function (SignedExecutorOrder $order) use ($node, $checkout, $hasGit): array {
+                $body = json_decode(base64_decode(explode('.', $order->wire)[0]), true, flags: JSON_THROW_ON_ERROR);
+                $path = $body['input']['path'];
+                $facts = match (true) {
+                    $path === $checkout && ($body['input']['resolve'] ?? false) => ['state' => 'present', 'resolved_path' => $checkout],
+                    $path === '/' || $path === $checkout || ($hasGit && $path === $checkout.'/.git') => ['state' => 'present', 'type' => 'directory', 'uid' => 1000],
+                    default => ['state' => 'absent'],
+                };
+
+                return ['status' => 'output', 'action' => 'file.read', 'operation' => $order->operation,
+                    'target' => (string) $node, 'stdout' => json_encode($facts, JSON_THROW_ON_ERROR)];
+            }, $orders,
+        ));
+
+        $response = withUnregisterExecutor($this->root.'/worker.sqlite', ['file.read', 'file.ensure'],
+            ['file.read_root', 'file.read_resolve', 'file.ensure.path_guard'],
+            fn () => $this->withServerVariables(['REMOTE_ADDR' => $this->node->wireguard_ip])
+                ->postJson("/api/v1/instances/{$this->instance->id}/unregister"));
+
+        if (! $hasGit) {
+            $response->assertConflict()->assertJsonPath('error.code', 'instance.removal_conflict')
+                ->assertJsonPath('error.details.reason', 'checkout_ownership_unverified');
+            expect($this->instance->fresh()->status)->toBe(InstanceState::Active)
+                ->and(InstanceRemoval::query()->count())->toBe(0)
+                ->and(Operation::query()->count())->toBe(0)
+                ->and($this->scheduleCalls->count())->toBe(0);
+
+            return;
+        }
+
+        $response->assertStatus(202);
+        $operation = Operation::query()->findOrFail($response->json('data.id'));
+        $removal = InstanceRemoval::query()->findOrFail($operation->input['removal_id']);
+        expect($removal->members()->sole()->starting_commit)->toBeNull()
+            ->and(data_get($operation->state, 'engine.owner'))->toBe('rust')
+            ->and(data_get($removal->native_intent, 'rust_unregister.binding.commitless_checkout'))->toBe($checkout)
+            ->and($this->instance->fresh()->starting_commit)->toBeNull();
+
+        $intent = $removal->native_intent;
+        $now = now()->getTimestampMs();
+        $state = $operation->state;
+        $state['engine'] = [...$state['engine'], 'started_ms' => $now, 'finished_ms' => $now,
+            'receipt_outcome' => ['status' => 'succeeded']];
+        $operation->update(['state' => $state, 'status' => OperationStatus::Running, 'started_at' => now()]);
+        DB::table('operation_engine_steps')->where('operation_id', $operation->id)->update(['status' => 'done']);
+        app(InstanceUnregisterProjection::class)->applyReceipt($operation);
+        expect($operation->fresh()->status)->toBe(OperationStatus::Succeeded)
+            ->and($removal->fresh()->status)->toBe(InstanceRemovalStatus::Completed)
+            ->and($removal->fresh()->native_intent)->toBe($intent)
+            ->and($removal->fresh()->unregister_progress)->toBe(['complete' => ['hibernation']])
+            ->and($this->instance->fresh())->toBeNull()
+            ->and(is_dir($checkout))->toBeTrue();
+    })->with(['verified legacy checkout' => [true], 'empty directory with no checkout evidence' => [false]]);
+
+    it('checks Process unit-specific drop-ins before recording an unregister', function (bool $foreign): void {
+        $this->route->targets()->delete();
+        $this->route->delete();
+        $this->schedule->delete();
+        $this->node->accessibleNodes()->attach($this->node);
+        $unit = "orbit-process-{$this->process->id}-worker.service";
+        $path = '/etc/systemd/system/'.$unit;
+        $typeWide = '/run/systemd/system/service.d/zzz-lxc-service.conf';
+        $unitSpecific = $foreign ? $path.'.d/override.conf' : '';
+
+        $this->mock(NodeReadBus::class)->shouldReceive('readAll')->andReturnUsing(
+            static fn (int $node, array $orders): array => array_map(
+                static function (SignedExecutorOrder $order) use ($node, $path, $typeWide, $unitSpecific): array {
+                    $body = json_decode(base64_decode(explode('.', $order->wire)[0]), true, flags: JSON_THROW_ON_ERROR);
+                    $facts = match (true) {
+                        $body['action'] === 'systemd.unit.read' => ['fragment_path' => $path, 'load_state' => 'loaded',
+                            'unit_file_state' => 'disabled', 'active_state' => 'active', 'drop_in_paths' => trim("$typeWide $unitSpecific"),
+                            'unit_drop_in_paths' => $unitSpecific],
+                        $body['input']['path'] === $path => ['state' => 'present', 'owner_matches' => true,
+                            'sha256' => str_repeat('a', 64), 'uid' => 0, 'gid' => 0, 'mode' => '0644'],
+                        $body['input']['path'] === '/' => ['state' => 'present', 'type' => 'directory'],
+                        default => ['state' => 'absent'],
+                    };
+
+                    return ['status' => 'output', 'action' => $body['action'], 'operation' => $order->operation,
+                        'target' => (string) $node, 'stdout' => json_encode($facts, JSON_THROW_ON_ERROR)];
+                }, $orders,
+            ),
+        );
+        $response = withUnregisterExecutor($this->root.'/worker.sqlite',
+            ['file.read', 'file.ensure', 'systemd.unit.read', 'systemd.unit.ensure', 'systemd.manager.ensure'],
+            ['file.read_root', 'file.ensure.path_guard', 'file.ensure.absent_link_revision', 'file.read.owner_line', 'file.read_entries',
+                'systemd.unit.read_effective', 'systemd.unit.read_unit_drop_ins', 'systemd.unit.strict_parity', 'systemd.unit.ensure_reset_failed',
+                'systemd.unit.ensure_preserve_enabled', 'systemd.manager.ensure_force'],
+            fn () => $this->withServerVariables(['REMOTE_ADDR' => $this->node->wireguard_ip])
+                ->postJson("/api/v1/instances/{$this->instance->id}/unregister"));
+
+        if ($foreign) {
+            $response->assertConflict()->assertJsonPath('error.code', 'instance.removal_conflict');
+            expect($this->instance->fresh()->status)->toBe(InstanceState::Active)
+                ->and(InstanceRemoval::query()->count())->toBe(0)
+                ->and(Operation::query()->count())->toBe(0);
+        } else {
+            $response->assertStatus(202);
+            $operation = Operation::query()->findOrFail($response->json('data.id'));
+            $steps = data_get($operation->state, 'engine.receipt_plan.steps');
+            expect(data_get($operation->state, 'engine.owner'))->toBe('rust')
+                ->and($steps["process-{$this->process->id}-check-unit-0"]['expect'])->toMatchArray(['unit_drop_in_paths' => ''])
+                ->and($steps["process-{$this->process->id}-verify-unit-0"]['expect'])->toMatchArray(['unit_drop_in_paths' => '']);
+        }
+    })->with(['type-wide drop-in' => [false], 'foreign unit-specific drop-in' => [true]]);
+
+    it('checks keyed and legacy Process environment filenames against the observed bytes', function (string $runtime, string $filename): void {
+        $this->route->targets()->delete();
+        $this->route->delete();
+        $this->schedule->delete();
+        $this->node->accessibleNodes()->attach($this->node);
+        $process = $this->process->id;
+        $environment = ['PROOF_ENV' => 'proof-value'];
+        $this->process->update(['runtime' => $runtime, 'runtime_config' => ['environment' => $environment]]);
+        $docker = $runtime === 'docker';
+        $content = $docker ? app(ProcessLifecycleInput::class)->dockerEnvironment($environment)
+            : '# Orbit Process '.$process."\n".str_repeat("PROOF_ENV=\"proof-value\"\n", 1500);
+        $digest = hash('sha256', $content);
+        $folder = '/etc/orbit/processes/'.$process;
+        $path = match ($filename) {
+            'keyed' => ProcessRuntimeDigest::environmentPath($process, $content),
+            'legacy' => $folder.'/'.$digest.'.env',
+            default => ProcessRuntimeDigest::environmentPath($process, $content."changed\n"),
+        };
+        $revision = ['sha256' => $digest, 'uid' => 0, 'gid' => 0, 'mode' => '0600'];
+        $sealed = new ArrayObject;
+        $this->mock(NodeReadBus::class)->shouldReceive('readAll')->andReturnUsing(
+            static fn (int $node, array $orders): array => array_map(
+                static function (SignedExecutorOrder $order) use ($node, $process, $path, $folder, $revision, $content, $sealed, $docker): array {
+                    $body = json_decode(base64_decode(explode('.', $order->wire)[0]), true, flags: JSON_THROW_ON_ERROR);
+                    $input = $body['input'];
+                    $facts = match (true) {
+                        $body['action'] === 'systemd.unit.read' => ['load_state' => 'not-found', 'fragment_path' => '',
+                            'unit_file_state' => '', 'unit_drop_in_paths' => ''],
+                        $body['action'] === 'docker.container.read' => ['id' => str_repeat('b', 64), 'labels' => [
+                            'orbit.managed' => 'true', 'orbit.container.kind' => 'process', 'orbit.process.id' => (string) $process,
+                        ]],
+                        $input['path'] === $folder => ['state' => 'present', 'type' => 'directory', 'uid' => 0,
+                            'listing' => ['state' => 'names', 'names' => [basename($path)], 'truncated' => false]],
+                        $input['path'] === $path => ['state' => 'present', 'type' => 'file', 'owner_matches' => true, ...$revision],
+                        $input['path'] === '/' => ['state' => 'present', 'type' => 'directory'],
+                        default => ['state' => 'absent'],
+                    };
+                    if (isset($input['seal_to'])) {
+                        expect($input['path'])->toBe($path)
+                            ->and($input['guard']['uid'])->toBe(0);
+                        $offset = $input['content']['offset'];
+                        $sealed->append($offset);
+                        $range = substr($content, $offset, $input['content']['length']);
+                        unset($facts['owner_matches']);
+                        $facts['size'] = strlen($content);
+                        $facts['content'] = ['offset' => $offset, 'length' => strlen($range),
+                            'sealed' => base64_encode(sodium_crypto_box_seal($range, base64_decode($input['seal_to'])))];
+                    } elseif (($input['path'] ?? null) === $path) {
+                        // A systemd receipt still needs the Process marker in addition to the name.
+                        expect($input['owner_line'] ?? null)->toBe($docker ? null : '# Orbit Process '.$process);
+                    }
+
+                    return ['status' => 'output', 'action' => $body['action'], 'operation' => $order->operation,
+                        'target' => (string) $node, 'stdout' => json_encode($facts, JSON_THROW_ON_ERROR)];
+                }, $orders,
+            ),
+        );
+        $response = withUnregisterExecutor($this->root.'/worker.sqlite',
+            ['file.read', 'file.ensure', 'systemd.unit.read', 'systemd.unit.ensure', 'systemd.manager.ensure', 'docker.container.ensure', 'docker.container.read'],
+            ['file.read_root', 'file.ensure.path_guard', 'file.ensure.absent_link_revision', 'file.read.owner_line', 'file.read_entries',
+                'systemd.unit.read_effective', 'systemd.unit.read_unit_drop_ins', 'systemd.unit.strict_parity', 'systemd.unit.ensure_reset_failed',
+                'systemd.unit.ensure_preserve_enabled', 'systemd.manager.ensure_force', 'docker.container.expected_id',
+                'docker.container.stop_expected', 'docker.container.read_presence', ...($docker || $filename === 'legacy' ? [] : ['file.read_sealed_guard'])],
+            fn () => $this->withServerVariables(['REMOTE_ADDR' => $this->node->wireguard_ip])
+                ->postJson("/api/v1/instances/{$this->instance->id}/unregister"));
+        expect($sealed->getArrayCopy())->toBe($docker || $filename === 'legacy' ? [] : [0, 32768]);
+        if ($filename === 'foreign') {
+            $response->assertConflict()->assertJsonPath('error.code', 'instance.removal_conflict');
+            expect($this->instance->fresh()->status)->toBe(InstanceState::Active)
+                ->and(InstanceRemoval::query()->count())->toBe(0)
+                ->and(Operation::query()->count())->toBe(0);
+
+            return;
+        }
+
+        $response->assertStatus(202);
+        $operation = Operation::query()->findOrFail($response->json('data.id'));
+        $steps = data_get($operation->state, 'engine.receipt_plan.steps');
+        expect(data_get($operation->state, 'engine.owner'))->toBe('rust')
+            ->and($steps['process-'.$process.'-remove-file-'.($docker ? 1 : 2)]['input'])->toMatchArray([
+                'path' => $path, 'state' => 'absent', 'from_revision' => $revision,
+            ]);
+    })->with(['systemd', 'docker'])->with(['keyed', 'legacy', 'foreign']);
+
+    it('refuses a routed checkout without a starting commit before removing its Schedule trigger', function (): void {
+        $this->instance->forceFill(['starting_commit' => null])->save();
+        $this->node->accessibleNodes()->attach($this->node);
+        $this->withServerVariables(['REMOTE_ADDR' => $this->node->wireguard_ip])
+            ->postJson("/api/v1/instances/{$this->instance->id}/unregister")
+            ->assertConflict()->assertJsonPath('error.code', 'instance.removal_conflict')
+            ->assertJsonPath('error.details.reason', 'checkout_ownership_unverified');
+
+        expect(InstanceRemoval::query()->count())->toBe(0)
+            ->and(Operation::query()->count())->toBe(0)
+            ->and($this->scheduleCalls->count())->toBe(0);
+    });
+
+    it('admits a historical checkout whose recorded starting commit matches its repository', function (): void {
+        $this->route->targets()->delete();
+        $this->route->delete();
+        $this->process->delete();
+        $this->schedule->delete();
+        $this->sqlite->delete();
+
+        $git = fn (array $args): string => trim((new \Symfony\Component\Process\Process(
+            ['git', '-C', $this->checkout, ...$args],
+        ))->mustRun()->getOutput());
+        $git(['init', '--initial-branch=main']);
+        $git(['remote', 'add', 'origin', $this->project->repository_url]);
+        $git(['add', 'README.md']);
+        $git(['-c', 'user.name=Orbit Fixture', '-c', 'user.email=orbit@example.test', 'commit', '--no-gpg-sign', '-m', 'Initial checkout']);
+        $commit = $git(['rev-parse', 'HEAD']);
+        $this->instance->forceFill(['starting_commit' => $commit])->save();
+
+        $this->node->accessibleNodes()->attach($this->node);
+        $response = $this->withServerVariables(['REMOTE_ADDR' => $this->node->wireguard_ip])
+            ->postJson("/api/v1/instances/{$this->instance->id}/unregister");
+
+        $response->assertStatus(202);
+        $operation = Operation::query()->findOrFail($response->json('data.id'));
+        $removal = InstanceRemoval::query()->findOrFail($operation->input['removal_id']);
+        expect($removal->members()->sole()->starting_commit)->toBe($commit);
+        ($this->terminal)($operation, 'succeeded');
+        expect($this->instance->fresh())->toBeNull()->and($git(['rev-parse', 'HEAD']))->toBe($commit);
+    });
+
     it('deletes the Instance with its Route, Process, Schedule, auto-deploy and environment records, and keeps the checkout folder', function (): void {
         $operation = ($this->unregister)();
         expect($this->scheduleCalls->getArrayCopy())->toBe([[$this->instance->id]]);
@@ -367,6 +684,52 @@ describe('refusals before any change', function (): void {
 });
 
 describe('a removal keeps its kind', function (): void {
+    it('retries a failed route-free Swamp unregister after the Rust family is selected', function (): void {
+        config()->set('orbit.rust_families', '');
+        $this->route->targets()->delete();
+        $this->route->delete();
+        $this->node->accessibleNodes()->attach($this->node);
+        $call = fn (string $key) => $this->withServerVariables(['REMOTE_ADDR' => $this->node->wireguard_ip])
+            ->postJson("/api/v1/instances/{$this->instance->id}/unregister", [], ['Idempotency-Key' => $key]);
+
+        $first = Operation::query()->findOrFail($call('swamp-first')->assertStatus(202)->json('data.id'));
+        ($this->terminal)($first, 'failed', ['summary' => ['failed_steps' => ['Stop, remove Processes-0']], 'steps' => []]);
+        $removal = InstanceRemoval::query()->findOrFail($first->input['removal_id']);
+        expect($removal->status)->toBe(InstanceRemovalStatus::Failed)
+            ->and(data_get($removal->native_intent, 'rust_unregister'))->toBeNull()
+            ->and($this->instance->fresh()->status)->toBe(InstanceState::Removing);
+
+        // A Rust worker could take a fresh request while this retry belongs to Swamp.
+        $db = DB::connection();
+        $original = $db->getDatabaseName();
+        $storePath = $this->root.'/worker.sqlite';
+        touch($storePath);
+        $store = stat($storePath);
+        config()->set(['orbit.rust_families' => 'instance', 'orbit.rust_engine_socket' => '/test/engine.sock']);
+        Http::fake(['*/engine/local-plans' => Http::response([
+            'plans' => ['instance.unregister.r1'],
+            'store' => ['device' => $store['dev'], 'inode' => $store['ino']],
+        ])]);
+        $db->setDatabaseName($storePath);
+        try {
+            $response = $call('swamp-retry');
+        } finally {
+            $db->setDatabaseName($original);
+        }
+
+        $retry = Operation::query()->findOrFail($response->assertStatus(202)->json('data.id'));
+        expect($retry->id)->not->toBe($first->id)
+            ->and($retry->input['removal_id'])->toBe($removal->id)
+            ->and(data_get($retry->state, 'swamp_start.workflow'))->toBeString()->toBe(data_get($first->state, 'swamp_start.workflow'))
+            ->and(data_get($retry->state, 'engine.owner'))->toBeNull();
+        Http::assertNothingSent();
+
+        ($this->terminal)($retry, 'succeeded');
+        expect($removal->fresh()->status)->toBe(InstanceRemovalStatus::Completed)
+            ->and($this->instance->fresh())->toBeNull()
+            ->and(is_file($this->checkout.'/README.md'))->toBeTrue();
+    });
+
     it('refuses destroy and restore of a failed unregister, and a rerun of unregister finishes it', function (): void {
         $operation = ($this->unregister)();
         ($this->terminal)($operation, 'failed', ['summary' => ['failed_steps' => ['Stop, remove Processes-0']], 'steps' => []]);

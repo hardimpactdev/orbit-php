@@ -11,6 +11,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
+use crate::process_admission::digest::SpecKey;
 use laravel::{axum::http::StatusCode, db::AnyTransaction};
 use orbit_executor_core::seal;
 use serde_json::{Value, json};
@@ -176,7 +177,15 @@ fn mounts(config: &Value) -> Option<Vec<Value>> {
 
 /// The public definition of the Process container for `config`, and its spec: the digest PHP's `DockerProcessRenderer`
 /// labels the container with.
-fn container(config: &Value, target: &Target, id: i64) -> Option<Value> {
+fn spec_json(config: &Value, target: &Target) -> String {
+    let spec = json!({
+        "runtime_config": config, "working_directory": target.working_directory,
+        "restart_policy": target.restart_policy, "node_id": target.node_id,
+    });
+    crate::php_json::encode(&spec).replace("\\/", "/")
+}
+
+fn container(config: &Value, target: &Target, id: i64, key: &SpecKey) -> Option<Value> {
     let image = config["image"].as_str()?;
     if !image.as_bytes().first()?.is_ascii_alphanumeric()
         || !image
@@ -194,16 +203,11 @@ fn container(config: &Value, target: &Target, id: i64) -> Option<Value> {
         policy @ ("on-failure" | "always" | "unless-stopped") => policy,
         _ => return None,
     };
-    let spec = json!({
-        "runtime_config": config, "working_directory": target.working_directory,
-        "restart_policy": target.restart_policy, "node_id": target.node_id,
-    });
-    let spec = crate::php_json::encode(&spec).replace("\\/", "/");
     Some(json!({
         "image":image,"command":command,"restart":restart,"working_directory":target.working_directory,
         "ports":string_list(&config["ports"]),"mounts":mounts(config)?,
         "process_id":id,"container":format!("orbit-process-{id}-plausible"),
-        "desired":"running","spec":hex::encode(Sha256::digest(spec)),
+        "desired":"running","spec":key.sign(spec_json(config, target).as_bytes()),
     }))
 }
 
@@ -246,12 +250,10 @@ fn normalized(target: &Target) -> Option<(Value, BTreeMap<String, String>)> {
 /// and Process operations read no drift.
 fn after_config(target: &Target, digest: &str) -> Option<Value> {
     let (mut config, _) = normalized(target)?;
-    let id = target.process_id?;
-    let before = container(&config, target, id)?;
+    let before = mounts(&config)?;
     config["image"] = json!(format!("{REPOSITORY}@{digest}"));
     config["command"] = json!(["/entrypoint.sh", "run"]);
-    let kept: Vec<_> = before["mounts"]
-        .as_array()?
+    let kept: Vec<_> = before
         .iter()
         .filter(|mount| {
             mount["source"] != "/usr/local/bin/orbit-agent"
@@ -284,19 +286,30 @@ fn downgrade(version: &str, previous: &str) -> bool {
 }
 
 /// The public Operation input: no environment value is in it.
-fn render(target: &Target, version: &str, previous: &str, digest: Option<&str>) -> Option<Value> {
+fn render(
+    target: &Target,
+    version: &str,
+    previous: &str,
+    digest: Option<&str>,
+    key: &SpecKey,
+) -> Option<Value> {
     let id = target.process_id?;
     let (config, _) = normalized(target)?;
-    let before = container(&config, target, id)?;
+    let before = container(&config, target, id, key)?;
     let after = match digest {
-        Some(digest) => container(&after_config(target, digest)?, target, id)?,
+        Some(digest) => container(&after_config(target, digest)?, target, id, key)?,
         None => Value::Null,
     };
     Some(json!({
         "version":version,"previous_version":previous,"assignment_id":target.assignment_id,"process_id":id,
         "node_id":target.node_id,"before":before,"after":after,"digest":digest,
+        "legacy_before_spec":key.legacy_label(&legacy_spec(&config, target)),
         "health_url":format!("http://{}:8000/api/health",target.wireguard_ip.as_ref()?),
     }))
+}
+
+fn legacy_spec(config: &Value, target: &Target) -> String {
+    hex::encode(Sha256::digest(spec_json(config, target)))
 }
 
 /// What the registry answered for one version.
@@ -621,7 +634,8 @@ pub(crate) async fn admit(
             ),
         ));
     }
-    if render(&initial, version, &previous, None).is_none() {
+    let key = SpecKey::load()?;
+    if render(&initial, version, &previous, None, &key).is_none() {
         return Ok(reject(
             StatusCode::UNPROCESSABLE_ENTITY,
             "analytics.runtime_invalid",
@@ -653,7 +667,7 @@ pub(crate) async fn admit(
             ));
         }
     };
-    let Some(intent) = render(&initial, version, &previous, Some(&digest)) else {
+    let Some(intent) = render(&initial, version, &previous, Some(&digest), &key) else {
         return Ok(reject(
             StatusCode::UNPROCESSABLE_ENTITY,
             "analytics.runtime_invalid",
@@ -739,7 +753,15 @@ fn seen(observed: Option<&Value>, input: &Value) -> Seen {
     // After first: an update to the version that already runs has the same spec before and after, and is applied.
     if labels["orbit.process.spec"] == input["after"]["spec"] {
         Seen::After
-    } else if labels["orbit.process.spec"] == input["before"]["spec"] {
+    } else if labels["orbit.process.spec"] == input["before"]["spec"]
+        || input["legacy_before_spec"]
+            .as_str()
+            .is_some_and(|expected| {
+                labels["orbit.process.spec"].as_str().is_some_and(|label| {
+                    SpecKey::load().is_ok_and(|key| key.legacy_label(label) == expected)
+                })
+            })
+    {
         Seen::Before
     } else {
         Seen::Foreign
@@ -1126,14 +1148,19 @@ pub(crate) async fn project(
     let mut code = None;
     if status == "succeeded" {
         let target = tx.query(TARGET).select_one_as::<Target>().await?;
+        let key = SpecKey::load()?;
         let stored = target
             .as_ref()
             .filter(|target| target.process_id == Some(process))
             .zip(input["digest"].as_str())
             .and_then(|(target, digest)| {
                 after_config(target, digest).filter(|config| {
-                    container(config, target, process)
-                        .is_some_and(|after| after["spec"] == input["after"]["spec"])
+                    if input.get("legacy_before_spec").is_some() {
+                        container(config, target, process, &key)
+                            .is_some_and(|after| after["spec"] == input["after"]["spec"])
+                    } else {
+                        input["after"]["spec"] == legacy_spec(config, target)
+                    }
                 })
             });
         if let Some(config) = stored {
@@ -1269,7 +1296,14 @@ mod tests {
     }
 
     fn input() -> Value {
-        let mut input = render(&target(), "3.2.1", "3.2.0", Some(DIGEST)).expect("rendered");
+        let mut input = render(
+            &target(),
+            "3.2.1",
+            "3.2.0",
+            Some(DIGEST),
+            &SpecKey::fixture(),
+        )
+        .expect("rendered");
         input["operation"] = json!(41);
         input
     }
@@ -1316,11 +1350,12 @@ mod tests {
     #[test]
     fn the_after_spec_is_the_spec_of_the_configuration_the_projection_stores() {
         let target = target();
-        let input = render(&target, "3.2.1", "3.2.0", Some(DIGEST)).expect("rendered");
+        let input =
+            render(&target, "3.2.1", "3.2.0", Some(DIGEST), &SpecKey::fixture()).expect("rendered");
         let stored = after_config(&target, DIGEST).expect("config");
         assert_eq!(stored["image"], format!("{REPOSITORY}@{DIGEST}"));
         assert_eq!(
-            container(&stored, &target, 12).expect("after")["spec"],
+            container(&stored, &target, 12, &SpecKey::fixture()).expect("after")["spec"],
             input["after"]["spec"]
         );
         assert_eq!(input["after"]["image"], format!("{REPOSITORY}@{DIGEST}"));
@@ -1337,9 +1372,32 @@ mod tests {
         let (mut config, _) = normalized(&target).expect("normalized");
         config["image"] = json!("ghcr.io/plausible/community-edition:v3.2.1");
         assert_eq!(
-            container(&config, &target, 12).expect("container")["spec"],
-            "9f4879e91750ca9f1b2dbb9f7948b6159f883751db2a861c46a8205558d71129"
+            container(&config, &target, 12, &SpecKey::fixture()).expect("container")["spec"],
+            "6c0d24a37dad72f42d41357457277e1c21569d26b7d4b71803d960607b11e8c3"
         );
+    }
+
+    #[tokio::test]
+    async fn a_matching_legacy_label_is_replaceable_on_update() {
+        let app = laravel::Application::configure()
+            .with_config(|config, _| {
+                config.app.key = Some("base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into());
+            })
+            .create();
+        app.scope(async || {
+            let target = target();
+            let input = input();
+            let (config, _) = normalized(&target).expect("normalized");
+            let old = legacy_spec(&config, &target);
+            assert!(!input.to_string().contains(&old));
+            let mut observed: Value =
+                serde_json::from_str(&observed(&input, "before", 'a')).expect("observation");
+            observed["labels"]["orbit.process.spec"] = json!(old);
+            assert!(matches!(seen(Some(&observed), &input), Seen::Before));
+            observed["labels"]["orbit.process.id"] = json!("13");
+            assert!(matches!(seen(Some(&observed), &input), Seen::Foreign));
+        })
+        .await;
     }
 
     #[test]
@@ -1584,7 +1642,8 @@ mod tests {
 
     #[test]
     fn an_unpinned_input_never_reaches_the_node() {
-        let mut input = render(&target(), "3.2.1", "3.2.0", None).expect("rendered");
+        let mut input =
+            render(&target(), "3.2.1", "3.2.0", None, &SpecKey::fixture()).expect("rendered");
         input["operation"] = json!(41);
         assert!(matches!(
             next(&input, &[]).expect("planned"),

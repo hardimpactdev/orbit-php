@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Domain\Nodes\NodeAccessAuthorizer;
+use App\Domain\Schedules\ScheduleRunAuthority;
 use App\Http\Authorization\ActiveGatewayMissing;
 use App\Http\Authorization\RequiresNodeAccess;
 use App\Http\Authorization\ServingNode;
 use App\Http\Authorization\ServingNodeResolver;
+use App\Models\Instance;
 use App\Models\Node;
+use App\Models\Schedule;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -20,6 +23,8 @@ use Symfony\Component\HttpFoundation\Response;
 
 final readonly class RequireNodeAccess
 {
+    public const string ScopedScheduleRun = 'orbit.scoped_schedule_run';
+
     public function __construct(
         private NodeAccessAuthorizer $authorizer,
         private ServingNodeResolver $resolver,
@@ -101,9 +106,31 @@ final readonly class RequireNodeAccess
             }
         }
 
+        if ($scope === ServingNode::ScheduleOwning && $this->allowsScheduleRun($request, $consumer)) {
+            $request->attributes->set(self::ScopedScheduleRun, true);
+
+            return $next($request);
+        }
+
         $request->attributes->set('orbit.error_code', 'node_access.required');
 
         return $this->required($consumer, $servingNodes[0]);
+    }
+
+    private function allowsScheduleRun(Request $request, Node $consumer): bool
+    {
+        if (! $request->routeIs('schedule:run')) {
+            return false;
+        }
+
+        $schedule = $request->route('schedule');
+        if (! $schedule instanceof Schedule) {
+            return false;
+        }
+
+        $instance = Instance::isMorphType($schedule->target_type) ? Instance::query()->find($schedule->target_id) : null;
+
+        return ScheduleRunAuthority::allows($schedule, $consumer, $instance);
     }
 
     private function isPublicProcessRoute(Request $request): bool

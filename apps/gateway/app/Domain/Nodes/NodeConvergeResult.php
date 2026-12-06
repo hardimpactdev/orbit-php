@@ -29,7 +29,16 @@ final class NodeConvergeResult
         if (! is_array($value)) {
             self::invalid();
         }
-        $raw = array_intersect_key($value, array_flip(['outcome', 'phases', 'failed_phase', 'changed', 'elapsed_seconds', 'tools', 'repositories', 'browser_trust', 't3_restart_deferred', 'error_code', 'cleanup_complete', 'failure', 'digests', 'executor_database_recipient', 'executor_transient_recipient']));
+        $raw = array_intersect_key($value, array_flip(['outcome', 'phases', 'failed_phase', 'changed', 'elapsed_seconds', 'tools', 'repositories', 'browser_trust', 'conn_server_restart_deferred', 't3_restart_deferred', 'error_code', 'cleanup_complete', 'failure', 'digests', 'executor_database_recipient', 'executor_transient_recipient']));
+        // One release: a result stored before the rename still parses. The new name wins when both are present and equal.
+        if (array_key_exists('t3_restart_deferred', $raw)) {
+            if (! array_key_exists('conn_server_restart_deferred', $raw)) {
+                $raw['conn_server_restart_deferred'] = $raw['t3_restart_deferred'];
+            } elseif ($raw['conn_server_restart_deferred'] !== $raw['t3_restart_deferred']) {
+                self::invalid();
+            }
+            unset($raw['t3_restart_deferred']);
+        }
         $rules = [
             'failure' => ['sometimes', 'required', 'array:task,host,reason,rc'],
             'failure.task' => ['present_with:failure', 'nullable', 'string', 'min:1', 'max:120', 'regex:/\A[\x20-\x7e]+\z/D'],
@@ -52,9 +61,10 @@ final class NodeConvergeResult
             'tools.*.id' => ['required', 'integer', 'min:1', 'distinct:strict'],
             'tools.*.status' => ['required', Rule::in(['installed', 'failed'])],
             'tools.*.installed_version' => ['present', 'nullable', 'string', 'max:255', 'not_regex:/[\x00-\x20\x7f]/'],
+            // Containers whose Conn Server restart waited for an open run (docs/reference/node-provisioning.md#skip-a-phase-whose-input-did-not-change).
+            'conn_server_restart_deferred' => ['sometimes', 'array', 'list', 'max:1000'],
+            'conn_server_restart_deferred.*' => ['required', 'string', 'distinct', 'regex:/\A[a-z0-9-]{1,63}\/[A-Za-z0-9-]{1,63}\z/D'],
             // Each Instance container without Chromium's trust store and why (docs/reference/development-containers.md#trust).
-            't3_restart_deferred' => ['sometimes', 'array', 'list', 'max:1000'],
-            't3_restart_deferred.*' => ['required', 'string', 'distinct', 'regex:/\A[a-z0-9-]{1,63}\/[A-Za-z0-9-]{1,63}\z/D'],
             'browser_trust' => ['present', 'array', 'list', 'max:1000'],
             'browser_trust.*' => ['required', 'array:container,reason'],
             'browser_trust.*.container' => ['required', 'string', 'regex:/\A[a-z0-9-]{1,63}\/[A-Za-z0-9-]{1,63}\z/D'],
@@ -75,7 +85,7 @@ final class NodeConvergeResult
             self::invalid();
         }
         $rows = array_map(ValidatedData::object(...), is_array($raw['phases'] ?? null) ? $raw['phases'] : []);
-        if (($raw['t3_restart_deferred'] ?? []) !== [] && $rows[3]['status'] !== 'succeeded') {
+        if (($raw['conn_server_restart_deferred'] ?? []) !== [] && $rows[3]['status'] !== 'succeeded') {
             self::invalid();
         }
         if ((array_key_exists('executor_database_recipient', $raw) || array_key_exists('executor_transient_recipient', $raw))

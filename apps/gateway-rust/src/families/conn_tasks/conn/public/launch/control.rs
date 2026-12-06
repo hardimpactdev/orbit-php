@@ -162,13 +162,17 @@ async fn record(
         .map(serde_json::from_str)
         .transpose()?
         .unwrap_or_default();
+    let instances = SharedInstanceAdmission {
+        caller: caller.id,
+        request_id,
+    };
     if let Some(target) = target {
         let changed =
             match record_retry(&mut tx, &mut state, id, caller.id, target, request_id).await? {
                 Ok(changed) => changed,
                 Err(answer) => return refusal(answer),
             };
-        let answer = snapshot::response(&mut tx, id, request_id, &SharedInstanceAdmission).await?;
+        let answer = snapshot::response(&mut tx, id, request_id, &instances).await?;
         tx.commit().await?;
         return Ok((answer, changed.then_some(id)));
     }
@@ -181,7 +185,7 @@ async fn record(
         ));
     }
     if launch.cancel_requested_at.is_some() {
-        let answer = snapshot::response(&mut tx, id, request_id, &SharedInstanceAdmission).await?;
+        let answer = snapshot::response(&mut tx, id, request_id, &instances).await?;
         tx.commit().await?;
         return refusal(answer);
     }
@@ -194,7 +198,7 @@ async fn record(
         ));
     }
 
-    let phase = snapshot::response(&mut tx, id, request_id, &SharedInstanceAdmission).await?;
+    let phase = snapshot::response(&mut tx, id, request_id, &instances).await?;
     if !state.is_object() {
         state = json!({});
     }
@@ -221,7 +225,7 @@ async fn record(
     tx.query("update operations set status = 'waiting', cancel_requested_at = ?, started_at = coalesce(started_at, ?),
         error_code = null, state = ?, sequence = sequence + 1, updated_at = ? where id = ?")
         .bind(&now).bind(&now).bind(state.to_string()).bind(&now).bind(id).statement().await?;
-    let answer = snapshot::response(&mut tx, id, request_id, &SharedInstanceAdmission).await?;
+    let answer = snapshot::response(&mut tx, id, request_id, &instances).await?;
     tx.commit().await?;
     Ok((answer, Some(id)))
 }
@@ -259,8 +263,8 @@ async fn record_retry(
     if state["launch_retry_requests"].get(target).is_some() {
         return Ok(Ok(false));
     }
-    let (_, projection, _) =
-        snapshot::response(tx, id, request_id, &SharedInstanceAdmission).await?;
+    let instances = SharedInstanceAdmission { caller, request_id };
+    let (_, projection, _) = snapshot::response(tx, id, request_id, &instances).await?;
     let action = &projection["data"]["actions"][format!("retry_{target}")];
     if action["available"] != true {
         let details = action["requires"]

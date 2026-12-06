@@ -9,6 +9,7 @@ use App\Data\Schedules\ScheduleData;
 use App\Domain\Broadcasting\RecordEventBroadcaster;
 use App\Domain\Broadcasting\RecordEventType;
 use App\Domain\InstanceMigration\InstanceMigration;
+use App\Domain\Instances\RustInstanceUnregister;
 use App\Domain\Shared\LifecycleStatus;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Swamp\SwampCommandStep;
@@ -55,6 +56,7 @@ final readonly class NativeSchedules
 
     public function enable(Schedule $schedule, ?Node $caller, ?string $requestId): Operation
     {
+        self::assertRemovalDoesNotOwn($schedule);
         if (RustScheduleCron::owns($schedule)) {
             return app(RustNativeSchedules::class)->setTrigger($schedule, DesiredTimerState::Enabled, $caller, $requestId);
         }
@@ -73,6 +75,7 @@ final readonly class NativeSchedules
     /** Removes the trigger; the workflow stays, and a fire that already started finishes. */
     public function disable(Schedule $schedule, ?Node $caller, ?string $requestId): Operation
     {
+        self::assertRemovalDoesNotOwn($schedule);
         if ($schedule->trigger === ScheduleTrigger::Container) {
             return app(ScheduleOperationAdmission::class)->execute($schedule, 'disable', caller: $caller, requestId: $requestId);
         }
@@ -91,6 +94,7 @@ final readonly class NativeSchedules
 
     public function destroy(Schedule $schedule, ?Node $caller, ?string $requestId): Operation
     {
+        self::assertRemovalDoesNotOwn($schedule);
         if (RustScheduleCron::owns($schedule)) {
             return app(RustNativeSchedules::class)->destroy($schedule, $caller, $requestId);
         }
@@ -108,6 +112,13 @@ final readonly class NativeSchedules
 
             return $operation;
         });
+    }
+
+    private static function assertRemovalDoesNotOwn(Schedule $schedule): void
+    {
+        if (Instance::isMorphType($schedule->target_type) && RustInstanceUnregister::ownsInstance($schedule->target_id)) {
+            throw new ResourceOperationException('operation.target_busy', 'A checkout removal owns this Schedule.', 409);
+        }
     }
 
     /** Removes the trigger, then the workflow; a fire that already started finishes and is still recorded. */

@@ -98,9 +98,14 @@ describe('vault requests', function (): void {
             ->and((new DestroyVaultRequest(true))->body()->all())->toBe(['keep_items' => true]);
     });
 
-    it('keeps status and sync bodyless', function (string $class): void {
-        expect(new $class)->not->toBeInstanceOf(HasBody::class);
-    })->with([ShowVaultStatusRequest::class, SyncVaultRequest::class]);
+    it('keeps status bodyless', function (): void {
+        expect(new ShowVaultStatusRequest)->not->toBeInstanceOf(HasBody::class);
+    });
+
+    it('sends an empty sync body unless an operator confirms held deletes', function (): void {
+        expect((new SyncVaultRequest)->body()->all())->toBe([])
+            ->and((new SyncVaultRequest(confirmDeletes: true))->body()->all())->toBe(['confirm_deletes' => true]);
+    });
 
     it('reads the configured and absent Vault status', function (bool $configured): void {
         $mockClient = new MockClient([

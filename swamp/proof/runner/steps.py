@@ -3,6 +3,7 @@
 A step that cannot run raises `Infra`. A failure of a `setup` step makes the case `unrun`; in `act` and `expect` it fails the case.
 """
 import base64
+import errno
 import importlib
 import json
 import math
@@ -10,6 +11,7 @@ import os
 import random
 import re
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -26,7 +28,7 @@ import terminal  # noqa: E402
 LISTENER = (Path(__file__).resolve().parent / 'listener.py').read_text()
 PROBE = (Path(__file__).resolve().parent / 'probe.py').read_text()
 UFW_SHIM = (Path(__file__).resolve().parents[3] / 'tools/swamp-proof-guest/ufw-shim.sh').read_text()
-UFW_ROW = re.compile(r'^\[\s*(\d+)\]\s+(.+?)\s{2,}(ALLOW|DENY|REJECT|LIMIT)(?: IN| OUT| FWD)?\s{2,}(.+?)(?:\s+#\s*(.*))?$')
+UFW_ROW = re.compile(r'^\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)(?: IN| OUT| FWD)?\s{2,}(.+?)(?:\s+#\s*(.*))?$')
 PROBE_SECONDS = 3
 SHIM_DIR = '/var/tmp/proof-ufw'
 IPV6_PREFIX = 'fd42:232:2::'   # a ULA /64 for the proof bridge; the host part is the last octet of the IPv4 address
@@ -750,13 +752,25 @@ RELAY = '/usr/local/libexec/orbit-executor'
 # How each caller reaches the executor's socket on the Node. Only `relay` is an allowed caller from a shell: the observer is the other.
 EXECUTOR_CALLERS = {
     'relay': f'sudo -n -u orbit-executor-relay {RELAY} relay',
-    'other_user': f'runuser -u nobody -- {RELAY} relay',
     'root_outside_observer': f'{RELAY} relay',
     'relay_other_program': ("runuser -u orbit-executor-relay -- python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); "
                             's.connect("/run/orbit-executor.sock"); s.sendall(sys.stdin.buffer.read() + b"\\n"); s.shutdown(socket.SHUT_WR); '
                             "sys.stdout.write(s.recv(65536).decode())'"),
 }
 
+
+# Report the kernel's connect result before the relay can wrap it as a generic I/O error.
+EXECUTOR_SOCKET_PROBE = shlex.join(['runuser', '-u', 'nobody', '--', 'python3', '-c', """
+import socket
+
+with socket.socket(socket.AF_UNIX) as connection:
+    try:
+        connection.connect('/run/orbit-executor.sock')
+    except OSError as error:
+        print(error.errno)
+    else:
+        print(0)
+"""])
 
 EXECUTOR_JOURNAL = '/var/lib/orbit/executor/journal'
 # A proof.noop finishes in milliseconds once the observer hands it over: after the last publish the step waits this long, once,
@@ -976,6 +990,16 @@ def executor_order(run, args):
     `refused_caller` with the executor's logged refusal code (an empty reply), or `connect: denied` for a user the socket's mode
     refuses."""
     node = nodes_of(run, 'executor_order', args['on'])[0]
+    caller = args.get('as', 'relay')
+    expect = args['expect']
+    if caller == 'other_user' and expect == {'connect': 'denied'}:
+        done = run.fleet.sh(node, EXECUTOR_SOCKET_PROBE)
+        run.evidence_text(f'executor-{caller}-{args["operation"]}.txt', done.stdout + done.stderr)
+        if done.returncode == 0 and done.stdout.strip() == str(errno.EACCES):
+            return []
+        return [f'executor {node} {caller}: expected connect EACCES, got exit {done.returncode}, errno {done.stdout.strip()!r}']
+    if caller not in EXECUTOR_CALLERS:
+        raise Infra(f'executor_order: unknown caller or expectation for {caller}')
     node_id = run.fleet.nodes[node]['node_id']
     payload = {'mode': 'order', 'node': node_id, 'operation': args['operation']}
     if 'nonce' in args:
@@ -983,16 +1007,9 @@ def executor_order(run, args):
     signed = executor_guest(run, payload)
     if 'save' in args:
         run.names[args['save']] = signed['nonce']
-    caller = args.get('as', 'relay')
-    if caller not in EXECUTOR_CALLERS:
-        raise Infra(f'executor_order: unknown caller {caller}')
     since = run.fleet.sh(node, 'date -u +%Y-%m-%dT%H:%M:%S').stdout.strip()
     done = run.fleet.sh(node, EXECUTOR_CALLERS[caller], stdin_text=signed['order'])
     run.evidence_text(f'executor-{caller}-{args["operation"]}.txt', done.stdout + done.stderr)
-    expect = args['expect']
-    if 'connect' in expect:
-        refused = done.returncode != 0 and 'ermission denied' in done.stderr
-        return [] if refused else [f'executor {node} {caller}: connect not denied: exit {done.returncode} {done.stderr[-200:]}']
     if 'refused_caller' in expect:
         failures = [] if done.stdout.strip() == '' else [f'executor {node} {caller}: a refused caller got a reply: {done.stdout[-200:]}']
         log = run.fleet.sh(node, shlex.join(['journalctl', '-u', 'orbit-executor.service', '--since', since, '--no-pager', '-o', 'cat']))
@@ -1392,7 +1409,7 @@ fi"""
 def detect_fixture(run, args):
     """Setup for the inspection cases. Product paths: the `project` family and the project.detect engine kind on the nested Gateway
     (base selection, as metrics_fixture selects its family), the forge origins through `php artisan gateway:forges`, and maintenance
-    turned on through POST projects/{id}/maintenance/enable. Case inputs (labelled in the cases file): the stub forge and registry
+    turned on through POST projects/{id}/maintenance/enable. Case inputs (labelled in the cases file) include the planted tasks extension switch, and (labelled in the cases file): the stub forge and registry
     (`head`, `releases`), Orbit's GitHub App as the stub knows it (unless `credentials: false`), and the fixture Project row of the
     checked-in policy (ID 900001, a repository no real Project can match). Saves `project`."""
     changed = fleet_module.database_environment(('project',))
@@ -1408,6 +1425,11 @@ def detect_fixture(run, args):
         run.detect_forges = True
     detect_helper(run, {'project': {'id': DETECT_PROJECT, 'repository': DETECT_REPOSITORY, 'branch': 'main', 'check': 'composer check'}},
                   'detect_fixture project')
+    # Case input: an open inspection creates task groups, which the tasks extension must allow. The proof fleet has no AI router,
+    # which the extension's enable hook requires, so the helper plants the switch (labelled in the cases file).
+    if not getattr(run, 'detect_tasks', False):
+        detect_helper(run, {'tasks_extension': True}, 'detect_fixture tasks extension')
+        run.detect_tasks = True
     answer = run.fleet.api({'method': 'POST', 'path': f'/api/v1/projects/{DETECT_PROJECT}/maintenance/enable', 'body': None,
                             'headers': {}, 'follow': None, 'seconds': 30})
     if answer.get('status') != 200:
@@ -1416,11 +1438,105 @@ def detect_fixture(run, args):
     return []
 
 
-@registry.step('detect_plant', ('setup',), set(), {'age', 'app', 'project'}, lock='global')
+DETECT_SHAPES = ('fixed', 'edited', 'completed', 'unfinished')
+DETECT_BATCH_REQUEST = 'swamp/proof/project/detect/batch-request.ts'
+DETECT_CANCEL_SECONDS = 600
+
+
+def detect_group_args(group):
+    """The `group` input of detect_plant, checked: `{clear: true}`, or `{shape, refused?, count?, as?}`."""
+    if not isinstance(group, dict):
+        raise Infra('detect_plant group must be a mapping')
+    if group.get('clear') is True:
+        if set(group) != {'clear'}:
+            raise Infra('detect_plant group clear takes no other key')
+        return {'clear': True}
+    unknown = set(group) - {'shape', 'refused', 'count', 'as'}
+    if unknown:
+        raise Infra(f'detect_plant group: unknown keys {sorted(unknown)}')
+    shape, refused, count = group.get('shape'), group.get('refused', False), group.get('count', 1)
+    if shape not in DETECT_SHAPES:
+        raise Infra(f'detect_plant group shape must be one of {DETECT_SHAPES}')
+    if not isinstance(refused, bool) or (refused and shape != 'fixed'):
+        raise Infra('detect_plant group refused is a boolean of the fixed shape')
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 3:
+        raise Infra('detect_plant group count is 1 to 3')
+    if 'as' in group and not (isinstance(group['as'], str) and group['as']):
+        raise Infra('detect_plant group as names a binding')
+    return {'shape': shape, 'refused': refused, 'count': count, 'as': group.get('as')}
+
+
+def detect_batch_request(inspection, project=None, deno='deno'):
+    """Orbit's package request for an inspection (its source_commit and targets), exactly as the removed Swamp `updates` built it:
+    swamp/proof/project/detect/batch-request.ts runs the kept TypeScript library on the runner side."""
+    if not isinstance(inspection, dict) or not inspection.get('targets'):
+        raise Infra('detect_plant group: the fixture Project has no inspection with targets; run an inspection first')
+    snapshot = project or {'id': DETECT_PROJECT, 'repository': DETECT_REPOSITORY, 'default_branch': 'main', 'check': 'composer check'}
+    stdin = json.dumps({'project': snapshot, 'source_commit': inspection['source_commit'], 'targets': inspection['targets']})
+    try:
+        done = subprocess.run([deno, 'run', '--quiet', '--no-prompt', str(fleet_module.CHECKOUT / DETECT_BATCH_REQUEST)], input=stdin,
+                              capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Infra(f'detect_plant group batch request: {error}') from None
+    lines = done.stdout.strip().splitlines()
+    if done.returncode or not lines:
+        raise Infra(f'detect_plant group batch request: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-300:]}')
+    try:
+        request = json.loads(lines[-1])
+    except json.JSONDecodeError:
+        raise Infra(f'detect_plant group batch request: not JSON: {lines[-1][-300:]}') from None
+    if not isinstance(request, dict) or not str(request.get('key', '')).startswith('batch-'):
+        raise Infra('detect_plant group batch request: no package request')
+    return request
+
+
+def detect_clear_groups(run):
+    """Remove the fixture Project's top-level groups. One with a copy or a running provision is cancelled through the public API
+    first (discarding its copy), followed to its end, and then removed."""
+    cleared = detect_helper(run, {'group': {'project': DETECT_PROJECT, 'clear': True}}, 'detect_plant group clear')
+    for group_id in cleared.get('busy') or []:
+        answer = run.fleet.api({'method': 'POST', 'path': f'/api/v1/tasks/{group_id}/cancel', 'body': {'discard': True}, 'headers': {},
+                                'follow': 'data.id', 'seconds': DETECT_CANCEL_SECONDS}, timeout=DETECT_CANCEL_SECONDS + 60)
+        run.calls += 1
+        run.evidence_text(f'detect-cancel-{run.calls}.json', json.dumps(answer, indent=2))
+        if answer.get('status') != 202 or (answer.get('operation') or {}).get('status') != 'succeeded':
+            raise Infra(f"detect_plant group clear: cancel of group {group_id} answered {answer.get('status')}, "
+                        f"Operation {(answer.get('operation') or {}).get('status')}")
+    if cleared.get('busy'):
+        again = detect_helper(run, {'group': {'project': DETECT_PROJECT, 'clear': True}}, 'detect_plant group clear')
+        if again.get('busy'):
+            raise Infra(f"detect_plant group clear: groups {again['busy']} still hold a copy or a provision")
+
+
+def detect_plant_group(run, group):
+    group = detect_group_args(group)
+    if group.get('clear'):
+        detect_clear_groups(run)
+        return
+    facts = detect_helper(run, {'read': {'project': DETECT_PROJECT}}, 'detect_plant group read')
+    request = detect_batch_request(facts.get('inspection'))
+    run.evidence_text(f'detect-batch-request-{run.calls}.json', json.dumps(request, indent=2))
+    plant = {'shape': group['shape'], 'count': group['count'], **({'refused': True} if group['refused'] else {})}
+    planted = detect_helper(run, {'group': {'project': DETECT_PROJECT, 'plant': plant, 'request': request}}, 'detect_plant group')
+    ids = planted.get('ids') or []
+    if len(ids) != group['count']:
+        raise Infra(f'detect_plant group: planted {ids}, wanted {group["count"]}')
+    if group['as']:
+        run.names[group['as']] = ids[0]
+        run.names[group['as'] + '_ids'] = ids
+    run.names['batch_key'] = request['key']
+
+
+@registry.step('detect_plant', ('setup',), set(), {'age', 'app', 'project', 'group'}, lock='global')
 def detect_plant(run, args):
     """Case inputs, labelled in the cases file: `age` makes the inspection's registry check and some cached facts that many days old
     (historical: a day passed); `app: clear` removes the App credentials (a Gateway whose App was removed); `project` plants another
-    Project row with that ID and turns its maintenance on through the API (a Project the checked-in policy does not name)."""
+    Project row with that ID and turns its maintenance on through the API (a Project the checked-in policy does not name); `group`
+    plants top-level groups of the fixture Project for Orbit's package request of its current inspection (`shape` fixed, edited,
+    completed or unfinished, `refused`, `count`; `as` binds the first id and `<as>_ids` all of them, and `batch_key` the request's
+    key), or with `clear: true` removes the groups of the fixture Project, which only this helper and Orbit's admission make."""
+    if 'group' in args:
+        detect_plant_group(run, args['group'])
     if 'age' in args:
         detect_helper(run, {'age': {'project': DETECT_PROJECT, **args['age']}}, 'detect_plant age')
     if args.get('app') == 'clear':
@@ -1441,6 +1557,9 @@ def detect_requests(run):
     """The stub's request log since the fixture reset it, as counts and names a case can assert."""
     done = run.fleet.sh('gateway', f'cat {DETECT_STATE}/requests.log 2>/dev/null || :', timeout=30)
     rows = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+    # Other Gateway clients (the minute CI runner collector) also read GitHub through the App, with their own tokens and App
+    # (JWT) calls: count only the inspection's GitHub requests, those of its `contents` token and any unauthenticated read.
+    rows = [row for row in rows if row['service'] != 'github' or row.get('scope') == 'contents' or row['credential'] in ('none', 'invalid')]
     paths = [(row['service'], row['method'], row['path'].split('?')[0], row['credential']) for row in rows]
     packagist = sorted(path[len('/p2/'):-len('.json')] for service, method, path, _ in paths if service == 'packagist' and path.startswith('/p2/'))
     return {
@@ -1458,11 +1577,18 @@ def detect_requests(run):
     }
 
 
-@registry.step('detect_facts', ('setup', 'expect'), set(), {'project', 'expect', 'save'}, lock='read')
+@registry.step('detect_facts', ('setup', 'expect'), set(), {'project', 'expect', 'save', 'settle_seconds'}, lock='read')
 def detect_facts(run, args):
     """What an inspection left: the fixture Project's `project_inspections` row (commit, sources, targets, blocked, times), the
-    registry facts cache, and the stub's requests since the fixture reset its log. `expect` checks paths; `save` binds them."""
-    facts = detect_helper(run, {'read': {'project': args.get('project', DETECT_PROJECT)}}, 'detect_facts')
+    registry facts cache, its top-level groups (`groups`, `group_count`), and the stub's requests since the fixture reset its log.
+    With `settle_seconds`, the guest helper first waits up to that long for the minute sweep to take every admitted group still
+    pending. `expect` checks paths; `save` binds them."""
+    project = args.get('project', DETECT_PROJECT)
+    settle = int(args.get('settle_seconds', 0))
+    if settle:
+        settled = detect_helper(run, {'settle': {'project': project, 'seconds': settle}}, 'detect_facts settle')
+        run.evidence_text(f'detect-settle-{run.calls}.json', json.dumps(settled))
+    facts = detect_helper(run, {'read': {'project': project}}, 'detect_facts')
     facts['requests'] = detect_requests(run)
     run.calls += 1
     run.evidence_text(f'detect-facts-{run.calls}.json', json.dumps(facts, indent=2))
@@ -1514,7 +1640,7 @@ def cleanup(run):
         lane.cleanup()
 
 
-API_EXPECT = {'status', 'code', 'json', 'operation', 'request'}
+API_EXPECT = {'status', 'code', 'json', 'operation', 'request', 'request_id'}
 # The bound of an Operation an `api` or `mcp` step follows to its end: an executor order's budget (120 s) and the start around it.
 API_OPERATION_SECONDS = 150
 EVENT_SECONDS = 20
@@ -1541,6 +1667,8 @@ def check_reply(run, label, args, answer, document):
     failures = []
     if 'status' in expect and answer['status'] != expect['status']:
         failures.append(f"{label}: HTTP {answer['status']}, expected {expect['status']}")
+    if expect.get('request_id') and not answer.get('request_id'):
+        failures.append(f'{label}: the X-Orbit-Request-Id header is missing')
     if 'code' in expect:
         error = document.get('error') if isinstance(document, dict) else None
         code = error.get('code') if isinstance(error, dict) else None
@@ -1670,15 +1798,20 @@ def mcp_list(run, args):
             + [f'mcp tools/list: {name} is still listed' for name in args['none'] if name in names])
 
 
-@registry.step('events_listen', ('setup',), set(), set())
+@registry.step('events_listen', ('setup',), set(), {'operation_kind'})
 def events_listen(run, args):
     """Join the nested fleet's Reverb as the Gateway's own Node and keep every private-orbit event from here to the case's `events` steps
     (tools/swamp-proof-guest/reverb-capture.php, in the background on the nested Gateway until the case ends)."""
+    return subscribe_events(run, 'private-orbit', args.get('operation_kind'))
+
+
+def subscribe_events(run, channel, operation_kind=None):
     capture = f'{CAPTURE}/{run.evidence.name}-{int(time.time() * 1000)}.jsonl'
     peer = fleet_module.NESTED_GATEWAY
+    argv = ['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/reverb-capture.php', capture, f'https://{peer}', peer, peer,
+            fleet_module.NODE_HOME + '/.orbit/ca/root.pem', operation_kind or '', channel]
     command = (f'mkdir -p {CAPTURE} && chown orbit {CAPTURE} && cd {fleet_module.NODE_CHECKOUT}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
-               + shlex.join(['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/reverb-capture.php', capture, f'https://{peer}', peer, peer,
-                             fleet_module.NODE_HOME + '/.orbit/ca/root.pem']))
+               + shlex.join(argv))
     listener = run.fleet.background('gateway', command, f'pkill -f {shlex.quote(capture)}; rm -f {shlex.quote(capture)}.ready {shlex.quote(capture)}.closed')
     run.background.append(listener)
     run.event_listener = listener
@@ -1810,17 +1943,18 @@ def unit_plant(run, args):
 
 # process:create's Process containers: `container_facts` reads one by name (labels and environment names only, never a value);
 # `container_plant` replaces it with an unlabelled one (a labelled case input). `path_facts` reads one path's type, mode and owner.
-@registry.step('container_facts', ('setup', 'expect'), {'on', 'name'}, {'expect', 'env_name'})
+@registry.step('container_facts', ('setup', 'expect'), {'on', 'name'}, {'expect', 'env_name', 'spec', 'save'})
 def container_facts(run, args):
     """One Docker container on a Node, by its exact name: `container` (present or absent), and when present its `status`, the
-    `image` it was made from, `pinned` (that image is `repository@sha256:`), `restart_policy`, `restarts`, Orbit's labels under
+    `id`, `image` it was made from, `pinned` (that image is `repository@sha256:`), `restart_policy`, `restarts`, Orbit's labels under
     `labels` (`managed`, `kind`, `process_id`, `spec_set`), and `env_has`: whether its environment names `env_name`. Only names
-    are read from the environment, never a value. `expect` checks paths of those facts."""
+    are read from the environment, never a value. `spec_matches` compares the label with `spec` when given.
+    `expect` checks facts and `save` binds them."""
     node = nodes_of(run, 'container_facts', args['on'])[0]
     name = str(args['name'])
     if not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{0,200}', name):
         raise Infra(f'container_facts: not a container name: {name}')
-    template = ('Status={{.State.Status}}\nImage={{.Config.Image}}\nRestarts={{.RestartCount}}\n'
+    template = ('Id={{.Id}}\nStatus={{.State.Status}}\nImage={{.Config.Image}}\nRestarts={{.RestartCount}}\n'
                 'RestartPolicy={{.HostConfig.RestartPolicy.Name}}\nManaged={{index .Config.Labels "orbit.managed"}}\n'
                 'Kind={{index .Config.Labels "orbit.container.kind"}}\nProcessId={{index .Config.Labels "orbit.process.id"}}\n'
                 'Spec={{index .Config.Labels "orbit.process.spec"}}')
@@ -1840,14 +1974,19 @@ def container_facts(run, args):
     facts = {'container': raw.get('Container')}
     if facts['container'] == 'present':
         image = raw.get('Image') or ''
-        facts.update({'status': raw.get('Status'), 'image': image, 'pinned': re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', image) is not None,
+        facts.update({'id': raw.get('Id'), 'status': raw.get('Status'), 'image': image, 'pinned': re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', image) is not None,
                       'restart_policy': raw.get('RestartPolicy'), 'restarts': int(raw.get('Restarts') or 0),
                       # A Process id label compares as the number a saved `${pid}` is.
                       'labels': {'managed': label('Managed'), 'kind': label('Kind'),
                                  'process_id': int(label('ProcessId')) if label('ProcessId').isdigit() else label('ProcessId'),
                                  'spec_set': label('Spec') != ''},
                       'env_has': str(args.get('env_name') or '') in names})
-    run.evidence_text(f'container-{name}.json', json.dumps(facts, indent=2))
+        if 'spec' in args:
+            facts['spec_matches'] = label('Spec') == args['spec']
+    for key, binding in (args.get('save') or {}).items():
+        run.names[binding] = json_value(facts, key)
+    evidence = f'container-{name}-{len(run.log)}.json' if 'spec' in args else f'container-{name}.json'
+    run.evidence_text(evidence, json.dumps(facts, indent=2))
     return [f'container_facts {name}: {failure}' for failure in check_json(facts, args.get('expect') or [])]
 
 
@@ -1863,6 +2002,42 @@ def container_plant(run, args):
               'docker run -d --name "$1" --entrypoint sleep "$image" infinity >/dev/null')
     done = run.fleet.sh(node, shlex.join(['sh', '-c', script, 'sh', name]), timeout=120)
     return [] if done.returncode == 0 else [f'container_plant {node} {name}: {done.stderr.strip()[-200:]}']
+
+
+@registry.step('historical_process_plant', ('setup',), {'process', 'save'}, set())
+def historical_process_plant(run, args):
+    """Historical case input: replace the proof's stopped app-dev container with its pre-HMAC definition and bind its spec."""
+    process = str(args['process'])
+    if not re.fullmatch(r'[1-9][0-9]*', process):
+        raise Infra('historical_process_plant needs the proof Process ID')
+    checkout = fleet_module.NODE_CHECKOUT
+    command = (f'cd {checkout}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
+               + shlex.join(['php', f'{checkout}/tools/swamp-proof-guest/historical-process-spec.php', process]))
+    digest = run.fleet.sh('gateway', command)
+    spec = digest.stdout.strip()
+    if digest.returncode or not re.fullmatch(r'[0-9a-f]{64}', spec):
+        raise Infra('historical_process_plant could not render the fixture label')
+
+    name = f'orbit-process-{process}-pc-docker-historical'
+    script = (
+        'set -eu; '
+        'test "$(docker container inspect -f "$4" -- "$1")" = "$2"; '
+        'test "$(docker container inspect -f "{{.State.Status}}" -- "$1")" = exited; '
+        'image=$(docker container inspect -f "{{.Config.Image}}" -- "$1"); '
+        'docker rm -- "$1" >/dev/null; '
+        'export PC_PROOF_VALUE=historical-fixture; '
+        'docker run --detach --name "$1" --restart unless-stopped --env PC_PROOF_VALUE '
+        '--label orbit.managed=true --label orbit.container.kind=process '
+        '--label "orbit.process.id=$2" --label "orbit.process.spec=$3" "$image" sleep infinity >/dev/null; '
+        'docker stop --time 1 "$1" >/dev/null'
+    )
+    owner = '{{index .Config.Labels "orbit.process.id"}}'
+    done = run.fleet.sh('app-dev', shlex.join(['sh', '-c', script, 'sh', name, process, spec, owner]))
+    if done.returncode:
+        raise Infra('historical_process_plant could not replace the stopped fixture container')
+    run.names[args['save']['spec']] = spec
+    run.evidence_text('historical-process-input.json', json.dumps({'process': int(process), 'digest': 'sha256'}))
+    return []
 
 
 @registry.step('path_facts', ('setup', 'expect'), {'on', 'path'}, {'expect', 'save'})
@@ -1924,14 +2099,16 @@ def restore_executor_families(run):
     run.executor_families.clear()
 
 
-@registry.step('database_facts', ('setup', 'expect'), set(), {'slug', 'server', 'names', 'role_login', 'tables', 'operation', 'transient_recipient', 'expect'}, lock='read')
+@registry.step('database_facts', ('setup', 'expect'), set(), {'slug', 'server', 'names', 'role_login', 'tables', 'operation', 'absent', 'transient_recipient', 'expect'}, lock='read')
 def database_facts(run, args):
     """What a managed database server really holds, read over its WireGuard endpoint with the credentials the Gateway stores
     (tools/swamp-proof-guest/database-facts.php on the nested Gateway): with `slug`, the connection's owner, databases, grants and
     the owner's own password login; with `server` and `names`, whether a database or owner of each name exists. `expect` checks paths
     of those facts. No credential leaves the guest."""
     if 'operation' in args:
-        request = {'operation': args['operation']}
+        request = {'operation': args['operation'], **({'absent': str(args['absent'])} if 'absent' in args else {})}
+    elif 'absent' in args:
+        raise Infra('database_facts takes absent only with operation')
     elif 'transient_recipient' in args:
         request = {'transient_recipient': nodes_of(run, 'database_facts', args['transient_recipient'])[0]}
     elif 'tables' in args:
@@ -2066,7 +2243,8 @@ def websocket_facts(run, args):
     run.calls += 1
     run.evidence_text(f'websocket-facts-{run.calls}.json', json.dumps({'args': args, 'facts': facts}, indent=2))
     for path, name in (args.get('save') or {}).items():
-        run.names[name] = json_value(facts, path)
+        # The runner resolves step values, not keys: a source in the path is resolved here.
+        run.names[name] = json_value(facts, run.resolve(path))
     return check_json(facts, args.get('expect') or [])
 
 
@@ -2152,14 +2330,15 @@ def dump_file(run, args):
     return []
 
 
-@registry.step('database_plant', ('setup',), set(), {'server', 'database', 'record', 'legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey'}, lock='global')
+@registry.step('database_plant', ('setup',), set(), {'server', 'database', 'record', 'legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey', 'external', 'save'}, lock='global')
 def database_plant(run, args):
     """Setup only, case inputs Orbit did not make through its current path: someone else's database on a fixture server (`server`,
     `database`), a Database server record on app-dev with no Process (`record`: slug, driver, status), a PostgreSQL connection as the
     Swamp path recorded it (`legacy`), someone else's role (`role`, a MySQL `host` on request), an outside change to a role (`alter`),
-    a CONNECT grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`)
-    and a Valkey connection record (`valkey`), through the same guest program as database_facts."""
-    kinds = [kind for kind in ('legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey') if kind in args]
+    a CONNECT grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`),
+    a Valkey connection record (`valkey`) and someone else's database outside Orbit (`external`: server, name, password), through the
+    same guest program as database_facts. `save` binds facts of the answer, such as the external database's host and port."""
+    kinds = [kind for kind in ('legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey', 'external') if kind in args]
     if len(kinds) > 1:
         raise Infra(f'database_plant takes one kind, not {", ".join(kinds)}')
     if kinds:
@@ -2172,8 +2351,11 @@ def database_plant(run, args):
                + shlex.join(['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/database-facts.php']))
     done = run.fleet.sh('gateway', command, timeout=90, stdin_text=json.dumps(request))
     lines = done.stdout.strip().splitlines()
-    if done.returncode or not lines or not json_line(lines[-1]).get('planted'):
+    planted = json_line(lines[-1]) if lines else {}
+    if done.returncode or not planted.get('planted'):
         raise Infra(f'database_plant: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-300:]}')
+    for path, name in (args.get('save') or {}).items():
+        run.names[name] = json_value(planted, path)
     return []
 
 
@@ -2707,7 +2889,8 @@ def agent_key(run, args):
     run.calls += 1
     run.evidence_text(f'agent-key-{run.calls}.json', json.dumps({'node': node, 'facts': facts}, indent=2))
     for path, name in (args.get('save') or {}).items():
-        run.names[name] = json_value(facts, path)
+        # The runner resolves step values, not keys: a source in the path is resolved here.
+        run.names[name] = json_value(facts, run.resolve(path))
     return check_json(facts, args.get('expect') or [])
 
 

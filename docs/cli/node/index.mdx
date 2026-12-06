@@ -9,6 +9,7 @@ covers:
   - apps/gateway/app/Http/Controllers/Api/{NodesController,NodeRolesController,NodeAccessController,NodeFootprintsController}.php
   - apps/gateway/app/Http/Requests/Nodes/**
   - apps/gateway/app/Domain/Nodes/NodeAccessAuthorizer.php
+  - apps/gateway/app/Http/Middleware/RequireNodeAccess.php
   - packages/php-sdk/src/Requests/Nodes/**
   - packages/php-sdk/src/Responses/Nodes/**
 ---
@@ -31,7 +32,9 @@ Node list and detail responses keep `roles` as a list of role names. Their share
 
 `NodeAccessAuthorizer` owns the shared Node access rule. The active Gateway Node, the host serving the Gateway, and a caller with a grant to the active Gateway have Gateway authority. They may read every recorded Node without a direct grant to each target. Other callers may read only Nodes to which they have a direct grant.
 
-A collection read is refused with `node_access.required` only when the caller has neither Gateway authority nor any direct Node grant. The Process list without a target returns only Processes owned by reachable Nodes or their Instances. Gateway authority keeps the fleet-wide list. Any command on one target, a read or a change, requires Gateway authority or a direct grant to that target. Grant administration (`node:access:add` and `node:access:remove`) requires Gateway authority; a grant to the target is not enough. `node:access:remove` deletes the grant and runs the extensions' [removal hooks](/reference/extensions) in one database transaction, which commits before the fallible Metrics access revoke. When that transaction or a hook's after-commit work fails, the Gateway still tries the revoke of a Gateway grant, logs a revoke failure as `node_access.metrics_revoke_failed`, and returns the original error. So a rolled-back removal is never reported as `metrics.caddy_publication_failed`. So a failed revoke never leaves a deleted grant whose hooks did not run, such as Conn's replacement of the consumer's [profile event key](/reference/conn#profile-events).
+A collection read is refused with `node_access.required` only when the caller has neither Gateway authority nor any direct Node grant. The Process list without a target returns only Processes owned by reachable Nodes or their Instances. Gateway authority keeps the fleet-wide list. An operator command on one target requires Gateway authority or a direct grant to that target. Grant administration (`node:access:add` and `node:access:remove`) requires Gateway authority. `node:access:remove` deletes the grant and runs the extensions' [removal hooks](/reference/extensions) in one database transaction, which commits before the fallible Metrics access revoke. When that transaction or a hook's after-commit work fails, the Gateway still tries the revoke of a Gateway grant, logs a revoke failure as `node_access.metrics_revoke_failed`, and returns the original error. So a rolled-back removal is never reported as `metrics.caddy_publication_failed`. So a failed revoke never leaves a deleted grant whose hooks did not run, such as Conn's replacement of the consumer's [profile event key](/reference/conn#profile-events).
+
+A [retained host timer](/reference/schedules#node-timers) can submit Run using its host's active WireGuard identity and the Schedule's recorded placement. A route configured to check Node access requires a declared scope and a caller Node. Otherwise the Gateway reports `node_access.scope_missing` (500).
 
 Removing a grant deletes the edge in one transaction. The same transaction records the removal for every [managed Conn target](/reference/conn#managed-grant-revocation) of the serving Node and revokes the consumer's managed tokens there. Each target's notice goes out only after the commit.
 

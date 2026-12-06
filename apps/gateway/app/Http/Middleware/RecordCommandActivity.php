@@ -151,7 +151,11 @@ final readonly class RecordCommandActivity
 
             return $response;
         } catch (Throwable $exception) {
-            $this->fail($activity, $request, $exception, $startedAt);
+            if ($activity->command !== 'instance:sleep'
+                || ! $exception instanceof ResourceOperationException
+                || $exception->errorCode !== 'instance.executor_unavailable') {
+                $this->fail($activity, $request, $exception, $startedAt);
+            }
             $shutdown?->disarm();
 
             throw $exception;
@@ -209,7 +213,7 @@ final readonly class RecordCommandActivity
         $attributes = [...$this->attributes($request), 'status' => 'running'];
 
         // A read is written once, when it ends, and only if it fails or is the sampled one.
-        if ($this->isRead($request)) {
+        if ($this->isRead($request) || $attributes['command'] === 'instance:sleep') {
             return new Activity([...$attributes, 'created_at' => Carbon::now()]);
         }
 
@@ -279,7 +283,7 @@ final readonly class RecordCommandActivity
 
         $activity->fill($updates);
 
-        if (! $activity->exists && $activity->status === 'succeeded' && ! $this->samplesRead($activity, $request)) {
+        if (! $activity->exists && $activity->status === 'succeeded' && $this->isRead($request) && ! $this->samplesRead($activity, $request)) {
             return;
         }
 
@@ -338,6 +342,10 @@ final readonly class RecordCommandActivity
     ): void {
         $statusCode = $response->getStatusCode();
         $requestErrorCode = $request->attributes->get('orbit.error_code');
+        if ($activity->command === 'instance:sleep' && $statusCode === 409
+            && $requestErrorCode === 'instance.executor_unavailable') {
+            return;
+        }
         $commandResult = $request->attributes->get('orbit.command_result');
         $toolException = $request->attributes->get('orbit.tool_exception');
         $errorCode = null;
@@ -746,7 +754,14 @@ final readonly class RecordCommandActivity
         }
 
         if ($command !== 'node:role:add') {
-            return $this->inputSanitizer->sanitizeProperties($request->collect()->all());
+            $input = $request->collect()->all();
+            if (in_array($command, ['process:create', 'process:update'], true)
+                && array_key_exists('environment', $input) && ! is_array($input['environment'])) {
+                // A failed request can carry a scalar secret where the environment map belongs.
+                $input['environment'] = CommandActivityInputSanitizer::REDACTED;
+            }
+
+            return $this->inputSanitizer->sanitizeProperties($input);
         }
 
         try {

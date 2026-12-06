@@ -16,6 +16,9 @@ covers:
 
 A Process is a long-running systemd service or Docker container that Orbit manages for one owner: an Instance or a managed Node. A Project can also declare Process and Schedule definitions that Orbit copies into new Instances. [`process`](/cli/process) lists the CLI commands, and [Schedules](/reference/schedules) covers scheduled jobs.
 
+
+Unregistering a checkout without a Route holds its Process records through cleanup. The executor checks the unit's Process marker and the boot link, or checks the container's Process labels and immutable Docker ID. If cleanup fails, the same removal retains the Process records and confirmed progress for retry. [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout)
+
 ## Owners
 
 Each Process belongs to either an Instance or a Node:
@@ -120,6 +123,8 @@ Container defaults skip the `vite` preset (and deployments remove any earlier on
 ## Operate a Process
 
 Process create, update, start, stop, restart, and destroy return an [Operation](/reference/operations) with HTTP 202. On a non-container executor Node, `start` and `restart` execute synchronously and return HTTP 200 with Process data so an operator can recover executor services directly; `update`, `create`, `stop`, and `destroy` always return HTTP 202. Pass `--idempotency-key` to replay an admitted Operation safely. Every Node Process installs through these Operations, the ai-router collector included: its create or update writes the root-only environment file that its unit names.
+
+The Gateway uses keyed hashes for Docker Process spec labels and managed systemd environment filenames. A Process with an older label or filename takes the new format when its runtime configuration is next applied. Starting, stopping, and restarting an installed Process use the existing unit or container. Operation replies omit Process spec and unit hashes from older receipts.
 
 ## Upgrade a Process
 

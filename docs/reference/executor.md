@@ -62,7 +62,7 @@ Configure the Gateway under `orbit.executor` in `config/orbit.php`:
 | `public_keys` | `ORBIT_EXECUTOR_PUBLIC_KEYS` | empty | One or two comma-separated base64 Ed25519 public keys pinned on executor Nodes |
 | `signing_key` | `ORBIT_EXECUTOR_SIGNING_KEY` | empty | Base64 64-byte libsodium secret key kept private on the Gateway |
 | `wake_enabled` | `ORBIT_EXECUTOR_WAKE_ENABLED` | `false` | Route container wakes through signed executor orders |
-| `power_enabled` | `ORBIT_EXECUTOR_POWER_ENABLED` | `false` | Route container sleeps, wakes, and lifecycle power orders through signed executor orders |
+| `power_enabled` | `ORBIT_EXECUTOR_POWER_ENABLED` | `false` | Route wakes and lifecycle power orders through signed executor orders |
 | `wait_ms` | `ORBIT_EXECUTOR_WAIT_MS` | `500` | Wait bound in milliseconds for CLI/API executor order replies |
 | `visit_wake_wait_seconds` | `ORBIT_VISIT_WAKE_WAIT_SECONDS` | `30` | End-to-end budget in seconds for holding a visitor HTTP request while an Instance wakes |
 
@@ -182,7 +182,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `database.removal.drop` | The databases and users a removal read found Orbit's, dropped by OID behind a journaled connection fence (PostgreSQL) or after a fresh check in the same session (MySQL) | Built ([contract](#managed-database-removal)) | The fence, drop, check and restore batches of the `operation-database-destroy` workflow |
 | `database.removal.read` | The classification of one connection's owner, extra users and databases, and what still uses them, on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-removal)) | The blocker query of the `operation-database-destroy` drop batch |
 | `database.schema.create` | The planned databases of one owner and their grants on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The database and grant part of the `operation-database-create` batch |
-| `database.sql.read` | One bounded read as the connection's user in a `READ ONLY` transaction on one exact PostgreSQL or MySQL run, answered as text | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
+| `database.sql.read` | One bounded read as the connection's user, answered as text: a managed or external server's `READ ONLY` transaction, or a SQLite file opened read only | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
 | `directory.create.private` | One vacant directory created with mode `0700` | Built; [its contract](#a-directory) | Stage a private archive |
 | `directory.discard` | One directory removed by device and inode | Built; [its contract](#a-directory) | Discard an introduced checkout after a failed transfer |
 | `directory.publish_if_absent` | Move one prepared directory to a vacant name on the same filesystem | Built; [its contract](#conditional-files-and-apt-observations) | Publish a checked release directory |
@@ -210,6 +210,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `dotenv.ensure` | Keys of one dotenv file, on the Node or inside one Incus instance (`at`, feature `dotenv.ensure_at`) | Built | The `APP_URL` edit of `route.publish_site`; the `.env` merge of `instance.checkout` |
 | `dotenv.guest.merge` | Merge one private render into an observed guest dotenv file | Built | Preserve unrelated lines and report key names only |
 | `executable.inspect` | Read a sanitized version token and self-update help capability from one named executable as a non-root account. | Built | Fleet CLI convergence |
+| `executor.journal.read` | Read the exact result or acceptance of one order on the Node. | Built ([contract](#executor-journal-read)) | Recovery of published Instance sleep orders |
 | `file.create_if_absent` | Publish one file at a vacant name. | Built ([contract](#conditional-files-and-apt-observations)) | |
 | `file.delete_if_digest` | Delete one plain file matching a digest. | Built ([contract](#conditional-files-and-apt-observations)) |  The guarded peer-file deletion of `node.remove` |
 | `file.download.ensure` | One absent or digest-pinned file from a digest-pinned HTTPS URL, with byte and time limits and explicit owner, mode and redirect hosts. An identical file reports zero changes. | Built | Versioned release assets |
@@ -237,10 +238,13 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `git.merge` | A fetched default head merged into one guest work tree when clean, through a private index | Built ([contract](#handoff-check-writes)) | The base merge of a `tasks.check` handoff |
 | `git.ref.ensure` | One ref, set only from an expected old value, or absent | Built | The ref moves of `instance.sync_base` and `instance.clear_base` |
 | `git.ref.push` | Fast-forward one HTTPS remote branch under an expected-head lease | Built ([contract](#push-one-remote-git-branch)) | |
+| `git.tree.export` | One tree of a guest repository extracted into a new folder | Built ([contract](#task-check-base-runs)) | The start tree of a `tasks.check` `fails_on_base` run |
 | `git.tree.read` | One commit’s directory paths as paginated hex-encoded bytes | Built ([contract](#the-git-family)) | The target tree read of `instance.deploy` |
 | `git.worktree.read` | The state of one work tree, read only | Built | `instance.work_read`, the evidence reads of `instance.sync_base` |
 | `git.worktree.snapshot` | The tree of one guest work tree as it stands, through a private index | Built ([contract](#task-check-reads)) | The snapshots of `tasks.check` |
 | `grafana.admin_password.rotate` | The administrator password of one Grafana on the Node, rotated over loopback with both generations sealed to the Node | Built ([contract](#grafana-administrator-password)) | The Swamp curl steps and the Gateway-side HTTP of `metrics.credentials_reset` |
+| `guest.dir.stage` | One staged folder of a task check: a base copy, the installed dependencies and an overlay | Built ([contract](#task-check-base-runs)) | The base folder of a `fails_on_base` run |
+| `guest.file.write` | One file of a task check from a content-store blob | Built ([contract](#task-check-base-runs)) | The script file of a long `tasks.check` command |
 | `guest.output.read` | The redacted tail of one check command's output file | Built ([contract](#task-check-reads)) | `tasks.check` output |
 | `guest.path.clear` | Clear one check path as the check's account, optionally leaving a private folder | Built ([contract](#task-check-reads)) | `tasks.check` scratch and receipt |
 | `guest.receipt.read` | The validated part table of one check's delivery receipt | Built ([contract](#task-check-reads)) | `tasks.check` part table |
@@ -288,8 +292,10 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `mysql.dump` | One snapshot file of one MySQL database | Built | The database copy of `instance.clone` |
 | `mysql.restore` | One MySQL database replaced from a snapshot file | Built | The database install of `instance.clone` |
 | `netns.ensure` | One privately owned Linux network namespace pin, present or absent | Built | Isolate a network path observation |
+| `network.link.read` | One link's kind, MTU, state, addresses and routes over rtnetlink, read only | Built; [its contract](#router-network-reads) | The router profile of `node.base_inventory` |
 | `nft.chain.read` | Compare the base policy and first rule of one inet chain in a guest | Built; [its contract](#one-nftables-table) | The nested app-account guard |
 | `nft.counter.read` | The anonymous counters on the rules of one nftables table, read only | Built; [its contract](#one-nftables-table) | The counter reads of the model forwarder |
+| `nft.ruleset.read` | One digest of the whole `nf_tables` ruleset of every family over netlink, read only | Built; [its contract](#router-network-reads) | The router profile of `node.base_inventory` |
 | `nft.table.ensure` | One inet nftables table: present with its typed sets, chains and rules, or absent | Built; [its contract](#one-nftables-table) | The nftables tables of the model forwarder and the instance egress proxy |
 | `package.ensure` | One Debian package at one exact version, or absent | Built; [its contract](#one-debian-package) | The pinned apt install and removal of `tool.install`, `tool.update`, `tool.remove` and `tool.converge` |
 | `package.read` | Read one Debian package coordinate and hold state. | Built ([contract](#conditional-files-and-apt-observations)) | |
@@ -346,6 +352,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `tcp.listen.read` | The listeners on one address or one port, read only, at most 32 | Built | The listening socket a caller reads before it binds |
 | `tcp.send_queue.read` | Queued send bytes on one local guest TCP port | Built ([contract](#reading-a-guest-tcp-send-queue)) | The former live response drain of `instance.rollback` |
 | `tls.ensure_csr` | One private key and its signing request | Built; its folder, owner, modes and certificate subject arrive in the input (feature `tls.csr_input`) | |
+| `tls.leaf.retire` | One verified TLS leaf scope and its account copy | Built | |
 | `ufw.ensure_rule` | One ufw rule, port or route; with the tuple fields its full tuple, owned by its exact comment (feature `ufw.ensure_rule_tuple`); receipt-fenced (feature `ufw.ensure_rule_fenced`); with a deny, a CIDR and a position (feature `ufw.ensure_rule_placed`) | Built; [its contract](#the-firewall-family) | The `ufw route allow` call inside `instance.clone`; the rule removals of `instance.destroy` |
 | `ufw.rule.list` | The ufw rules whose comment starts with one prefix, or which carry no comment when the prefix is empty. Results are typed or flagged unaddressable, read only | Built; [its contract](#the-firewall-family) | The rule list of `instance.destroy` |
 | `user.tty.read` | Whether one session or one tty is active, read only | Built | The session and tty a restart reads on a service's processes |
@@ -358,6 +365,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `vite.node.install` | Install one exact Vite+ Node version in the nominated guest account's private store. | Built | Fetch a missing captured Process runtime during composed Instance completion |
 | `vite.node.select` | Resolve the Vite+ Node version and provenance for one guest account and working directory. | Built | Resolve a captured Process's Node demand during composed Instance completion |
 | `wake` | The frozen state of one container | Built; [stays one call each](#primitives-that-span-more-than-one-file-or-call) | |
+| `wireguard.device.read` | The public state of one WireGuard device over generic netlink, never a private key, read only | Built; [its contract](#router-network-reads) | The router profile of `node.base_inventory` |
 | `wireguard.dns_hook.ensure` | One managed WireGuard hook under its peer writer lock | Built ([contract](#host-identity-and-network-checks)) | Persistent DNS hook of `fleet.peer_dns` |
 | `wireguard.key.read` | The public key of one WireGuard key file | Built ([contract](#host-identity-and-network-checks)) | Key readiness check of `node.remove` |
 | `wireguard.link.read` | The administrative state and public settings of one live WireGuard interface | Built ([contract](#host-identity-and-network-checks)) | Peer DNS preflight |
@@ -449,6 +457,7 @@ The executor implements these action families today. Only `proof.noop` meets the
 | `ufw.ensure_rule` | `firewall` | Idempotent UFW rule add/remove with post-change table verification |
 | `ufw.rule.list` | `firewall` | Reads the added rules under one comment prefix as typed rules; changes nothing |
 | `tls.ensure_csr` | `route` | Creates the RSA 2048 key once and returns a CSR (`output`) for a domain, in-process (rcgen); folder, owner, modes and subject come from the input |
+| `tls.leaf.retire` | `host` | Verifies one certificate scope and its account copy before retiring them under the configuration lock |
 
 The `route` family holds `tls.ensure_csr` alone, and the `dns` family no action: a Route's files and a VPN Node's private DNS records and catalog are placed by the host family's primitives, which the Gateway composes. `route.publish_site`, `route.withdraw_site` and `dns.publish_records` were deleted; an Operation bound before that release fails a step that still names one with its chart step's code (`Engine::retire`).
 
@@ -728,8 +737,10 @@ Each targets the Node; `file.ensure`, `file.read`, `account.read`, `file.line.en
 | `mysql.dump` | The session fields, `server`, `connection`, `database` and `path` | Writes one snapshot of that database and answers its digest and size. See [Databases](#databases). |
 | `mysql.restore` | The session fields, `server`, `connection`, `database`, `source`, `path` and `sha256` | Replaces that database after the digest, engine, server, connection and source match. See [Databases](#databases). |
 | `netns.ensure` | Absolute pin path, owner, state and optional prior identity | Claims or removes one owned namespace pin. See [Network observation](#network-observation). |
+| `network.link.read` | `interface` | Returns `{"state": "absent"}`, or `present` with `kind`, `mtu`, `up`, sorted `addresses` and the sorted `routes` whose output is the link, from every table. See [Router network reads](#router-network-reads). |
 | `nft.chain.read` | Guest `at`, inet `table`, `chain`, and the expected numeric `base` and `first_rule` lines | Reports `{"matched":true}` only when both lines match in order. Other rule text stays on the Node. |
 | `nft.counter.read` | `family` `inet` and `table` | Reads the anonymous counters of that table and answers `{"counters": [{"chain", "rule", "packets", "bytes"}]}`. See [One nftables table](#one-nftables-table). |
+| `nft.ruleset.read` | No input | Returns `sha256`, and the counts of `tables`, `chains`, `rules`, `sets` and `elements`. See [Router network reads](#router-network-reads). |
 | `nft.table.ensure` | `family` `inet`, `table`, and `state` `present` or `absent`. Present adds `chains` and may add `sets` | Converges that one table, or deletes it. A repeat answers `0`. See [One nftables table](#one-nftables-table). |
 | `package.ensure` | `package`, and `state` `present` with one `version` or `absent` | Reads the installed version with `dpkg-query`, installs or removes only that package, and reads it back. See [One Debian package](#one-debian-package). |
 | `posix.acl.ensure` | One absolute path; exactly one of `user` and `group`; `rwx` permissions, where `X` is search on folders and executables; `default`; `optional`; `scope` `path` (the default) or `tree`; `mask` `widen` (the default), `keep` or `recalculate`; and, with `tree` only, `mask` `keep`, `owner`, `walk` `{special_files}` and `hard_links` `skip` or `change` (see the features below) | Reads each list through the path's own descriptor and sets the entry only where it or the mask differs. With `path`, nothing below the path changes. Answers `{changes, skipped_mounts, skipped_hard_links}`; `tree` adds `{skipped_links, skipped_special_files, skipped_foreign_owner, skipped_inaccessible, skipped_unreachable, skipped}`. |
@@ -771,6 +782,10 @@ Each targets the Node; `file.ensure`, `file.read`, `account.read`, `file.line.en
 With `state: "reverted"` and an absolute `unless_path` (feature `resolved.link.ensure_revert`), `resolved.link.ensure` runs `resolvectl revert <link>` only while the link exists and `unless_path` is absent, and answers `1`. Otherwise it answers `0` and runs nothing. A Gateway role's removal sends it for `orbit` with `/etc/wireguard/orbit.dns-link`.
 
 On the Node, `file.read` runs no command. With `at`, the Node runs `incus file pull` ([file.read inside an instance](#fileread-inside-an-instance)).
+
+`owner_line` (feature `file.read.owner_line`) reads a bounded Node file through a parent with no symlinks. It answers the file revision and whether exactly one line of the requested marker kind matches. No file bytes appear in the answer. Unregister uses it to establish the ownership of a scheduled unit, script or callback, or a Process unit and its managed environment files.
+
+An absence order with `from_link: {sha256, uid, gid}` (feature `file.ensure.absent_link_revision`) removes the symlink only if its stored target and numeric owner match the observation. It never follows the link. An already absent path succeeds, and a replaced link or a regular file refuses. Pass the digest of the stored target text, including any relative components, as read by `file.read`.
 
 `resolve: true` (feature `file.read_resolve`) reads one existing host path without other options. It follows each symlink component and returns `{"state":"present","resolved_path":"/absolute/path"}`. An unresolved component fails the read.
 
@@ -843,6 +858,7 @@ These actions take signed orders targeted to the Node itself and require the hos
 | `platform.read` | `os_release`, the absolute path of a regular OS release file | Returns `id`, `version_id` and the kernel's `architecture`. The executor parses the file as data. |
 | `symlink.digest.read` | `path`, absolute `target_path` and `sha256` | Returns the stored `target` text and verified `sha256`. The link must resolve to the regular file opened for hashing and still resolve to it after hashing. The file limit is 128 MiB. |
 | `dns.private.query` | IP literal `server`, DNS `name`, expected IP `address` | Returns `rcode` as `NOERROR` or `NXDOMAIN` and `authoritative` from the DNS AA flag. The `matches` field is true for a single direct A or AAAA answer with the requested name and address. |
+| `wireguard.device.read` | `interface` | Returns `{"state": "absent"}`, or `present` with `public_key`, `listen_port`, `fwmark` and `peers` by public key (sorted `allowed_ips`, `keepalive`, `endpoint`). See [Router network reads](#router-network-reads). |
 | `wireguard.key.read` | `path` | Derives and returns only `public_key` from the root-owned mode-0600 WireGuard key file. Absence or a different owner/mode gives null. |
 | `wireguard.dns_hook.ensure` | `interface`, `configuration`, `lock`, `recovery_markers`, expected live `public_key`, `from_sha256`, DNS `server` and ordered `domains` | Under the peer lock, checks for pending recovery and updates the managed hook or inserts it after the Interface header (feature `wireguard.dns_hook.insert`). Preserves other bytes and file metadata. |
 | `resolved.query.read` | DNS `name` and comparison `link` | Resolves the name with caching disabled and returns `on_link`. A failed lookup fails the action. |
@@ -1342,12 +1358,12 @@ Any failure with a known outcome, a timeout included, gives each surviving fence
 
 ##### Database reads
 
-`database:query` (without `write`), `database:tables`, `database:schema` and `database:describe` start a `database.read` that runs `database.sql.read` on the server Node's executor, after the usual exact-run container read. No `psql` or `mysql` client runs.
+`database:query` (without `write`), `database:tables`, `database:schema` and `database:describe` start a `database.read` that runs `database.sql.read`. A managed server's read runs on the server Node's executor, after the usual exact-run container read. A registered external database's read runs on the Gateway Node's executor, and a SQLite file's read on the file's Node. No `psql`, `mysql` or `sqlite3` client runs.
 
 `database.sql.read` (read only, sealed to the database recipient) takes `driver`, `run` (as above, with the connection's user as `run.user`), `database`, `mode` (`query`, `tables`, `schema` or `describe`) and `table` (for `describe`). The sealed secret holds the connection's password and, for a query, the caller's SQL. The Gateway stores that SQL only encrypted, so it never enters the order input. The action:
 
 1. checks the input again:
-   - the database is one identifier;
+   - the database name follows the registration rule: a letter or underscore, then letters, digits, `_` or `$`;
    - a `describe` table follows the table rule;
    - a query is one non-empty statement of at most 16,384 bytes;
 2. attaches to the exact run and logs in as the connection's user at the published port: PostgreSQL with TLS preferred, MySQL over TLS;
@@ -1355,6 +1371,19 @@ Any failure with a known outcome, a timeout included, gives each surviving fence
 4. answers `columns`, `rows` and `truncated`. It stops at 500 rows or 64 KiB of values.
 
 Values are the server's text: PostgreSQL's simple query protocol and MySQL's text protocol. A MySQL value that is not UTF-8 has each invalid byte sequence replaced by U+FFFD. SQL NULL is `null`. An empty PostgreSQL result still names its columns: the action prepares the statement without running it. The Gateway shapes the answer into the Operation's result and redacts the password and credential-shaped text from it. A refused or failed read fails the Operation with `database.query_failed`, and an unknown table with `database.table_missing`.
+
+A registered external PostgreSQL or MySQL database takes `external` (its `host`, `port` and the connection's `user`) in place of `run`, and no container read comes first. The sealed secret holds the stored password. The action checks that the host is one name or address, then logs in the same way, with TLS preferred for both drivers, inside a 40-second limit. The password never enters an argument list, an environment or a log.
+
+A SQLite file takes `file` (its `path` and the `owner` account) in place of `run`, and its sealed secret holds only the SQL. The executor reads the file in a helper: its own binary started as `<binary> sqlite-read`, single-threaded, with an empty environment. Both `orbit-agent` and the legacy `orbit-executor` route that argument to the helper. The executor itself never changes its user, since it runs many threads. The helper:
+
+1. becomes the owner: no supplementary groups, the owner's group, then its user, and refuses uid 0 or a way back to root;
+2. opens the path with `openat2`, refusing a symbolic link anywhere in it, and requires a regular file;
+3. opens it read only with SQLite and checks that it is the same file, by device and inode;
+4. sets `query_only`, a 10-second busy timeout and a limit of no attached databases;
+5. runs the statement under an authorizer that allows only reads and the read pragmas the Gateway allows. It refuses writes, `ATTACH`, `DETACH`, `VACUUM`, extensions and file functions;
+6. answers as the other drivers do, within the same limits, and exits.
+
+Because the helper is the owner, SQLite makes any side file it needs, such as a `-shm` for a WAL file, with the owner's account, as the application would. A file that is missing, unreadable or not the owner's fails the read with `database.query_failed`. SQLite is bundled in the executor (rusqlite, MIT; SQLite is public domain).
 
 Each read takes its own fence (`database_read:<id>`), so reads of one connection run side by side.
 
@@ -1723,6 +1752,16 @@ These actions serve `tasks.check` in a task copy. Each takes `at` (the guest), t
 `guest.path.clear` runs `rm -rf` on the path inside the guest as the check account. A link is removed, never followed. With `then: "directory"`, it then makes a new 0700 folder as that account. It answers `{"cleared": true}`.
 
 `git.worktree.snapshot` takes `worktree`, `at` with the user, and an optional `diff_from` tree. It copies the real index into a private one and adds every change and untracked path there. It answers `{"head", "tree", "git_dir"}`. The repository's own index never changes. With `diff_from` it also answers `changed` and `changed_count`. `changed` holds name-status rows, at most 1,000 paths and 48 KiB.
+
+#### Task check base runs
+
+`guest.file.write`, `git.tree.export` and `guest.dir.stage` write only as the check's account (`at` and its numeric `uid` and `gid`), inside the verified guest. Host root cannot create files on the guest's user-namespace mounts, so each write is a fixed program run as the account through the Node's Incus exec API, with no shell and nothing streamed through the executor.
+
+- `guest.file.write` takes `folder`, `name` and `content`, a content-store blob of at most 64 KiB. The account runs `dd of=<folder>/<name> status=none` with the blob on stdin.
+- `git.tree.export` takes `worktree`, `at`, `tree`, `archive` and `target`. As the instance's user it runs `git archive --format=tar --output=<archive> <tree>`, `mkdir <target>` and `tar -x -f <archive> -C <target>`, then removes the archive.
+- `guest.dir.stage` takes `root`, `base`, `target`, `directory` and `paths`. It copies `base` to `target` (`cp -a --reflink=auto`), then copies in the copy's installed dependency closure and overlays `paths` (`cp -p --parents`).
+
+The dependency closure is found round by round. Each round asks one `git check-ignore --stdin -z`, finds `vendor` and `node_modules` up to the work tree, and resolves them and each link inside them with one `realpath -m`, run as the account. A resolved path outside the work tree's prefix is outside the copy. Links are read natively beneath the guest's root (`RESOLVE_IN_ROOT`), which only keeps the read inside the guest. Only links with an absolute target are rewritten, with one `xargs -0 -n 2 ln -sfn`. A dependency that resolves outside the work tree, or more than 10,000 links, answers `{"refused": "guest.stage_outside" | "guest.stage_links"}`. The stage answers `overlay` and whether the deliverable's `directory` is there.
 
 #### Handoff check writes
 
@@ -2173,11 +2212,11 @@ A parity order is once per order (`Action::replay`), as `docker.container.restar
 
 The read and the parity mode meet the [five conditions](#what-a-primitive-may-be). Each acts on one unit and holds no Orbit name: the Gateway sends the unit, its boot policy, the pinned run and every limit. The input is typed, the new run is read back, and the `systemctl` verbs are fixed in Rust.
 
-`config.apply` takes the lock the input names, for example `/etc/caddy/.orbit-publish.lock` or `/run/lock/orbit-dnsmasq.lock`, so it shares the lock with Swamp's writers of the same files. Under it, each live file must hold its `from_sha256` or already the desired bytes, or be absent when the input names no digest. Otherwise it refuses `owned_revision_conflict` before any write. It writes the changed files, runs each validator, and reloads or restarts each unit on every run. A validator comes from a fixed list, and Rust builds its command:
+`config.apply` takes the lock the input names, for example `/etc/caddy/.orbit-publish.lock` or `/run/lock/orbit-dnsmasq.lock`, so it shares the lock with Swamp's writers of the same files. Under it, each live file must hold its `from_sha256` or already the desired bytes, or be absent when the input names no digest. Otherwise it refuses `owned_revision_conflict` before any write. It writes the changed files, runs each validator, and reloads or restarts each unit on every run. The executor reports `config.apply_native_reload` when it runs the systemd jobs over D-Bus and waits for their result. A validator comes from a fixed list, and Rust builds its command:
 
 | Validator | Command |
 | --- | --- |
-| `caddy` (`config`, `user`) | `runuser -u <user> -- caddy validate --config <config> --adapter caddyfile` |
+| `caddy` (`config`, `user`) | `caddy validate --config <config> --adapter caddyfile` under the admitted account |
 | `php-fpm` (`version`, optional `fpm_config`, `ini_scan_dir`) | `php-fpm<version> -t`, with `--fpm-config` and `PHP_INI_SCAN_DIR` when given |
 | `dnsmasq` (`conf_file`, `conf_dir`, `skip_suffixes`) | `dnsmasq --test --conf-file=<conf_file> --conf-dir=<conf_dir>,<suffixes>`, the configuration the service loads |
 | `sudoers` (`file`) | `visudo -c -f` on the staged candidate set, before any live write |
@@ -2197,6 +2236,10 @@ A unit is recorded as reached before it loads; when that write fails, the unit i
 Any other order that finds a pending record refuses `config.recovery_pending` and touches nothing, so it never restores over a later writer; the Gateway retries the same step with the same input. Nothing is kept beside a managed file. Temporary files take a new name the run creates exclusively, so scratch work never touches a file it did not make.
 
 A failed write, read-back or validation puts every file back to its recorded prior state: its exact bytes, owner and mode, or absence (`config.write_failed`, `config.validate_failed`). A failed reload or restart puts the files back and loads again the units the run reached (`config.load_failed`). A restore or reload that fails during recovery answers `config.restore_failed`. A scope-by-scope pool merge is the Gateway's: it renders the whole file.
+
+#### Retire a TLS leaf scope
+
+`tls.leaf.retire` takes the absolute certificate directory, the account and its relative copy directory, a hostname, the trusted public root, and the admitted Caddyfile path, digest and publication lock. Under the lock it checks the exact file revision. It resolves the account on the Node, verifies each version's certificate signature and SAN against the supplied root and hostname, and matches each private key to its certificate. It checks file and link identity again at removal. A foreign file or changed configuration returns `owned_revision_conflict`. An already absent scope returns zero changes.
 
 #### Staged Caddy publication
 
@@ -2318,6 +2361,7 @@ An executor with the `host` family reports these features (`orbit_executor_host:
 | `file.ensure.link_guard` | `file.ensure` | `guard: {link_sha256, lock}` replaces an owned host symlink under the named publication lock. The old target must match the digest. The desired target is a no-op. |
 | `systemd.unit.read_at` | `systemd.unit.read` | `at`: the unit inside one running Incus instance, read as root through `incus exec` |
 | `systemd.unit.read_effective` | `systemd.unit.read` | `effective: true` reads one service, socket or timer's loaded paths, listener, running state and invocation |
+| `systemd.unit.read_unit_drop_ins` | `systemd.unit.read` | Effective reads include `unit_drop_in_paths`, which excludes type-wide drop-ins such as `service.d/` and keeps unit, template and prefix drop-ins. `drop_in_paths` reports every effective drop-in. |
 | `tcp.listen.read_at` | `tcp.listen.read` | `at` reads matching TCP listeners inside one running local guest |
 | `systemd.unit.restart_at` | `systemd.unit.restart` | `at`: the unit inside one running Incus instance, restarted as root through `incus exec` |
 | `systemd.unit.restart_reset_failed` | `systemd.unit.restart` | `reset_failed: true`: a `failed` unit is reset before its restart |
@@ -2328,6 +2372,7 @@ An executor with the `host` family reports these features (`orbit_executor_host:
 | `wireguard.dns_hook.insert` | `wireguard.dns_hook.ensure` | Inserts a missing DNS hook after the Interface header |
 | `file.line.ensure_at` | `file.line.ensure` | `at`: one regular file in a local container, bounded, staged, then renamed |
 | `json.ensure_at` | `json.ensure` | `at`: one JSON file in a local container; numeric guest owner |
+| `systemd.unit.ensure_uuid` | `systemd.unit.ensure` | `expect_uuid` guards a strict guest unit change with the Incus guest incarnation |
 | `systemd.unit.ensure_at` | `systemd.unit.ensure` | `at` with `strict`: the unit inside one running Incus instance, with `daemon-reload` there on `NeedDaemonReload=yes` |
 | `systemd.unit.ensure_preserve_enabled` | `systemd.unit.ensure` | `preserve_enabled: true` with `strict: true` and `enabled: false` keeps the observed boot policy during an activity change or a failed-state reset |
 | `systemd.unit.ensure_reset_failed` | `systemd.unit.ensure` | `reset_failed: true`: a `failed` unit is cleared, and a missing or inactive unit is not started |
@@ -3836,6 +3881,23 @@ The record stays small. An answer whose encoded outcome is over 4 KiB (`MAX_FIRS
 
 The option keeps the reads within the [five conditions](#what-a-primitive-may-be). Each still reads one unit or one container and holds no Orbit name. It takes one more typed value from the order and changes nothing. The answer is kept in the executor's own journal, which every order already uses.
 
+## Router network reads
+
+The router profile of `node.base_inventory` reads three things over netlink, with no program run: the `nf_tables` ruleset, the `orbit` link and the `orbit` WireGuard device. The code sits beside the netlink module of the firewall crate.
+
+`nft.ruleset.read` dumps every table, chain, rule, set, stateful object and flowtable of every family, and the elements of each set. It answers one SHA-256 over a canonical form. The form leaves out what changes while the ruleset stays the same:
+
+- handles, use counts, positions and transaction ids;
+- counter and `last` state, and a quota's consumed bytes;
+- set element expiry, and the owner's port id;
+- the elements of timeout and dynamic sets, which the kernel adds and expires with traffic.
+
+Objects sort by kind, family, table and name. Rules keep their order inside their chain, so a reordered chain gives a new digest.
+
+`network.link.read` answers one link's kind, MTU and administrative state, its addresses, and the routes whose output interface is the link in every routing table. Numbers stay numbers: `table`, `scope`, `protocol` and `kind` are the kernel's values.
+
+`wireguard.device.read` answers the device's public key, listen port and firewall mark, and each peer's allowed IPs, keepalive and endpoint. The kernel sends the device's private key and each peer's preshared key in the same answer. The parser reads each payload in place and never copies either key. Every copy of the dump, the receive buffer and each message's payload, is zeroed when it drops, also when the read fails.
+
 ## Remove an authorized key
 
 With `state: "absent"` (feature `ssh.authorized_key.ensure_absent`), `ssh.authorized_key.ensure` removes Orbit's key from the file. It removes every line that holds the key, also a line behind an options prefix such as `from="…",no-pty`. It keeps every other byte, the owner and the mode. It answers how many lines it removed, so a repeat answers 0. A missing file holds no key and answers 0. `node.remove` revokes the Gateway's and the Swamp Node's keys this way.
@@ -3916,14 +3978,14 @@ Visitor requests never enqueue follow-up jobs synchronously. Committed signed wa
 
 ### Signed power delivery
 
-With `ORBIT_EXECUTOR_POWER_ENABLED=true`, sleep and wake send one signed order over the Node's WebSocket with no SSH fallback. If no receipt arrives by the 6-second completion deadline, the Gateway performs a read-only SSH read of `/var/lib/orbit/executor/journal`:
+The PHP signed wake path sends its order over the Node's WebSocket. If no receipt arrives by the 6-second completion deadline, the Gateway performs a read-only SSH read of `/var/lib/orbit/executor/journal`:
 
 - A `done` record settles the Operation identically to a live receipt.
 - No record after order expiry fails the Operation with `executor.publish_failed` or `executor.not_accepted` and frees its lock.
 - A `seen` or `open` record schedules follow-up journal reads (1 s, then every 10 s after 30 s).
 - An unreachable Node or unprovable journal marks the Operation `interrupted` (`executor.result_unknown`), keeps the lock fenced, and retries every 10 s on the `operations` queue.
 
-Fenced `instance.start`, `instance.deploy`, and Swamp recovery sleep/wake runs receive the same journal reads to release their lock once the run is confirmed over while keeping `interrupted` and `finished_at` ([Operations](/reference/operations)).
+Fenced `instance.start`, `instance.deploy`, and Swamp wake recovery runs receive the same journal reads to release their lock once the run is confirmed over while keeping `interrupted` and `finished_at` ([Operations](/reference/operations)).
 
 If a signed wake returns `instance.container_stopped`, the Operation hands off to the Swamp wake workflow to boot the container, using `sudo -n -u orbit-executor-relay /usr/local/libexec/orbit-executor relay` on the Node for local signed orders.
 
@@ -3933,7 +3995,7 @@ Every frozen Instance remembers which engine froze it (`signed_power` on the sle
 
 1. Run `php artisan orbit:executor-parity` with both flags off and wake any `instance.frozen_unrecorded` Instances.
 2. Enable `ORBIT_EXECUTOR_WAKE_ENABLED` and `ORBIT_EXECUTOR_POWER_ENABLED`.
-3. To roll back, turn both flags off. Instances frozen by the executor still wake through it, and new sleeps return to Python.
+3. To roll back the wake flags, turn both off. Instances frozen by the executor still wake through it.
 
 ## The proof Operation
 
@@ -3953,7 +4015,21 @@ Its answer also names the bus: `engine` (whether the Gateway holds the engine ke
 
 ## Rust sleep and discard
 
-Signed `sleep` saves every non-`max` `memory.swap.max` limit in the container cgroup subtree and freezes via the Incus local API. It scans readable present and swapped pages (excluding kernel guard markers with bit 58) and atomically fsyncs the restore plan under `/var/lib/orbit/executor/power`. It then reclaims memory (waiting up to 2 seconds under the 32 MiB residual policy) and writes the asleep marker last.
+The Gateway signs `sleep` with the guest's Incus `project`, `name` and live `uuid`. The executor checks the identity before touching the guest. With a published Route, it checks that Caddy's loaded rule recognizes the asleep marker. It publishes the marker before freezing and saves every changed `memory.swap.max` limit in the cgroup subtree. Incus state changes use the local Unix socket.
+
+The executor captures readable present and swapped pages, fsyncs the restore plan and reclaims memory. More than 32 MiB of anonymous memory after reclaim triggers a clean stop for an ordinary guest. A nested fleet resumes and reports failure, keeping its running state. The receipt gives the measured `frozen` or `stopped` outcome and reclaim counters.
+
+### Executor journal read
+
+The Gateway asks the owning Node for durable evidence when a published sleep step loses its receipt.
+
+| Action | Target and input | Result |
+| --- | --- | --- |
+| `executor.journal.read` | The owning Node. Input names `operation`, `action`, `target`, `signed_ms` and `expires_ms` of the recorded order. | `receipt` with its exact result, `open`, `absent` or `unknown`. |
+
+Sleep uses `<operation-id>:sleep` for its power order. Timer quiesce and cleanup use their own step identities. The signed read runs outside the journal and the target lock. The Gateway retries a missing response with a fresh nonce under one deadline.
+
+Absence requires all three facts. The Node clock has passed expiry, the journal has no matching record and records accepts or the active executor started after expiry, and the order is still within the 24-hour retention window. A matching `seen` or `open` record keeps the order pending. On an unknown result the Gateway keeps the Instance hold and reads the journal again.
 
 `discard` removes the saved plan and limits record after a stop or fresh boot. Containers frozen by the kernel while Incus reports them running refuse with `instance.container_frozen_unmanaged`.
 

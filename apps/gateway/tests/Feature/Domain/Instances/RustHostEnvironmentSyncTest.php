@@ -7,7 +7,7 @@ use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Instances\Environment\InstanceEnvironmentContext;
 use App\Domain\Instances\Environment\NativeInstanceEnvironmentSync;
 use App\Domain\Instances\Environment\RustInstanceEnvironmentSync;
-use App\Domain\Instances\RustInstanceAdmission;
+use App\Domain\Instances\RustInstanceUnregister;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
@@ -240,7 +240,7 @@ it('never binds the host unregister plan to a production Instance, though app-pr
         'native_destroy' => ['native_runtime' => ['processes' => [], 'schedules' => []]]];
 
     expect($instance->refresh()->placedOnAppDev())->toBeFalse()
-        ->and(app(RustInstanceAdmission::class)->unregister($instance, $input, 'operator', null))->toBeNull()
+        ->and(app(RustInstanceUnregister::class)->admit($instance, $input, 'operator', null))->toBeNull()
         ->and(Operation::query()->count())->toBe(0);
 });
 

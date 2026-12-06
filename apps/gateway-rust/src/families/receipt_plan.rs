@@ -10,6 +10,7 @@ use super::gateway::release;
 use super::instance::seed_copy;
 use super::instance::transfer;
 use super::instance::{clone, create, migrate, restore};
+use super::instance_fleet::power as instance_power;
 
 use crate::{
     activity_http::gateway_db,
@@ -79,7 +80,12 @@ fn bound_step(plan: &Value, step: &StepRow, local: bool) -> bool {
                     .split_once(':')
                     .is_some_and(|(owner, _)| owner == node)));
     }
-    plan["participants"].is_null() && step.target == node
+    plan["participants"].is_null()
+        && (step.target == node
+            || (plan["kind"] == "instance.sleep"
+                && instance_power::is_sleep_step(step)
+                && plan["fence"] == format!("instance:{}", step.target)
+                && spec["target"] == step.target))
 }
 
 fn evidence(spec: &Value, stdout: &str) -> bool {
@@ -106,6 +112,9 @@ fn evidence(spec: &Value, stdout: &str) -> bool {
                 || spec["counter_required"].is_object()
                 || spec["counter_floor"].is_object()));
     exact
+        && spec["guest_uuid"]
+            .as_str()
+            .is_none_or(|uuid| value["config"]["volatile.uuid"] == uuid)
         && spec["counter_required"]
             .as_object()
             .is_none_or(|required| counter(&value, &required["chain"], &required["rule"]).is_some())
@@ -554,6 +563,9 @@ async fn advance_with_transport(
             if (plan["dynamic"] == true) != planner.is_some() {
                 return Err(engine::fail("engine.plan_mismatch"));
             }
+            let sleep_graph = row.kind == "instance.sleep"
+                && serde_json::from_str::<Value>(&row.input)
+                    .is_ok_and(|input| input["sleep_plan"].is_object());
             let analytics = row.kind == analytics_enable::KIND;
             if analytics {
                 analytics_enable::assert_hold(&mut tx, &row).await?;
@@ -637,6 +649,16 @@ async fn advance_with_transport(
                                 .iter()
                                 .any(|other| other.name == verified && other.status != "done")
                         });
+                }
+                if sleep_graph
+                    && steps.iter().any(|other| {
+                        instance_power::is_sleep_step(other)
+                            && (other.status == "done"
+                                || other.error_code.as_deref()
+                                    == Some("instance.container_sleep_incomplete"))
+                    })
+                {
+                    return false;
                 }
                 (published_resource(&plan, spec(step), step, &steps)
                     || spec(step)["cleanup_after"].as_str().is_some_and(|parent| {
@@ -742,6 +764,26 @@ async fn advance_with_transport(
                 }
             }
             if let Some(step) = waiting.filter(|step| {
+                sleep_graph
+                    && deadline
+                    && journaled_publication(step, spec(step))
+                    && (stop || step.resend_at_ms.is_some_and(|at| now >= at))
+            }) {
+                // A sleep graph never repeats a published write. The next deadline reads the same
+                // order, while a late receipt can still settle it immediately.
+                let due = now + 10_000;
+                engine::step_update(&mut tx, step.id, "resend_at_ms=?", vec![json!(due)]).await?;
+                tx.commit().await?;
+                drop(_writer);
+                return engine::schedule_deadline(
+                    id,
+                    &format!("reconcile-{}", step.name),
+                    now / 1000,
+                    due,
+                )
+                .await;
+            }
+            if let Some(step) = waiting.filter(|step| {
                 seed && journaled_publication(step, spec(step))
                     && (stop
                         || step
@@ -811,6 +853,20 @@ async fn advance_with_transport(
                     continue;
                 }
                 if fleet_rollout && !rollout::admit_node(&mut tx, &row, step).await? {
+                    tx.commit().await?;
+                    continue;
+                }
+                if sleep_graph
+                    && step.first_order_expires_ms.is_none()
+                    && !instance_power::runtime_matches(&mut tx, &row).await?
+                {
+                    engine::step_update(
+                        &mut tx,
+                        step.id,
+                        "status='failed', done_ms=?, error_code='instance.sleep_target_changed'",
+                        vec![json!(now)],
+                    )
+                    .await?;
                     tx.commit().await?;
                     continue;
                 }
@@ -1315,7 +1371,9 @@ async fn advance_with_transport(
             if spec["action"] == "file.sealed.ensure" && step.name == agent_rekey::WRITE_STEP {
                 input["sealed"] = json!(agent_rekey::sealed_transfer(id).await?);
             }
-            if step.name == "power-transition" && matches!(step.action.as_str(), "sleep" | "wake") {
+            if (step.name == "power-transition" && matches!(step.action.as_str(), "sleep" | "wake"))
+                || instance_power::is_sleep_step(&step)
+            {
                 input = json!({"power_check": spec["power_check"], "input": input});
             }
             if spec["seal_environment"] == true {
@@ -1782,6 +1840,14 @@ pub(super) async fn on_receipt_plan(
     line: Value,
     planner: Option<Planner>,
 ) -> laravel::Result<()> {
+    let (line, message_id) = if line["line"].is_object() {
+        (
+            line["line"].clone(),
+            line["message_id"].as_str().map(str::to_owned),
+        )
+    } else {
+        (line, None)
+    };
     let Some((id, name)) = engine::receipt_step(&line)? else {
         return Ok(());
     };
@@ -1824,12 +1890,32 @@ pub(super) async fn on_receipt_plan(
         {
             return Ok(());
         }
+        let sleep_graph =
+            row.kind == "instance.sleep" && plan["steps"]["sleep"]["action"] == "sleep";
+        if sleep_graph {
+            let publication = &state["engine"]["receipt_publication"];
+            let attempt = message_id.as_deref().and_then(|message| {
+                if line["status"] == "refused" {
+                    message.strip_prefix("refused-")
+                } else {
+                    Some(message)
+                }
+            });
+            if publication["step"] != name
+                || publication["nonce"].as_str() != attempt
+                || attempt.is_none()
+            {
+                return Ok(());
+            }
+        }
         let Some(mut result) = mutation_result(step, &line, &format!("{id}:{name}"), spec, &steps)
         else {
             return Ok(());
         };
         if read_deadline(step, spec, None).is_some_and(|due| engine::now_ms() >= due) {
             result = read_timeout(spec);
+        } else if sleep_graph && instance_power::is_sleep_step(step) {
+            instance_power::record_sleep_receipt(&mut tx, id, &line, "nats").await?;
         }
         receipt_bound::record(&mut tx, step, result).await?;
         tx.commit().await?;
@@ -1873,7 +1959,9 @@ fn mutation_result(
             restore::output_evidence(&step.action, stdout)
         });
     }
-    if step.name == "power-transition" && matches!(step.action.as_str(), "sleep" | "wake") {
+    if (step.name == "power-transition" && matches!(step.action.as_str(), "sleep" | "wake"))
+        || instance_power::is_sleep_step(step)
+    {
         return receipt_bound::result(step, line, identity, "schedule-power", |_| false);
     }
     let result = receipt_bound::result(step, line, identity, mutation_success(spec), |stdout| {
@@ -1957,8 +2045,11 @@ async fn apply_journal(
         return Ok(());
     }
     let spec = &plan["steps"][&step.name];
+    let known_expired = plan["kind"] == "instance.sleep"
+        && journal["result"]["status"] == "failed"
+        && journal["result"]["code"] == "executor.order_expired";
     let receipt = match journal["result"].as_str() {
-        Some("absent") => {
+        Some("absent") | None if journal["result"] == "absent" || known_expired => {
             engine::step_update(tx, step.id, "first_order_expires_ms=null", vec![]).await?;
             step.first_order_expires_ms = None;
             Some(receipt_bound::Receipt::Failed {
@@ -1974,6 +2065,9 @@ async fn apply_journal(
         ),
     };
     if let Some(receipt) = receipt {
+        if instance_power::is_sleep_step(&step) && step.first_order_expires_ms.is_some() {
+            instance_power::record_sleep_receipt(tx, id, &journal["result"], "journal").await?;
+        }
         steps[index].status = match &receipt {
             receipt_bound::Receipt::Done(output) => {
                 steps[index].output = Some(output.clone());

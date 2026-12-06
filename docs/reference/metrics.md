@@ -68,7 +68,11 @@ The member cleanup stops units with an Orbit-owned effective fragment, removes d
 
 On Incus Nodes, Orbit checks that root owns the shared service drop-in and that it matches the stock digest. Orbit leaves the drop-in in place.
 
-The allow rules restrict no other Node: the `orbit:wireguard-members` rule already admits every WireGuard member to every port. Narrowing that is a firewall follow-up.
+Enable tags its allows on the member's WireGuard interface and address. Disable removes a tagged rule only when its action, source, destination, interface, port, protocol and direction still match. Older untagged rules stay in place and appear in `residue`.
+
+When FPM or Caddy stops exposing metrics, enable removes its old tagged allow and deny together.
+
+The `orbit:wireguard-members` rule already admits every WireGuard member to every port. Narrowing that is a firewall follow-up.
 
 A member or Metrics Node whose executor lacks the actions is refused with `metrics.executor_unavailable` (409); `details.converge` lists the Nodes to converge with `node:converge <node> --base`. Without a Metrics Node and with no role transition running, enable and disable record only the preference. Same-key retries return the existing Operation. Use a new key after a failed Operation to reconcile from live state.
 

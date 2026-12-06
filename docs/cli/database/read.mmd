@@ -1,6 +1,6 @@
 sequenceDiagram
   %% Target design: coordinator 2026-11-02 (a read as the connection's own user, inside READ ONLY); docs/reference/executor.md#database-reads.
-  %% Engine flow (phase 1): a read on a managed PostgreSQL or MySQL server runs on the server Node's executor through sqlx, with no client program. SQLite files and registered external databases answer database.executor_unavailable until they move too (phase 1, PR 2).
+  %% Engine flow (phase 1): every read runs on an executor with no client program. This chart shows a managed PostgreSQL or MySQL server. A registered external database's read is the same read step on the Gateway Node's executor, and a SQLite file's read is one step on the file's Node, as its owner. Without the Rust database family the Gateway refuses a read (database.executor_unavailable); it has no Swamp path.
   %% status: draft
   %% command: database:query
   %% kind: database.read
@@ -26,7 +26,7 @@ sequenceDiagram
   %%> - one statement (`database.sql_multiple_statements`); a write needs `--write` (`database.write_required`)
   %%> - a read uses only the read subset: one SELECT, WITH, SHOW, EXPLAIN or DESCRIBE and the listed functions (`database.query_refused`)
   %%> - your Node has an access grant to the Gateway Node, which reaches Node 12 (`node_access.required`)
-  %%> - the connection is on an active MySQL or PostgreSQL Database server; a SQLite file or a registered external database answers `database.executor_unavailable` for now
+  %%> - the Gateway runs the Rust `database` family; otherwise `database.executor_unavailable`, and nothing is recorded
   %%> - Node 12 can run the read: the server's Docker Process is running, the Node's database recipient is enrolled and its executor reports the read actions; otherwise `database.executor_unavailable` with a reason, and nothing is recorded
   %%> Result:
   %%> - task #5170; the SQL waits encrypted in the execution intent and never enters the task's input
@@ -37,12 +37,15 @@ sequenceDiagram
   GW->>N: Inspect the server's run<br/>docker.container.read
   %%> What it does:
   %%> - reads the server container's exact run: its id and start
+  %%> - a registered external database or a SQLite file has no container, so its read starts at the next step
   GW->>N: Run the read<br/>database.sql.read
   %%> Sealed:
   %%> - the connection's password and the SQL, sealed to Node 12's database recipient; never in the order's input or a log
   %%> The read:
   %%> - logs in as the connection's own user at the server's published port, on the exact run: PostgreSQL with TLS preferred, MySQL over TLS
   %%> - runs inside a READ ONLY transaction with a 30-second limit, then rolls back; no client program runs
+  %%> - an external database: the same read from the Gateway Node's executor, at the stored host and port, TLS preferred
+  %%> - a SQLite file: a helper that becomes the file's owner opens it read only, and an authorizer refuses writes, attachments and extensions
   %%> - a catalog read runs a fixed catalog query; a describe table is checked again before it reaches SQL
   %%> Limits:
   %%> - at most 500 rows or 64 KiB of values; beyond that the answer says truncated

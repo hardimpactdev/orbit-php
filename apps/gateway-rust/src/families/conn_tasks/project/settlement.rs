@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::{
     RoutineIntent, Snapshot, configured,
     detect::{
+        groups,
         run::{Admitted, Prepared, run},
         write::write,
     },
@@ -148,6 +149,7 @@ async fn project(
     now: &str,
     detect: Option<Result<Prepared, &'static str>>,
 ) -> laravel::Result<Result<Value, &'static str>> {
+    let mut admitted: Option<groups::Admitted> = None;
     let (snapshot, mut result) = match row.kind.as_str() {
         "project.routine" => {
             let intent: RoutineIntent = serde_json::from_str(&row.input).map_err(|_| mismatch())?;
@@ -161,24 +163,49 @@ async fn project(
         "project.detect" => {
             let intent: DetectIntent = serde_json::from_str(&row.input).map_err(|_| mismatch())?;
             // The policy check is part of the run: a Project it does not configure fails with its own code.
-            if intent.open || intent.project.id != row.target_id {
+            if intent.project.id != row.target_id {
                 return Err(mismatch());
             }
-            match detect.ok_or_else(mismatch)? {
+            let prepared = match detect.ok_or_else(mismatch)? {
                 Err(code) => return Ok(Err(code)),
-                Ok(prepared) => {
-                    let result = write(tx, row.target_id, &prepared, now).await?;
-                    (intent.project, result)
+                Ok(prepared) => prepared,
+            };
+            // Admission is planned before the inspection is written: an ambiguous match fails the run with nothing written.
+            let request = prepared.request.clone().filter(|_| intent.open);
+            let plan = match &request {
+                Some(request) if settings_match(tx, &intent.project).await? => {
+                    match groups::plan(tx, row.target_id, request).await? {
+                        Err(code) => return Ok(Err(code)),
+                        Ok(plan) => Some(plan),
+                    }
                 }
+                _ => None,
+            };
+            let mut result = write(tx, row.target_id, &prepared, now).await?;
+            if let Some(request) = &request {
+                result["requests"] = json!([request]);
             }
+            if let (Some(request), Some(plan)) = (&request, plan) {
+                let models = groups::models(tx, row.target_id, &prepared.gateway_models).await?;
+                admitted =
+                    Some(groups::apply(tx, row.target_id, request, plan, &models, now).await?);
+            }
+            (intent.project, result)
         }
         "project.observe" => observe(tx, id, row, state, now).await?,
         _ => return Err(mismatch()),
     };
 
-    result["admitted_group_ids"] = json!([]);
+    result["admitted_group_ids"] = json!(
+        admitted
+            .as_ref()
+            .map(|admitted| admitted.group_ids.clone())
+            .unwrap_or_default()
+    );
     if !settings_match(tx, &snapshot).await? {
         result["admission_blocked"] = json!("project_settings_changed");
+    } else if let Some(blocked) = admitted.and_then(|admitted| admitted.blocked) {
+        result["admission_blocked"] = json!(blocked);
     }
     Ok(Ok(result))
 }
@@ -436,7 +463,16 @@ async fn settle(
             None => row.started_at.or_else(|| Some(now.clone())),
         };
         match outcome {
-            Ok(result) => ("succeeded", None, Some(result), start, None),
+            Ok(result) => {
+                // As admit() does: the Operation names the maintenance group it admitted last.
+                if let Some(group) = result["admitted_group_ids"]
+                    .as_array()
+                    .and_then(|ids| ids.last())
+                {
+                    state["maintenance_group_id"] = group.clone();
+                }
+                ("succeeded", None, Some(result), start, None)
+            }
             Err(code) => (
                 "failed",
                 Some(code),
@@ -614,6 +650,237 @@ mod tests {
         db::DatabaseManager,
     };
 
+    /// An open inspection of the proof fixture Project 900001 settled with `groups` planted (brief, status) and the Project's
+    /// check `check`: the Operation row, the inspection's commit and the number of top-level groups after settle.
+    async fn open_settle(
+        groups: &[&str],
+        check: &str,
+    ) -> laravel::Result<(Value, Option<String>, i64)> {
+        let request: Value = serde_json::from_str(include_str!(
+            "../../../../../gateway/tests/Fixtures/project-maintenance/package-request.json"
+        ))
+        .unwrap();
+        let db = DatabaseManager::new(&Database::default(), ".")
+            .connect(ConnectionConfig::new("sqlite::memory:"))?;
+        let mut tx = db.begin().await?;
+        tx.query(laravel::db::sqlx::AssertSqlSafe(
+            include_str!("../../../../swamp/project/admission/tasks.sql").to_owned(),
+        ))
+        .statement()
+        .await?;
+        for statement in [
+            "create table operations (id integer primary key, kind text, operation_version integer,
+             target_type text, target_id integer, input text, state text, status text, sequence integer,
+             cancel_requested_at text, started_at text, finished_at text, error_code text, result text,
+             current_step text, failed_step text, lock_key text, updated_at text)",
+            "create table projects (id integer primary key, maintenance integer, repository_url text, default_branch text,
+             task_check text, source_access text, task_implementer_model text, task_reviewer_model text)",
+            "create table project_inspections (project_id integer primary key, source_commit text,
+             manifests text, sources text, targets text, blocked text, registry_checked_at text,
+             inspected_at text, created_at text, updated_at text)",
+            "create table project_registry_facts (id integer primary key, ecosystem text, name text, facts text,
+             fetched_at text, created_at text, updated_at text, unique (ecosystem, name))",
+            "create table rust_firewall_notices (type text, fleet integer, notice text)",
+            "create table settings (scope_type text, scope_id integer, key text, value text, is_secret integer)",
+            "create table activity_log (id integer primary key, log_name text, description text, subject_type text,
+             subject_id integer, properties text, request_id text, command text, status text, created_at text, updated_at text)",
+            "create table agent_threads (id integer primary key)",
+            "create table task_comments (id integer primary key)",
+            "insert into settings values ('gateway', 0, 'extension.tasks.enabled', '1', 0)",
+        ] {
+            tx.query(statement).statement().await?;
+        }
+        let repository = "https://github.com/orbit--proof/detect-fixture.git";
+        tx.query("insert into projects values (900001, 1, ?, 'main', ?, 'github_app', null, null)")
+            .bind(repository)
+            .bind(check)
+            .statement()
+            .await?;
+        let brief = request["input"]["brief"].as_str().unwrap();
+        for status in groups {
+            tx.query("insert into tasks (project_id, title, brief, status, orchestration, mode, assistance_requested)
+                values (900001, 'Planted', ?, ?, 'external', 'automatic', 0)")
+                .bind(brief)
+                .bind(*status)
+                .statement()
+                .await?;
+        }
+        let state = json!({"swamp_run_id": "engine-7", "engine": {"owner": "rust", "local_plan": "project.detect",
+            "start_pending": true, "budget_seconds": 900, "deadline_ms": crate::engine::now_ms() + 60_000}});
+        let input = json!({"project": {"id": 900001, "repository": repository, "default_branch": "main",
+            "check": "composer check"}, "open": true});
+        tx.query("insert into operations (id, kind, operation_version, target_type, target_id, input, state, status, sequence)
+            values (7, 'project.detect', 1, 'project', 900001, ?, ?, 'queued', 0)")
+            .bind(input.to_string())
+            .bind(state.to_string())
+            .statement()
+            .await?;
+        let prepared = Prepared {
+            commit: "b".repeat(40),
+            manifests: serde_json::Map::new(),
+            changed: 0,
+            sources: None,
+            registries_checked_at: None,
+            updates: None,
+            fetched: Vec::new(),
+            request: Some(request),
+            gateway_models: (None, None),
+        };
+        settle(&mut tx, 7, false, Some(Ok(prepared))).await?;
+        let (status, error, result, state) = tx
+            .query("select status, error_code, result, state from operations where id = 7")
+            .select_one_as::<(String, Option<String>, Option<String>, String)>()
+            .await?
+            .unwrap();
+        let inspected = tx
+            .query("select source_commit from project_inspections where project_id = 900001")
+            .select_as::<(String,)>()
+            .await?
+            .into_iter()
+            .next()
+            .map(|(commit,)| commit);
+        let (count,) = tx
+            .query("select count(*) from tasks where parent_id is null")
+            .select_one_as::<(i64,)>()
+            .await?
+            .unwrap();
+        let state: Value = serde_json::from_str(&state).unwrap();
+        let row = json!({"status": status, "error_code": error, "maintenance_group_id": state["maintenance_group_id"],
+            "result": result.map(|text| serde_json::from_str::<Value>(&text).unwrap())});
+        Ok((row, inspected, count))
+    }
+
+    /// The settlement transaction is deferred, but its first statement writes (`update operations set id = id`), so a PHP
+    /// writer holding the lock when settle starts makes it wait (busy timeout) rather than fail on a stale snapshot: no read
+    /// precedes the write lock, which is what `BEGIN IMMEDIATE` would add.
+    #[tokio::test]
+    async fn a_concurrent_writer_delays_settlement_without_failing_it() -> laravel::Result<()> {
+        use laravel::db::sqlx::{
+            self, Connection as _,
+            sqlite::{SqliteConnectOptions, SqliteConnection},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("gateway.sqlite");
+        let db = DatabaseManager::new(&Database::default(), directory.path()).connect(
+            ConnectionConfig::sqlite(
+                SqliteConnectOptions::new()
+                    .filename(&file)
+                    .create_if_missing(true),
+            ),
+        )?;
+        let mut setup = db.begin().await?;
+        setup
+            .query(
+                "create table operations (id integer primary key, kind text, operation_version integer, target_type text,
+                 target_id integer, lock_key text, input text, state text, status text, sequence integer, started_at text,
+                 cancel_requested_at text, note text)",
+            )
+            .statement()
+            .await?;
+        setup
+            .query(
+                "insert into operations (id, kind, operation_version, target_type, target_id, input, state, status, sequence)
+                 values (7, 'project.detect', 1, 'project', 32, '{}', '{}', 'succeeded', 1)",
+            )
+            .statement()
+            .await?;
+        setup.commit().await?;
+        // PHP holds the write lock, writes, and commits a moment later.
+        let (locked, held) = tokio::sync::oneshot::channel::<()>();
+        let php_file = file.clone();
+        let release = tokio::spawn(async move {
+            let mut php =
+                SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&php_file))
+                    .await
+                    .unwrap();
+            let mut writing = php.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("update operations set note = 'php' where id = 7")
+                .execute(&mut *writing)
+                .await
+                .unwrap();
+            let _ = locked.send(());
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            writing.commit().await.unwrap();
+        });
+        held.await.unwrap();
+        let mut tx = db.begin().await?;
+        // An ended Operation: settle takes the write lock, reads it and changes nothing.
+        settle(&mut tx, 7, false, None).await?;
+        tx.commit().await?;
+        release.await.unwrap();
+        let (note,) = db
+            .begin()
+            .await?
+            .query("select note from operations where id = 7")
+            .select_one_as::<(String,)>()
+            .await?
+            .unwrap();
+        assert_eq!(note, "php");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_open_inspection_admits_its_group_and_names_it() -> laravel::Result<()> {
+        let (row, inspected, groups) = open_settle(&[], "composer check").await?;
+        assert_eq!(
+            (row["status"].as_str(), inspected.as_deref(), groups),
+            (Some("succeeded"), Some("b".repeat(40).as_str()), 1)
+        );
+        let admitted = &row["result"]["admitted_group_ids"];
+        assert_eq!(
+            (
+                admitted.as_array().map(Vec::len),
+                &row["maintenance_group_id"]
+            ),
+            (Some(1), &admitted[0])
+        );
+        assert!(
+            row["result"]["requests"][0]["key"]
+                .as_str()
+                .unwrap()
+                .starts_with("batch-")
+        );
+        assert!(row["result"].get("admission_blocked").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_match_fails_the_run_and_writes_nothing() -> laravel::Result<()> {
+        let (row, inspected, groups) =
+            open_settle(&["backlog", "backlog"], "composer check").await?;
+        assert_eq!(
+            (
+                row["status"].as_str(),
+                row["error_code"].as_str(),
+                inspected,
+                groups
+            ),
+            (
+                Some("failed"),
+                Some("project.maintenance_ambiguous"),
+                None,
+                2
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn changed_project_settings_block_admission_and_keep_the_inspection()
+    -> laravel::Result<()> {
+        let (row, inspected, groups) = open_settle(&[], "composer test").await?;
+        assert_eq!(
+            (row["status"].as_str(), inspected.is_some(), groups),
+            (Some("succeeded"), true, 0)
+        );
+        assert_eq!(row["result"]["admitted_group_ids"], json!([]));
+        assert_eq!(
+            row["result"]["admission_blocked"],
+            json!("project_settings_changed")
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn detect_projects_once_and_preserves_registry_data() -> laravel::Result<()> {
         let db = DatabaseManager::new(&Database::default(), ".")
@@ -725,6 +992,8 @@ mod tests {
                     registries_checked_at: None,
                     updates: None,
                     fetched: Vec::new(),
+                    request: None,
+                    gateway_models: (None, None),
                 })
             })
         };

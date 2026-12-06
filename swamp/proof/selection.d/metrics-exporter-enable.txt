@@ -1,0 +1,3 @@
+apps/gateway/app/Domain/Metrics/RustMetricsExporterAdmission.php metrics:exporter:enable
+swamp/proof/metrics/exporter-enable.cases.yaml metrics:exporter:enable
+swamp/proof/runner/step_ops/metrics_exporter_enable.py metrics:exporter:enable

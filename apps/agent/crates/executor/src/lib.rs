@@ -132,6 +132,8 @@ impl Run for Families {
             Action::DotenvEnsure => host(order, orbit_executor_host::dotenv_ensure, applied),
             Action::DotenvGuestMerge => host(order, orbit_executor_host::guest_dotenv_merge, json),
             Action::ExecutableInspect => host(order, orbit_executor_host::executable_inspect, json),
+            // The core serves this from the same journal that accepts and completes orders.
+            Action::ExecutorJournalRead => Outcome::failed("executor.journal_unavailable"),
             Action::FileCreateIfAbsent => host(order, orbit_executor_host::file_create_if_absent, applied),
             Action::FileDeleteIfDigest => host(order, orbit_executor_host::file_delete_if_digest, applied),
             Action::FileDownloadEnsure => host(order, orbit_executor_host::download_ensure, json),
@@ -161,6 +163,7 @@ impl Run for Families {
                 orbit_executor_git::fetch_with_private(system, input, orbit_executor_host::NodeSystem::private_order_blob)
             }),
             Action::GitHistoryRead => git(order, orbit_executor_git::history_read),
+            Action::GitTreeExport => git(order, orbit_executor_git::tree_export),
             Action::GitMerge => git(order, orbit_executor_git::worktree_merge),
             Action::GitRefEnsure => git(order, orbit_executor_git::ref_ensure),
             Action::GitRefPush => git(order, orbit_executor_git::ref_push),
@@ -226,8 +229,10 @@ impl Run for Families {
             Action::MysqlDump => host(order, orbit_executor_host::mysql_dump, json),
             Action::MysqlRestore => host(order, orbit_executor_host::mysql_restore, applied),
             Action::NetnsEnsure => host(order, orbit_executor_host::netns_ensure, json),
+            Action::NetworkLinkRead => netread(order, orbit_executor_firewall::netread::link_read),
             Action::NftChainRead => host(order, orbit_executor_host::nft_chain_read, json),
             Action::NftCounterRead => host(order, orbit_executor_host::nft_counter_read, json),
+            Action::NftRulesetRead => netread(order, orbit_executor_firewall::netread::ruleset_read),
             Action::NftTableEnsure => host(order, orbit_executor_host::nft_table_ensure, applied),
             Action::PackageEnsure => host(order, orbit_executor_host::package_ensure, applied),
             Action::PackageRead => host(order, orbit_executor_host::package_read, json),
@@ -298,6 +303,8 @@ impl Run for Families {
                 orbit_executor_instance::t3_thread_send(&system, order, std::path::Path::new(&recipient))
                     .map_or_else(|failure| Outcome::failed(failure.code), json)
             }
+            Action::GuestDirStage => host(order, orbit_executor_host::guest_dir_stage, json),
+            Action::GuestFileWrite => host(order, orbit_executor_host::guest_file_write, json),
             Action::GuestOutputRead => host(order, orbit_executor_host::guest_output_read, json),
             Action::GuestPathClear => host(order, orbit_executor_host::guest_path_clear, json),
             Action::GuestReceiptRead => host(order, orbit_executor_host::guest_receipt_read, json),
@@ -305,6 +312,7 @@ impl Run for Families {
             Action::TcpListenRead => host(order, orbit_executor_host::tcp_listen_read, json),
             Action::TcpSendQueueRead => host(order, orbit_executor_host::tcp_send_queue_read, json),
             Action::TlsEnsureCsr => route(order, orbit_executor_route::ensure_csr, output),
+            Action::TlsLeafRetire => host(order, orbit_executor_host::tls_leaf_retire, applied),
             Action::UfwEnsureRule => ufw(order),
             Action::UfwRuleList => ufw_list(order),
             Action::UserTtyRead => host(order, orbit_executor_host::user_tty_read, json),
@@ -321,6 +329,7 @@ impl Run for Families {
             Action::WireguardLinkRead => host(order, orbit_executor_host::wireguard_link_read, json),
             Action::WireguardPeersEnsure => host(order, orbit_executor_host::wireguard_peers_ensure, applied),
             Action::WireguardDnsHookEnsure => host(order, orbit_executor_host::wireguard_dns_hook_ensure, applied),
+            Action::WireguardDeviceRead => netread(order, orbit_executor_firewall::netread::device_read),
             Action::WireguardPeersRead => host(order, orbit_executor_host::wireguard_peers_read, json),
         }
     }
@@ -331,12 +340,17 @@ impl Families {
     fn sleep(&self, order: &VerifiedOrder) -> Outcome {
         let started = std::time::Instant::now();
         let target = order.target().as_str();
-        let checked = if order.power_check() == PowerCheck::Route {
-            self.0.require_sleep_route(target)
+        let route = order.power_check() == PowerCheck::Route;
+        let result = if order.input().is_null() {
+            // Orders already issued before the cutover still reconcile through the same primitive.
+            let checked = if route { self.0.require_sleep_route(target) } else { Ok(()) };
+            checked.and_then(|()| self.0.sleep(target, order.operation().as_str()))
         } else {
-            Ok(())
+            serde_json::from_value::<orbit_executor_power::SleepGuest>(order.input().clone())
+                .map_err(|_| std::io::Error::other(orbit_executor_power::SLEEP_TARGET_CHANGED))
+                .and_then(|guest| self.0.sleep_bound(target, order.operation().as_str(), &guest, order.power_check()))
         };
-        match checked.and_then(|()| self.0.sleep(target, order.operation().as_str())) {
+        match result {
             Ok(receipt) => {
                 // This includes receipt and marker fsync, which cannot time their own publication.
                 log(&format!(
@@ -354,6 +368,7 @@ impl Families {
                 Outcome::failed(match error.to_string().as_str() {
                     code @ ("instance.container_frozen_unmanaged"
                         | orbit_executor_power::SLEEP_INCOMPLETE
+                        | orbit_executor_power::SLEEP_TARGET_CHANGED
                         | orbit_executor_power::ROUTE_UNREADY
                         | orbit_executor_power::READERS_BUSY) => code,
                     _ => "instance.container_freeze_failed",
@@ -486,6 +501,9 @@ fn log(line: &str) {
     eprintln!("{line}");
 }
 
+/// The subcommand of the SQLite read helper, routed to [`main`] by both binaries.
+pub use orbit_executor_host::SQLITE_READ_SUBCOMMAND;
+
 /// Runs the executor service, relay, or typed guest helper and returns its exit code.
 pub fn main(args: &[String]) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -498,13 +516,14 @@ pub fn main(args: &[String]) -> i32 {
                 writeln!(io::stdout().lock(), "{}", u32::from(changed))
                     .map_err(|error| error.to_string())
             }),
+        [orbit_executor_host::SQLITE_READ_SUBCOMMAND] => orbit_executor_host::sqlite_read_helper(),
         ["relay"] => relay::relay(
             Path::new(SOCKET_PATH),
             io::stdin().lock(),
             io::stdout().lock(),
         )
         .map_err(|error| error.to_string()),
-        _ => Err("usage: orbit-agent execute serve | relay | firewall-restore <table> <interface> <port> | git-guarded-branch-rename".to_owned()),
+        _ => Err("usage: orbit-agent execute serve | relay | firewall-restore <table> <interface> <port> | git-guarded-branch-rename | sqlite-read".to_owned()),
     };
     match result {
         Ok(()) => 0,
@@ -700,6 +719,26 @@ fn ufw(order: &VerifiedOrder) -> Outcome {
                 Outcome::failed(failure.code)
             }
         }
+}
+
+/// One netlink read of the router inventory (`network.link.read`, `nft.ruleset.read`, `wireguard.device.read`). A failure's
+/// code goes to the Gateway, its detail only to the log; an answer too large for one reply fails.
+fn netread<T: serde::Serialize>(
+    order: &VerifiedOrder,
+    read: fn(&serde_json::Value) -> Result<T, orbit_executor_firewall::Failure>,
+) -> Outcome {
+    read(order.input()).map_or_else(
+        |failure| {
+            log(&format!("{} {} failed: {} {}", order.action(), order.operation(), failure.code, failure.detail));
+            Outcome::failed(failure.code)
+        },
+        |answer| {
+            bounded_output(serde_json::json!(answer).to_string()).unwrap_or_else(|bytes| {
+                log(&format!("{} {} failed: network.output_too_large {bytes} bytes", order.action(), order.operation()));
+                Outcome::failed("network.output_too_large")
+            })
+        },
+    )
 }
 
 /// `ufw.rule.list`: the added rules under one comment prefix as JSON in the receipt's output. It changes nothing.

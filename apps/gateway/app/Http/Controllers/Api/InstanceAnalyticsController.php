@@ -7,9 +7,9 @@ namespace App\Http\Controllers\Api;
 use App\Actions\Analytics\RecordAnalyticsIntentAction;
 use App\Actions\Analytics\ShowInstanceAnalyticsAction;
 use App\Actions\Analytics\ShowInstanceAnalyticsStatsAction;
-use App\Actions\Analytics\StartRustAnalyticsDisableAction;
 use App\Data\Analytics\InstanceAnalyticsData;
 use App\Data\Operations\OperationData;
+use App\Domain\Shared\ResourceOperationException;
 use App\Http\Authorization\RequiresNodeAccess;
 use App\Http\Authorization\ServingNode;
 use App\Http\Controllers\Controller;
@@ -33,21 +33,15 @@ final class InstanceAnalyticsController extends Controller
         Instance $instance,
         RecordAnalyticsIntentAction $action,
     ): JsonResponse {
-        $operation = $action->execute($instance, true, $request->hosts(), $request->timezone(), $request->goals());
+        $operation = $action->execute($instance, $request->hosts(), $request->timezone(), $request->goals());
 
         return response()->json(['data' => OperationData::fromModel($operation)->toArray(), 'meta' => ['request_id' => $request->attributes->getString('orbit.request_id')]], 202);
     }
 
     #[StartsOperation('analytics.disable')]
-    public function disable(
-        Request $request,
-        Instance $instance,
-        RecordAnalyticsIntentAction $action,
-        StartRustAnalyticsDisableAction $rust,
-    ): JsonResponse {
-        $operation = $rust->execute($request, $instance) ?? $action->execute($instance, false);
-
-        return response()->json(['data' => OperationData::fromModel($operation)->toArray(), 'meta' => ['request_id' => $request->attributes->getString('orbit.request_id')]], 202);
+    public function disable(Request $request, Instance $instance): JsonResponse
+    {
+        throw new ResourceOperationException('analytics.gateway_unavailable', 'The Gateway could not reach the handler for this family.', 503);
     }
 
     public function stats(Request $request, Instance $instance, ShowInstanceAnalyticsStatsAction $action): JsonResponse

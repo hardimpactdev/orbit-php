@@ -42,7 +42,7 @@ final readonly class ContainerProcesses
      * @param  Collection<int, Process>  $records
      * @return list<array{id:int,name:string,content:string,environment:?string,desired:string}>
      */
-    private function render(Instance $instance, Collection $records, bool $migrate): array
+    private function render(Instance $instance, Collection $records, bool $migrate, bool $legacy = false): array
     {
         $port = $this->vitePort($instance, $records);
         $units = [];
@@ -52,8 +52,9 @@ final readonly class ContainerProcesses
             if ($target->container === null || $process->runtime !== ProcessRuntime::Systemd) {
                 throw new ResourceOperationException('process.target_unsupported', "Process [{$process->id}:{$process->name}] must use systemd in an Instance container.", 409);
             }
-            $units[] = ['id' => $process->id, 'name' => $this->systemd->unitName($process), 'content' => $this->systemd->render($process, $target, resolveNames: ! $migrate),
-                'environment' => $this->hasEnvironment($process, $target) ? $this->systemd->environmentPath($process, $target) : null,
+            $units[] = ['id' => $process->id, 'name' => $this->systemd->unitName($process),
+                'content' => $this->systemd->render($process, $target, resolveNames: ! $migrate, legacyEnvironmentPath: $legacy),
+                'environment' => $this->hasEnvironment($process, $target) ? $this->systemd->environmentPath($process, $target, $legacy) : null,
                 'desired' => $process->desired_state->value];
         }
 
@@ -67,7 +68,8 @@ final readonly class ContainerProcesses
     public function environments(Instance $instance, mixed $admitted, bool $migrate = false): string
     {
         $records = $this->records([$instance->id]);
-        if ($admitted !== $this->render($instance, $records, $migrate)) {
+        $legacy = $admitted !== $this->render($instance, $records, $migrate);
+        if ($legacy && $admitted !== $this->render($instance, $records, $migrate, legacy: true)) {
             throw new ResourceOperationException('operation.execution_forbidden', 'The container Processes changed after admission.', 403);
         }
         $port = $this->vitePort($instance, $records);
@@ -76,7 +78,7 @@ final readonly class ContainerProcesses
             $process = $this->placed($process, $instance, $port, $migrate);
             $target = $this->targets->forInspection($process);
             if ($this->hasEnvironment($process, $target)) {
-                $files[$this->systemd->environmentPath($process, $target)] = $this->systemd->environmentContent($process, $target);
+                $files[$this->systemd->environmentPath($process, $target, $legacy)] = $this->systemd->environmentContent($process, $target);
             }
         }
 

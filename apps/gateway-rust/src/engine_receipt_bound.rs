@@ -51,34 +51,38 @@ async fn publish_bound_step(
     fence: Option<&str>,
     first_dispatch_deadline: i64,
 ) -> laravel::Result<bool> {
-    let signed =
-        if step.name == "power-transition" && matches!(step.action.as_str(), "sleep" | "wake") {
-            use orbit_nats::machine::PowerCheck;
-            let check = match (step.action.as_str(), input["power_check"].as_str()) {
-                ("sleep", Some("route")) => PowerCheck::Route,
-                ("wake", Some("no_web")) => PowerCheck::NoWeb,
-                _ => PowerCheck::Default,
-            };
-            let payload = if input["input"]["web"].is_object() {
-                json!({"web": input["input"]["web"]})
-            } else {
-                Value::Null
-            };
-            super::sign_order_with(
-                id,
-                &step.name,
-                step.node_id,
-                &step.action,
-                &step.target,
-                payload,
-                |order| {
-                    order.power_check = check;
-                    Ok(())
-                },
-            )
-        } else {
-            sign(id, step, input).await
+    let signed = if (step.name == "power-transition"
+        && matches!(step.action.as_str(), "sleep" | "wake"))
+        || (step.name == "sleep" && step.action == "sleep")
+    {
+        use orbit_nats::machine::PowerCheck;
+        let check = match (step.action.as_str(), input["power_check"].as_str()) {
+            ("sleep", Some("route")) => PowerCheck::Route,
+            ("sleep" | "wake", Some("no_web")) => PowerCheck::NoWeb,
+            _ => PowerCheck::Default,
         };
+        let payload = if step.name == "sleep" {
+            input["input"].clone()
+        } else if input["input"]["web"].is_object() {
+            json!({"web": input["input"]["web"]})
+        } else {
+            Value::Null
+        };
+        super::sign_order_with(
+            id,
+            &step.name,
+            step.node_id,
+            &step.action,
+            &step.target,
+            payload,
+            |order| {
+                order.power_check = check;
+                Ok(())
+            },
+        )
+    } else {
+        sign(id, step, input).await
+    };
     publish_signed_step_with_fence(id, step, signed, fence, first_dispatch_deadline).await
 }
 
@@ -129,7 +133,7 @@ async fn publish_signed_step_with_fence(
         }
         tx.query(
             "update operations set state=json_set(state, '$.engine.receipt_publication',
-            json_object('step', ?, 'expires_ms', ?, 'sends', ?, 'node', ?, 'target', ?)) where id=?
+            json_object('step', ?, 'expires_ms', ?, 'sends', ?, 'node', ?, 'target', ?, 'nonce', ?)) where id=?
             and json_type(state, '$.engine.receipt_plan')='object'",
         )
         .bind(&step.name)
@@ -137,9 +141,15 @@ async fn publish_signed_step_with_fence(
         .bind(step.sends)
         .bind(step.node_id)
         .bind(&step.target)
+        .bind(&nonce)
         .bind(id)
         .statement()
         .await?;
+        if step.name == "sleep" && step.action == "sleep" {
+            tx.query("update operations set state=json_set(state, '$.executor_order_issued', json('true'),
+                       '$.executor_orders_signed.sleep', json_object('signed_ms', ?, 'expires_ms', ?)) where id=?")
+                .bind(expiry - super::EXPIRES_AFTER_MS as i64).bind(expiry).bind(id).statement().await?;
+        }
         tx.commit().await?;
     }
     publish(

@@ -1,8 +1,10 @@
-//! One bounded read for `database.read` on one exact PostgreSQL or MySQL container run, through sqlx: a caller's query, the
-//! table names, every table's columns (schema) or one table's columns (describe).
+//! One bounded read for `database.read`, through sqlx: a caller's query, the table names, every table's columns (schema) or one
+//! table's columns (describe), on one exact PostgreSQL or MySQL container run or on a registered external server.
 //!
-//! The action attaches to the exact run first, as `database.create` does: the container id and start time from the order, and
-//! the order's host and port must be a TCP port that this run publishes (read from Docker, not from the order). It logs in as
+//! On a managed server the action attaches to the exact run first, as `database.create` does: the container id and start time
+//! from the order, and the order's host and port must be a TCP port that this run publishes (read from Docker, not from the
+//! order). On an external server (`external`, read from the Gateway Node) it connects to the registered host and port with the
+//! TLS defaults the psql and mysql clients used: PostgreSQL prefers TLS, MySQL prefers it. Either way it logs in as
 //! the connection's own user with the password from the sealed order secret, never argv or a log. The read runs inside a READ
 //! ONLY transaction with a 30-second statement limit and is rolled back. A query's SQL also comes from the sealed secret. Values come back as the server's text: PostgreSQL's
 //! simple query protocol and MySQL's text protocol, as `psql --csv` and `mysql --xml` printed them. A MySQL value that is not
@@ -11,7 +13,9 @@
 //! The answer is bounded: at most `ROW_LIMIT` rows and `OUTPUT_LIMIT` bytes of values; beyond either it says `truncated`. The
 //! Gateway shapes the rows into the operation's result and redacts the password from it.
 
+use std::net::IpAddr;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt as _;
 use orbit_executor_core::order::VerifiedOrder;
@@ -47,12 +51,44 @@ enum Mode {
     Describe,
 }
 
+/// A registered external server: its host (a DNS name or an IP literal), port and the connection's user.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct External {
+    host: String,
+    port: u16,
+    user: String,
+}
+
+/// A SQLite connection's file on this Node and the account that owns it; the helper reads it as that account.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct File {
+    path: String,
+    owner: String,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ReadDriver {
+    Pgsql,
+    Mysql,
+    Sqlite,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadInput {
-    run: Endpoint,
-    driver: Driver,
-    database: String,
+    /// A managed server's exact run; or `external`; or, for SQLite, `file`.
+    #[serde(default)]
+    run: Option<Endpoint>,
+    #[serde(default)]
+    external: Option<External>,
+    #[serde(default)]
+    file: Option<File>,
+    driver: ReadDriver,
+    #[serde(default)]
+    database: Option<String>,
     mode: Mode,
     #[serde(default)]
     table: Option<String>,
@@ -66,9 +102,17 @@ struct ReadInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Login {
+    /// Empty for a SQLite file, which has no login.
+    #[serde(default)]
     password: String,
     #[serde(default)]
     sql: Option<String>,
+}
+
+impl Login {
+    fn password(&self) -> &str {
+        &self.password
+    }
 }
 
 impl Drop for Login {
@@ -90,8 +134,23 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
+    /// An answer holding these rows, not truncated; the caller marks a truncation it learned elsewhere.
+    pub(crate) fn from_parts(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> Self {
+        let bytes = rows
+            .iter()
+            .flatten()
+            .map(|value| value.as_ref().map_or(0, String::len))
+            .sum();
+        Self {
+            columns,
+            rows,
+            truncated: false,
+            bytes,
+        }
+    }
+
     /// Takes one row unless a limit is reached; then marks the read truncated and answers false.
-    fn push(&mut self, row: Vec<Option<String>>) -> bool {
+    pub(crate) fn push(&mut self, row: Vec<Option<String>>) -> bool {
         let size = row
             .iter()
             .map(|value| value.as_ref().map_or(0, String::len))
@@ -114,30 +173,141 @@ impl Answer {
 /// `database.connect_failed`), or the server refused the read (`database.query_failed`).
 pub fn database_sql_read(order: &VerifiedOrder, key: &Path) -> Result<Value, Failure> {
     let input: ReadInput = database_run::input(order)?;
-    if !sql_create::identifier(&input.database, 64) {
-        return Err(invalid("the database is not one identifier"));
-    }
     let login: Login = database_run::secret(order, key)?;
-    database_run::validate_password(&login.password)?;
+    let driver = match input.driver {
+        ReadDriver::Sqlite => return sqlite(&input, &login),
+        ReadDriver::Pgsql => Driver::Pgsql,
+        ReadDriver::Mysql => Driver::Mysql,
+    };
+    let database = input
+        .database
+        .clone()
+        .filter(|database| database_name(database))
+        .ok_or_else(|| invalid("the database is not one identifier"))?;
+    database_run::validate_password(login.password())?;
     let statement = statement(
-        input.driver,
+        driver,
         input.mode,
         login.sql.as_deref(),
         input.table.as_deref(),
     )?;
-    let exact = Exact::attach(&input.run, input.driver)?;
-    let rows = sql_create::within(exact.deadline, async {
-        let rows = match input.driver {
-            Driver::Pgsql => pg_read(&exact, &login.password, &input.database, &statement).await?,
-            Driver::Mysql => my_read(&exact, &login.password, &input.database, &statement).await?,
-        };
-        exact.check()?;
-        Ok(rows)
+    let (rows, run) = match (&input.run, &input.external) {
+        (Some(run), None) => {
+            let exact = Exact::attach(run, driver)?;
+            let server = Server {
+                host: exact.address.ip().to_string(),
+                port: exact.address.port(),
+                user: &run.user,
+                external: false,
+            };
+            let rows = sql_create::within(exact.deadline, async {
+                let rows = read(driver, &server, login.password(), &database, &statement).await?;
+                exact.check()?;
+                Ok(rows)
+            })?;
+            (rows, json!({"id": run.id, "started_at": run.started_at}))
+        }
+        (None, Some(external)) => {
+            validate_external(external)?;
+            let server = Server {
+                host: external.host.clone(),
+                port: external.port,
+                user: &external.user,
+                external: true,
+            };
+            let deadline = Instant::now() + EXTERNAL_BUDGET;
+            let rows = sql_create::within(deadline, async {
+                read(driver, &server, login.password(), &database, &statement).await
+            })?;
+            (rows, json!({"external": true}))
+        }
+        _ => return Err(invalid("a read names one exact run or one external server")),
+    };
+    if input.file.is_some() {
+        return Err(invalid("a server read names no file"));
+    }
+    let mut answer = json!({"database": database, "columns": rows.columns, "rows": rows.rows,
+        "truncated": rows.truncated});
+    if let (Some(answer), Some(run)) = (answer.as_object_mut(), run.as_object()) {
+        answer.extend(run.clone());
+    }
+    Ok(answer)
+}
+
+/// A SQLite file's read, in the helper that runs as the file's owner (`crate::sqlite_read`).
+fn sqlite(input: &ReadInput, login: &Login) -> Result<Value, Failure> {
+    let (Some(file), None, None, None) =
+        (&input.file, &input.run, &input.external, &input.database)
+    else {
+        return Err(invalid("a SQLite read names one file and nothing else"));
+    };
+    let mode = match input.mode {
+        Mode::Query => "query",
+        Mode::Tables => "tables",
+        Mode::Schema => "schema",
+        Mode::Describe => "describe",
+    };
+    let rows = crate::sqlite_read::spawn(&crate::sqlite_read::Request {
+        path: file.path.clone(),
+        owner: file.owner.clone(),
+        mode: mode.to_owned(),
+        table: input.table.clone(),
+        sql: login.sql.clone(),
     })?;
     Ok(
-        json!({"id": input.run.id, "started_at": input.run.started_at, "database": input.database,
-        "columns": rows.columns, "rows": rows.rows, "truncated": rows.truncated}),
+        json!({"file": true, "database": null, "columns": rows.columns, "rows": rows.rows, "truncated": rows.truncated}),
     )
+}
+
+/// Where a read logs in: the exact run's published endpoint, or an external server.
+struct Server<'a> {
+    host: String,
+    port: u16,
+    user: &'a str,
+    /// An external server gets the clients' TLS default (preferred); a managed MySQL run needs TLS for its first login.
+    external: bool,
+}
+
+/// The time an external read may take, from its connect to its rollback: the statement limit and the login around it.
+const EXTERNAL_BUDGET: Duration = Duration::from_secs(40);
+
+/// An external server's host is a DNS name or an IP literal, its port is not 0, and the user is one login name.
+fn validate_external(external: &External) -> Result<(), Failure> {
+    let host = external.host.trim_start_matches('[').trim_end_matches(']');
+    let name = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        });
+    if !(name || host.parse::<IpAddr>().is_ok())
+        || external.port == 0
+        || external.user.is_empty()
+        || external.user.len() > 128
+        || external.user.contains(['\0', '\n', '\r'])
+    {
+        return Err(invalid(
+            "the external server is not one host, port and login",
+        ));
+    }
+    Ok(())
+}
+
+async fn read(
+    driver: Driver,
+    server: &Server<'_>,
+    password: &str,
+    database: &str,
+    statement: &str,
+) -> Result<Answer, Failure> {
+    match driver {
+        Driver::Pgsql => pg_read(server, password, database, statement).await,
+        Driver::Mysql => my_read(server, password, database, statement).await,
+    }
 }
 
 /// The one statement a mode runs. A query is the caller's SQL without its trailing semicolon; the Gateway already refused
@@ -173,6 +343,20 @@ fn statement(
             Ok(columns(driver, Some(table)))
         }
     }
+}
+
+/// The Gateway's database rule (`DATABASE_PATTERN`): a letter or underscore, then up to 63 letters, digits, underscores or
+/// `$`, or one to three digits (a Valkey index, never read here). The name is only a connection option; it never enters SQL.
+pub(crate) fn database_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let named = bytes
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+        && bytes.len() <= 64
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'));
+    named || ((1..=3).contains(&bytes.len()) && bytes.iter().all(u8::is_ascii_digit))
 }
 
 /// A letter or underscore, then letters, digits or underscores, at most `TABLE_MAX` bytes: the Gateway's table rule.
@@ -219,15 +403,15 @@ fn columns(driver: Driver, table: Option<&str>) -> String {
 }
 
 async fn pg_read(
-    exact: &Exact<'_>,
+    server: &Server<'_>,
     password: &str,
     database: &str,
     statement: &str,
 ) -> Result<Answer, Failure> {
     let mut connection = PgConnectOptions::new()
-        .host(&exact.address.ip().to_string())
-        .port(exact.address.port())
-        .username(&exact.run.user)
+        .host(server.host.trim_start_matches('[').trim_end_matches(']'))
+        .port(server.port)
+        .username(server.user)
         .password(password)
         .database(database)
         .ssl_mode(PgSslMode::Prefer)
@@ -308,19 +492,24 @@ fn pg_values(row: &PgRow) -> Result<Vec<Option<String>>, Failure> {
 }
 
 async fn my_read(
-    exact: &Exact<'_>,
+    server: &Server<'_>,
     password: &str,
     database: &str,
     statement: &str,
 ) -> Result<Answer, Failure> {
-    // MySQL 8.4 needs TLS for a first caching_sha2_password login; the server's own certificate is not verified.
+    // MySQL 8.4 needs TLS for a first caching_sha2_password login; the server's own certificate is not verified. An external
+    // server gets the mysql client's default: TLS when the server offers it.
     let mut connection = MySqlConnectOptions::new()
-        .host(&exact.address.ip().to_string())
-        .port(exact.address.port())
-        .username(&exact.run.user)
+        .host(server.host.trim_start_matches('[').trim_end_matches(']'))
+        .port(server.port)
+        .username(server.user)
         .password(password)
         .database(database)
-        .ssl_mode(MySqlSslMode::Required)
+        .ssl_mode(if server.external {
+            MySqlSslMode::Preferred
+        } else {
+            MySqlSslMode::Required
+        })
         // The server's own session defaults, as the mysql client had them: `||` keeps its meaning and times their zone.
         .pipes_as_concat(false)
         .timezone(None)

@@ -1,11 +1,8 @@
 import { assert } from "jsr:@std/assert@1.0.19";
 
-const ENABLE = "operation-metrics-exporter-enable";
-
 Deno.test("exporter workflows stay within their requested line budget", async () => {
     for (
         const name of [
-            ENABLE,
             "metrics-exporter-node",
             "metrics-exporter-allows",
             "metrics-prometheus-publish",

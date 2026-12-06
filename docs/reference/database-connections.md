@@ -2,7 +2,7 @@
 title: "Database connections"
 description: "The Gateway-owned registry of mysql, pgsql, sqlite, and redis connections, the databases that Instances own, their test databases, and how an operator attaches a connection to an Instance."
 covers:
-  - "{swamp/workflows/workflow-operation-database-{read,write}.yaml,apps/gateway-rust/{swamp/database/**,src/families/database/**}}"
+  - "{swamp/workflows/workflow-operation-database-write.yaml,apps/gateway-rust/{swamp/database/**,src/families/database/**}}"
   - apps/gateway/app/Actions/DatabaseConnections/**
   - apps/gateway/app/Domain/DatabaseConnections/**
   - apps/gateway/app/Infrastructure/DatabaseConnections/**
@@ -100,7 +100,7 @@ A managed connection's driver, Node, host, port, database name, username, and pa
 
 Query, tables, schema, and describe accept only a registered slug. The caller never supplies a host, path, user, or password. Every inspection returns HTTP 202 with a `database.read` Operation. The CLI follows the Operation and prints its result; `--json` returns the terminal Operation with the inspection under `result`.
 
-A query takes `sql` (at most 16,384 characters) and optional `write`. Stacked statements return `database.sql_multiple_statements`. Without `write: true`, write statements return `database.write_required`. MySQL and PostgreSQL reads run inside a `READ ONLY` transaction. SQLite runs `sqlite3 -readonly -safe`, which refuses writes, attachments, file functions, and shell commands, and cannot create a missing file.
+A query takes `sql` (at most 16,384 characters) and optional `write`. Stacked statements return `database.sql_multiple_statements`. Without `write: true`, write statements return `database.write_required`. MySQL and PostgreSQL reads run inside a `READ ONLY` transaction. A SQLite read opens the file read only as its owner and refuses writes, attachments, extensions and file functions. It cannot create a missing file.
 
 MySQL and PostgreSQL reads accept one `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, or `DESCRIBE` statement and a fixed set of pure functions. Comments, backslash escapes, dollar quoting, file export clauses, transaction controls, and other function calls return `database.query_refused` (422) before anything runs. MySQL DDL commits a read-only transaction on its own, so this check guards against it. Pass `write: true` for statements outside this read subset.
 
@@ -111,13 +111,13 @@ The Gateway strips the stored password and credential-shaped text before saving 
 | Connection | Where it runs |
 | --- | --- |
 | `mysql`, `pgsql` on a [Database server](/reference/database-servers) | The server Node's executor (`database.sql.read`, [contract](/reference/executor#database-reads)), logged in as the connection's user at the server's published port. |
-| `mysql`, `pgsql` registered without a server | Refused for now: `database.executor_unavailable` (409, reason `external_unsupported`). |
-| `sqlite` | Refused for now: `database.executor_unavailable` (409, reason `sqlite_unsupported`). |
+| `mysql`, `pgsql` registered without a server | The Gateway Node's executor, logged in with the stored host, port, user and password, TLS preferred. |
+| `sqlite` | The linked Node's executor, in a helper that runs as the file's owner and opens the file read only ([contract](/reference/executor#database-reads)). |
 | `redis` | Not supported. Returns `database.driver_unsupported` (422). |
 
 For SQLite, the linked Node must be active and have a WireGuard address; a record without a Node returns `database.sqlite_node_required`. Production reads run as the owning production Instance user (or the user whose home holds the path), and development reads run as the Node user.
 
-A read that its server's Node cannot run on the executor answers `database.executor_unavailable` (409) with a `reason`, and nothing is recorded. Each read takes its own fence, so reads of one connection run side by side. Unknown tables fail the Operation with `database.table_missing`. Other execution errors, timeouts, or unreadable SQLite files fail with `database.query_failed`. Failure results omit SQL, credentials, and raw client diagnostics.
+A read that its Node cannot run on the executor answers `database.executor_unavailable` (409) with a `reason`, and nothing is recorded. A read always runs on the executor: a Gateway without the Rust `database` family answers `database.executor_unavailable` too. Each read takes its own fence, so reads of one connection run side by side. Unknown tables fail the Operation with `database.table_missing`. Other execution errors, timeouts, or unreadable SQLite files fail with `database.query_failed`. Failure results omit SQL, credentials, and raw client diagnostics.
 
 ### Direct SQL writes
 

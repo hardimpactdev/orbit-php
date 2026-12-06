@@ -204,7 +204,7 @@ try {
         ? array_intersect_key(getenv(), array_flip([
             'ORBIT_HOME',
             'ORBIT_RUST_CONN_OPERATIONS_SOCKET', 'ORBIT_RUST_RECEIPT_PLANS',
-            'ORBIT_CONN_LAUNCH_RECIPIENTS', 'ORBIT_DATABASE_RECIPIENTS',
+            'ORBIT_CONN_LAUNCH_RECIPIENTS',
             'ORBIT_RUST_NODE_SSH_CONTROL_NODE',
         ]))
         : getenv();
@@ -283,7 +283,6 @@ try {
         $environment['ORBIT_RUST_BROADCAST_PHP'] = PHP_BINARY;
     }
     $layout = $app->make(GatewayReleaseLayout::class);
-    $environment['SPIKE_ANALYTICS_DISABLE_GATEWAY'] = $app->basePath();
     $environment['ORBIT_RUST_CADDY_PROVIDER'] = __FILE__;
     $environment['ORBIT_RUST_CADDY_PHP'] = PHP_BINARY;
     $environment['ORBIT_RUST_SWAMP_ENVIRONMENT'] = $layout->isPlainCheckout()

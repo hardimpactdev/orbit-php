@@ -1,6 +1,6 @@
 //! Container clone intent, native provisioning, and model-route status capture.
 
-use std::{collections::BTreeSet, net::Ipv4Addr};
+use std::{collections::BTreeSet, net::Ipv4Addr, time::Duration};
 
 use laravel::{axum::http::StatusCode, db::AnyTransaction};
 use serde_json::{Map, Value, json};
@@ -52,6 +52,65 @@ const FRANKENPHP_TEMPLATE: &str =
     include_str!("../../../../../gateway/resources/instances/frankenphp.Caddyfile");
 const APP_USER_SWAP_TEMPLATE: &str =
     include_str!("../../../../../../swamp/ansible/files/instance-app-user.sh");
+
+async fn pool_driver(node: i64) -> Option<String> {
+    let read = crate::engine::request_read(
+        node,
+        node,
+        "instance-pool",
+        "incus.pool.read",
+        json!({"pool": POOL, "timeout_ms": 3000}),
+    );
+    let line = tokio::time::timeout(Duration::from_secs(4), read)
+        .await
+        .ok()?
+        .ok()??;
+    if line["status"] != "output" {
+        return None;
+    }
+    let pool: Value = serde_json::from_str(line["stdout"].as_str()?).ok()?;
+    pool["driver"].as_str().map(str::to_owned)
+}
+
+fn inner_volume_intent(name: &str, driver: Option<&str>) -> Result<Value, Answer> {
+    let (size, config) = match driver {
+        Some("zfs") => (
+            "30GiB",
+            json!({
+                "zfs.block_mode": "true",
+                "block.filesystem": "btrfs",
+                "block.mount_options": "user_subvol_rm_allowed,discard",
+                "security.shifted": "true",
+            }),
+        ),
+        Some("btrfs") => ("0GiB", json!({"security.shifted": "true"})),
+        None | Some("") => {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "instance.host_unavailable",
+                "The Node's Incus storage pool [orbit-instances] could not be read.",
+                json!({}),
+            ));
+        }
+        Some(_) => {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "instance.pool_driver_unsupported",
+                "Nested fleet inner volumes require a ZFS or Btrfs Incus pool.",
+                json!({}),
+            ));
+        }
+    };
+    Ok(json!({
+        "name": name,
+        "pool": POOL,
+        "size": size,
+        "config": config,
+        "device": "inner-pool",
+        "path": "/srv/inner-pool",
+        "inner_pool": {"name": "inner", "source": "/srv/inner-pool/pool"},
+    }))
+}
 
 pub(crate) fn folder_versions(
     unshifted: bool,
@@ -940,23 +999,12 @@ async fn build_container_intent(
             );
         }
         if let Some(inner) = &row.runtime_inner_volume {
-            fields.insert(
-                "inner_volume".into(),
-                json!({
-                    "name": inner,
-                    "pool": POOL,
-                    "size": "30GiB",
-                    "config": {
-                        "zfs.block_mode": "true",
-                        "block.filesystem": "btrfs",
-                        "block.mount_options": "user_subvol_rm_allowed,discard",
-                        "security.shifted": "true",
-                    },
-                    "device": "inner-pool",
-                    "path": "/srv/inner-pool",
-                    "inner_pool": {"name": "inner", "source": "/srv/inner-pool/pool"},
-                }),
-            );
+            let driver = pool_driver(row.node_id).await;
+            let intent = match inner_volume_intent(inner, driver.as_deref()) {
+                Ok(intent) => intent,
+                Err(answer) => return Ok(Err(answer)),
+            };
+            fields.insert("inner_volume".into(), intent);
         }
         if let Some(selection) = branch_selection {
             fields.insert("branch_selection".into(), serde_json::to_value(selection)?);
@@ -1510,4 +1558,35 @@ fn quote_env(value: &str) -> String {
             .replace('\n', "\\n")
             .replace('\r', "\\r")
     )
+}
+
+#[cfg(test)]
+mod inner_volume_tests {
+    use super::*;
+
+    #[test]
+    fn clone_inner_volume_uses_the_target_pool_driver() {
+        let zfs = inner_volume_intent("inner-42", Some("zfs")).unwrap();
+        assert_eq!(zfs["size"], "30GiB");
+        assert_eq!(
+            zfs["config"],
+            json!({
+                "zfs.block_mode": "true", "block.filesystem": "btrfs",
+                "block.mount_options": "user_subvol_rm_allowed,discard", "security.shifted": "true",
+            })
+        );
+
+        let btrfs = inner_volume_intent("inner-42", Some("btrfs")).unwrap();
+        assert_eq!(btrfs["size"], "0GiB");
+        assert_eq!(btrfs["config"], json!({"security.shifted": "true"}));
+        assert_eq!(btrfs["inner_pool"]["source"], "/srv/inner-pool/pool");
+        assert_eq!(
+            inner_volume_intent("inner-42", Some("dir")).unwrap_err().2,
+            Some("instance.pool_driver_unsupported")
+        );
+        assert_eq!(
+            inner_volume_intent("inner-42", None).unwrap_err().2,
+            Some("instance.host_unavailable")
+        );
+    }
 }

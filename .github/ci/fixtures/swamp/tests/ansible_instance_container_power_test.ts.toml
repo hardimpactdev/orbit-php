@@ -35,7 +35,6 @@ inputs = [
   "swamp/ansible/files/instance-container-power.py",
   "swamp/tests/fixtures/instance-container-incus.ts",
   "swamp/tests/fixtures/instance-power-helper.ts",
-  "swamp/workflows/workflow-operation-instance-sleep.yaml",
   "swamp/workflows/workflow-operation-instance-wake.yaml",
   "swamp/workflows/workflow-operation-instance-start.yaml",
   "swamp/workflows/workflow-operation-instance-complete.yaml",

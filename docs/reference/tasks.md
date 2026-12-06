@@ -7,7 +7,7 @@ covers:
   - "apps/gateway/app/Http/{Requests/Tasks/**,Controllers/Api/{TasksController,TaskGroupsController,TaskPullRequestController,TaskInsightsController,TaskSwampRunsController,AgentThreadsController,TaskQuestionsController}.php}"
   - "apps/gateway/app/Console/Commands/{TaskPullRequestGateCommand,TaskPullRequestMergeQueuePollCommand,TaskPublishWhenDoneCommand,FileProblemsCommand,TaskInsightsBackfillCommand,TaskInsightsRefreshCommand}.php"
   - "apps/gateway/app/Models/{Task,TaskComment,TaskCheck,TaskQuestion,TaskReviewedCommit,TaskPullRequestMergeQueue,AgentThread,JevDecision,ProblemFingerprint,ProblemCollectorState}.php"
-  - "{apps/gateway/resources/tasks/**,swamp/extensions/behaviors/operations/{task-repository/{assets,lifecycle,publication,check}.ts,tasks/publish.ts,dependency-merge/**},swamp/workflows/{workflow-operation-dependency-merge,workflow-operation-task-publish,workflow-operation-task-pr-ready,workflow-operation-task-pr-merge,workflow-operation-task-check,workflow-task-check-ci}.yaml,swamp/extensions/behaviors/_lib/public_output.ts}"
+  - "{apps/gateway/resources/tasks/**,swamp/extensions/behaviors/operations/{task-repository/{assets,lifecycle,publication}.ts,tasks/publish.ts,dependency-merge/**},swamp/workflows/{workflow-operation-dependency-merge,workflow-operation-task-publish,workflow-operation-task-pr-ready,workflow-operation-task-pr-merge}.yaml,swamp/extensions/behaviors/_lib/public_output.ts}"
   - apps/docs/app/{Documentation/DocsImpact.php,Console/Commands/DocsImpactCommand.php}
   - "apps/gateway/database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2026_12_31_000000_add_task_vm_publish_error_code,2027_01_04_000000_add_task_insight_fields,2027_01_18_000000_create_task_review_rounds_table,2027_01_20_000000_keep_review_mode_off_subtasks,2027_01_22_000000_run_review_round_as_one_operation,2027_01_31_000000_clear_copied_subtask_token_totals,2027_02_02_000001_add_task_idle_save,2027_02_19_000000_add_task_pr_modes,2027_03_07_000000_convert_legacy_problem_evidence,2027_03_12_000000_create_task_insight_records_and_totals,2027_03_13_000000_repair_watched_pr_state_of_completed_groups,2027_03_15_000000_rerecord_task_insights_with_unknown_tokens,2027_03_18_000000_rerecord_task_insights_with_handoffs,2027_03_20_000000_rerecord_task_insights_with_finding_categories,2027_04_02_000001_create_rust_task_cancel_effects,2027_04_03_000000_add_mode_to_tasks,2027_04_03_000001_add_tasks_max_to_nodes,2027_04_03_000002_create_task_drive_claims_table,2027_04_03_000000_create_task_pull_request_merge_queues_table}.php"
 ---
@@ -156,7 +156,7 @@ Two task copies on the same `app-dev` Node run concurrently without blocking one
 
 ### Behavior names
 
-Swamp names workspace and check behaviors per Node and group (`task-workspace-<node>-<group>`, `task-instance-check-<node>-<group>`) so locks stay isolated per group.
+Swamp names workspace behaviors per Node and group (`task-workspace-<node>-<group>`) so locks stay isolated per group. A check runs on the Node's executor and holds no Swamp lock.
 
 ### A failed create
 
@@ -188,7 +188,7 @@ Task copies never receive GitHub tokens or CLIProxyAPI real keys. Model calls go
 
 ## Execution ownership
 
-Swamp workflows own turn execution, check execution, retries, and publication; the Gateway validates admission, records receipts, and projects terminal results.
+Swamp workflows own turn execution, retries, and publication. The Node's executor runs checks as Rust receipt plans. The Gateway validates admission, records receipts, and projects terminal results.
 
 ### Copy turn agents
 
@@ -256,7 +256,7 @@ In a development Gateway, an eligible sync can use the Rust engine worker with t
 
 A baseline check (`phase: baseline`) verifies the clean starting commit passes the Project check before implementation begins.
 
-A baseline check of a task copy runs on the Node's executor when the Node has the [task check actions](/reference/executor#task-check-reads). Its engine owner is `rust`.
+A baseline check of a task copy runs on the Node's executor, with the [task check actions](/reference/executor#task-check-reads). Its engine owner is `rust`.
 
 - The Project check command runs as the copy's `agent` in its own transient unit (`tc-p-<token>`).
 - The unit runs for at most 3,600 s, with exactly the check environment and `/bin/bash -lc`.
@@ -270,11 +270,11 @@ Only the redacted tail reaches the Gateway, and the scratch is cleared after the
 - A command that ends without an exit code fails with `tasks.workspace_phase_failed`. A timeout, a signal and an out-of-memory kill end that way. The part table so far is kept.
 - A cancel stops the unit.
 
-A handoff check still runs through Swamp. So do setup steps, command deliverables, and a check command over 1,024 bytes or with a line break.
+A command over 1,024 bytes or with a line break runs from a script file the account writes in the scratch (`<unit>.sh`), with `/bin/bash -l`. Setup steps never reach a copy's check: the copy's seed ran them.
 
 ### Check an external group
 
-`POST /api/v1/tasks/{task}/check` (`tasks.check`) runs `task-instance-check` in the container ([Check phases](/reference/task-instance-workspace#check-phases)), returning `{ outcome, deliverables, check_id, commit, head, tree, output, ci }`.
+`POST /api/v1/tasks/{task}/check` (`tasks.check`) runs the check on the Node's executor, as one Rust receipt plan, and returns `{ outcome, deliverables, check_id, commit, head, tree, output }`. A Node that cannot run the plan answers 409 `tasks.executor_unavailable`, and nothing is recorded. That covers a Node without the actions and a command over 32 KiB or with a NUL byte. Swamp runs no check.
 
 ### Project check
 
@@ -290,9 +290,7 @@ Pest commands executed inside a task check inherit CI's bounded execution timeou
 
 ### The handoff check merges main first
 
-Before running a handoff check (`phase: handoff`), `task-instance-check` runs `task-copy-base` and merges `refs/remotes/origin/<default>` if clean; merge conflicts fail the check with conflicting paths.
-
-On a Node with the [handoff check actions](/reference/executor#handoff-check-writes), the check runs on the executor instead, with engine owner `rust`.
+A handoff check (`phase: handoff`) brings in the current default head and merges it if clean; a merge conflict fails the check with the conflicting paths. It runs on the executor with the [handoff check actions](/reference/executor#handoff-check-writes), with engine owner `rust`.
 
 The check first admits a child `tasks.sync` of the copy and waits for it without the copy's lock. Its result names that sync as `base_operation_id`. The sync's end sets the base:
 
@@ -308,9 +306,17 @@ The Project command and each command deliverable run in their own units, as in t
 
 Only a passed check is committed (`git.commit`) and pinned at `refs/orbit/check-operations/<operation>`. A failed check makes no commit. A cancel of a waiting check cancels its sync. A cancel or failure during a command stops its unit, and then the scratch is cleared.
 
-Setup steps, hosted CI, `fails_on_base` and commands over 1,024 bytes or with a line break still run through Swamp.
+A command deliverable with `fails_on_base` runs on the start tree first, then on the head:
 
-The check's commit phase records the merge facts of the commit it wraps in the check's `merge_facts`. They are:
+1. The start tree is exported once into the scratch. After a merge, the start tree is the start with the default head merged in.
+2. A folder for the deliverable is staged from it, with the copy's installed dependencies and the deliverable's `paths`.
+3. The command runs there in its own unit (`tc-b<i>`) for at most 600 s. Then the folder goes, and the head run follows.
+
+The deliverable passes only when the start run ended with an exit code other than 0, 126 or 127, as in Swamp. A start run killed by a signal has no exit code, so it ends the check with `tasks.workspace_phase_failed`; Swamp counted it as a reproduced failure. A missing start commit, an overlay that fails or a missing folder ends the check with `tasks.deliverable_invalid`. A start run without an exit code, or a dependency outside the copy, ends it with `tasks.workspace_phase_failed`. `git archive` leaves out paths that `export-ignore` names.
+
+A hosted CI check of a copy is refused before any row, as before. A handoff without a base, because the Project has no GitHub repository or no valid default branch, binds at admission and checks the tree as it is (`base: none`).
+
+The check's `git.commit` records the merge facts of the commit it wraps in the check's `merge_facts`. They are:
 
 - its parents, and which of them the merged default head holds;
 - whether its tree is Git's own clean merge of its two parents (`git merge-tree --write-tree`);
@@ -321,7 +327,7 @@ Every read uses `git --no-replace-objects`, as the publication scanner does, so 
 
 ### Handoff CI
 
-Projects requiring hosted CI on handoff checks record CI evidence in `result.ci`; container handoffs requiring hosted CI currently refuse with `tasks.instance_hosted_check_unavailable`.
+A handoff check never waits for hosted CI. A container handoff that requires hosted CI refuses with `tasks.instance_hosted_check_unavailable` before any row. Older check rows keep the CI evidence they stored in `result.ci`.
 
 ### Gate check
 
@@ -450,6 +456,8 @@ Top-level tasks track `pr_url`, `pr_number`, `published_commit`, and `published_
 Publication targets the Project's default branch and verifies the candidate descends from the synced base.
 
 The optional [signed publication path](/reference/gateway-engine#task-publication-receipt-plan) takes a running copy with a passed check, a stable default head and an existing open draft whose title and normalized body already match. When the checked copy adds docs waiver lines, the same Operation continues through the standard publish workflow before issuing any write grant. Orbit refuses changes under `.github/workflows/` with `tasks.publish_workflow_change` and the changed paths. The push checks the admitted default head. Settlement checks the same draft and its pushed head.
+
+The signed path seals its push grant to the copy Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). A Node without one keeps the standard publish.
 
 ### Published work of a copy
 

@@ -5,20 +5,30 @@ declare(strict_types=1);
 use App\Actions\Processes\CreateProcessAction;
 use App\Data\Processes\AddProcessData;
 use App\Domain\Agents\AgentStateView;
+use App\Domain\Operations\OperationRequestFingerprint;
 use App\Domain\Operations\OperationStatus;
+use App\Domain\Processes\ProcessOperationAdmission;
+use App\Domain\Processes\ProcessOperationSecrets;
 use App\Domain\Processes\ProcessRuntime;
+use App\Domain\Processes\ProcessRuntimeDigest;
+use App\Domain\Processes\ProcessTargetResolver;
 use App\Domain\Processes\ProcessTargetType;
 use App\Domain\Processes\RustProcessLifecycle;
 use App\Domain\Shared\LifecycleStatus;
 use App\Domain\Shared\ResourceOperationException;
+use App\Http\Requests\Operations\StartsOperation;
 use App\Infrastructure\AgentView\CacheAgentStateView;
 use App\Infrastructure\Engine\RustReceiptSettlement;
 use App\Infrastructure\Engine\UnitStability;
+use App\Infrastructure\Processes\DockerProcessRenderer;
+use App\Infrastructure\Processes\SystemdProcessRenderer;
+use App\Models\Activity;
 use App\Models\DatabaseServer;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\OperationEngineStep;
 use App\Models\Process;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -60,6 +70,17 @@ function processContainerExecutor(RustExecutorFixture $executor): void
 {
     $executor->actions = [...ProcessCreateActions, ...RustProcessLifecycle::ContainerActions];
     $executor->features = [...ProcessCreateFeatures, ...RustProcessLifecycle::ContainerFeatures];
+}
+
+function processApiCaller(Node $target): Node
+{
+    $caller = Node::withoutEvents(fn (): Node => Node::query()->create([
+        'name' => 'operator', 'status' => 'active', 'platform' => 'linux', 'wireguard_ip' => '10.44.0.9',
+        'public_ssh_host' => '10.44.0.9', 'user' => 'orbit',
+    ]));
+    $caller->accessibleNodes()->attach($target);
+
+    return $caller;
 }
 
 it('routes only a Node-owned plain systemd create to the executor', function (array $process, array $input, bool $engine): void {
@@ -228,6 +249,127 @@ it('seals a container environment into the create order and never into the Opera
         ->not->toContain('synthetic-secret');
 });
 
+it('keeps the Process environment out of the stored fingerprint and preserves keyed conflicts', function (bool $updating): void {
+    processContainerExecutor($this->executor);
+    $this->node->forceFill(['executor_database_recipient' => base64_encode(sodium_crypto_box_publickey(sodium_crypto_box_keypair()))])->saveQuietly();
+    $secret = 'synthetic-process-environment';
+    $path = '/api/v1/processes';
+    $body = ['target_type' => 'node', 'target_id' => $this->node->id, 'name' => 'cache',
+        'runtime' => 'docker', 'image' => 'redis:7', 'command' => ['redis-server']];
+    $target = [];
+    if ($updating) {
+        $process = $this->node->processes()->create([
+            'name' => 'cache', 'runtime' => 'docker',
+            'runtime_config' => ['image' => 'redis:7', 'command' => ['redis-server'], 'environment' => ['REDIS_PASSWORD' => 'previous-fixture-value']],
+            'restart_policy' => 'never', 'desired_state' => 'running', 'status' => 'active',
+        ]);
+        expect(app(ProcessOperationAdmission::class)->inputFor($process, 'start'))->not->toHaveKey('spec');
+        $path .= '/'.$process->id;
+        $target = ['process' => $process->id];
+        $body = [];
+    }
+
+    $this->withServerVariables(['REMOTE_ADDR' => processApiCaller($this->node)->wireguard_ip])
+        ->withHeader('Idempotency-Key', 'process-environment');
+    $send = fn (array $input) => $updating ? $this->patchJson($path, $input) : $this->postJson($path, $input);
+    $input = [...$body, 'environment' => ['REDIS_PASSWORD' => $secret]];
+    $first = $send($input)->assertAccepted();
+    $operation = Operation::query()->sole();
+    expect($operation->input['desired'])->toBe($updating ? 'running' : 'stopped');
+    $fingerprints = app(OperationRequestFingerprint::class);
+    $withoutEnvironment = $body === [] ? '{}' : json_encode($body, JSON_THROW_ON_ERROR);
+    $expected = $fingerprints->make(null, null, $target, $withoutEnvironment, new StartsOperation($operation->kind));
+    $oldFingerprint = $fingerprints->make(null, null, $target, json_encode($input, JSON_THROW_ON_ERROR), new StartsOperation($operation->kind));
+
+    expect($operation->idempotency_fingerprint)->toBe($expected)->not->toBe($oldFingerprint)
+        ->and(json_encode($operation->getAttributes(), JSON_THROW_ON_ERROR))->not->toContain($secret, $oldFingerprint)
+        ->and($operation->toArray())->not->toHaveKey('idempotency_secret_verifier');
+    $first->assertJsonPath('data.id', $operation->id)->assertDontSee($secret);
+    $process = Process::query()->sole();
+    $docker = app(DockerProcessRenderer::class);
+    $placement = app(ProcessTargetResolver::class)->forInstallation($process);
+    $spec = $docker->specHash($process, $placement);
+    $first->assertJsonPath('data.input.spec', $spec);
+    expect($spec)->not->toBe($docker->legacySpecHash($process, $placement));
+    $this->getJson('/api/v1/operations/'.$operation->id)->assertOk()->assertJsonPath('data.input.spec', $spec);
+
+    $assertReplay = function () use ($send, $input, $body, $operation, $secret): void {
+        $send($input)->assertAccepted()->assertJsonPath('data.id', $operation->id)->assertDontSee($secret);
+        $send([...$body, 'environment' => ['REDIS_PASSWORD' => 'different-synthetic-value']])
+            ->assertConflict()->assertJsonPath('error.code', 'operation.idempotency_conflict');
+    };
+    $assertReplay();
+
+    $migration = require database_path('migrations/2027_04_08_000001_protect_process_idempotency_verifiers.php');
+    $migration->down();
+    expect(DB::table('operations')->value('idempotency_fingerprint'))->toBe($oldFingerprint);
+    $migration->up();
+    expect($operation->refresh()->idempotency_fingerprint)->toBeNull()
+        ->and(json_encode($operation->getAttributes(), JSON_THROW_ON_ERROR))->not->toContain($secret, $oldFingerprint);
+    $assertReplay();
+
+    $invalidSecret = 'synthetic-invalid-environment';
+    $this->withHeader('Idempotency-Key', 'invalid-environment');
+    $send([...$body, 'environment' => $invalidSecret])->assertUnprocessable()->assertDontSee($invalidSecret);
+
+    expect(Operation::query()->count())->toBe(1)
+        ->and(Activity::query()->get()->toJson())->not->toContain($secret, 'different-synthetic-value', $invalidSecret);
+})->with(['create' => false, 'update' => true]);
+
+it('masks Process environment bindings in SQL errors', function (): void {
+    DB::unprepared("CREATE TRIGGER reject_process_insert BEFORE INSERT ON processes BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+    $this->withServerVariables(['REMOTE_ADDR' => processApiCaller($this->node)->wireguard_ip])->withoutExceptionHandling();
+
+    try {
+        $this->postJson('/api/v1/processes', [
+            'target_type' => 'node', 'target_id' => $this->node->id, 'name' => 'cache',
+            'runtime' => 'docker', 'image' => 'redis:7', 'command' => ['redis-server'],
+            'environment' => ['REDIS_PASSWORD' => 'synthetic-process-environment'],
+        ]);
+        $this->fail('The database trigger did not reject the write.');
+    } catch (QueryException $error) {
+        expect($error->getMessage())->toContain('test failure')->not->toContain('synthetic-process-environment');
+    }
+});
+
+it('refreshes an installed systemd environment path on update while controls use the installed unit', function (): void {
+    $process = $this->node->processes()->create([
+        'name' => 'collector', 'runtime' => 'systemd', 'restart_policy' => 'never', 'desired_state' => 'running',
+        'working_directory' => '/home/orbit',
+        'status' => 'active', 'runtime_config' => ['command' => ['/bin/true'], 'environment' => ['TOKEN' => 'fixture-value']],
+    ]);
+    $admission = app(ProcessOperationAdmission::class);
+    $renderer = app(SystemdProcessRenderer::class);
+    $target = app(ProcessTargetResolver::class)->forInstallation($process);
+    $legacy = $renderer->render($process, $target, legacyEnvironmentPath: true);
+    $oldHash = hash('sha256', $legacy);
+    $process->forceFill(['systemd_activation_hash' => $oldHash])->save();
+    $control = $admission->inputFor($process, 'start');
+    expect($control)->not->toHaveKeys(['content_hash', 'activation_pending'])
+        ->and($process->refresh()->systemd_activation_hash)->toBe($oldHash);
+
+    $this->withServerVariables(['REMOTE_ADDR' => processApiCaller($this->node)->wireguard_ip]);
+    $response = $this->patchJson('/api/v1/processes/'.$process->id, ['command' => ['/bin/true']])->assertAccepted();
+    $operation = Operation::query()->sole();
+    $content = $renderer->render($process->refresh(), $target);
+    $hash = hash('sha256', $content);
+    expect($operation->input['activation_pending'])->toBeTrue()
+        ->and($operation->input['desired'])->toBe('running')
+        ->and($content)->not->toContain($renderer->environmentPath($process, $target, legacy: true))
+        ->and($hash)->not->toBe($oldHash)
+        ->and($process->systemd_activation_hash)->toBe($oldHash);
+    $response->assertJsonPath('data.input.content_hash', $hash);
+    $url = '/api/v1/operations/'.$operation->id;
+    $this->getJson($url)->assertOk()->assertJsonPath('data.input.content_hash', $hash);
+
+    $input = $operation->input;
+    unset($input['keyed_runtime_digest']);
+    $input['content_hash'] = $oldHash;
+    $operation->update(['input' => $input]);
+    expect(app(ProcessOperationSecrets::class)->materialFor($process, $target, $input)->value['content'])->toBe($legacy);
+    $this->getJson($url)->assertOk()->assertJsonMissingPath('data.input.content_hash');
+});
+
 it('refuses a container create with process.executor_unavailable when the Node cannot pull by tag', function (): void {
     processContainerExecutor($this->executor);
     $this->executor->actions = array_values(array_diff($this->executor->actions, ['docker.image.pull']));
@@ -261,14 +403,16 @@ it('writes a managed systemd environment sealed into a root-only folder it remov
     $keys = sodium_crypto_box_keypair();
     $this->node->forceFill(['executor_database_recipient' => base64_encode(sodium_crypto_box_publickey($keys))])->saveQuietly();
     $environment = "# Orbit Process 7\nTOKEN=\"synthetic-secret\"\n";
-    $sealed = (new ReflectionMethod(RustProcessLifecycle::class, 'sealEnvironment'))->invoke(null, 7, $environment, sodium_crypto_box_publickey($keys));
+    $path = ProcessRuntimeDigest::environmentPath(7, $environment);
+    $sealed = (new ReflectionMethod(RustProcessLifecycle::class, 'sealEnvironment'))->invoke(null, $path, $environment, sodium_crypto_box_publickey($keys));
     $plan = RustProcessLifecycle::create('orbit-process-7-collector.service', 7, "[Unit]\nX-Orbit-Process-ID=7\n", true, [], 'orbit', $sealed);
 
     expect(array_keys($plan))->toBe(['check-account', 'check-mount', 'read-environment-folder', 'ensure-environment-folder', 'write-environment', 'remove-environment-folder',
         'publish-unit', 'load-unit-file', 'apply-unit', 'activate-unit-file', 'first-stability-read', 'second-stability-read', 'verify-unit', 'clear-reload-marker'])
         ->and($plan['ensure-environment-folder']['input'])->toBe(['path' => '/etc/orbit/processes/7', 'state' => 'directory', 'owner' => ['user' => 'root', 'group' => 'root', 'mode' => '0700']])
         ->and($plan['write-environment']['action'])->toBe('file.sealed.ensure')
-        ->and($plan['write-environment']['input']['path'])->toBe('/etc/orbit/processes/7/'.hash('sha256', $environment).'.env')
+        ->and($plan['write-environment']['input']['path'])->toBe($path)
+        ->toMatch('~^/etc/orbit/processes/7/[0-9a-f]{64}\.env$~')->not->toContain(hash('sha256', $environment))
         ->and($plan['write-environment']['input']['owner'])->toBe(['user' => 'root', 'group' => 'root', 'mode' => '0600'])
         ->and(sodium_crypto_box_seal_open(base64_decode($plan['write-environment']['input']['sealed']), $keys))->toBe($environment)
         ->and(json_encode($plan))->not->toContain('synthetic-secret')

@@ -167,7 +167,8 @@ final readonly class RustProcessLifecycle
             return self::createContainer($name, $process->id, ValidatedData::string($input['spec']), ValidatedData::object($material['definition']), $running, $managed);
         }
         $environment = ValidatedData::string($material['environment']);
-        $sealed = $environment === '# Orbit Process '.$process->id."\n" || $recipient === null ? null : self::sealEnvironment($process->id, $environment, $recipient);
+        $sealed = $environment === '# Orbit Process '.$process->id."\n" || $recipient === null ? null :
+            self::sealEnvironment(ValidatedData::string($material['environment_path']), $environment, $recipient);
         $mounts = array_values(array_map(ValidatedData::string(...), (array) ($input['required_mount_paths'] ?? [])));
 
         return self::create($name, $process->id, ValidatedData::string($material['content']), $running, $mounts, $target->user, $sealed);
@@ -284,17 +285,16 @@ final readonly class RustProcessLifecycle
      *
      * @return array<string,mixed>
      */
-    private static function sealEnvironment(int $id, #[SensitiveParameter] string $environment, string $recipient): array
+    private static function sealEnvironment(string $path, #[SensitiveParameter] string $environment, string $recipient): array
     {
         try {
             $sealed = base64_encode(sodium_crypto_box_seal($environment, $recipient));
         } catch (SodiumException) {
             throw new ResourceOperationException('process.executor_unavailable', 'The Process environment could not be sealed to its Node.', 409);
         }
-        $digest = hash('sha256', $environment);
 
-        return ['path' => '/etc/orbit/processes/'.$id.'/'.$digest.'.env', 'recipient_path' => self::RecipientPath,
-            'owner' => ['user' => 'root', 'group' => 'root', 'mode' => '0600'], 'sealed' => $sealed, 'sha256' => $digest];
+        return ['path' => $path, 'recipient_path' => self::RecipientPath,
+            'owner' => ['user' => 'root', 'group' => 'root', 'mode' => '0600'], 'sealed' => $sealed, 'sha256' => hash('sha256', $environment)];
     }
 
     /**

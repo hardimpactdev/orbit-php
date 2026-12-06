@@ -571,6 +571,23 @@ it('keeps excluded database writes in PHP while forwarding reads to Rust', funct
     Http::assertSentCount(1);
 });
 
+it('refuses a database read in PHP without the database family and records nothing', function (): void {
+    config(['orbit.rust_families' => '', 'orbit.rust_socket' => '/test/database.sock']);
+    $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
+    Http::fake();
+    DatabaseConnection::query()->create(['slug' => 'sample', 'driver' => 'sqlite', 'node_id' => $this->target->id,
+        'path' => '/home/orbit/sample/database/database.sqlite']);
+    $base = '/api/v1/database-connections/sample';
+
+    $this->getJson($base.'/tables')->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+    $this->getJson($base.'/schema')->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+    $this->postJson($base.'/query', ['sql' => 'SELECT 1'])->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+    $this->postJson($base.'/query', ['sql' => 'DELETE FROM sample'])->assertUnprocessable();
+
+    expect(Operation::query()->count())->toBe(0);
+    Http::assertNothingSent();
+});
+
 it('forwards database server creation input unchanged', function (string $driver): void {
     config(['orbit.rust_families' => 'database_server', 'orbit.rust_socket' => '/test/database.sock']);
     Http::fake(fn () => Http::response(['data' => ['id' => 138]], 202));

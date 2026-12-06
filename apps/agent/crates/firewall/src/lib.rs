@@ -13,6 +13,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod kernel;
+pub mod netread;
 pub mod nft;
 pub mod nl;
 pub mod owned;

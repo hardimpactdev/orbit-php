@@ -56,7 +56,7 @@ final class OperationData extends Data
     public static function summary(Operation $operation, ?string $callerNodeName = null): self
     {
         $data = self::fromModel($operation, $callerNodeName);
-        $data->input = self::scalars($operation->input);
+        $data->input = self::scalars($data->input);
         $data->steps = self::recordedSteps($operation);
 
         return $data;
@@ -120,13 +120,20 @@ final class OperationData extends Data
     public static function fromModel(Operation $operation, ?string $callerNodeName = null): self
     {
         $failure = $operation->state['native_failure'] ?? null;
+        $input = $operation->input;
+        if (in_array($operation->kind, ['process.create', 'process.update'], true)) {
+            if (($input['keyed_runtime_digest'] ?? false) !== true) {
+                unset($input['spec'], $input['content_hash']);
+            }
+            unset($input['keyed_runtime_digest']);
+        }
 
         return new self(
             id: $operation->id,
             kind: $operation->kind,
             targetType: $operation->target_type,
             targetId: $operation->target_id,
-            input: $operation->input,
+            input: $input,
             status: $operation->status->value,
             sequence: $operation->sequence,
             currentStep: $operation->current_step,

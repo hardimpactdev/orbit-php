@@ -6,7 +6,6 @@ use App\Actions\Operations\CancelOperationAction;
 use App\Data\Tasks\StartTaskCheckData;
 use App\Domain\Instances\InstanceSourceLayout;
 use App\Domain\Instances\InstanceState;
-use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Projects\LifecyclePhase;
@@ -17,8 +16,6 @@ use App\Domain\Tasks\TaskCheckKind;
 use App\Domain\Tasks\TaskCheckProjection;
 use App\Domain\Tasks\TaskGroupStatus;
 use App\Domain\Tasks\TaskPrMode;
-use App\Infrastructure\AgentView\WebSocketClient;
-use App\Infrastructure\AgentView\WebSocketEndpoint;
 use App\Jobs\Operations\StartAdmittedSwampRun;
 use App\Models\Instance;
 use App\Models\InstanceRuntime;
@@ -80,9 +77,18 @@ function instanceCheckWorld(): array
     return [$group->refresh(), $subtask, $instance, $runtime];
 }
 
+/** A check of the copy's subtask as admission records it once its plan binds: the captured intent on a queued Operation. */
+function instanceCheckOperation(Task $group, Task $subtask, TaskCheckKind $phase): Operation
+{
+    $intent = app(TaskCheckIntent::class)->capture($group, new StartTaskCheckData($subtask->id, $phase));
+
+    return Operation::query()->create(['kind' => 'tasks.check', 'target_type' => 'task_group', 'target_id' => $group->id,
+        'node_id' => $intent['node_id'], 'status' => OperationStatus::Queued, 'input' => $intent, 'state' => []]);
+}
+
 it('projects a signed baseline only when its snapshots and the observed invocation match', function (bool $valid): void {
     [$group, $subtask, $instance] = instanceCheckWorld();
-    $operation = app(TaskCheckIntent::class)->start($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Baseline), 'test', null);
+    $operation = instanceCheckOperation($group, $subtask, TaskCheckKind::Baseline);
     $operation->forceFill([
         'status' => OperationStatus::Running, 'lock_key' => 'instance:'.$instance->id,
         'state' => [
@@ -122,34 +128,35 @@ it('projects a signed baseline only when its snapshots and the observed invocati
     }
 })->with([true, false]);
 
-it('admits a check in the recorded container Instance without a task VM', function (): void {
+it('captures a check in the recorded container Instance without a task VM', function (): void {
     [$group, $subtask, $instance, $runtime] = instanceCheckWorld();
 
-    $operation = app(TaskCheckIntent::class)->start($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', null);
+    $intent = app(TaskCheckIntent::class)->capture($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff));
 
-    $intent = TaskCheckProjection::inputOf($operation->input)['intent'];
     $workspace = ValidatedData::object($intent['workspace']);
-    expect($operation->status)->toBe(OperationStatus::Queued)
-        ->and($operation->kind)->toBe('tasks.check')
-        ->and($intent['node_id'])->toBe($runtime->node_id)
+    expect($intent['node_id'])->toBe($runtime->node_id)
         ->and($intent['checkout_path'])->toBe('/srv/workspace')
         ->and($intent['check_name'])->toBeNull()
+        ->and($intent)->not->toHaveKey('execution_secrets')
         ->and($workspace['runtime'])->toBe(['project' => 'alternate-proof', 'name' => 'proof-instance'])
         ->and($workspace['branch'])->toBe('proof-branch')
         ->and($workspace['snapshot_id'])->toMatch('/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/')
-        ->and(data_get($intent, 'ssh_execution.target.host'))->toBe('10.44.0.71')
-        ->and($operation->input['execution_secrets'])->toBe([])
-        // The Swamp regression runs exactly this intent shape through the production phases; a copy's handoff adds its base.
-        ->and(array_keys(array_diff_key($intent, ['copy_base' => true])))->toEqualCanonicalizing(array_keys(instanceCheckIntent()))
         ->and(array_diff_key(ValidatedData::object($intent['copy_base']), ['git_authorization' => true]))->toBe([
             'repository' => 'https://github.com/example/proof.git', 'default_branch' => 'main', 'start' => str_repeat('c', 40),
             'mirror' => '/var/lib/orbit/instance-repositories/'.$instance->id.'.git', 'source_mirror' => ''])
-        ->and(data_get($intent, 'copy_base.git_authorization.vault'))->toBe('orbit-control-inputs')
         ->and(data_get($intent, 'copy_base.git_authorization.key'))->toMatch('/^task-sync-token-[a-f0-9-]{36}$/')
-        ->and(array_keys($workspace))->toEqualCanonicalizing(array_keys(ValidatedData::object(instanceCheckIntent()['workspace'])))
         ->and(Operation::query()->where('kind', 'task_vm.resume')->count())->toBe(0)
         ->and(TaskCheck::query()->sole()->status->value)->toBe('running');
 });
+
+it('answers 409 tasks.executor_unavailable for a check its Node cannot run, and records nothing', function (TaskCheckKind $phase): void {
+    [$group, $subtask] = instanceCheckWorld();
+
+    expect(fn () => app(TaskCheckIntent::class)->start($group, new StartTaskCheckData($subtask->id, $phase), 'test', null))
+        ->toThrow(fn (ResourceOperationException $refusal) => expect([$refusal->errorCode, $refusal->status])->toBe(['tasks.executor_unavailable', 409]));
+    expect(TaskCheck::query()->count())->toBe(0)
+        ->and(Operation::query()->count())->toBe(0);
+})->with([TaskCheckKind::Baseline, TaskCheckKind::Handoff]);
 
 it('refuses container checks that need hosted CI or a stopped runtime before recording a check', function (Closure $arrange, TaskCheckKind $phase, string $code): void {
     [$group, $subtask, $instance, $runtime] = instanceCheckWorld();
@@ -178,80 +185,15 @@ it('runs a container baseline without the setup steps, because the copied seed a
     [$group, $subtask] = instanceCheckWorld();
     instanceCheckSetupSteps($group);
 
-    $operation = app(TaskCheckIntent::class)->start($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Baseline), 'test', null);
+    $intent = app(TaskCheckIntent::class)->capture($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Baseline));
 
-    $intent = TaskCheckProjection::inputOf($operation->input)['intent'];
-    expect($operation->kind)->toBe('tasks.check')
-        ->and($intent['phase'])->toBe('baseline')
+    expect($intent['phase'])->toBe('baseline')
         ->and($intent['setup'])->toBe([])
         ->and($intent['command'])->toBe($group->project->task_check)
         ->and($intent['deliverables'])->toBe([])
-        ->and(array_keys($intent))->toEqualCanonicalizing(array_keys(instanceCheckIntent()))
         // A baseline brings in no base, so it names no read token.
         ->and($intent)->not->toHaveKey('copy_base')
         ->and(TaskCheck::query()->sole()->kind)->toBe(TaskCheckKind::Baseline);
-});
-
-it('mints the read token of a copy handoff check as the run starts, and none for a baseline', function (): void {
-    [$group, $subtask] = instanceCheckWorld();
-    $vault = new class implements WebSocketClient
-    {
-        /** @var list<array{key: string, value: string}> */
-        public array $puts = [];
-
-        /** @var list<array<string, mixed>> */
-        private array $frames = [];
-
-        public function connect(WebSocketEndpoint $endpoint, float $timeoutSeconds): void {}
-
-        public function send(array $message): void
-        {
-            $this->frames[] = $message;
-        }
-
-        public function receive(float $timeoutSeconds): array
-        {
-            $frame = ValidatedData::object(end($this->frames));
-            $payload = ValidatedData::object($frame['payload']);
-            $key = ValidatedData::string($payload['key']);
-            $this->puts[] = ['key' => $key, 'value' => ValidatedData::string($payload['value'])];
-
-            return [['id' => $frame['id'], 'type' => $frame['type'], 'payload' => ['data' => [
-                'vaultName' => $payload['vaultName'], 'secretKey' => $key, 'vaultType' => 'local_encryption']]]];
-        }
-
-        public function close(): void {}
-
-        public function isConnected(): bool
-        {
-            return true;
-        }
-    };
-    app()->instance(WebSocketClient::class, $vault);
-    config(['swamp.address' => 'swamp.test', 'swamp.ca_path' => '/tmp/ca.pem', 'swamp.run_token' => 'run-token']);
-
-    $baseline = app(TaskCheckIntent::class)->start($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Baseline), 'test', null);
-    $inputs = app(DirectOperation::class)->workflowInputs($baseline);
-    expect($vault->puts)->toBe([])
-        ->and($inputs['intent'])->not->toHaveKey('copy_base');
-    $baseline->update(['status' => OperationStatus::Succeeded, 'finished_at' => now()]);
-    TaskCheck::query()->update(['status' => 'passed']);
-
-    $handoff = app(TaskCheckIntent::class)->start($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', 'second');
-    $key = ValidatedData::string(data_get($handoff->input, 'copy_base.git_authorization.key'));
-    $inputs = app(DirectOperation::class)->workflowInputs($handoff);
-
-    // A Project without GitHub App source access fetches anonymously: the header is empty, but the run gets its own key.
-    $definition = ValidatedData::object(app(DirectOperation::class)->definition('tasks.check'));
-    $copies = $definition['execution_copies'];
-    if (! is_array($copies)) {
-        throw new RuntimeException('Expected execution copies in the task check definition.');
-    }
-    $patterns = ValidatedData::stringList(array_column($copies, 'key_pattern'));
-    expect($vault->puts)->toBe([['key' => $key, 'value' => '']])
-        ->and(data_get($inputs, 'intent.copy_base.git_authorization'))->toBe(['vault' => 'orbit-control-inputs', 'key' => $key])
-        ->and($inputs['execution_secrets'])->toEqual((object) [])
-        ->and(array_filter($patterns, fn (string $pattern): bool => preg_match('/'.$pattern.'/', $key) === 1))->toHaveCount(1);
 });
 
 // The task VM check is removed with the task VMs (docs/reference/old-paths.md): a group whose workspace sat on a task VM has no task copy.
@@ -272,74 +214,15 @@ it('refuses a check of a group whose workspace is on a task VM by name, and reco
         ->and(Operation::query()->where('kind', 'tasks.check')->exists())->toBeFalse();
 })->with([TaskCheckKind::Baseline, TaskCheckKind::Handoff]);
 
-it('projects the receipt of the Instance check as it projects a task VM check', function (): void {
-    [$group, $subtask] = instanceCheckWorld();
-    $operation = app(TaskCheckIntent::class)->start($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', null);
-    $receipt = ['outcome' => 'passed', 'exit_code' => 0, 'output' => 'checked new', 'head_before' => str_repeat('a', 40), 'tree_before' => str_repeat('b', 40),
-        'head' => str_repeat('a', 40), 'tree' => str_repeat('b', 40), 'changed_paths' => [], 'failed_step' => null, 'evidence' => null,
-        'subtask_start_commit' => str_repeat('a', 40), 'check_id' => $operation->input['check_id'], 'group_id' => $group->id, 'subtask' => $subtask->id,
-        'phase' => 'handoff', 'deliverables' => [], 'commit' => str_repeat('d', 40), 'ci' => null];
-
-    $operation->update(['status' => OperationStatus::Running, 'state' => ['swamp_run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a']]);
-    // The terminal reader fills `instance_receipt` from the `finish` output of the parent's Instance step.
-    expect(data_get(app(DirectOperation::class)->definition('tasks.check'), 'terminal_result.captures.instance_receipt'))
-        ->toBe(['job' => 'check', 'step' => 'Check in the Instance', 'field' => 'finish']);
-
-    app(TaskCheckProjection::class)->apply($operation->refresh(), ['run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a', 'status' => 'succeeded',
-        'started_at' => now()->subMinute()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
-        'result' => ['instance_receipt' => ['result_json' => json_encode($receipt, JSON_THROW_ON_ERROR)]]]);
-
-    $check = TaskCheck::query()->sole();
-    expect($check->status->value)->toBe('passed')
-        ->and($check->commit_sha)->toBe(str_repeat('d', 40))
-        ->and($check->output)->toBe('checked new');
-});
-
-it('keeps the base of a copy handoff check, and a conflict fails with its paths', function (): void {
-    [$group, $subtask] = instanceCheckWorld();
-    $main = str_repeat('e', 40);
-    $operation = app(TaskCheckIntent::class)->start($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', null);
-    $receipt = ['outcome' => 'passed', 'exit_code' => 0, 'output' => '', 'head_before' => str_repeat('a', 40), 'tree_before' => str_repeat('b', 40),
-        'head' => str_repeat('a', 40), 'tree' => str_repeat('b', 40), 'changed_paths' => [], 'failed_step' => null, 'evidence' => null,
-        'check_id' => $operation->input['check_id'], 'group_id' => $group->id, 'subtask' => $subtask->id, 'phase' => 'handoff', 'deliverables' => [],
-        'commit' => str_repeat('d', 40), 'ci' => null, 'base' => 'current', 'default_commit' => $main, 'merged_default' => $main];
-    $operation->update(['status' => OperationStatus::Running, 'state' => ['swamp_run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a']]);
-
-    app(TaskCheckProjection::class)->apply($operation->refresh(), ['run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a', 'status' => 'succeeded',
-        'started_at' => now()->subMinute()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
-        'result' => ['instance_receipt' => ['result_json' => json_encode($receipt, JSON_THROW_ON_ERROR)]]]);
-
-    // The driver and the reviewer read the base the check judged against from the Operation's result.
-    expect(array_intersect_key($operation->refresh()->result ?? [], array_flip(['base', 'default_commit', 'merged_default'])))
-        ->toBe(['base' => 'current', 'default_commit' => $main, 'merged_default' => $main])
-        ->and(TaskCheck::query()->sole()->status->value)->toBe('passed');
-
-    TaskCheck::query()->delete();
-    $conflict = app(TaskCheckIntent::class)->start($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', 'conflict');
-    $refusal = ['error_code' => 'tasks.check_conflict', 'check_id' => $conflict->input['check_id'], 'base' => 'current', 'default_commit' => $main,
-        'merged_default' => null, 'conflicting_paths' => ['apps/gateway/app/Domain/Tasks/TaskCheckIntent.php'], 'conflicting_more' => 0];
-    $conflict->update(['status' => OperationStatus::Running, 'state' => ['swamp_run_id' => '7b69badf-4f06-4f2e-82d7-21b62c1f587a']]);
-
-    app(TaskCheckProjection::class)->apply($conflict->refresh(), ['run_id' => '7b69badf-4f06-4f2e-82d7-21b62c1f587a', 'status' => 'failed',
-        'started_at' => now()->subMinute()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
-        'result' => ['instance_receipt' => ['result_json' => json_encode($refusal, JSON_THROW_ON_ERROR)]]]);
-
-    expect($conflict->refresh()->error_code)->toBe('tasks.check_conflict')
-        ->and($conflict->result['conflicting_paths'] ?? null)->toBe(['apps/gateway/app/Domain/Tasks/TaskCheckIntent.php'])
-        ->and(TaskCheck::query()->sole()->status->value)->toBe('failed');
-});
-
-/** Runs a handoff check of the copy's subtask to its terminal result with this outcome. */
+/** Runs a handoff check of the copy's subtask to its terminal result with this outcome, as its planner decided it. */
 function instanceCheckFinished(Task $group, Task $subtask, string $outcome, string $status = 'succeeded'): TaskCheck
 {
-    $operation = app(TaskCheckIntent::class)->start($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', null);
-    $receipt = ['outcome' => $outcome, 'exit_code' => $outcome === 'passed' ? 0 : 1, 'output' => '', 'head_before' => str_repeat('a', 40), 'tree_before' => str_repeat('b', 40),
-        'head' => str_repeat('a', 40), 'tree' => str_repeat('b', 40), 'changed_paths' => [], 'failed_step' => null, 'evidence' => null,
-        'check_id' => $operation->input['check_id'], 'group_id' => $group->id, 'subtask' => $subtask->id, 'phase' => 'handoff', 'deliverables' => [], 'commit' => str_repeat('d', 40), 'ci' => null];
-    $operation->update(['status' => OperationStatus::Running, 'state' => ['swamp_run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a']]);
-    app(TaskCheckProjection::class)->apply($operation->refresh(), ['run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a', 'status' => $status,
-        'started_at' => now()->subMinute()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
-        'result' => ['instance_receipt' => ['result_json' => json_encode($receipt, JSON_THROW_ON_ERROR)]]]);
+    $head = str_repeat('a', 40);
+    $operation = executorHandoffCheck(['outcome' => $outcome, 'exit_code' => $outcome === 'passed' ? 0 : 1, 'deliverables' => [], 'failed_deliverables' => [],
+        'head_before' => $head, 'tree_before' => str_repeat('b', 40), 'head' => $head, 'tree' => str_repeat('b', 40), 'changed_paths' => [],
+        'evidence' => null, 'handed_off_head' => $head, 'handed_off_tree' => str_repeat('b', 40),
+        'commit' => $outcome === 'passed' ? str_repeat('d', 40) : null, 'merge' => null], $status, world: [$group, $subtask]);
+    app(TaskCheckProjection::class)->applyReceipt($operation);
 
     return TaskCheck::query()->sole();
 }
@@ -370,20 +253,20 @@ it('records no mode on a check that did not pass, and none when the Gateway sett
 
 it('asks only a gated group\'s handoff check to keep the handed-off work as it was (docs/reference/tasks.md#the-delivery-gate)', function (): void {
     [$group, $subtask] = instanceCheckWorld();
-    $ungated = app(TaskCheckIntent::class)->start($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', 'ungated');
-    $ungated->update(['status' => OperationStatus::Cancelled, 'finished_at' => now(), 'lock_key' => null]);
+    $ungated = app(TaskCheckIntent::class)->capture($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff));
     $group->update(['handoffs_gated' => true]);
-    $gated = app(TaskCheckIntent::class)->start($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', 'gated');
+    $gated = app(TaskCheckIntent::class)->capture($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff));
 
-    expect($ungated->input['handoff_gate'])->toBeFalse()
-        ->and($gated->input['handoff_gate'])->toBeTrue();
+    expect($ungated['handoff_gate'])->toBeFalse()
+        ->and($gated['handoff_gate'])->toBeTrue();
 });
 
 /** A handoff check whose planner ran and recorded `$decision`, with the step answers that carry its output. */
-function executorHandoffCheck(array $decision, string $status = 'succeeded', array $outputs = []): Operation
+function executorHandoffCheck(array $decision, string $status = 'succeeded', array $outputs = [], ?array $world = null): Operation
 {
-    [$group, $subtask, $instance] = instanceCheckWorld();
-    $operation = app(TaskCheckIntent::class)->start($group, new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', null);
+    [$group, $subtask] = $world ?? instanceCheckWorld();
+    $instance = Instance::query()->findOrFail($group->taskable_id);
+    $operation = instanceCheckOperation($group, $subtask, TaskCheckKind::Handoff);
     $operation->forceFill([
         'status' => OperationStatus::Running, 'lock_key' => 'instance:'.$instance->id,
         'input' => [...$operation->input, 'plan' => ['units' => []], 'base_state' => 'merged'],
@@ -432,6 +315,21 @@ it('never passes a handoff check whose planner decided it failed, and names the 
     expect(TaskCheck::query()->sole()->status->value)->toBe('failed')
         ->and($result['commit'])->toBeNull()
         ->and($result['output'])->toEndWith("    Last lines of test:\n      assertion failed\nTask check FAILED: deliverable test did not pass");
+});
+
+it('keeps a fails_on_base run on the start tree in the evidence of a handoff check', function (): void {
+    $head = str_repeat('a', 40);
+    $operation = executorHandoffCheck(['outcome' => 'passed', 'exit_code' => 0, 'failed_deliverables' => [],
+        'deliverables' => [['id' => 'bug', 'outcome' => 'passed', 'failures' => []]],
+        'head_before' => $head, 'tree_before' => $head, 'head' => $head, 'tree' => $head, 'changed_paths' => [],
+        'evidence' => ['start' => $head, 'diff' => [], 'commands' => ['bug' => ['exit_code' => 0, 'unit' => 'd0', 'base_started' => true, 'base_exit_code' => 1, 'base_unit' => 'b0']]],
+        'handed_off_head' => $head, 'handed_off_tree' => $head, 'commit' => str_repeat('c', 40), 'merge' => null],
+        outputs: ['output-d0' => ['state' => 'present', 'output' => 'ok'], 'output-b0' => ['state' => 'present', 'output' => "1 failed\n"]]);
+
+    app(TaskCheckProjection::class)->applyReceipt($operation);
+
+    expect($operation->refresh()->result['evidence']['commands']['bug'])
+        ->toBe(['exit_code' => 0, 'output' => 'ok', 'base_started' => true, 'base_exit_code' => 1, 'base_output' => "1 failed\n"]);
 });
 
 it('fails a handoff check on a merge conflict with the conflicting paths', function (): void {

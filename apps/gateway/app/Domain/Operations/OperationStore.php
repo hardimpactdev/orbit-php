@@ -74,6 +74,7 @@ final readonly class OperationStore
                 $operation = Operation::query()->create([
                     'operation_version' => $version, 'child_versions' => $children, 'parent_operation_id' => $parent?->id,
                     'kind' => $kind, 'idempotency_key' => $this->idempotency->key, 'idempotency_fingerprint' => $this->idempotency->fingerprint,
+                    'idempotency_secret_verifier' => $this->idempotency->secretVerifier,
                     'target_type' => $targetType, 'target_id' => $targetId, 'node_id' => $nodeId, 'lock_key' => $lockKey,
                     'input' => $input, 'state' => [...$initialState, ...($beside === [] ? [] : ['admitted_beside' => $beside])], 'status' => OperationStatus::Queued, 'sequence' => 1, 'attempts' => 0,
                     'triggered_by' => $triggeredBy, 'request_id' => $requestId,

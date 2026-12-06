@@ -41,7 +41,6 @@ return [
     'rust_retained_release_sha' => (string) env('ORBIT_RUST_RETAINED_RELEASE_SHA', ''),
     'rust_fleet_cli_nodes' => array_values(array_filter(explode(',', (string) env('ORBIT_RUST_FLEET_CLI_NODES', '')))),
     'rust_task_turn_recipients' => json_decode((string) env('ORBIT_RUST_TASK_TURN_RECIPIENTS', ''), true) ?? [],
-    'rust_task_publish_recipients' => json_decode((string) env('ORBIT_RUST_TASK_PUBLISH_RECIPIENTS', ''), true) ?? [],
     'rust_receipt_plans' => array_values(array_filter(explode(',', (string) env('ORBIT_RUST_RECEIPT_PLANS', '')))),
     'schedule_due_concurrency' => (int) env('ORBIT_SCHEDULE_DUE_CONCURRENCY', 1),
     // The Gateway's Schedule material key (docs/reference/gateway-recovery.md#preserve-a-complete-state-set). A set
@@ -54,7 +53,6 @@ return [
     'rust_cluster_router_unset_socket' => env('ORBIT_RUST_CLUSTER_ROUTER_UNSET_SOCKET', ''),
     'rust_tasks_sync' => (bool) env('ORBIT_RUST_TASKS_SYNC', false),
     'rust_conn_operations_socket' => env('ORBIT_RUST_CONN_OPERATIONS_SOCKET'),
-    'rust_analytics_disable_socket' => env('ORBIT_RUST_ANALYTICS_DISABLE_SOCKET', ''),
     'rust_vault_cli' => env('ORBIT_RUST_VAULT_CLI', ''),
     'recipe_snapshot_cache' => env('ORBIT_RECIPE_SNAPSHOT_CACHE'),
     'ssh_mux_directory' => env('ORBIT_GATEWAY_SSH_MUX'),

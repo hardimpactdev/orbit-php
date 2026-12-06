@@ -6,8 +6,8 @@
     "body": {
         "data": {
             "id": 1,
-            "kind": "tasks.check",
-            "target_type": "task_group",
+            "kind": "instance.php_index",
+            "target_type": "instance",
             "target_id": 42,
             "input": {
                 "run_budget_seconds": 900

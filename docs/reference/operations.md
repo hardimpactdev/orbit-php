@@ -20,6 +20,7 @@ Operations execute on one of these backends depending on kind and configuration:
 
 - **Swamp workflows:** The default backend for most fleet, Instance, Route, and task Operations ([Swamp execution](#swamp-execution)).
 - **Gateway engine:** Runs firewall allow, deny and remove over NATS JetStream. Other opt-in kinds use `ORBIT_ENGINE_KINDS` ([Gateway engine](/reference/gateway-engine)).
+- **Database reads:** The Rust Gateway runs `database.read` on an executor; it has no Swamp workflow ([Database reads](/reference/executor#database-reads)).
 - **Node role removal:** The Rust Gateway runs `node.role_remove` as a receipt plan of typed executor orders on each Node it names ([Gateway engine](/reference/gateway-engine#node-role-removal)).
 - **Metrics reset:** The Rust Gateway runs `metrics.credentials_reset` as one `grafana.admin_password.rotate` order on the Metrics Node.
 - **Metrics exporters:** The Rust Gateway runs `metrics.exporter_enable` and `metrics.exporter_disable` as receipt plans across the member and the Metrics Node. Without a Metrics Node, they settle the preference without executor orders.
@@ -248,6 +249,8 @@ A `route.create` or `route.update` also holds every other Node of its plan, its 
 Removals share Nodes with other removals and release their Route hold early right after `Withdraw the Route` via `operation:direct:route-release`. A removal whose admission rendered an engine plan (`route_engine`) holds its Nodes alone instead, because the engine writes whole files. Waiting creates, clones, restores, and `route.create` Operations re-capture their Caddyfile from the current catalog when promoted by `PromoteRouteWrites`. A waiting receipt-bound restore binds its steps from that refreshed publication only after acquiring the Node holds.
 
 An `instance.register` takes its hold after setup. Its final Route step uses the [current publication plan](/reference/routes#coordinate-publication). The terminal transaction releases the Nodes and records the Route result together.
+
+An [Instance sleep](/cli/instance/sleep) with a published order keeps its Instance hold while receipt delivery is unresolved. A matching receipt or proven absence from the owning Node's journal lets the Operation settle.
 
 ## Errors
 

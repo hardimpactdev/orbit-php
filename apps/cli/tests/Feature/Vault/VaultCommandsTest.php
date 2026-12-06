@@ -216,6 +216,18 @@ describe('vault:status and vault:sync', function (): void {
         'sync' => ['vault:sync', SyncVaultRequest::class],
     ]);
 
+    it('sends confirm_deletes only with --confirm-deletes', function (bool $confirm, array $body): void {
+        $mock = vault_cli_operation_mock(SyncVaultRequest::class, 'vault.sync');
+
+        [$exit] = vault_cli_display('vault:sync', $confirm ? ['--confirm-deletes' => true, '--json' => true] : ['--json' => true]);
+
+        expect($exit)->toBe(0)
+            ->and($mock->getRecordedResponses()[0]->getPendingRequest()->body()?->all() ?? [])->toBe($body);
+    })->with([
+        'plain' => [false, []],
+        'confirmed' => [true, ['confirm_deletes' => true]],
+    ]);
+
     it('renders a status that is not set up', function (): void {
         MockClient::global([ShowVaultStatusRequest::class => vault_cli_status_response(vault_cli_unconfigured_payload())]);
 

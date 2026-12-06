@@ -9,19 +9,16 @@
       - intent.runtime.name | default('') is match('^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$')
       - intent.snapshot_id | default('') is match('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
       - intent.branch | default('') | length > 0
-      - workspace_phase in workspace_check_phases + workspace_base_phases + ['base-merge']
+      - workspace_phase in workspace_base_phases
         or intent.head | default('') is match('^[0-9a-f]{40}([0-9a-f]{24})?$')
-      - workspace_phase in ['preflight', 'before', 'after', 'receipt', 'export', 'discard', 'scan', 'base-merge']
-        + workspace_check_phases + workspace_base_phases
-      - workspace_phase not in ['check', 'commit'] or intent.check | default(none) is mapping
-      - workspace_phase != 'commit-ref' or intent.candidate_commit | default('') | length in [40, 64]
+      - workspace_phase in ['preflight', 'before', 'after', 'receipt', 'export', 'discard', 'scan'] + workspace_base_phases
       # A publication's content check also takes the copy's .env, by its path under the fixed workspace root.
       - intent.worker_environment is not defined or (intent.environment_path | default('') is match('^[^/]')
         and '..' not in intent.environment_path.split('/'))
       # Its proposed pull request body: the task branch's own file, by the path the publish names.
       - intent.worker_proposed_body is not defined or intent.proposed_body_path | default('') is match('^\.git/orbit/proposed-pr-bodies/task-[1-9][0-9]*\.md$')
       # task:sync of a copy: one default branch, the Project's repository and two Node mirrors by their full paths.
-      - workspace_phase not in ['base', 'base-merge'] or (intent.default_branch | default('') is match('^[A-Za-z0-9][A-Za-z0-9._/-]*$')
+      - workspace_phase != 'base' or (intent.default_branch | default('') is match('^[A-Za-z0-9][A-Za-z0-9._/-]*$')
         and '..' not in intent.default_branch and not intent.default_branch.endswith(('/', '.lock')))
       - workspace_phase != 'base' or intent.repository | default('') is match('^https://[^\\s]+$')
       # The default's mirror makes a missing one of the copy; empty when the default is gone, and then only a present mirror works.
@@ -38,11 +35,8 @@
       - >-
         (workspace_phase != 'scan' and not (workspace_phase == 'export' and intent.worker_bundle is defined))
         or intent.start | default('') is match('^[0-9a-f]{40}([0-9a-f]{24})?$')
-      # The handoff check of a copy merges the default head it brought in; uncommitted work goes first, with the check's message.
-      - workspace_phase != 'base-merge' or intent.message | default(none) is string
     fail_msg: tasks.workspace_target_invalid
   vars:
-    workspace_check_phases: [check, commit, commit-ref]
     workspace_base_phases: [base, base-cleanup]
 
 - name: Name the guest boundary
@@ -59,8 +53,6 @@
       # This program is visible in the Ansible phase and runs only as agent, never on the Node.
       import hashlib
       import json
-      import math
-      import shutil
       import os
       import stat
       import subprocess
@@ -129,281 +121,6 @@
           finally:
               index.unlink(missing_ok=True)
               Path(str(index) + '.lock').unlink(missing_ok=True)
-
-
-      def check_env(check):
-          # The task check variables of every Project command, with the agent's own HOME and login shell.
-          values = {'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'PATH': env['PATH'],
-                    'COMPOSER_NO_INTERACTION': '1', 'ORBIT_CHECK_PROCESSES': '1',
-                    'COMPOSER_CACHE_DIR': '/home/agent/.cache/composer', 'ORBIT_SEED_PATH': '', 'ORBIT_SEED_COMMIT': ''}
-          if check['ssr_port'] is not None:
-              values.update({'INERTIA_SSR_PORT': str(check['ssr_port']),
-                             'INERTIA_SSR_URL': 'http://127.0.0.1:' + str(check['ssr_port'])})
-          return values
-
-
-      def within(base, directory):
-          return base if directory in ['', '.'] else base / directory
-
-
-      # What the check phase collected before a later failure: its part table.
-      collected = {}
-
-
-      def discard(path):
-          # A receipt path holds a file, a link or, by mistake, a folder: each goes, and none fails the check.
-          if path.is_dir() and not path.is_symlink():
-              shutil.rmtree(path, ignore_errors=True)
-          else:
-              path.unlink(missing_ok=True)
-
-
-      def receipt_parts(path):
-          # The part table of the receipt at PATH: a non-empty list of parts with a name, a known result and finite seconds,
-          # field by field; None for anything else. No other field of the file leaves the guest.
-          try:
-              if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
-                  return None
-              parts = json.loads(path.read_text())['parts']
-              table = [{'name': part['name'], 'result': part['result'], 'seconds': part['seconds']} for part in parts]
-              # A duration too large for a float, such as a 400-digit integer, is no table, never a failed phase.
-              valid = isinstance(parts, list) and table and all(
-                  isinstance(part['name'], str) and 0 < len(part['name']) <= 200
-                  and part['result'] in ('passed', 'FAILED', 'skipped', 'not selected')
-                  and isinstance(part['seconds'], (int, float)) and not isinstance(part['seconds'], bool)
-                  and math.isfinite(float(part['seconds'])) and part['seconds'] >= 0 for part in table)
-          except (OSError, ValueError, KeyError, TypeError, OverflowError):
-              return None
-          return table if valid else None
-
-
-      def check_phase(check):
-          import shutil
-          if scratch.exists():
-              # A resumed check starts again; this directory holds only this admitted check's scratch.
-              shutil.rmtree(scratch)
-          scratch.mkdir(mode=0o700)
-          outputs = scratch / 'output'
-          outputs.mkdir(mode=0o700)
-          steps, names = {}, []
-          command_env = check_env(check)
-
-          def record(name, code, stdout=None):
-              steps[name] = {'outputs': {'exitCode': code, **({} if stdout is None else {'stdout': stdout})}}
-
-          def captured(name, directory, source, limit):
-              # Output goes to a private guest file, never to Ansible or native history.
-              names.append(name)
-              with (outputs / name).open('xb') as stream:
-                  process = subprocess.Popen(['/bin/bash', '-lc', source], cwd=directory, env=command_env,
-                                             stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
-                                             start_new_session=True)
-                  try:
-                      code = process.wait(timeout=limit)
-                  except subprocess.TimeoutExpired:
-                      os.killpg(process.pid, 9)
-                      process.wait()
-                      refuse('phase_failed')
-              record(name, code)
-              return code
-
-          def tool(argv, directory, limit=600, ok=False):
-              done = subprocess.run(argv, cwd=directory, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                    timeout=limit, check=False)
-              if not ok and done.returncode != 0:
-                  refuse('phase_failed')
-              return done.returncode
-
-          def dependencies(tree, directory):
-              # Installed links define the local-package closure. Keep package source from the base archive, not HEAD.
-              pending, copied, links = [within(root, directory)], set(), {}
-              visited = set()
-              while pending:
-                  project = pending.pop()
-                  if project in visited or any(parent in copied for parent in [project, *project.parents]):
-                      continue
-                  visited.add(project)
-                  installations = []
-                  # Linked ignored payloads are installed artifacts, not candidate package source.
-                  # check-ignore takes literal filenames itself and rejects Git's global literal-pathspecs flag.
-                  ignored = tool(git_argv + ['--no-literal-pathspecs', 'check-ignore', '--quiet', '--',
-                                            str(project.relative_to(root))], root, ok=True)
-                  if ignored not in [0, 1]:
-                      refuse('phase_failed')
-                  if ignored == 0:
-                      installations.append(project)
-                  for parent in [project, *project.parents]:
-                      if not parent.is_relative_to(root):
-                          break
-                      for name in ['vendor', 'node_modules']:
-                          dependency = parent / name
-                          if dependency.is_dir():
-                              installations.append(dependency)
-                  for dependency in installations:
-                      if dependency in copied:
-                          continue
-                      if not dependency.resolve().is_relative_to(root):
-                          refuse('phase_failed')
-                      copied.add(dependency)
-                      # A dependency root may itself be a link to a checkout-local installation cache.
-                      if dependency.is_symlink():
-                          copied.add(dependency.resolve())
-                      for folder, directories, files in os.walk(dependency.resolve()):
-                          for entry in directories + files:
-                              link = Path(folder) / entry
-                              if not link.is_symlink():
-                                  continue
-                              target = link.resolve()
-                              if not target.is_relative_to(root):
-                                  refuse('phase_failed')
-                              links[link.relative_to(root)] = target.relative_to(root)
-                              pending.append(target)
-                      if dependency.is_symlink():
-                          links[dependency.relative_to(root)] = dependency.resolve().relative_to(root)
-              if copied:
-                  paths = sorted(str(path.relative_to(root)) for path in copied
-                                 if not any(parent in copied for parent in path.parents))
-                  tool(['cp', '-a', '--reflink=auto', '--parents', '-t', str(tree), '--', *paths], root)
-              for link, target in links.items():
-                  destination = tree / link
-                  destination.unlink()
-                  destination.symlink_to(os.path.relpath(tree / target, destination.parent))
-
-          record('original', 0, text('rev-parse', 'HEAD') + '\n')
-          base = check['base']
-          if base != '' and request.get('default_commit', ''):
-              # HEAD holds the default head after the base-merge, whether this check merged it or it was there already: the start
-              # with that head merged in is the base, so the default branch's changes are never the subtask's work. A conflict of
-              # the two keeps Git's tree, with its markers.
-              merged = subprocess.run(git_argv + ['merge-tree', '--write-tree', '--no-messages', base, request['default_commit']],
-                                      capture_output=True, env=env, check=False, timeout=600)
-              if merged.returncode not in [0, 1]:
-                  refuse('phase_failed')
-              base = merged.stdout.decode().splitlines()[0].strip()
-          # The work as the implementer handed it off, before any command runs: without a base-merge, the tree its delivery
-          # receipt must name.
-          record('handed-tree', 0, capture()['tree'] + '\n')
-          setup_passed = True
-          for index, step in enumerate(check['setup']):
-              if captured(f'setup-{index}', root, step['command'], step['timeout_seconds']) != 0:
-                  setup_passed = False
-                  break
-          # The delivery receipt that the Project check writes (docs/reference/tasks.md#handoffs): only this run's counts. The check
-          # keeps only its validated part table, and removes every receipt, also one a deliverable wrote, so no turn hands it off.
-          receipt = Path(text('rev-parse', '--path-format=absolute', '--git-path', 'orbit-handoff/delivery.json'))
-          discard(receipt)
-          project = 0
-          if setup_passed and check['command'] is not None:
-              project = captured('project', root, check['command'], 3600)
-          parts = receipt_parts(receipt)
-          if parts is not None:
-              record('parts', 0, json.dumps(parts))
-              # A later failure of this phase still returns the table.
-              collected['parts'] = parts
-          discard(receipt)
-          before = capture()
-          record('snapshot-before-head', 0, before['head'] + '\n')
-          record('snapshot-before-tree', 0, before['tree'] + '\n')
-          if base != '':
-              record('diff', 0, git('diff-tree', '-r', '--no-renames', '--name-status', '-z', base,
-                                    before['tree']).decode(errors='replace'))
-          runnable = setup_passed and project == 0
-          commands = [item for item in check['deliverables'] if item['type'] == 'command']
-          for index, item in enumerate(commands):
-              directory = item.get('directory', '.')
-              if runnable and item.get('fails_on_base', False):
-                  source = scratch / 'base'
-                  if not source.exists():
-                      archive = scratch / 'base.tar'
-                      git('archive', '--format=tar', '--prefix=base/', '--output=' + str(archive), base)
-                      tool(['tar', '-x', '-f', str(archive), '-C', str(scratch)], root)
-                      archive.unlink()
-                  tree = scratch / f'base-{index}'
-                  tool(['cp', '-a', '--reflink=auto', '--', str(source), str(tree)], root)
-                  dependencies(tree, directory)
-                  paths = item.get('paths', [])
-                  overlay = tool(['cp', '-p', '--parents', '-t', str(tree), '--', *paths], root, ok=True) if paths else 0
-                  record(f'base_overlay-{index}', overlay)
-                  if overlay == 0:
-                      present = 0 if within(tree, directory).is_dir() else 1
-                      record(f'base_directory-{index}', present)
-                      if present == 0:
-                          captured(f'base-{index}', within(tree, directory), item['command'], 600)
-                  shutil.rmtree(tree)
-              if runnable:
-                  captured(f'deliverable-{index}', within(root, directory), item['command'], 3600)
-          discard(receipt)
-          after = capture()
-          record('snapshot-after-head', 0, after['head'] + '\n')
-          record('snapshot-after-tree', 0, after['tree'] + '\n')
-          record('changed', 0, git('diff-tree', '-r', '--no-renames', '--name-status', '-z', before['tree'],
-                                   after['tree']).decode(errors='replace'))
-          for path in scratch.iterdir():
-              if path != outputs:
-                  shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
-          return {'check': {'steps': steps}, 'outputs': names, 'changed': False}
-
-
-      def commit_phase(check):
-          identity = {'GIT_AUTHOR_NAME': 'Orbit', 'GIT_AUTHOR_EMAIL': 'orbit@users.noreply.github.com',
-                      'GIT_COMMITTER_NAME': 'Orbit', 'GIT_COMMITTER_EMAIL': 'orbit@users.noreply.github.com'}
-          git('add', '--all')
-          wrapped = text('rev-parse', 'HEAD')
-          # A clean tree whose HEAD an earlier check already recorded makes no commit: its candidate is that HEAD, and an
-          # empty commit on it would be unpublished work. Any other tree gets a fresh commit with the Gateway's cleaned
-          # message, so a candidate never carries the implementer's message.
-          clean = subprocess.run(git_argv + ['diff', '--cached', '--quiet', 'HEAD'], capture_output=True, env=env,
-                                 check=False, timeout=60).returncode == 0
-          committed = not (clean and text('for-each-ref', '--points-at', 'HEAD', 'refs/orbit/check-operations/'))
-          if committed:
-              subprocess.run(git_argv + ['-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '--allow-empty-message',
-                                         '--cleanup=verbatim', '--quiet', '--file=-'], input=check['message'].encode(),
-                             capture_output=True, env={**env, **identity}, check=True, timeout=60)
-          read = subprocess.run(git_argv + ['rev-parse', 'HEAD', 'HEAD^{tree}'] + (['HEAD^'] if committed else []),
-                                capture_output=True, env=env, check=False, timeout=60)
-          return {'commit_read': {'exitCode': read.returncode, 'stdout': read.stdout.decode(errors='replace')},
-                  'merge_facts': merge_facts(wrapped, request.get('default_commit', '')) if read.returncode == 0 else None,
-                  'changed': committed}
-
-
-      def merge_facts(wrapped, default):
-          # What carries an approval to this check (docs/reference/tasks.md#a-carried-approval): the commit the candidate wraps, its
-          # parents and which of them the default head holds, whether its tree is Git's own clean merge of its two parents, whether
-          # the candidate changes its tree, and the patch-id of the task's diff against the default head. No default head, no facts.
-          # Every read takes the canonical objects that publish pushes and its scanner reads (task_copy_scan.py, `--no-replace-objects`);
-          # a repository whose history a graft or a shallow boundary rewrites records none, so nothing carries to it.
-          if default == '':
-              return None
-          argv = [git_argv[0], '--no-replace-objects'] + git_argv[1:]
-          canonical = {**env, 'GIT_NO_REPLACE_OBJECTS': '1'}
-
-          def run(*args, data=None, ok=False):
-              done = subprocess.run(argv + list(args), input=data, capture_output=True, env=canonical, check=False, timeout=600)
-              if done.returncode != 0 and not ok:
-                  raise subprocess.CalledProcessError(done.returncode, args[0])
-              return done
-
-          def read(*args):
-              return run(*args).stdout.decode().strip()
-
-          if read('rev-parse', '--is-shallow-repository') != 'false' or Path(read('rev-parse', '--path-format=absolute', '--git-path', 'info/grafts')).exists():
-              return None
-          candidate = read('rev-parse', 'HEAD')
-          if candidate != wrapped and read('rev-list', '--parents', '-n', '1', candidate).split()[1:] != [wrapped]:
-              return None
-          parents = read('rev-list', '--parents', '-n', '1', wrapped).split()[1:]
-          held = [parent for parent in parents if run('merge-base', '--is-ancestor', parent, default, ok=True).returncode == 0]
-          tree = read('rev-parse', wrapped + '^{tree}')
-          clean = False
-          if len(parents) == 2:
-              merged = run('merge-tree', '--write-tree', '--no-messages', parents[0], parents[1], ok=True)
-              clean = merged.returncode == 0 and merged.stdout.decode().splitlines()[0].strip() == tree
-          base = read('merge-base', default, candidate)
-          diff = run('diff', '--no-renames', '--binary', '--no-ext-diff', '--no-textconv', base, candidate).stdout
-          patch = run('patch-id', '--stable', data=diff).stdout.decode().split()
-          return {'wrapped': wrapped, 'parents': parents, 'default_commit': default, 'default_parents': held, 'git_merge': clean,
-                  'tree_changed': read('rev-parse', candidate + '^{tree}') != tree, 'merge_base': base,
-                  'patch_id': patch[0] if patch else None}
 
 
       def candidate_matches(before):
@@ -475,76 +192,7 @@
                   'untracked': untracked, 'stashes': stashes, 'approved_held': held}
 
 
-      def merge_phase(head):
-          # The handoff check of a copy judges the tree that publish pushes: the default head it brought in, merged when clean.
-          ref = 'refs/remotes/origin/' + request['default_branch']
-          target = text('rev-parse', '--verify', ref + '^{commit}')
-          held = subprocess.run(git_argv + ['merge-base', '--is-ancestor', target, head], capture_output=True, env=env,
-                                check=False, timeout=60).returncode == 0
-          identity = {**env, 'GIT_AUTHOR_NAME': 'Orbit', 'GIT_AUTHOR_EMAIL': 'orbit@users.noreply.github.com',
-                      'GIT_COMMITTER_NAME': 'Orbit', 'GIT_COMMITTER_EMAIL': 'orbit@users.noreply.github.com'}
-          # The work as it stands, uncommitted files too, as a commit object that no ref names yet: a conflict leaves the
-          # workspace exactly as it was.
-          with tempfile.TemporaryDirectory(prefix='orbit-merge-') as folder:
-              index = Path(folder) / 'index'
-              real_index = Path(text('rev-parse', '--git-path', 'index'))
-              if real_index.exists():
-                  index.write_bytes(real_index.read_bytes())
-              else:
-                  git('read-tree', '--empty', index=index)
-              git('add', '--all', '--', '.', index=index)
-              tree = git('write-tree', index=index).decode().strip()
-              # The work as the implementer handed it off, uncommitted work included: the tree its delivery receipt must name
-              # (docs/reference/tasks.md#handoffs).
-              if held:
-                  return {'handed_head': head, 'handed_tree': tree, 'default_commit': target, 'merged_default': None, 'changed': False}
-              work = head
-              if tree != text('rev-parse', 'HEAD^{tree}'):
-                  work = subprocess.run(git_argv + ['commit-tree', tree, '-p', head], input=request['message'].encode(),
-                                        capture_output=True, env=identity, check=True, timeout=60).stdout.decode().strip()
-              merged = subprocess.run(git_argv + ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', work, target],
-                                      capture_output=True, env=env, check=False, timeout=600)
-              if merged.returncode == 1:
-                  # The same bounds as a conflict at publish: at most 100 paths whose quoted list fits 3,000 bytes.
-                  names = list(dict.fromkeys(name for name in merged.stdout.decode(errors='replace').split('\0')[1:] if name))
-                  shown, used = [], 2
-                  for name in names:
-                      size = len(json.dumps(name).encode()) + (0 if not shown else 2)
-                      if len(shown) == 100 or used + size > 3000:
-                          break
-                      shown.append(name)
-                      used += size
-                  return {'error_code': 'tasks.check_conflict', 'handed_head': head, 'handed_tree': tree, 'default_commit': target, 'conflicting_paths': shown,
-                          'conflicting_more': len(names) - len(shown), 'changed': False}
-              if merged.returncode != 0:
-                  refuse('phase_failed')
-              merged_tree = merged.stdout.decode().split('\0')[0].strip()
-              message = 'Merge ' + request['default_branch'] + ' ' + target + ' before the check'
-              commit = subprocess.run(git_argv + ['commit-tree', merged_tree, '-p', work, '-p', target], input=message.encode(),
-                                      capture_output=True, env=identity, check=True, timeout=60).stdout.decode().strip()
-              # A path the merge adds where an untracked or ignored file lies refuses: Git's read-tree would overwrite it.
-              added = git('diff-tree', '-r', '--no-renames', '--name-only', '-z', '--diff-filter=A', work, commit).decode()
-              if any(os.path.lexists(root / name) for name in added.split('\0') if name):
-                  refuse('phase_failed')
-              # One update of the working tree, on the private index, which checks every path before it writes one; then the
-              # real index and the branch, so a refusal leaves the workspace as it was.
-              if subprocess.run(git_argv + ['read-tree', '-m', '-u', work, commit], capture_output=True,
-                                env={**env, 'GIT_INDEX_FILE': str(index)}, check=False, timeout=600).returncode != 0:
-                  refuse('phase_failed')
-              # Then the index, which already matches the merge, and last the branch.
-              staged = real_index.with_name('index.orbit-merge')
-              staged.write_bytes(index.read_bytes())
-              os.replace(staged, real_index)
-          git('update-ref', 'HEAD', commit, head)
-          return {'handed_head': head, 'handed_tree': tree, 'default_commit': target, 'merged_default': target, 'commit': commit,
-                  'changed': True}
-
-
       def main():
-          if phase == 'check-cleanup':
-              import shutil
-              shutil.rmtree(scratch, ignore_errors=True)
-              return {'changed': False}
           git_dir = Path(text('rev-parse', '--absolute-git-dir'))
           if Path(text('rev-parse', '--show-toplevel')).resolve() != root.resolve():
               refuse('identity_changed')
@@ -559,17 +207,6 @@
               return base_phase(head)
           if phase == 'base-work':
               return work_phase(head)
-          if phase == 'base-merge':
-              return merge_phase(head)
-          # Check phases are bound by the fixed root and recorded branch; the admitted checkout_path is never used.
-          if phase == 'check':
-              return check_phase(request['check'])
-          if phase == 'commit':
-              return commit_phase(request['check'])
-          if phase == 'commit-ref':
-              ref = 'refs/orbit/check-operations/' + str(int(request['operation_id']))
-              git('update-ref', ref, request['candidate_commit'])
-              return {'ref': ref, 'commit': text('rev-parse', ref), 'changed': True}
           if phase == 'preflight':
               if head != request['head']:
                   refuse('identity_changed')
@@ -674,7 +311,7 @@
       except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
           code = str(error)
           print(json.dumps({'error_code': code if code.startswith('tasks.workspace_') and '\n' not in code
-                            else 'tasks.workspace_phase_failed', **collected}))
+                            else 'tasks.workspace_phase_failed'}))
           sys.exit(1)
 
 - name: Run the workspace phase as agent
@@ -686,17 +323,6 @@
     stdin_add_newline: false
   register: workspace_guest
   changed_when: (workspace_guest.stdout | from_json).changed | default(false)
-  failed_when: false
-  no_log: true
-
-- name: Remove the failed check scratch as agent
-  when: workspace_phase == 'check' and workspace_guest.rc != 0
-  ansible.builtin.command:
-    argv: "{{ workspace_exec + [workspace_guest_program, 'check-cleanup', intent | to_json] }}"
-    expand_argument_vars: false
-    stdin: ''
-    stdin_add_newline: false
-  changed_when: false
   failed_when: false
   no_log: true
 
@@ -1076,63 +702,6 @@
     - name: Keep the cleanup result
       ansible.builtin.set_fact:
         workspace_result: {cleaned: true, changed: false}
-
-- name: Collect the check output in the private run folder
-  when: workspace_phase == 'check'
-  block:
-    - name: Create Node-controlled output scratch
-      ansible.builtin.tempfile:
-        state: directory
-        path: /var/tmp
-        prefix: orbit-task-check-
-      register: workspace_check_scratch
-      changed_when: false
-    - name: Copy the agent's output folder to the Node
-      ansible.builtin.command:
-        argv: [incus, --project, "{{ intent.runtime.project }}", file, pull, --recursive,
-               "{{ intent.runtime.name }}/tmp/orbit-task-workspace-{{ intent.snapshot_id }}/output", "{{ workspace_check_scratch.path }}"]
-        expand_argument_vars: false
-        stdin: ''
-        stdin_add_newline: false
-      changed_when: false
-    - name: Fetch each command output to the worker
-      ansible.builtin.fetch:
-        src: "{{ workspace_check_scratch.path }}/output/{{ item }}"
-        dest: "{{ workspace_result_path | dirname }}/output/{{ item }}"
-        flat: true
-        fail_on_missing: true
-      loop: "{{ workspace_result.outputs }}"
-      changed_when: false
-      no_log: true
-    - name: Keep only exit codes and Git evidence
-      ansible.builtin.set_fact:
-        workspace_result: "{{ {'check': workspace_result.check, 'changed': false} }}"
-      no_log: true
-  rescue:
-    - name: Refuse the incomplete check output
-      ansible.builtin.fail:
-        msg: tasks.workspace_phase_failed
-  always:
-    - name: Remove the Node output scratch
-      when: workspace_check_scratch.path is defined
-      ansible.builtin.file:
-        path: "{{ workspace_check_scratch.path }}"
-        state: absent
-      changed_when: false
-    - name: Remove the check scratch as agent
-      ansible.builtin.command:
-        argv: "{{ workspace_exec + [workspace_guest_program, 'check-cleanup', intent | to_json] }}"
-        expand_argument_vars: false
-        stdin: ''
-        stdin_add_newline: false
-      register: workspace_check_cleanup
-      changed_when: false
-      failed_when: false
-      no_log: true
-    - name: Require guest check cleanup
-      ansible.builtin.assert:
-        that: workspace_check_cleanup.rc | default(1) == 0
-        fail_msg: tasks.workspace_phase_failed
 
 # The copy check of a publication (docs/reference/tasks.md#the-copy-check): root in the copy reads the copy's secrets and compares the
 # range against them; Git runs as agent. The program prints one JSON line that names paths, lines and secret names, never a value, so

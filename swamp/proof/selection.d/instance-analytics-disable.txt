@@ -1,0 +1,7 @@
+apps/gateway-rust/src/families/core_ops/analytics_disable.rs              instance:analytics:disable
+apps/gateway-rust/src/families/core_ops/analytics_disable/**              instance:analytics:disable
+apps/agent/crates/host/src/leaf_retire.rs                                instance:analytics:disable
+apps/gateway/app/Http/Controllers/Api/InstanceAnalyticsController.php   instance:analytics:disable
+apps/gateway/database/migrations/2027_04_07_000001_create_analytics_confirmed_caddy_view.php instance:analytics:disable
+swamp/proof/instance/analytics-disable.cases.yaml                        instance:analytics:disable
+swamp/proof/runner/step_ops/analytics_disable.py                         instance:analytics:disable

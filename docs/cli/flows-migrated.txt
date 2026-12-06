@@ -1,5 +1,4 @@
 # Kinds whose Swamp workflow step names must equal the Swamp steps in their chart.
-analytics.disable
 analytics.enable
 cluster.router_set
 cluster.router_unset
@@ -45,11 +44,8 @@ route.target_set
 route.update
 schedule.install_instance_definitions
 schedule.run
-tasks.check
 tasks.dependency_merge
 tasks.pr_merge
 tasks.pr_ready
 tasks.publish
 tasks.sync
-vault.sync
-vault.teardown

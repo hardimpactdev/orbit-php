@@ -9,9 +9,9 @@ Loading operation...
 
 ┌  Operation: 1
 │
-├  Kind               tasks.check
+├  Kind               instance.php_index
 │
-├  Target             task_group 42
+├  Target             instance 42
 │
 ├  Status             failed
 │
