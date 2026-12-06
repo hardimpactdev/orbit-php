@@ -27,6 +27,8 @@ orbit database:server:create services-postgres --node=17 --driver=pgsql --port=5
 
 Run the same command again to continue a failed create, or to [repair](/reference/database-servers#repair-a-valkey-server) an active Valkey server whose ACL differs from its records. [Database servers](/reference/database-servers#create-a-server) describes the steps, retry, and errors.
 
+The Gateway returns HTTP 202 with an Operation. Follow it until it settles. A Node whose executor cannot run create returns HTTP 409 with `database.executor_unavailable`.
+
 ## How it works
 
 <div className="flow-at" data-chart="database/server-create"></div>

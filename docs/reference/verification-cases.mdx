@@ -60,7 +60,7 @@ The whole preparation ends with the managed database fixture (`database_fixture`
 2. It adds `RUST_FAMILIES` to the nested Gateway's `ORBIT_RUST_FAMILIES`: `database` and `database_import` (PHP routes the import endpoint through its own family), and `websocket` for the websocket app commands. It restarts the Rust Gateway when the `.env` changed.
 3. It makes the servers `proof-pgsql` and `proof-mysql` on app-dev through `POST /api/v1/database-servers` and follows each Operation to its end.
 
-The servers still ride `database_server.create`'s Swamp workflow until that operation migrates. The stamps cover the `.env`; the job's base check also requires app-dev's recorded recipient and both servers.
+Fixture servers use the Rust-owned `database_server.create` Operation. Its standalone `database:server:create` job covers each engine, executor refusal, replay, retry, and live Valkey ACL repair. The job’s server facts read only safe ownership, runtime and login evidence. The stamps cover the `.env`; the job's base check also requires app-dev's recorded recipient and both servers.
 
 ### The Metrics fixture
 
@@ -205,6 +205,17 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `plausible_facts` | `setup`, `expect` | Read what the analytics Node `on` runs (`docker inspect` and one GET of the health URL): the `plausible` container, a parked `-previous` one, leftover one-shot containers and the health status. `save` binds paths; `expect` checks them. No environment value is read. |
 | `plausible_fault` | `setup`, `act`, `expect` | Labelled case inputs on the analytics Node `on` (`do`): `park_main` (an interrupted earlier update), `stop_clickhouse` and `start_clickhouse` (health fails while the container runs), and `plant_migrate`. Runs alone. |
 
+### Cluster
+
+| Step | Phase | Purpose |
+| --- | --- | --- |
+| `cluster_activation_caddy_timeout` | `act` | Hold Caddy validation, verify the typed timeout and the committed Route checkpoint, then release validation. Retry and check that activation reuses the completed Caddy publication. |
+| `cluster_activation_facts` | `expect` | Check the live Router LAN rules and confirm that activation recorded no Operation. For a Route fixture, check its settled placement, private DNS answers and HTTPS response through the Router. |
+| `cluster_activation_firewall_timeout` | `act` | Stall a Router firewall `allow` or `delete` to check the typed timeout before or after cutover. Release the fault and retry the same activation. |
+| `cluster_activation_fixture` | `setup` | Create the Cluster, assign its Router and attach the requested member. For an app Node, publish a disposable Rust Route to repair legacy certificate directory ownership. Plant an unrelated firewall rule and, with `stale_rule`, an obsolete Orbit rule. |
+| `cluster_activation_grace_timeout` | `act` | Hold the Cluster lock long enough that the request has too little time left for DNS grace. Verify the saved DNS move time and old placement over HTTPS, then retry. |
+| `cluster_activation_shared_ingress_dns` | `expect` | Assign Ingress to the Router, plant an existing public Route placement as a case input, and repeat activation. Check the Router's WireGuard answer from the Gateway and its LAN answer from the member. |
+
 ### Conn
 
 | Step | Phase | Purpose |
@@ -224,6 +235,11 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `database_plant` | `setup` | Plant a case input that no current product path makes: someone else's database on a fixture server (`server`, `database`), a Database server record on app-dev with no Process (`record`: `slug`, `driver`, `status`), a PostgreSQL connection as the Swamp path recorded it (`legacy`), someone else's role (`role`, with a MySQL `host` on request), an outside change to a role (`alter`), a `CONNECT` grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`), a Valkey connection record (`valkey`), or someone else's database outside Orbit (`external`: `server`, `name`, `password`), a login and its own database with one `items` table. `save` binds facts of the answer, such as the external database's `host` and `port`. Label each plant in the cases file as a case input that Orbit made earlier or that someone else made. Operational state, such as keys, env and files, comes only from product paths. |
 | `database_enroll` | `setup` | Enroll the executor of the Node `on` as a database recipient the supported way: a base converge of the Node, as the database fixture does for app-dev. It does nothing when the Gateway already records a recipient. |
 | `database_recipient_clear` | `setup` | Case input: the nested Gateway forgets the executor database recipient it records on the Node `on`, as on a Node no converge enrolled ([the database recipient key](/reference/executor#the-database-recipient-key)). The key on the Node stays; the case's cleanup puts the record back. Runs alone. |
+| `server_create_case_input` | `setup` | Case input marks a proof server as an interrupted removal. |
+| `server_create_counts` | `setup`, `expect` | Check that a refusal or replay creates no Server, Process, Operation or create Activity. |
+| `server_create_facts` | `setup`, `act`, `expect` | Read secret-free Server, Process, Operation and Docker facts, and verify SQL admin login from the nested Gateway. |
+| `server_create_start_fault` | `setup` | Case input briefly holds the requested port with an outside listener while the first create attempts to start. |
+| `server_create_valkey` | `setup`, `act`, `expect` | Check Valkey login, or plant outside ACL drift and track a client through live reconciliation. |
 | `database_write_sqlite_lock` | `setup`, `act` | An outside client acquires or releases a real SQLite write lock at the fixture `path`. Case cleanup releases a held lock. |
 | `database_write_mysql_lock` | `setup`, `act` | An outside client acquires or releases an InnoDB lock on row 1 in the external fixture's `items` table. Set `state` to `acquire` with `database`, `host`, `port`, and the fixture `password`, or to `release` with `database`. Case cleanup releases a held lock. |
 | `database_write_mysql_active` | `act`, `expect` | Use the external fixture login to check whether the MySQL process list contains a write with `marker`. `state: present` waits for it. `state: absent` checks immediately. Optional `quiet_seconds` waits after the check before the next assertion. |

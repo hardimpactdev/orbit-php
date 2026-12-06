@@ -63,7 +63,7 @@ Include `database` in `ORBIT_RUST_FAMILIES` to route Database connection creatio
 
 Include `database` in `ORBIT_RUST_FAMILIES` to route SQL query Operations through Rust. Include `database_import` to route MySQL and PostgreSQL imports, including gzip dumps. An import runs on the server Node's executor, with no Swamp path ([Managed database import](/reference/gateway-engine#managed-database-import)). SQL query Operations run through the existing Swamp workflows.
 
-Include `database_server` in `ORBIT_RUST_FAMILIES` to route Database Server creation, close and destroy through the Rust Gateway. The worker runs close through the Node executor. PHP serves Database Server lists and details.
+Include `database_server` in `ORBIT_RUST_FAMILIES` to route Database Server creation, close and destroy through the Rust Gateway. Creation and close run on the target Node’s executor through NATS. Destroy still uses its Swamp plan. PHP serves Database Server lists and details.
 
 Include `database_user_create` in `ORBIT_RUST_FAMILIES` to select creation of fresh read-only PostgreSQL users. This selection is independent of `database_user`. The Rust listener and worker seal to the Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). [PostgreSQL reader creation](/reference/gateway-engine#postgresql-reader-creation-in-the-development-spike)
 

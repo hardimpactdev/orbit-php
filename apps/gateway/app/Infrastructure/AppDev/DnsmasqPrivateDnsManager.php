@@ -38,7 +38,7 @@ final readonly class DnsmasqPrivateDnsManager implements PrivateDnsManager
         private string $catalogDirectory = '/var/lib/orbit/private-dns',
         private string $catalogFile = 'catalog.json',
         private string $lockPath = '/run/lock/orbit-dnsmasq.lock',
-        private array $shell = ['sudo', 'bash', '-seu'],
+        private array $shell = ['sudo', '-n', 'bash', '-seu'],
         private bool $preserveRootOwnership = true,
         private ?string $executablePath = null,
         private bool $activateListener = false,

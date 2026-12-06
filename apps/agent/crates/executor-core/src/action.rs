@@ -212,6 +212,8 @@ actions! {
     ConnProjectEnsure = "conn.project.ensure", Host, Node;
     /// Issue one session of a Conn Server, its token sealed to the Gateway (ADR 0271 N3). Its target is the Node.
     ConnSessionIssue = "conn.session.issue", Host, Node, issues_once;
+    /// Verify the built-in administrator login over TCP on one exact database server run.
+    DatabaseAdminLoginRead = "database.admin.login.read", Host, Node, fenced, once_per_order;
     /// Read one dump load that `database.dump.load.start` began: running, its final counts, or lost (database.import).
     DatabaseDumpLoadRead = "database.dump.load.read", Host, Node, read_only;
     /// Open a caller's dump as the Node's SSH user and start loading it as the owner into one empty managed PostgreSQL or
@@ -661,6 +663,8 @@ actions! {
     UserTtyRead = "user.tty.read", Host, Node, read_only;
     /// Exclusively publish a sealed initial Valkey ACL in one dedicated volume.
     ValkeyAclFileCreate = "valkey.acl_file.create", Host, Node, fenced, once_per_order;
+    /// Publish the recorded ACL of one managed Valkey server and reconcile its exact live run.
+    ValkeyAclFileEnsure = "valkey.acl_file.ensure", Host, Node, fenced, once_per_order;
     /// Close and verify passwordless login for the default ACL user of one exact Valkey run.
     ValkeyAclUserEnsure = "valkey.acl_user.ensure", Host, Node, fenced, once_per_order;
     /// Read the database count of one exact Valkey run.

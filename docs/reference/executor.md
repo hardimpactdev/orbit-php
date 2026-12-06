@@ -174,6 +174,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `conn.pairing.issue` | One pairing link of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
 | `conn.project.ensure` | One project of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
 | `conn.session.issue` | One session of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
+| `database.admin.login.read` | Verify the built-in MySQL or PostgreSQL administrator login at the exact published run | Built | |
 | `database.dump.load.read` | One dump load that `database.dump.load.start` began, read only: running, its final counts, or lost | Built ([contract](#managed-database-import)) | The poll of `database.import` |
 | `database.dump.load.start` | Open a caller's dump as the Node's SSH user and start loading it as the owner into one empty PostgreSQL or MySQL database on one exact run | Built ([contract](#managed-database-import)) | The load of `database.import` |
 | `database.login.read` | The password login of one owner over TCP on one exact PostgreSQL or MySQL run, which must refuse a wrong password first | Built ([contract](#managed-database-creation)) | The owner check of the `operation-database-create` workflow |
@@ -360,6 +361,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `ufw.rule.list` | The ufw rules whose comment starts with one prefix, or which carry no comment when the prefix is empty. Results are typed or flagged unaddressable, read only | Built; [its contract](#the-firewall-family) | The rule list of `instance.destroy` |
 | `user.tty.read` | Whether one session or one tty is active, read only | Built | The session and tty a restart reads on a service's processes |
 | `valkey.acl_file.create` | Exclusively publish a sealed initial Valkey ACL in an empty dedicated volume | Built | |
+| `valkey.acl_file.ensure` | Publish a managed Valkey ACL and reconcile its exact live run | Built | |
 | `valkey.acl_user.ensure` | One Valkey default ACL user and its persisted entry | Built | |
 | `valkey.config.read` | The database count of one exact Valkey run | Built | |
 | `valkey.endpoint.authenticate` | Authenticate and require PONG at one exact run’s published Valkey TCP endpoint | Built | |
@@ -1272,7 +1274,7 @@ Every database operation that seals a secret for the executor reads the recipien
 | `valkey.acl_user.ensure` | `acl_file`, the absolute configured ACL file inside the container. `run.user` is `default`. `mode` is `close` or `verify_closed`. | `password`, `new_password` | `id`, `started_at`, `saved: true`. A fallback restart adds `restarted: true` with the new start time of the same ID. |
 | `valkey.config.read` | `key: "databases"` | `password` | `id`, `started_at`, positive integer `databases`. |
 
-The `valkey.acl_user.ensure_verify_closed` capability covers both close and repeat close. `close` checks for another `default` session before changing an open ACL. `verify_closed` reads the configured ACL file and checks the live and saved password hash. Matching ACLs need no write. The executor checks for other `default` sessions before repairing an open live ACL, writes the ACL file and tries `ACL LOAD`. A rejected load can use a restart of the same container ID after checking for other `default` sessions. The separate `valkey.endpoint.read` action verifies that a fresh passwordless `PING` gets `NOAUTH`.
+The `valkey.acl_user.ensure_verify_closed` capability covers both close and repeat close. `close` checks for another `default` session before changing an open ACL. `verify_closed` reads the configured ACL file and checks the live and saved password hash. Matching ACLs need no write. The executor checks for other `default` sessions before repairing an open live ACL, writes the ACL file and tries `ACL LOAD`. A server without `ACL LOAD` can use a restart of the same container ID after checking for other `default` sessions. The separate `valkey.endpoint.read` action verifies that a fresh passwordless `PING` gets `NOAUTH`.
 
 PostgreSQL creation actions take a `cluster` with the PostgreSQL `system_id` as a decimal string and the postmaster start time as `epoch` in microseconds. The ACL `identity` contains `database_oid`, `owner_oid`, and `schema_oid`. The `resource.kind` selects `database` for CONNECT, `schema` for USAGE, `relation` with a `relation` object for SELECT, or `default` with `object` set to `table` or `sequence` for default SELECT. The schema inventory requires owner-controlled tables and sequences and refuses PUBLIC grants outside the supported scope. Run these actions with quiescent DDL and exclusive administrative writers.
 
@@ -3766,6 +3768,10 @@ It meets the [five conditions](#what-a-primitive-may-be). It acts on one image. 
 The fenced `docker.volume.dedicated` order takes a `name` and exact ownership `labels`. It verifies that the volume is unused and that Docker reports the default local driver with no driver options. The mountpoint must match the volume's data directory under Docker's reported data root.
 
 The fenced `docker.container.configured.create` order takes the container `name`, digest-pinned `image`, `command`, `working_directory`, dedicated `volume` identity, `volume_target`, TCP `ports`, `labels` and `health_command`. The process starts at a vacant name with private IPv4 bindings and the `unless-stopped` restart policy. The receipt gives the immutable container ID and the exact start timestamp.
+
+For managed Database Servers, `docker.container.configured_database` advertises the volume and run ownership checks, safe retry, and sealed startup environment of `docker.container.configured.create`. The executor starts SQL with the sealed environment only when its volume needs initialization. After a successful `database.admin.login.read`, the same action can replace the exact initialized run with one that has no startup password. The Docker daemon can expose the first container’s environment to privileged inspection until replacement. Passwords stay out of Process records, labels, and receipts.
+
+`valkey.acl_file.ensure` writes the recorded hashed ACL atomically on the owned volume. On an attested running server it uses `ACL LOAD` when the managed file can load live. A configuration that cannot load it live uses a restart of the same attested run. A separate endpoint probe verifies passwordless access and the sealed admin login.
 
 The fenced `docker.container.configured.health` order takes that same `profile` plus `id` and `started_at`. It checks the image, command, working directory, volume, labels, bindings, restart policy and probe before accepting Docker's healthy report for the exact run. The health wait has a 60-second budget.
 

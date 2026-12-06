@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Infrastructure\Ssh;
 
+use App\Infrastructure\Processes\CommandDeadline;
 use App\Infrastructure\Processes\CommandResult;
 use App\Infrastructure\Processes\ProcessInvocation;
 use App\Infrastructure\Processes\ProcessRunner;
@@ -25,11 +26,17 @@ final readonly class NativeSshExecutor implements SshExecutor
         private ProcessRunner $runner,
         private SshControlGroup $group = new SshControlGroup,
         #[Config('orbit.ssh_mux_directory')] private ?string $socketRoot = null,
+        private ?CommandDeadline $deadline = null,
     ) {}
 
     public function execute(SshConnection $connection, RemoteCommand $command): CommandResult
     {
-        return $this->runner->run(new ProcessInvocation(
+        $limit = $command->timeout ?? $connection->commandTimeout;
+        $bounded = $this->deadline?->isBounded() === true;
+        $seconds = $bounded ? $this->deadline->cap($limit) : $limit;
+        $arguments = $bounded ? $this->boundedArguments($command->arguments, $seconds) : $command->arguments;
+
+        $result = $this->runner->run(new ProcessInvocation(
             arguments: [
                 'ssh',
                 ...$this->options($connection),
@@ -37,9 +44,9 @@ final readonly class NativeSshExecutor implements SshExecutor
                 ...$this->proxyJump($connection),
                 '--',
                 "{$connection->user}@{$connection->host}",
-                $command->shellCommand(),
+                implode(' ', array_map(escapeshellarg(...), $arguments)),
             ],
-            timeout: $command->timeout ?? $connection->commandTimeout,
+            timeout: $limit,
             input: $command->input,
             protectedInput: $command->protectedInput,
             maxOutputBytes: $command->maxOutputBytes,
@@ -47,6 +54,37 @@ final readonly class NativeSshExecutor implements SshExecutor
             cancelled: $command->cancelled,
             terminateGraceSeconds: $command->terminateGraceSeconds,
         ));
+        if ($bounded && $seconds < $limit && in_array($result->exitCode, [124, 137], true)) {
+            throw $this->deadline->exceeded();
+        }
+
+        return $result;
+    }
+
+    /**
+     * Give the remote process group its own watchdog. It ends inside the local request's budget
+     * even when a shared SSH connection stays alive.
+     *
+     * @param  non-empty-list<string>  $arguments
+     * @return non-empty-list<string>
+     */
+    private function boundedArguments(array $arguments, float $seconds): array
+    {
+        $sudo = array_slice($arguments, 0, 2) === ['sudo', '-n'];
+        $endsAt = (int) floor((microtime(true) + $seconds - 0.25) * 1000);
+        $watchdog = <<<'SH'
+            left=$(($1 - $(/usr/bin/date +%s%3N)))
+            [ "$left" -gt 0 ] || exit 124
+            shift
+            duration=$(printf '%d.%03ds' "$((left / 1000))" "$((left % 1000))")
+            exec /usr/bin/timeout --kill-after=0.15s "$duration" "$@"
+            SH;
+
+        return [
+            ...($sudo ? ['sudo', '-n'] : []),
+            '/bin/sh', '-c', $watchdog, 'orbit-ssh-deadline', (string) $endsAt,
+            ...($sudo ? array_slice($arguments, 2) : $arguments),
+        ];
     }
 
     /** @return list<string> */

@@ -73,6 +73,25 @@ pub(crate) fn activity_hooks() -> [SqlStr; 2] {
     })
 }
 
+/// A worker-side Activity has no ingress trigger when PHP relays committed notices.
+pub(crate) async fn worker_activity(
+    tx: &mut AnyTransaction<'_>,
+    id: i64,
+    created: bool,
+) -> laravel::Result<()> {
+    if !shared_worker() || crate::broadcast_stage::enabled() {
+        return Ok(());
+    }
+    tx.query("insert into rust_firewall_notices (type, fleet, notice)
+        select ?, 1, json_object('id',id,'request_id',request_id,'command',command,'status',status,
+        'caller_node_id',caller_node_id,'target_node_id',target_node_id,'error_code',error_code,
+        'duration_ms',duration_ms,'occurred_at',coalesce(strftime('%Y-%m-%dT%H:%M:%S',created_at)||'+00:00',''))
+        from activity_log where id=?")
+        .bind(if created { "activity.created" } else { "activity.updated" })
+        .bind(id).statement().await?;
+    Ok(())
+}
+
 pub async fn operation(
     tx: &mut AnyTransaction<'_>,
     id: i64,

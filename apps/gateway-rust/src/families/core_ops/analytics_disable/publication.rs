@@ -373,16 +373,18 @@ pub(super) async fn capture(
             crate::families::instance::alias_intents::route::capture_fleet_sites(tx).await?;
         let sites: Vec<_> = sites
             .iter()
-            .filter(|site| !site.public_listener)
-            .map(|site| dns::Site {
-                domain: &site.domain,
-                node: site.node_id,
-                proxy: site.local_http_upstream.is_some()
-                    || !site.upstreams.is_empty()
-                    || site.analytics_upstream.is_some(),
-                secondary: plan.inventory.routes.iter().any(|route| {
-                    route.domain == site.domain && route.transition_node_id == Some(site.node_id)
-                }),
+            .filter(|site| !site.public_listener || site.cluster_router)
+            .map(|site| {
+                let projected = dns::Site::from(site);
+                dns::Site {
+                    proxy: projected.proxy || site.analytics_upstream.is_some(),
+                    secondary: projected.secondary
+                        || plan.inventory.routes.iter().any(|route| {
+                            route.domain == site.domain
+                                && route.transition_node_id == Some(site.node_id)
+                        }),
+                    ..projected
+                }
             })
             .collect();
         let kept: Vec<_> = sites

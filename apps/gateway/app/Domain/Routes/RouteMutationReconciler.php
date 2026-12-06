@@ -127,13 +127,15 @@ final readonly class RouteMutationReconciler
         array $clusterOverrides = [],
         array $baselineNodeOverrides = [],
         array $baselineClusterOverrides = [],
+        bool $activation = false,
     ): array {
         return $this->placementChanges(
             $nodeOverrides,
             $clusterOverrides,
             $baselineNodeOverrides,
             $baselineClusterOverrides,
-            refusePublic: false,
+            refusePublic: $activation,
+            activation: $activation,
         );
     }
 
@@ -174,6 +176,7 @@ final readonly class RouteMutationReconciler
         array $baselineNodeOverrides,
         array $baselineClusterOverrides,
         bool $refusePublic,
+        bool $activation = false,
     ): array {
         [$routes, $proposals] = $this->proposals(
             $nodeOverrides,
@@ -186,15 +189,21 @@ final readonly class RouteMutationReconciler
         foreach ($routes as $route) {
             $proposal = $proposals[$route->id];
 
-            if ($route->status !== RouteStatus::Active) {
+            $retiringReplacement = $activation
+                && $route->status === RouteStatus::Retiring
+                && $route->replaced_by_route_id !== null
+                && $route->publication === RoutePublication::Private;
+            if ($route->status !== RouteStatus::Active && ! $retiringReplacement) {
                 continue;
             }
 
+            $reconcileLive = $activation && $proposal['cluster_id'] !== null && $route->publication === RoutePublication::Private;
             if (
                 $route->domain === $proposal['domain']
                 && $route->node_id === $proposal['node_id']
                 && $route->cluster_id === $proposal['cluster_id']
                 && ! $this->awaitsPlacementCleanup($route)
+                && ! $reconcileLive
             ) {
                 continue;
             }

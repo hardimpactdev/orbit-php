@@ -1,5 +1,9 @@
 //! Typed Valkey reads and a guarded password change for one ACL user.
 
+#[path = "valkey_file.rs"]
+mod file;
+pub use file::valkey_acl_file_ensure;
+
 use std::io::{BufRead as _, BufReader, Read, Seek as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd as _;
@@ -234,7 +238,7 @@ pub fn valkey_endpoint_read(_: &crate::NodeSystem, input: &Value) -> Result<Valu
 
 impl Endpoint {
     fn attest(
-        self,
+        &self,
         check: impl FnOnce(TcpStream, Instant) -> Result<Value, Failure>,
     ) -> Result<Value, Failure> {
         if self.port == 0 || self.endpoint.port() == 0 || self.endpoint.ip().is_unspecified() {
@@ -406,7 +410,7 @@ fn repair_acl(
     sessions.check(client)?;
     rewrite_acl(run, path, saved, &candidate)?;
     match client.command(&["ACL", "LOAD"])? {
-        Resp::Error => {
+        Resp::UnsupportedAclLoad => {
             require_drained(client)?;
             let started_at =
                 orbit_executor_docker::NodeSystem::new("/var/run/docker.sock", run.deadline)
@@ -712,7 +716,14 @@ impl Client {
             socket: BufReader::new(socket),
             deadline,
         };
-        client.command(&["AUTH", user, password])?.ok()?;
+        let authentication = client.command(&["AUTH", user, password])?;
+        if matches!(authentication, Resp::WrongPassword) {
+            return Err(Failure::new(
+                "valkey.authentication_refused",
+                "the Valkey login was refused",
+            ));
+        }
+        authentication.ok()?;
         let who = client.command(&["ACL", "WHOAMI"])?;
         if who.text()? != user {
             return Err(failed());
@@ -760,7 +771,9 @@ impl Read for DeadlineRead<'_> {
 enum Resp {
     Pong,
     NoAuth,
-    Error,
+    UnsupportedAclLoad,
+    WrongPassword,
+    CommandError,
     Text(String),
     Integer(i64),
     Array(Vec<Resp>),
@@ -822,7 +835,13 @@ fn response(reader: &mut impl Read, depth: u8) -> Result<Resp, Failure> {
         b'+' if line == "PONG" => Ok(Resp::Pong),
         b'+' => Ok(Resp::Text(line.to_owned())),
         b'-' if line.starts_with("NOAUTH ") => Ok(Resp::NoAuth),
-        b'-' => Ok(Resp::Error),
+        b'-' if line
+            .starts_with("ERR Unknown subcommand or wrong number of arguments for 'LOAD'") =>
+        {
+            Ok(Resp::UnsupportedAclLoad)
+        }
+        b'-' if line.starts_with("WRONGPASS ") => Ok(Resp::WrongPassword),
+        b'-' => Ok(Resp::CommandError),
         b':' => line.parse().map(Resp::Integer).map_err(|_| failed()),
         b'$' => {
             let size = line
@@ -948,9 +967,15 @@ mod tests {
     #[test]
     fn failure_does_not_repeat_server_text() {
         let reply = response(&mut b"-ERR sensitive inline credential\r\n".as_slice(), 0)
-            .expect("opaque reply");
-        let error = reply.ok().expect_err("Valkey error");
-        assert_eq!(error.detail, "the guarded Valkey request failed");
+            .expect("typed command error");
+        assert!(matches!(reply, super::Resp::CommandError));
+        for error in [
+            reply.text().expect_err("command error has no text"),
+            reply.ok().expect_err("command failed"),
+        ] {
+            assert_eq!(error.code, "valkey.request_failed");
+            assert_eq!(error.detail, "the guarded Valkey request failed");
+        }
         assert!(response(&mut b"$65536\r\n".as_slice(), 0).is_err());
     }
 
