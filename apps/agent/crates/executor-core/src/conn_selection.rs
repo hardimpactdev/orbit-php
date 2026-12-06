@@ -217,10 +217,10 @@ pub fn link_receipt(replies: &[Option<bool>]) -> Receipt {
 mod tests {
     use super::*;
 
-    fn session<'a>(id: &'a str, label: &'a str, current: bool) -> Session<'a> {
+    fn session<'a>(id: &'a str, label: &'a str) -> Session<'a> {
         Session {
             id,
-            current,
+            current: false,
             subject: "one-time-token",
             label: Some(label),
             ip_address: None,
@@ -242,9 +242,12 @@ mod tests {
     #[test]
     fn cleanup_preserves_current_session_and_accepts_zero_revocations() {
         let rows = [
-            session("self", "Gateway", true),
-            session("old", "Gateway", false),
-            session("other", "Other", false),
+            Session {
+                current: true,
+                ..session("self", "Gateway")
+            },
+            session("old", "Gateway"),
+            session("other", "Other"),
         ];
         let selection = select(&rows, &["Gateway"], &[]).expect("fixture has a valid selection");
         assert_eq!(selection.session_ids, ["old"]);
@@ -256,18 +259,18 @@ mod tests {
                 error: None,
             }
         );
-        assert!(select(&rows, &["Absent"], &[])
-            .expect("fixture has a valid selection")
-            .session_ids
-            .is_empty());
+        let no_sessions: [&str; 0] = [];
+        assert_eq!(
+            select(&rows, &["Absent"], &[])
+                .expect("fixture has a valid selection")
+                .session_ids,
+            no_sessions
+        );
     }
 
     #[test]
     fn duplicate_inventory_fails_closed() {
-        let rows = [
-            session("old", "Gateway", false),
-            session("old", "Other", false),
-        ];
+        let rows = [session("old", "Gateway"), session("old", "Other")];
         assert_eq!(
             select(&rows, &["Gateway"], &[]),
             Err(RevocationError::Failed)
@@ -285,10 +288,10 @@ mod tests {
                 ip_address: Some("192.0.2.1"),
                 issued_at_ms: Some(20),
             },
-            session("linked", "Phone", false),
+            session("linked", "Phone"),
             Session {
                 subject: "orbit-held-session",
-                ..session("orbit-held", "Phone", false)
+                ..session("orbit-held", "Phone")
             },
         ];
         let normal =
@@ -308,7 +311,7 @@ mod tests {
 
     #[test]
     fn each_delivered_pairing_requires_a_confirmed_revocation() {
-        let rows = [session("a", "Phone", false), session("b", "Laptop", false)];
+        let rows = [session("a", "Phone"), session("b", "Laptop")];
         let pairings = [pairing("Phone"), pairing("Laptop")];
         let selection = select(&rows, &[], &pairings).expect("fixture has a valid selection");
         assert_eq!(
