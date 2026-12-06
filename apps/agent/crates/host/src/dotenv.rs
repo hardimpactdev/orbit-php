@@ -180,26 +180,7 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
             Ok(Pair { key, value })
         }).collect::<Result<Vec<_>, _>>()
     }).transpose()?;
-    if let Some(exchange) = &input.literal_exchange {
-        if !KEY.is_match(&exchange.key) || !(1..=8).contains(&exchange.replacements.len())
-            || exchange.replacements.iter().any(|(old, new)| {
-                old == new || [old, new].into_iter().any(|line| {
-                    line.len() > 256 || line.contains(['\n', '\r', '\0'])
-                        || !line.strip_prefix(&exchange.key).is_some_and(|tail| tail.starts_with('='))
-                })
-            })
-        {
-            return Err(invalid("literal dotenv exchange"));
-        }
-    }
-
-    let revision = input.from_sha256.as_deref();
-    if (input.preview || revision.is_some()) && input.literal_exchange.is_none()
-        || input.preview && revision.is_some()
-        || revision.is_some_and(|digest| !crate::DIGEST.is_match(digest))
-    {
-        return Err(invalid("literal exchange preview or revision"));
-    }
+    let revision = literal_revision(&input)?;
     let failed = || {
         Failure::new(
             "env.configuration_invalid",
@@ -269,6 +250,30 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
     }
     still()?;
     Ok(report)
+}
+
+fn literal_revision(input: &ParityInput) -> Result<Option<&str>, Failure> {
+    let revision = input.from_sha256.as_deref();
+    if let Some(exchange) = &input.literal_exchange {
+        if !KEY.is_match(&exchange.key) || !(1..=8).contains(&exchange.replacements.len())
+            || exchange.replacements.iter().any(|(old, new)| {
+                old == new || [old, new].into_iter().any(|line| {
+                    line.len() > 256 || line.contains(['\n', '\r', '\0'])
+                        || !line.strip_prefix(&exchange.key).is_some_and(|tail| tail.starts_with('='))
+                })
+            })
+        {
+            return Err(invalid("literal dotenv exchange"));
+        }
+    }
+
+    if (input.preview || revision.is_some()) && input.literal_exchange.is_none()
+        || input.preview && revision.is_some()
+        || revision.is_some_and(|digest| !crate::DIGEST.is_match(digest))
+    {
+        return Err(invalid("literal exchange preview or revision"));
+    }
+    Ok(revision)
 }
 
 /// The file on the Node.
