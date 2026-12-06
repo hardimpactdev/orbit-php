@@ -332,7 +332,7 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `unregister_refusal` | act | HTTP status, error code and request ID on a refusal. Removal and dependency records are unchanged. |
 | `unregister_route_artifacts` | setup, expect | The exact fixture certificate, explicit DNS record and optional pool socket. |
 | `unregister_route_checkout` | setup | A checkout with an older source record. The setup calls the Project and environment APIs. |
-| `unregister_route_cluster_activate` | setup | Calls Cluster activation over its pinned CA and records the result. |
+| `unregister_route_cluster_activate` | setup | Activates the Cluster over its pinned CA, waits for an accepted Operation and verifies the stored Cluster state. |
 | `unregister_route_history` | setup | Labels an admitted Route as a previous placement, a partial publication or a shared target. |
 | `unregister_route_lan_facts` | setup, expect | The exact Router-to-workload TCP 443 allowance in the live firewall. |
 | `unregister_route_record_lan` | setup | Records the real Node LAN address through the Node API. |

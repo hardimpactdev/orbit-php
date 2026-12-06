@@ -6,9 +6,6 @@ baseline: [operations]
 rust_families: [instance]
 parallel: 1
 
-waits:
-  cluster-activate: "pending #4766 (Cluster B: activation as an Operation)"
-
 batches:
   unregister-capabilities:
     summary: A timer participant without the host executor family, isolated from the successful timer case.
@@ -610,12 +607,11 @@ cases:
   - id: cluster-router
     batch: cluster-router
     covers: ["path:route", "path:unregistered"]
-    waits: cluster-activate
     timeout: 900
     summary: Publish a real private Cluster Route with a Router distinct from the workload.
     setup:
       - use: cluster-members
-      - unregister_route_cluster_activate: {cluster: '${cluster}'}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-cluster-router-activate}
       - use: {fixture: private-checkout, domain: u2-router.u2proof}
       - unregister_route_site_facts: {'on': app-prod, domain: u2-router.u2proof, expect: [{path: configured, equals: true}]}
       - events_listen: {operation_kind: instance.unregister}
@@ -647,14 +643,13 @@ cases:
   - id: lan-shared
     batch: lan-shared
     covers: ["path:route", "path:unregistered"]
-    waits: cluster-activate
     timeout: 900
     summary: Publish sibling private Routes through the same Cluster Router and workload Node.
     setup:
       - unregister_route_record_lan: {'on': app-dev}
       - unregister_route_record_lan: {'on': app-prod}
       - use: cluster-members
-      - unregister_route_cluster_activate: {cluster: '${cluster}'}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-lan-shared-activate}
       - use: {fixture: private-checkout, domain: u2-lan.u2proof}
       - use: {fixture: sibling, domain: u2-lan-sibling.u2proof}
       - unregister_route_site_facts: {'on': app-prod, domain: u2-lan-sibling.u2proof, expect: [{path: configured, equals: true}]}
@@ -711,7 +706,6 @@ cases:
   - id: ingress-public
     batch: ingress-public
     covers: []
-    waits: cluster-activate
     timeout: 1200
     summary: Converge the Ingress for an older public app-dev Route attachment.
     setup:
@@ -722,7 +716,7 @@ cases:
           key: u2-ingress-role
           body: {role: ingress}
           expect: {status: 202, operation: [{path: status, equals: succeeded}]}
-      - unregister_route_cluster_activate: {cluster: '${cluster}'}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-ingress-public-activate}
       - use: {fixture: private-checkout, domain: u2-public.proof.test}
       - unregister_route_history: {route: '${route}', checkout: '${checkout}', case: public-ingress}
       - api:
@@ -759,12 +753,11 @@ cases:
   - id: shared-target
     batch: shared-target
     covers: []
-    waits: cluster-activate
     timeout: 900
     summary: Model a labelled older shared Route attachment to an active second target.
     setup:
       - use: cluster-members
-      - unregister_route_cluster_activate: {cluster: '${cluster}'}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-shared-target-activate}
       - use: {fixture: private-checkout, domain: u2-shared.u2proof}
       - unregister_checkout: {name: production, save: sibling, production: true}
       - unregister_route_history: {route: '${route}', checkout: '${checkout}', case: shared-target, sibling: '${sibling}'}

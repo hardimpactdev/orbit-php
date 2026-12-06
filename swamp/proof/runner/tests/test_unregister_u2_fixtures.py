@@ -29,28 +29,35 @@ class UnregisterU2FixtureTest(unittest.TestCase):
         self.assertEqual(by_id['cluster-router'].setup[3].args['path'], 'clusters/${cluster}/router/${app-prod.id}')
         self.assertEqual(by_id['ingress-public'].setup[3].args['path'], 'clusters/${cluster}/router/${app-dev.id}')
 
-    def test_cluster_activate_records_the_timeout_without_reply_body(self):
+    def test_cluster_activate_follows_the_operation_before_reading_the_cluster(self):
         run = SimpleNamespace(evidence_text=Mock())
+        replies = [{'status': 202, 'body': {'data': {'id': 42}}},
+                   {'status': 200, 'body': {'data': {'state': 'active'}}}]
         with (
             patch.object(fixtures.fleet, 'outer_ca', return_value='/tmp/proof-ca'),
-            patch.object(fixtures.api_call, 'curl', return_value=(0, None, '', 240.0)) as call,
-            self.assertRaisesRegex(steps.Infra, 'blocked: cluster activate'),
+            patch.object(fixtures.api_call, 'request_api', side_effect=replies) as call,
+            patch.object(fixtures.api_call, 'follow', return_value=({'status': 'succeeded'}, None)) as follow,
         ):
-            fixtures.unregister_route_cluster_activate(run, {'cluster': 9})
-        self.assertEqual(call.call_args.args[2:], ('POST', '/api/v1/clusters/9/activate'))
-        evidence = json.loads(run.evidence_text.call_args.args[1])
-        self.assertEqual(evidence, {'status': 0, 'code': None, 'seconds': 240.0})
+            self.assertEqual(fixtures.unregister_route_cluster_activate(run, {'cluster': 9, 'key': 'u2-router'}), [])
+        activation = call.call_args_list[0].args[0]
+        self.assertEqual((activation['method'], activation['path']), ('POST', '/api/v1/clusters/9/activate'))
+        self.assertEqual(activation['headers'], {'Idempotency-Key': 'u2-router'})
+        self.assertEqual(follow.call_args.args[1], 42)
+        self.assertEqual(follow.call_args.args[0]['ca'], '/tmp/proof-ca')
+        self.assertEqual(call.call_args.args[0]['path'], '/api/v1/clusters/9')
 
-    def test_cluster_activate_classifies_curl_timeout(self):
+    def test_cluster_activate_requires_durable_active_state_after_a_synchronous_reply(self):
         run = SimpleNamespace(evidence_text=Mock())
-        failure = RuntimeError('curl POST /api/v1/clusters/9/activate: exit 28: no response')
+        replies = [{'status': 200, 'body': {'data': {'state': 'active'}}},
+                   {'status': 200, 'body': {'data': {'state': 'inactive'}}}]
         with (
             patch.object(fixtures.fleet, 'outer_ca', return_value='/tmp/proof-ca'),
-            patch.object(fixtures.api_call, 'curl', side_effect=failure),
-            self.assertRaisesRegex(steps.Infra, 'blocked: cluster activate'),
+            patch.object(fixtures.api_call, 'request_api', side_effect=replies),
+            patch.object(fixtures.api_call, 'follow') as follow,
         ):
-            fixtures.unregister_route_cluster_activate(run, {'cluster': 9})
-        self.assertEqual(json.loads(run.evidence_text.call_args.args[1])['status'], 0)
+            self.assertEqual(fixtures.unregister_route_cluster_activate(run, {'cluster': 9, 'key': 'u2-router'}),
+                             ['Cluster 9 did not read back active'])
+        follow.assert_not_called()
 
     def test_history_updates_only_the_product_route_and_its_checkout(self):
         answer = subprocess.CompletedProcess(['sqlite3'], 0, '[{"id":42}]', '')

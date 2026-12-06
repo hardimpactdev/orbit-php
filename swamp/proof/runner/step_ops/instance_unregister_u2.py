@@ -5,7 +5,6 @@ import re
 import secrets
 import shlex
 import subprocess
-import time
 
 import api_call
 import fleet
@@ -89,26 +88,38 @@ def unregister_route_shared_pools(run, args):
     return []
 
 
-@registry.step('unregister_route_cluster_activate', ('setup',), {'cluster'}, set(), lock='global')
+@registry.step('unregister_route_cluster_activate', ('setup',), {'cluster', 'key'}, set(), lock='global')
 def unregister_route_cluster_activate(run, args):
-    """Use the product activation path and keep only its status and diagnostic code."""
+    """Activate through the product API and verify the stored Cluster state."""
     cluster = fixture_id(args['cluster'])
-    path = f'/api/v1/clusters/{cluster}/activate'
-    started = time.monotonic()
+    path = f'/api/v1/clusters/{cluster}'
+    request = {'url': f'https://{fleet.NESTED_GATEWAY}', 'ca': fleet.outer_ca(), 'seconds': 240}
     try:
-        status, _, reply, seconds = api_call.curl(f'https://{fleet.NESTED_GATEWAY}', fleet.outer_ca(),
-                                                'POST', path, timeout=240)
-    except subprocess.TimeoutExpired:
-        status, reply, seconds = 0, '', round(time.monotonic() - started, 3)
-    except RuntimeError as error:
-        if not str(error).startswith(f'curl POST {path}: exit 28:'):
-            raise steps.Infra('Cluster activation request failed before a reply') from None
-        status, reply, seconds = 0, '', round(time.monotonic() - started, 3)
-    code = (api_call.parse(reply) or {}).get('error', {}).get('code')
-    run.evidence_text('unregister-cluster-activate.json', json.dumps({'status': status, 'code': code, 'seconds': seconds}))
-    if status == 0:
-        raise steps.Infra('blocked: cluster activate (no HTTP response within 240 s)')
-    return [] if status == 200 else [f'Cluster activate returned HTTP {status} {code}']
+        answer = api_call.request_api({**request, 'method': 'POST', 'path': f'{path}/activate',
+                                       'headers': {'Idempotency-Key': args['key']}})
+    except (RuntimeError, subprocess.TimeoutExpired):
+        raise steps.Infra('Cluster activation request failed before a reply') from None
+
+    status = answer['status']
+    body = answer.get('body') or {}
+    code = api_call.at(body, 'error.code')
+    run.evidence_text('unregister-cluster-activate.json', json.dumps({'status': status, 'code': code,
+                                                                      'request_id': answer.get('request_id')}))
+    if status == 202:
+        operation = fixture_id(api_call.at(body, 'data.id'))
+        result, error = api_call.follow(request, operation)
+        outcome = (result or {}).get('status')
+        run.evidence_text('unregister-cluster-activate-operation.json', json.dumps({'id': operation, 'status': outcome,
+                                                                                   'error': error}))
+        if error or outcome != 'succeeded':
+            return [f'Cluster activation Operation {operation}: {error or outcome}']
+    elif status != 200:
+        return [f'Cluster activation returned HTTP {status} {code}']
+
+    stored = api_call.request_api({**request, 'method': 'GET', 'path': path})
+    if stored['status'] != 200 or api_call.at(stored.get('body'), 'data.state') != 'active':
+        return [f'Cluster {cluster} did not read back active']
+    return []
 
 
 ROUTE_FACTS = r"""

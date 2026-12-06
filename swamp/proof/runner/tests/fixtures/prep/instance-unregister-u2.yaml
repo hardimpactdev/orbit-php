@@ -173,7 +173,7 @@ cases:
     summary: Publish a real private Cluster Route with a Router distinct from the workload.
     setup:
       - use: cluster-members
-      - unregister_route_cluster_activate: {cluster: '${cluster}'}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: prep-u2-cluster-router-activate}
       - use: {fixture: private-checkout, domain: u2-router.u2proof}
       - unregister_route_site_facts: {'on': app-prod, domain: u2-router.u2proof, expect: [{path: configured, equals: true}]}
     act: []
@@ -188,7 +188,7 @@ cases:
       - unregister_route_record_lan: {'on': app-dev}
       - unregister_route_record_lan: {'on': app-prod}
       - use: cluster-members
-      - unregister_route_cluster_activate: {cluster: '${cluster}'}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: prep-u2-lan-shared-activate}
       - use: {fixture: private-checkout, domain: u2-lan.u2proof}
       - use: {fixture: sibling, domain: u2-lan-sibling.u2proof}
       - unregister_route_site_facts: {'on': app-prod, domain: u2-lan-sibling.u2proof, expect: [{path: configured, equals: true}]}
@@ -214,7 +214,7 @@ cases:
           key: u2-ingress-role
           body: {role: ingress}
           expect: {status: 202, operation: [{path: status, equals: succeeded}]}
-      - unregister_route_cluster_activate: {cluster: '${cluster}'}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: prep-u2-ingress-public-activate}
       - use: {fixture: private-checkout, domain: u2-public.proof.test}
       - unregister_route_history: {route: '${route}', checkout: '${checkout}', case: public-ingress}
       - api:
@@ -234,7 +234,7 @@ cases:
     summary: Model a labelled older shared Route attachment to an active second target.
     setup:
       - use: cluster-members
-      - unregister_route_cluster_activate: {cluster: '${cluster}'}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: prep-u2-shared-target-activate}
       - use: {fixture: private-checkout, domain: u2-shared.u2proof}
       - unregister_checkout: {name: production, save: sibling, production: true}
       - unregister_route_history: {route: '${route}', checkout: '${checkout}', case: shared-target, sibling: '${sibling}'}
