@@ -28,7 +28,7 @@ export const Result = z.object({
         error_code: z.enum(["tool.repository_key_mismatch", "tool.repository_unavailable", "tool.repository_failed", "tool.repository_remove_failed"]).nullable() }).strict()
         .refine((repository) => (repository.status === "failed") === (repository.error_code !== null))).max(1000),
     browser_trust: BrowserTrust,
-    t3_restart_deferred: DeferredRestarts,
+    conn_server_restart_deferred: DeferredRestarts,
     // Only from an agent phase that ran and passed; the Gateway records it on the Node.
     executor_database_recipient: Recipient.optional(),
     // The same for the executor's transient recipient key (docs/reference/executor.md#the-transient-recipient-key).
@@ -180,10 +180,10 @@ export async function convergeResult(folder: string) {
                     transientRecipient = keys.executor_transient_recipient;
                 }
                 if (name === "roles") {
-                    const receipt = z.object({ browser_trust: BrowserTrust, t3_restart_deferred: DeferredRestarts }).strict()
+                    const receipt = z.object({ browser_trust: BrowserTrust, conn_server_restart_deferred: DeferredRestarts }).strict()
                         .parse(JSON.parse(await Deno.readTextFile(`${folder}/roles-result.json`)));
                     browserTrust = receipt.browser_trust;
-                    deferredRestarts = receipt.t3_restart_deferred;
+                    deferredRestarts = receipt.conn_server_restart_deferred;
                 }
             } catch {
                 // A missing, truncated or malformed callback is a phase failure, never a claimed no-op.
@@ -194,7 +194,7 @@ export async function convergeResult(folder: string) {
         summaries.push({ name, status, changed, elapsed_seconds: elapsed });
     }
     return Result.parse({ phases: summaries, changed: summaries.reduce((sum, phase) => sum + phase.changed, 0),
-        elapsed_seconds: summaries.reduce((sum, phase) => sum + phase.elapsed_seconds, 0), tools, repositories, browser_trust: browserTrust, t3_restart_deferred: deferredRestarts, cleanup_complete: false,
+        elapsed_seconds: summaries.reduce((sum, phase) => sum + phase.elapsed_seconds, 0), tools, repositories, browser_trust: browserTrust, conn_server_restart_deferred: deferredRestarts, cleanup_complete: false,
         digests: plan?.digests ?? {},
         ...(plan?.moving ? { digests_moving: plan.moving } : {}),
         ...(recipient !== undefined ? { executor_database_recipient: recipient } : {}),

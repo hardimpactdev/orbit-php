@@ -451,7 +451,7 @@ A task copy runs Orbit's turns, and its user may also run turns of their own in 
 
 Each is named by identity only, the way the next turn's settle names the run it stops: its T3 thread and the run it recorded. A turn cut before it recorded its run names none, because no identity ties a run in the copy to it. The Conn Server keeps no message ID of Orbit's: `thread send` takes none and makes its own, so a message cannot name the turn either. The list holds no time and is sorted. It changes only when a turn ends that way or a later turn settles it.
 
-The converge's T3 restart ignores an open run only when its thread and run ID are on that list ([Skip a phase whose input did not change](/reference/node-provisioning#skip-a-phase-whose-input-did-not-change)). A run with the same text, or with a new ID on the same thread, is not the turn's run, and it defers.
+The converge's Conn Server restart ignores an open run only when its thread and run ID are on that list ([Skip a phase whose input did not change](/reference/node-provisioning#skip-a-phase-whose-input-did-not-change)). A run with the same text, or with a new ID on the same thread, is not the turn's run, and it defers.
 
 ### Turn model and effort
 

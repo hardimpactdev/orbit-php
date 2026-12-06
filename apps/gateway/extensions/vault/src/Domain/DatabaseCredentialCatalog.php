@@ -15,11 +15,15 @@ final readonly class DatabaseCredentialCatalog
 {
     public const string Notes = 'Managed by Orbit. Orbit overwrites changes made here and deletes this item when the database or user is removed.';
 
+    public function __construct(private VaultSettings $settings) {}
+
     /** @return array{items: array<string, DatabaseCredentialItem>, skipped: list<SkippedCredential>} */
     public function build(): array
     {
         $items = [];
         $skipped = [];
+        // The Rust sync marks every item with this installation; until its first sync there is none, so every item reads as pending.
+        $installation = $this->settings->installationId() ?? '';
 
         $connections = DatabaseConnection::query()
             ->whereIn('driver', [DatabaseDriver::Mysql->value, DatabaseDriver::Pgsql->value])
@@ -40,6 +44,7 @@ final readonly class DatabaseCredentialCatalog
                     $connection->username,
                     $connection->password,
                     $source,
+                    $installation,
                 ));
             }
 
@@ -68,6 +73,7 @@ final readonly class DatabaseCredentialCatalog
                     $user->username,
                     $user->password,
                     $userSource,
+                    $installation,
                 ));
             }
         }
@@ -91,7 +97,7 @@ final readonly class DatabaseCredentialCatalog
     }
 
     /** @param array{driver: string, host: string, port: int, database: string} $endpoint */
-    private function cipher(string $name, array $endpoint, string $username, string $password, string $source): VaultCipher
+    private function cipher(string $name, array $endpoint, string $username, string $password, string $source, string $installation): VaultCipher
     {
         $field = static fn (string $name, string $value, bool $hidden = false): array => ['name' => $name, 'value' => $value, 'hidden' => $hidden];
 
@@ -106,6 +112,7 @@ final readonly class DatabaseCredentialCatalog
             $field('password', $password, true),
             $field('tls', 'disabled'),
             $field('orbit.source', $source),
+            $field('orbit.installation', $installation),
         ]);
     }
 

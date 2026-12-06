@@ -13,6 +13,7 @@ const output = process.argv[3];
 const email = 'vault-proof@example.test';
 const organization = 'Vault proof organization';
 const collection = 'Vault proof collection';
+const otherCollection = 'Proof other collection';
 
 function encrypt(plaintext, key) {
     const iv = randomBytes(16);
@@ -82,12 +83,17 @@ async function seed() {
     const encryptedOrganizationKey = publicEncrypt({
         key: publicKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha1',
     }, organizationKey);
-    await post('/api/organizations', {
+    const made = await post('/api/organizations', {
         billingEmail: email,
         name: organization,
         collectionName: encrypt(collection, organizationKey),
         key: '4.' + encryptedOrganizationKey.toString('base64'),
         planType: 0,
+    }, token);
+    if (typeof made?.id !== 'string') throw new Error('Fixture organization has no ID');
+    // A second collection of the same organization, where the cases share or copy items: someone else's collection.
+    await post(`/api/organizations/${made.id}/collections`, {
+        name: encrypt(otherCollection, organizationKey), groups: [], users: [],
     }, token);
     const apiKey = await post('/api/accounts/api-key', { masterPasswordHash }, token);
     const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));

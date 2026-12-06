@@ -132,7 +132,7 @@ final readonly class StartVaultOperationAction
      */
     private function syncInput(#[SensitiveParameter] array $configuration): array
     {
-        $intent = Arr::only($configuration, ['url', 'client_id', 'organization_id', 'collection_id', 'ledger']);
+        $intent = Arr::only($configuration, ['url', 'client_id', 'organization_id', 'collection_id', 'ledger', 'confirm_deletes', 'confirmed_removals']);
         $intent['ca_file'] = '/usr/local/share/ca-certificates/orbit-root.crt';
         $intent['wanted'] = array_map(static fn (mixed $row): array => Arr::only(ValidatedData::object($row), ['source', 'fingerprint']),
             is_array($configuration['wanted'] ?? null) ? $configuration['wanted'] : []);

@@ -812,12 +812,12 @@ it('serializes automatic role admission with participating work in both admissio
     expect($admit($participants)->status)->toBe(OperationStatus::Queued);
 })->with(['instance.deploy', 'instance.destroy']);
 
-it('keeps the release pending on a deferred T3 receipt and schedules a new role Operation after the retry interval', function (): void {
+it('keeps the release pending on a deferred Conn Server receipt and schedules a new role Operation after the retry interval', function (string $field): void {
     $this->node->roles()->create(['role' => RoleName::AppProd, 'status' => 'active']);
     $this->node->forceFill(['release_inputs' => ['host' => app(ReleaseNodeInputs::class)->host(), 'agent' => app(AgentDelivery::class)->pin($this->node)]])->save();
     $operation = app(StartNodeConvergeAction::class)->execute($this->node, roles: ['app-prod'], release: true);
     app(OperationStore::class)->change($operation, ['status' => OperationStatus::Succeeded, 'lock_key' => null, 'finished_at' => now(),
-        'result' => ['t3_restart_deferred' => ['orbit-instances/instance-7']]]);
+        'result' => [$field => ['orbit-instances/instance-7']]]);
     $commit = str_repeat('a', 40);
     config(['app.version' => $commit, 'orbit.gateway_checkout' => servingReleaseCheckout($commit)]);
     $release = GatewayRelease::query()->create(['sha' => $commit, 'trigger' => 'auto', 'outcome' => 'verified', 'duration_ms' => 0,
@@ -834,9 +834,12 @@ it('keeps the release pending on a deferred T3 receipt and schedules a new role 
     expect($retry->id)->not->toBe($operation->id)
         ->and($retry->kind)->toBe('node.converge')
         ->and($retry->input['_converge']['intent']['selected_roles'])->toBe(['app-prod']);
-});
+})->with([
+    'current field' => 'conn_server_restart_deferred',
+    'stored field from the previous release' => 't3_restart_deferred',
+]);
 
-it('reconverges a deferred T3 restart while the one hour deadline is still open', function (): void {
+it('reconverges a deferred container server restart while the one hour deadline is still open', function (): void {
     $this->travelTo(now()->startOfSecond());
     prepareReleaseTarget();
     $this->node->forceFill(['converge_deferral' => ['since' => now()->subSeconds(NodeConvergeDeferral::DeadlineSeconds - 1)->utc()->toIso8601ZuluString(),
@@ -844,7 +847,7 @@ it('reconverges a deferred T3 restart while the one hour deadline is still open'
     $operation = app(StartNodeConvergeAction::class)->execute($this->node, roles: ['app-prod'], release: true);
     app(OperationStore::class)->change($operation, ['status' => OperationStatus::Succeeded, 'lock_key' => null,
         'finished_at' => now()->subSeconds(FleetReleaseLag::RetryAfterSeconds),
-        'result' => ['t3_restart_deferred' => ['orbit-instances/instance-7']]]);
+        'result' => ['conn_server_restart_deferred' => ['orbit-instances/instance-7']]]);
     $release = releaseWithRow(['status' => 'running', 'role_operation_id' => $operation->id]);
 
     expect(json_encode(app(FactDoctor::class)->report([$this->node->refresh()], [DoctorFamily::Node])->toArray()))->not->toContain('node.converge_deferred');
@@ -854,7 +857,7 @@ it('reconverges a deferred T3 restart while the one hour deadline is still open'
         ->and($release->refresh()->phases['fleet']['nodes'][$this->node->id]['role_operation_id'])->toBe($retry->id);
 });
 
-it('stops reconverging a deferred T3 restart after one hour and names the open run', function (): void {
+it('stops reconverging a deferred container server restart after one hour and names the open run', function (string $field): void {
     $this->travelTo(now()->startOfSecond());
     prepareReleaseTarget();
     $containers = ['orbit-instances/instance-7'];
@@ -862,7 +865,7 @@ it('stops reconverging a deferred T3 restart after one hour and names the open r
         'containers' => $containers]])->save();
     $operation = app(StartNodeConvergeAction::class)->execute($this->node, roles: ['app-prod'], release: true);
     app(OperationStore::class)->change($operation, ['status' => OperationStatus::Succeeded, 'lock_key' => null, 'finished_at' => now(),
-        'result' => ['t3_restart_deferred' => $containers]]);
+        'result' => [$field => $containers]]);
     $release = releaseWithRow(['status' => 'running', 'role_operation_id' => $operation->id]);
 
     expect(app(ContinueReleaseFleetAction::class)->execute($release))->toBeNull()
@@ -873,9 +876,12 @@ it('stops reconverging a deferred T3 restart after one hour and names the open r
     $issues = app(FactDoctor::class)->report([$this->node->refresh()], [DoctorFamily::Node])->toArray()['nodes'][0]['families'][0]['issues'];
     $finding = array_find($issues, static fn (array $issue): bool => $issue['code'] === 'node.converge_deferred');
     expect($finding)->not->toBeNull()
-        ->and($finding['summary'])->toBe('An open Conn Server run on orbit-instances/instance-7 has deferred the Node T3 restart past one hour.')
+        ->and($finding['summary'])->toBe('An open Conn Server run on orbit-instances/instance-7 has deferred the container server restart past one hour.')
         ->and($finding['observed'])->toBe('orbit-instances/instance-7');
-});
+})->with([
+    'current field' => 'conn_server_restart_deferred',
+    'stored field from the previous release' => 't3_restart_deferred',
+]);
 
 it('converges a Node on the next release after its deferral deadline passes and the open run ends', function (): void {
     prepareReleaseTarget();

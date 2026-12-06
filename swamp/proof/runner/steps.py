@@ -1530,7 +1530,7 @@ def cleanup(run):
         lane.cleanup()
 
 
-API_EXPECT = {'status', 'code', 'json', 'operation', 'request'}
+API_EXPECT = {'status', 'code', 'json', 'operation', 'request', 'request_id'}
 # The bound of an Operation an `api` or `mcp` step follows to its end: an executor order's budget (120 s) and the start around it.
 API_OPERATION_SECONDS = 150
 EVENT_SECONDS = 20
@@ -1557,6 +1557,8 @@ def check_reply(run, label, args, answer, document):
     failures = []
     if 'status' in expect and answer['status'] != expect['status']:
         failures.append(f"{label}: HTTP {answer['status']}, expected {expect['status']}")
+    if expect.get('request_id') and not answer.get('request_id'):
+        failures.append(f'{label}: the X-Orbit-Request-Id header is missing')
     if 'code' in expect:
         error = document.get('error') if isinstance(document, dict) else None
         code = error.get('code') if isinstance(error, dict) else None
@@ -1692,10 +1694,12 @@ def events_listen(run, args):
     (tools/swamp-proof-guest/reverb-capture.php, in the background on the nested Gateway until the case ends)."""
     capture = f'{CAPTURE}/{run.evidence.name}-{int(time.time() * 1000)}.jsonl'
     peer = fleet_module.NESTED_GATEWAY
+    argv = ['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/reverb-capture.php', capture, f'https://{peer}', peer, peer,
+            fleet_module.NODE_HOME + '/.orbit/ca/root.pem']
+    if kind := args.get('operation_kind'):
+        argv.append(kind)
     command = (f'mkdir -p {CAPTURE} && chown orbit {CAPTURE} && cd {fleet_module.NODE_CHECKOUT}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
-               + shlex.join(['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/reverb-capture.php', capture, f'https://{peer}', peer, peer,
-                             fleet_module.NODE_HOME + '/.orbit/ca/root.pem',
-                             *([args['operation_kind']] if args.get('operation_kind') else [])]))
+               + shlex.join(argv))
     listener = run.fleet.background('gateway', command, f'pkill -f {shlex.quote(capture)}; rm -f {shlex.quote(capture)}.ready {shlex.quote(capture)}.closed')
     run.background.append(listener)
     run.event_listener = listener
@@ -2127,7 +2131,8 @@ def websocket_facts(run, args):
     run.calls += 1
     run.evidence_text(f'websocket-facts-{run.calls}.json', json.dumps({'args': args, 'facts': facts}, indent=2))
     for path, name in (args.get('save') or {}).items():
-        run.names[name] = json_value(facts, path)
+        # The runner resolves step values, not keys: a source in the path is resolved here.
+        run.names[name] = json_value(facts, run.resolve(path))
     return check_json(facts, args.get('expect') or [])
 
 
@@ -2772,7 +2777,8 @@ def agent_key(run, args):
     run.calls += 1
     run.evidence_text(f'agent-key-{run.calls}.json', json.dumps({'node': node, 'facts': facts}, indent=2))
     for path, name in (args.get('save') or {}).items():
-        run.names[name] = json_value(facts, path)
+        # The runner resolves step values, not keys: a source in the path is resolved here.
+        run.names[name] = json_value(facts, run.resolve(path))
     return check_json(facts, args.get('expect') or [])
 
 

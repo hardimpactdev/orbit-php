@@ -971,7 +971,9 @@ async fn node_ssh(tx: &mut AnyTransaction<'_>, node_id: i64) -> laravel::Result<
     Ok(serde_json::from_value(raw)?)
 }
 
-async fn capture_fleet_sites(tx: &mut AnyTransaction<'_>) -> laravel::Result<Vec<RouteSite>> {
+pub(crate) async fn capture_fleet_sites(
+    tx: &mut AnyTransaction<'_>,
+) -> laravel::Result<Vec<RouteSite>> {
     #[derive(laravel::db::FromRow)]
     struct NodeId {
         id: i64,

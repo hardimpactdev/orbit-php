@@ -68,7 +68,12 @@ function capture(string $capture, string $gateway, string $peer, string $reverbA
                 $socket = json_decode($frame['data'], true, flags: JSON_THROW_ON_ERROR)['socket_id'];
                 subscribe($ws, $gateway, $peer, $ca, $socket, 'private-orbit');
             } elseif ($event === 'pusher_internal:subscription_succeeded') {
-                touch($capture.'.ready');
+                $channel = $frame['channel'] ?? '';
+                if ($channel === 'private-orbit') {
+                    touch($capture.'.ready');
+                } elseif (preg_match('/\Aprivate-operation\.([1-9][0-9]*)\z/D', $channel, $match) === 1) {
+                    touch($capture.'.operation-'.$match[1].'.ready');
+                }
             } elseif ($event === 'pusher:ping') {
                 $ws->send(['event' => 'pusher:pong', 'data' => (object) []]);
             } elseif ($event === 'pusher:error') {

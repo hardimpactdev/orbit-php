@@ -376,7 +376,7 @@ fn gateway_home() -> laravel::Result<PathBuf> {
         .ok_or_else(|| invalid("certificate.signer_unavailable"))
 }
 
-async fn read_root_certificate(path: &std::path::Path) -> laravel::Result<String> {
+pub(crate) async fn read_root_certificate(path: &std::path::Path) -> laravel::Result<String> {
     tokio::fs::read_to_string(path)
         .await
         .map_err(|_| invalid("certificate.signer_unavailable"))

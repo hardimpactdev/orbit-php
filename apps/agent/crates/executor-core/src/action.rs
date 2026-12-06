@@ -630,6 +630,8 @@ actions! {
     TcpSendQueueRead = "tcp.send_queue.read", Host, Node, read_only;
     /// Make a Route leaf's key once and answer a certificate request for it (ADR 0271). Its target is the Node.
     TlsEnsureCsr = "tls.ensure_csr", Route, Node, fenced;
+    /// Retire an owned TLS leaf scope after its guarded configuration has been withdrawn.
+    TlsLeafRetire = "tls.leaf.retire", Host, Node, fenced;
     /// Converge one ufw rule to its desired state (ADR 0271). Its target is the Node itself, so the Node's firewall
     /// changes run one at a time.
     UfwEnsureRule = "ufw.ensure_rule", Firewall, Node, fenced;

@@ -62,7 +62,7 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 | `POST /api/v1/websocket-apps/{websocket_app}/rotate` | websocket | Direct public path, PHP-built JSON | Binds app, actor, version and revision; repair/deletion conflicts | Rust rotate admission and worker | M |
 | `DELETE /api/v1/websocket-apps/{websocket_app}` | websocket | Direct public path, PHP-built JSON | Binds app and actor, attachments and rollout policy | Rust destruction admission and worker | L |
 | `GET /api/v1/websocket-operations/{operation}` | websocket | PHP public polling | Actor/access and UUID poll representation | Preserve PHP polling contract in phase 1 | M |
-| `DELETE /api/v1/vault` | vault | Public path, JSON via RouteVaultRetention | Only keep-items branch, gateway ID, secret revision, integration and Operation version | Rust retention admission and settlement. Full teardown needs separate parity | L |
+| `DELETE /api/v1/vault` | vault | PHP admission → Rust (keep-items in one transaction; deleting branch on the Rust worker, CLI capability gate) | Vault settings, ledger, installation ID, Gateway selection | Rust teardown admission and worker plan (`vault.teardown.r1`) | L |
 | `PUT /api/v1/vault` | vault | PHP admission → Rust worker (CLI capability gate) | Vault settings, revisions and private material, Gateway selection | Rust setup/worker plans | L |
 | `POST /api/v1/vault/sync` | vault | PHP admission → Rust worker (CLI capability gate) | Vault revision and secret copies, Gateway selection | Rust sync/worker plans | L |
 | `DELETE /api/v1/instances/{instance}/analytics` | analytics | Direct /api/v1/analytics-disable-r2 | Instance, eligibility, caller, admission capture | Rust teardown admission and plan | L |

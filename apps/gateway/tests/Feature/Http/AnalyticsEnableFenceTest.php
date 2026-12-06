@@ -107,3 +107,40 @@ it('admits a valid default private tracking host with both Rust fences through H
         ->and(DB::table('route_publication_holds')->where('operation_id', $id)->value('node_id'))->toBe($node->id);
     $this->postJson($url, [], $headers)->assertAccepted()->assertJsonPath('data.id', $id);
 });
+
+it('renders a failed enable in the Caddy snapshot of the Node that confirmed its write', function (): void {
+    $router = Node::query()->create(['name' => 'proof-router', 'wireguard_ip' => '10.44.0.2', 'public_ssh_host' => '10.44.0.2', 'status' => 'active']);
+    $other = Node::query()->create(['name' => 'proof-other-router', 'wireguard_ip' => '10.44.0.3', 'public_ssh_host' => '10.44.0.3', 'status' => 'active']);
+    $router->roles()->create(['role' => 'analytics', 'status' => 'active']);
+    $project = Project::query()->create(['name' => 'Proof', 'slug' => 'proof-tracking',
+        'repository_url' => 'https://example.invalid/tracking.git']);
+    $instance = Instance::query()->create(['project_id' => $project->id, 'node_id' => $router->id, 'name' => 'proof',
+        'checkout_path' => '/apps/fixture/proof', 'status' => 'source_resolved']);
+    $route = Route::query()->create(['kind' => 'analytics_tracking', 'node_id' => $router->id,
+        'domain' => 'track.proof.test', 'provenance' => 'explicit', 'publication' => 'private', 'status' => 'pending']);
+    $route->analyticsTracking()->create(['instance_id' => $instance->id]);
+    $operation = Operation::withoutEvents(fn (): Operation => Operation::query()->create([
+        'kind' => 'analytics.enable', 'target_type' => 'instance', 'target_id' => $instance->id, 'node_id' => $router->id,
+        'status' => 'failed', 'state' => ['engine' => ['owner' => 'rust']],
+        'input' => [
+            'analytics_publication' => ['caddy' => [['node_id' => $router->id, 'content' => 'confirmed file']]],
+            'tracking' => ['publish' => [$route->id], 'snapshot' => [[
+                'id' => $route->id, 'domain' => $route->domain, 'node_id' => $router->id, 'publication' => 'private',
+            ]]],
+        ],
+    ]));
+    $step = DB::table('operation_engine_steps')->insertGetId([
+        'operation_id' => $operation->id, 'node_id' => $router->id, 'name' => "site-{$router->id}-caddy",
+        'action' => 'config.apply', 'target' => (string) $router->id, 'after' => '[]', 'status' => 'sent',
+        'budget_ms' => 1000, 'resend_ms' => 500, 'created_at' => now(), 'updated_at' => now(),
+    ]);
+    $source = app(App\Infrastructure\AppDev\DevelopmentSiteRepository::class);
+    expect($source->confirmedTrackingCaddySites($router))->toBeEmpty();
+
+    DB::table('operation_engine_steps')->where('id', $step)->update(['status' => 'done']);
+    expect($source->confirmedTrackingCaddySites($router)->pluck('domain')->all())->toBe(['track.proof.test'])
+        ->and($source->confirmedTrackingCaddySites($other))->toBeEmpty();
+
+    $route->update(['node_id' => $other->id]);
+    expect($source->confirmedTrackingCaddySites($router))->toBeEmpty();
+});

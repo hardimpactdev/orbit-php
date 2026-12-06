@@ -24,6 +24,8 @@ A Route has one of three immutable kinds:
 | `custom_proxy` | A Node or Cluster | A service on a Node's loopback address or a Node Process. See [Custom proxy Routes](#custom-proxy-routes). |
 | `analytics_tracking` | One Instance | Plausible script and event paths. See [Analytics](/reference/analytics#publish-a-tracking-host). |
 
+Route publication includes confirmed Analytics tracking sites in the Caddy snapshot of each Node that wrote them. This preserves sibling Route writes after an Analytics enable fails before marking its tracking Routes published.
+
 An `app` Route of a production clone that no release has served yet answers HTTP `503` `Orbit Route unavailable` and serves no file; see [Instance cloning](/reference/instance-cloning#preview-route).
 
 Each active Instance of a web-serving Project has exactly one Route without a `web_root` (its own Route). It can also have extra Routes with a `web_root` to [serve additional directories](#serve-several-web-roots).
