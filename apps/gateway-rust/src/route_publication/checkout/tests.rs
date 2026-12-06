@@ -27,7 +27,7 @@ async fn with_catalog(
             "create table route_targets (route_id integer,instance_id integer,position integer,id integer)",
             "create table projects (id integer,root text)",
             "create table instances (id integer,node_id integer,project_id integer,checkout_path text,root text,selected_php_version text,development_release_layout integer,vite_port integer,status text,clone_candidate_id integer,clone_completed_at text)",
-            "create table nodes (id integer,cluster_id integer,status text,lan_ip text,wireguard_ip text)",
+            "create table nodes (id integer,cluster_id integer,status text,lan_ip text,wireguard_ip text,tld text,wireguard_public_key text)",
             "create table node_roles (node_id integer,role text,id integer,status text,cluster_id integer,failed_step text,error_code text)",
             "create table instance_runtimes (instance_id integer, clone_source_instance_id integer, bridge_address text, t3_port integer)",
             "alter table instances add column ssr_port integer",
@@ -42,9 +42,9 @@ async fn with_catalog(
             "insert into route_targets values (6,4,0,1)",
             "insert into projects values (1,'public')",
             "insert into instances values (4,2,1,'/srv/checkout',null,'8.5',1,null,'active',null,null,null)",
-            "create table clusters (id integer,state text)",
-            "insert into clusters values (1,'active')",
-            "insert into nodes values (2,null,'active','192.0.2.2','10.44.0.2'), (9,1,'active','192.0.2.9','10.44.0.9')",
+            "create table clusters (id integer,state text,tld text)",
+            "insert into clusters (id,state) values (1,'active')",
+            "insert into nodes (id,cluster_id,status,lan_ip,wireguard_ip) values (2,null,'active','192.0.2.2','10.44.0.2'), (9,1,'active','192.0.2.9','10.44.0.9')",
             "insert into node_roles values (2,'app-dev',1,'active',null,null,null)",
         ] {
             db.query(sql).statement().await?;
@@ -178,7 +178,7 @@ async fn bound_route_renders_reverb_on_separate_router_and_ingress() -> laravel:
             "update nodes set cluster_id=1 where id=2",
             "update node_roles set role='app-prod',cluster_id=1 where node_id=2",
             "update routes set node_id=null,cluster_id=1,publication='public',replacement_step='public-activated' where id=6",
-            "insert into nodes values (10,1,'active','192.0.2.10','10.44.0.10')",
+            "insert into nodes (id,cluster_id,status,lan_ip,wireguard_ip) values (10,1,'active','192.0.2.10','10.44.0.10')",
             "insert into node_roles values (9,'router',2,'active',1,null,null),(10,'ingress',3,'active',1,null,null)",
             "insert into websocket_apps values (1,'app-key','app42')",
             "insert into websocket_app_targets values (1,6,1)",
@@ -199,4 +199,73 @@ async fn bound_route_renders_reverb_on_separate_router_and_ingress() -> laravel:
         }
         Ok(())
     }).await
+}
+
+async fn assert_cluster_container_dns(shared_ingress: bool) -> laravel::Result<()> {
+    use crate::{
+        families::instance::alias_intents::route::capture_fleet_sites, route_publication::dns,
+    };
+
+    with_catalog(async |tx| {
+        for sql in [
+            "update nodes set cluster_id=1 where id=2",
+            "update node_roles set cluster_id=1 where node_id=2",
+            "insert into node_roles values (9,'router',2,'active',1,null,null)",
+            "insert into routes values (7,null,'clone.test','app','private',1,null,'active',1,null,null,null,null,null)",
+            "insert into route_targets values (7,5,0,2)",
+            "insert into instances values (5,2,1,'/srv/old',null,'8.5',0,null,'active',null,null,null)",
+            "insert into instance_runtimes values (5,4,'10.253.1.5',null)",
+            "alter table routes add column failed_step text",
+        ] {
+            tx.query(sql).statement().await?;
+        }
+        if shared_ingress {
+            tx.query("update routes set publication='public',replacement_step='public-activated' where id=7")
+                .statement().await?;
+            tx.query("insert into node_roles values (9,'ingress',3,'active',1,null,null)")
+                .statement().await?;
+        }
+        let fleet = capture_fleet_sites(tx).await?;
+        let sites: Vec<_> = fleet.iter().filter(|site| site.domain == "clone.test").collect();
+        let [workload, router] = sites.as_slice() else { panic!("expected workload and Router sites") };
+        assert_eq!(workload.node_id, 2);
+        assert_eq!(workload.local_http_upstream.as_deref(), Some("10.253.1.5:8080"));
+        assert_eq!(router.node_id, 9);
+        assert_eq!(router.public_listener, shared_ingress);
+        let sites: Vec<_> = sites.into_iter().map(dns::Site::from).collect();
+        let publication = dns::capture(tx, &sites, &[]).await?;
+        let answer = publication.records.lines().find(|line| line.starts_with("host-record=clone.test,"));
+        assert_eq!(answer, Some("host-record=clone.test,10.44.0.9"));
+
+        for sql in [
+            "insert into nodes (id,cluster_id,status,lan_ip,wireguard_ip) values (3,1,'active','192.0.2.3','10.44.0.3')",
+            "insert into node_roles values (3,'router',4,'provisioning',1,'router-caddy',null)",
+        ] {
+            tx.query(sql).statement().await?;
+        }
+        let fleet = capture_fleet_sites(tx).await?;
+        let sites: Vec<_> = fleet.iter()
+            .filter(|site| site.domain == "clone.test")
+            .map(dns::Site::from)
+            .collect();
+        assert_eq!(sites.iter().map(|site| site.node).collect::<Vec<_>>(), [2, 3, 9]);
+        assert!(sites[1].cluster_router && sites[1].secondary);
+        let publication = dns::capture(tx, &sites, &[]).await?;
+        assert!(publication.records.lines().any(|line| line == "host-record=clone.test,10.44.0.9"));
+
+        tx.query("update node_roles set failed_step='dns-publication' where id=4").statement().await?;
+        let publication = dns::capture(tx, &sites, &[]).await?;
+        assert!(publication.records.lines().any(|line| line == "host-record=clone.test,10.44.0.3"));
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn cluster_container_dns_prefers_router() -> laravel::Result<()> {
+    assert_cluster_container_dns(false).await
+}
+
+#[tokio::test]
+async fn cluster_container_dns_prefers_colocated_ingress_router() -> laravel::Result<()> {
+    assert_cluster_container_dns(true).await
 }

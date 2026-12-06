@@ -2,6 +2,7 @@
 title: "Private DNS"
 description: "How a managed Node selects its resolver, how the Gateway answers Cluster Router addresses, and how to inspect and repair one peer."
 covers:
+  - apps/gateway-rust/src/route_publication/dns.rs
   - apps/gateway/app/Infrastructure/AppDev/{DnsmasqPrivateDnsManager,DevelopmentDnsConfigRenderer,PrivateDns*,*PrivateDns*,*DnsRequester*,DnsAddress,DecodedDnsQuery,VpnDnsmasqBackendListen,NativeClusterRouterDnsSelectionReconciler}.php
   - apps/gateway/app/Domain/AppDev/{ClusterRouterDnsSelection*,Dns*,PrivateDns*}.php
   - apps/gateway/app/Infrastructure/WireGuard/{NativeWireGuardPeerConverger,NativeWireGuardPeerDnsRepairer,PeerDnsPolicy}.php
@@ -73,6 +74,8 @@ The listener selects the Cluster Router's LAN address for a query when:
 - The requester's WireGuard source IP belongs to an active member of that Cluster with its own `lan_ip`.
 
 All other requesters receive the Router's WireGuard address. If a LAN path breaks, Orbit does not fall back to WireGuard; fix the LAN path or clear `lan_ip` and reconverge.
+
+For an exact Cluster Route hostname with a Router site, private DNS uses that site even when the workload proxies to a container or the Router also serves as Ingress. During a Router replacement, the incoming site can serve traffic while private DNS still answers with the current Router until the replacement reaches DNS publication.
 
 | Name | Answer |
 | --- | --- |

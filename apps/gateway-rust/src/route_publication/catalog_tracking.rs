@@ -32,11 +32,12 @@ struct Address {
 }
 
 impl Address {
-    fn router(self) -> Option<TrackingRouter> {
+    fn router(self, cluster_router: bool) -> Option<TrackingRouter> {
         let wireguard = self.wireguard_ip.filter(|v| !v.is_empty())?;
         let ingress_upstream = self.lan_ip.filter(|v| !v.is_empty()).unwrap_or(wireguard);
         Some(TrackingRouter {
             node: self.id,
+            cluster_router,
             ingress_upstream,
         })
     }
@@ -149,7 +150,7 @@ async fn capture_on_node(
             false,
         )
         .await?
-        .and_then(Address::router)
+        .and_then(|host| host.router(stored.transition_cluster_id.is_some()))
     {
         secondary.push(previous);
     }
@@ -159,10 +160,11 @@ async fn capture_on_node(
             .into_iter()
             .map(|role| TrackingRouter {
                 node: role.node,
+                cluster_router: true,
                 ingress_upstream: role.upstream,
             }),
     );
-    let router = router.and_then(Address::router);
+    let router = router.and_then(|host| host.router(stored.cluster_id.is_some()));
     let mut sites = TrackingRoute {
         id: stored.id,
         domain: &stored.domain,
