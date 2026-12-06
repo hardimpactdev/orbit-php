@@ -45,6 +45,9 @@ batches:
   interrupted-refresh:
     summary: Restore a fresh nested fleet for interrupted-refresh.
     budget_seconds: 3600
+  interrupted-refresh-env-update:
+    summary: Restore a fresh nested fleet for interrupted-refresh-env-update.
+    budget_seconds: 3600
   dnat-drift:
     summary: Restore a fresh nested fleet for dnat-drift.
     budget_seconds: 3600
@@ -126,8 +129,11 @@ cases:
         default_branch: main, root: packages/backend/public}, expect: {status: 201}, save: {data.id: project}}}
   - {api: {method: POST, path: instances, body: {project_id: '${project}', node_id: '${app-dev.id}', name: default}, key: mail-monorepo-default,
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}, save: {data.target_id: instance}}}
+  - {api: {method: PUT, path: 'instances/${instance}/environment/MAIL_MAILER', body: {value: log}, expect: {status: 200}}}
+  - {api: {method: POST, path: 'instances/${instance}/environment/sync', body: {}, key: mail-monorepo-env, expect: {status: 202,
+        operation: [{path: status, equals: succeeded}]}}}
   - {mail_monorepo_root_file: {instance: '${instance}'}}
-  - {use: {fixture: mail-log, key: mail-monorepo-env}}
+  - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}}
   - {use: {fixture: mailpit, key: mail-monorepo-mailpit}}
   act:
   - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-monorepo, expect: {status: 202, request_id: true, json: [
@@ -356,6 +362,36 @@ cases:
   - {mail_operation_facts: {instance: '${instance}', operation: '${first}', expected: failed, cache_calls: 1}}
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0, restarts: 1}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: smtp}]}}
+- id: interrupted-refresh-env-update
+  batch: interrupted-refresh-env-update
+  covers: [main]
+  summary: Finish the owed refresh after a product environment update changes the live dotenv revision.
+  timeout: 1800
+  setup:
+  - {use: webtest-default}
+  - {use: {fixture: mail-log, key: mail-interrupted-env-update-mail-log}}
+  - {use: {fixture: mailpit, key: mail-interrupted-env-update-mailpit}}
+  - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.keys.PROOF_MAIL_REFRESH, absent: true}]}}
+  - {mail_guest_refresh_fault: {instance: '${instance}', action: install}}
+  stages:
+  - act:
+    - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-interrupted-env-update, expect: {status: 202,
+          operation: [{path: status, equals: failed}, {path: error_code, equals: instance.mail_update_failed}]}, save: {data.id: first}}}
+    - {mail_guest_refresh_fault: {instance: '${instance}', action: clear}}
+    - {api: {method: PUT, path: 'instances/${instance}/environment/PROOF_MAIL_REFRESH', body: {value: proof-refresh}, expect: {status: 200}}}
+    - {api: {method: POST, path: 'instances/${instance}/environment/sync', body: {}, key: mail-interrupted-env-update-sync, expect: {status: 202,
+          operation: [{path: status, equals: succeeded}]}, save: {data.id: env_sync}}}
+    expect:
+    - {mail_operation_facts: {instance: '${instance}', operation: '${first}', expected: failed, cache_calls: 1}}
+    - {database_facts: {operation: '${env_sync}', expect: [{path: kind, equals: instance.connection_environment},
+          {path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]}}
+    - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.keys.PROOF_MAIL_REFRESH, present: true}, {path: env.mail_state, equals: smtp}]}}
+  - act:
+    - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-interrupted-env-update-retry, expect: {status: 202,
+          operation: [{path: status, equals: succeeded}, {path: result.mailer.status, equals: already_smtp}]}, save: {data.id: mail}}}
+    expect:
+    - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0, restarts: 1}}
+    - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.keys.PROOF_MAIL_REFRESH, present: true}, {path: env.mail_state, equals: smtp}]}}
 - id: dnat-drift
   batch: dnat-drift
   covers: [main]

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Actions\GatewayReleases\WaitForGatewayReleaseIdleAction;
+use App\Actions\Instances\UpdateInstanceEnvironmentAction;
 use App\Domain\Instances\DevelopmentInstanceCreateProjection;
 use App\Domain\Instances\Environment\DevelopmentCreateEnvironment;
 use App\Domain\Instances\Environment\DevelopmentMailUpdate;
@@ -161,6 +162,35 @@ it('projects each public mailer outcome and the successful conflict skip without
     [['mail' => ['status' => 'skipped', 'reason' => 'mail_port_in_use', 'ports' => [1025, 2525]]]],
     [['mail' => ['status' => 'skipped', 'reason' => 'mail_unit_conflict', 'ports' => [1025, 2525]]]],
 ]);
+
+it('projects a successful mail retry after an environment update and keeps the failed refresh result', function (): void {
+    [$instance] = mailUpdateFixture();
+    $instance->forceFill(['provisioning_step' => 'active'])->save();
+    $store = app(InstanceEnvironmentStore::class);
+    $store->seedForCreate($instance, ['MAIL_MAILER' => 'log', 'APP_NAME' => 'Earlier']);
+    $projectReceipt = function (array $outcome, array $result = []) use ($instance): Operation {
+        $operation = Operation::query()->create(['kind' => DevelopmentMailUpdate::Kind, 'target_type' => 'instance',
+            'target_id' => $instance->id, 'node_id' => $instance->node_id, 'status' => 'running', 'input' => [],
+            'state' => ['engine' => ['owner' => 'rust', 'started_ms' => 1000, 'finished_ms' => 1300,
+                'receipt_plan' => ['kind' => DevelopmentMailUpdate::Kind, 'dynamic' => true],
+                'receipt_outcome' => $outcome, 'receipt_result' => $result]]]);
+        $operation->forceFill(['state' => [...$operation->state, 'swamp_run_id' => 'engine-'.$operation->id]])->save();
+        app(DevelopmentMailUpdate::class)->applyReceipt($operation);
+
+        return $operation->refresh();
+    };
+
+    $first = $projectReceipt(['status' => 'failed', 'failed_step' => 'mailer-unit-0-restart-0']);
+    app(UpdateInstanceEnvironmentAction::class)->execute($instance, 'APP_NAME', 'Later');
+    $result = ['mail' => ['status' => 'unchanged', 'ports' => [1025, 2525]], 'mailer' => ['status' => 'already_smtp', 'lines' => [2]]];
+    $retry = $projectReceipt(['status' => 'succeeded'], $result);
+
+    expect($first->refresh()->status->value)->toBe('failed')
+        ->and($first->error_code)->toBe('instance.mail_update_failed')
+        ->and($retry->status->value)->toBe('succeeded')
+        ->and($retry->result)->toBe($result)
+        ->and($store->values($instance))->toMatchArray(['MAIL_MAILER' => 'log', 'APP_NAME' => 'Later']);
+});
 
 it('names the mailer key in the create result and records it as owned without changing stored log', function (): void {
     [$fixture] = mailUpdateFixture();

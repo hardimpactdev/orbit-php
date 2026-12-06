@@ -101,6 +101,31 @@ fn read_journal(marker: &Value, container: &Container) -> Result<Option<Obligati
     Ok(Some(value))
 }
 
+fn edit_journal(container: &Container, preview: &Value) -> Result<Obligation, &'static str> {
+    Ok(Obligation {
+        guest: container.identity["uuid"]
+            .as_str()
+            .ok_or(FAILED)?
+            .to_owned(),
+        project: container.project.clone(),
+        before: preview["before_sha256"].as_str().ok_or(FAILED)?.to_owned(),
+        after: preview["after_sha256"].as_str().ok_or(FAILED)?.to_owned(),
+        lines: serde_json::from_value(preview["lines"].clone()).map_err(|_| FAILED)?,
+        cache_done: false,
+        refreshed: BTreeSet::new(),
+    })
+}
+
+fn preview_result(mut preview: Value) -> Result<Refresh, &'static str> {
+    let fields = preview.as_object_mut().ok_or(FAILED)?;
+    fields.remove("before_sha256");
+    fields.remove("after_sha256");
+    if preview["status"] == "already_desired" {
+        preview["status"] = json!("already_smtp");
+    }
+    Ok(Refresh::Result(preview))
+}
+
 pub(super) fn plan(
     container: &Container,
     at: &Value,
@@ -117,7 +142,7 @@ pub(super) fn plan(
             true,
         )));
     };
-    let Some(mut preview) = observe(steps, "preview-mailer")? else {
+    let Some(preview) = observe(steps, "preview-mailer")? else {
         let mut order = exchange(at);
         order["preview"] = json!(true);
         return Ok(Refresh::Step(output_step(
@@ -126,61 +151,42 @@ pub(super) fn plan(
             order,
         )));
     };
-    let before = preview["before_sha256"].as_str().map(str::to_owned);
     let status = preview["status"].as_str().ok_or(FAILED)?;
-    let saved = read_journal(&marker, container)?;
+    let mut saved = read_journal(&marker, container)?;
     let mut current = marker["sha256"].as_str().map(str::to_owned);
-    let mut journal = match saved {
-        Some(journal) => journal,
-        None if status == "changed" => {
-            if !done(steps, "refresh-directory") {
-                return Ok(Refresh::Step(step(
-                    "refresh-directory",
-                    "file.ensure",
-                    json!({
-                        "state":"directory","path":directory,"owner":{"user":"root","group":"root","mode":"0700"}
-                    }),
-                    false,
-                )));
-            }
-            let journal = Obligation {
-                guest: container.identity["uuid"]
-                    .as_str()
-                    .ok_or(FAILED)?
-                    .to_owned(),
-                project: container.project.clone(),
-                before: before.clone().ok_or(FAILED)?,
-                after: preview["after_sha256"].as_str().ok_or(FAILED)?.to_owned(),
-                lines: serde_json::from_value(preview["lines"].clone()).map_err(|_| FAILED)?,
-                cache_done: false,
-                refreshed: BTreeSet::new(),
-            };
-            if !done(steps, "save-refresh-obligation") {
-                return journal_write("save-refresh-obligation", &path, &journal, None)
-                    .map(Refresh::Step);
-            }
-            current = Some(digest(&journal_bytes(&journal)?));
-            journal
-        }
-        None => {
-            let fields = preview.as_object_mut().ok_or(FAILED)?;
-            fields.remove("before_sha256");
-            fields.remove("after_sha256");
-            if preview["status"] == "already_desired" {
-                preview["status"] = json!("already_smtp");
-            }
-            return Ok(Refresh::Result(preview));
-        }
-    };
-    let resumed = before.as_deref() == Some(journal.after.as_str()) && status == "already_desired";
-    if !resumed
-        && !(before.as_deref() == Some(journal.before.as_str())
-            && preview["after_sha256"] == journal.after
-            && status == "changed")
+    let editing = status == "changed";
+    if editing
+        && !saved.as_ref().is_some_and(|journal| {
+            preview["before_sha256"] == journal.before && preview["after_sha256"] == journal.after
+        })
     {
-        return Err("env.configuration_invalid");
+        if saved.is_none() && !done(steps, "refresh-directory") {
+            return Ok(Refresh::Step(step(
+                "refresh-directory",
+                "file.ensure",
+                json!({
+                    "state":"directory","path":directory,"owner":{"user":"root","group":"root","mode":"0700"}
+                }),
+                false,
+            )));
+        }
+        let journal = edit_journal(container, &preview)?;
+        if !done(steps, "save-refresh-obligation") {
+            return journal_write(
+                "save-refresh-obligation",
+                &path,
+                &journal,
+                current.as_deref(),
+            )
+            .map(Refresh::Step);
+        }
+        current = Some(digest(&journal_bytes(&journal)?));
+        saved = Some(journal);
     }
-    if !resumed && !done(steps, "edit-mailer") {
+    let Some(mut journal) = saved else {
+        return preview_result(preview);
+    };
+    if editing && !done(steps, "edit-mailer") {
         let mut order = exchange(at);
         order["from_sha256"] = json!(journal.before);
         return Ok(Refresh::Step(output_step(
@@ -189,7 +195,7 @@ pub(super) fn plan(
             order,
         )));
     }
-    if !resumed && observe(steps, "edit-mailer")?.is_none_or(|edit| edit["status"] != "changed") {
+    if editing && observe(steps, "edit-mailer")?.is_none_or(|edit| edit["status"] != "changed") {
         return Err("env.configuration_invalid");
     }
 
@@ -245,10 +251,15 @@ pub(super) fn plan(
             false,
         )));
     }
-    Ok(Refresh::Result(json!({
-        "status": if resumed { "already_smtp" } else { "changed" },
-        "lines":journal.lines,
-    })))
+    match status {
+        "changed" => Ok(Refresh::Result(
+            json!({"status":"changed","lines":journal.lines}),
+        )),
+        "already_desired" => Ok(Refresh::Result(
+            json!({"status":"already_smtp","lines":journal.lines}),
+        )),
+        _ => preview_result(preview),
+    }
 }
 
 const ACCOUNTS: [&str; 3] = ["www-data", "agent", "orbit"];
@@ -494,6 +505,143 @@ pub(super) fn recovery(at: &Value, steps: &[StepRow]) -> Option<Next> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn observed(name: &str, output: Value) -> StepRow {
+        StepRow {
+            id: 1,
+            name: name.into(),
+            node_id: 1,
+            action: String::new(),
+            target: "1".into(),
+            after: "[]".into(),
+            status: "done".into(),
+            sends: 1,
+            budget_ms: 4000,
+            resend_ms: 4000,
+            first_sent_ms: None,
+            resend_at_ms: None,
+            done_ms: None,
+            output: Some(output.to_string()),
+            error_code: None,
+            first_order_expires_ms: None,
+            optional: 0,
+            on_failure: 0,
+            success: None,
+        }
+    }
+
+    fn stale_refresh(preview: Value) -> (Container, Vec<StepRow>) {
+        let container = serde_json::from_value(json!({
+            "name":"instance-1","project":"guests","network":"test-br","acl":"instance-1",
+            "bridge_cidr":"192.0.2.0/24","bridge_admitted_at":1,"mail_units":[],
+            "mail":{"host":"192.0.2.1","port":1025,"docker":false},
+            "identity":{"uuid":"guest"},"nested_fleet":false,
+            "app_account":{"path":SCRIPT,"content":""}
+        }))
+        .unwrap();
+        let bytes = journal_bytes(&Obligation {
+            guest: "guest".into(),
+            project: "guests".into(),
+            before: "a".repeat(64),
+            after: "b".repeat(64),
+            lines: vec![3],
+            cache_done: true,
+            refreshed: BTreeSet::from(["previous.service".into()]),
+        })
+        .unwrap();
+        let marker = json!({"type":"file","uid":0,"gid":0,"mode":"0600","size":bytes.len(),
+            "sha256":digest(&bytes),"content":{"base64":STANDARD.encode(bytes)}});
+        (
+            container,
+            vec![
+                observed("read-refresh-obligation", marker),
+                observed("preview-mailer", preview),
+            ],
+        )
+    }
+
+    fn expect_step(next: Refresh, expected: &str) -> Value {
+        let Refresh::Step(Next::Step { name, spec }) = next else {
+            panic!("expected {expected}");
+        };
+        assert_eq!(name, expected);
+        spec["input"].clone()
+    }
+
+    #[test]
+    fn a_new_exact_edit_replaces_a_stale_journal_and_resets_refresh_progress() {
+        let (container, mut steps) = stale_refresh(json!({"status":"changed",
+            "before_sha256":"c".repeat(64),"after_sha256":"d".repeat(64),"lines":[8]}));
+        let at = json!({});
+        let refresh = json!({"units":[]});
+        let input = expect_step(
+            plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+            "save-refresh-obligation",
+        );
+        let marker: Value = serde_json::from_str(steps[0].output.as_deref().unwrap()).unwrap();
+        assert_eq!(input["from_sha256"], marker["sha256"]);
+        let bytes = STANDARD
+            .decode(input["content"]["blob"]["base64"].as_str().unwrap())
+            .unwrap();
+        let replacement: Obligation = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(replacement.before, "c".repeat(64));
+        assert_eq!(replacement.after, "d".repeat(64));
+        assert_eq!(replacement.lines, [8]);
+        assert!(!replacement.cache_done);
+        assert!(replacement.refreshed.is_empty());
+        steps.push(observed("save-refresh-obligation", Value::Null));
+        let input = expect_step(
+            plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+            "edit-mailer",
+        );
+        assert_eq!(input["from_sha256"], replacement.before);
+    }
+
+    #[test]
+    fn preview_without_an_edit_finishes_the_owed_refresh_after_external_changes() {
+        for (preview, outcome) in [
+            ("already_desired", "already_smtp"),
+            ("left_as_written", "left_as_written"),
+            ("not_present", "not_present"),
+        ] {
+            let (container, mut steps) =
+                stale_refresh(json!({"status":preview,"before_sha256":"c".repeat(64)}));
+            let at = json!({});
+            let refresh = json!({"units":["previous.service", "active.service"]});
+            let input = expect_step(
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+                "mailer-unit-1-read-0",
+            );
+            assert_eq!(input["unit"], "active.service");
+            steps.push(observed(
+                "mailer-unit-1-read-0",
+                json!({"active_state":"active","invocation_id":"run"}),
+            ));
+            let input = expect_step(
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+                "mailer-unit-1-restart-0",
+            );
+            assert_eq!(input["from_invocation"], "run");
+            steps.push(observed("mailer-unit-1-restart-0", Value::Null));
+            expect_step(
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+                "record-mailer-unit-1",
+            );
+            steps.push(observed("record-mailer-unit-1", Value::Null));
+            expect_step(
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+                "clear-refresh-obligation",
+            );
+            steps.push(observed("clear-refresh-obligation", Value::Null));
+            let Refresh::Result(result) =
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap()
+            else {
+                panic!("expected the refreshed outcome");
+            };
+            assert_eq!(result["status"], outcome);
+            assert!(result.get("before_sha256").is_none());
+        }
+    }
 
     #[test]
     fn nested_guests_require_both_supplemental_memberships_and_keep_the_workspace_account() {

@@ -147,6 +147,7 @@ import os
 import re
 import stat
 import sys
+from pathlib import Path
 
 path = Path(sys.argv[1])
 kind = sys.argv[2]
@@ -282,6 +283,8 @@ else:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
             rows = stream.read().splitlines()
         env['mail_state'] = mail_state(rows)
+        env['keys'] = {match[1].decode('ascii'): True for row in rows
+                       if (match := re.match(rb'^([A-Za-z_][A-Za-z0-9_]*)=', row))}
     facts['env'] = env
 for unit in sys.argv[1:]:
     result = subprocess.run(['systemctl', 'show', '-p', 'ActiveState', '-p', 'InvocationID', '--', unit],
@@ -292,7 +295,16 @@ print(json.dumps(facts))
     facts = json.loads(guest_command(run, args['instance'], ['python3', '-I', '-c', script, *units]).stdout)
     for path, name in (args.get('save') or {}).items():
         run.names[name] = json_value(facts, path)
-    return [f'mail_guest_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
+    failures = []
+    for assertion in args.get('expect') or []:
+        if set(assertion) == {'path', 'contains'}:
+            path = assertion['path']
+            values = json_value(facts, path)
+            if not isinstance(values, list) or assertion['contains'] not in values:
+                failures.append(f"{path} lacks {assertion['contains']}")
+        else:
+            failures.extend(check_json(facts, [assertion]))
+    return [f'mail_guest_facts: {failure}' for failure in failures]
 
 
 def checkpoint_rows(run, operation):
@@ -453,7 +465,7 @@ def mail_operation_facts(run, args):
     if len(rows) != 1 or any(rows[0][key] != value for key, value in wanted.items()) or rows[0]['run'] not in ('', f'engine-{operation}'):
         return ['the mail Operation does not have the expected Rust-owned outcome']
     steps = gateway_rows(run, f"""
-        select name,action,status,done_ms-first_sent_ms as elapsed_ms
+        select name,action,status,first_sent_ms,done_ms,done_ms-first_sent_ms as elapsed_ms
         from operation_engine_steps where operation_id={operation} order by id
     """)
     run.evidence_text(f'mail-operation-{operation}-primitives.json', json.dumps(steps, indent=2))

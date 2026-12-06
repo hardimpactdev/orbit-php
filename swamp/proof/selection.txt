@@ -39,6 +39,8 @@ apps/gateway-rust/src/families/database/public_create.rs  database:create databa
 apps/gateway-rust/src/families/database/public_sql.rs  database:query database:import
 apps/gateway-rust/src/families/core_ops/analytics_update.rs  analytics:update
 apps/agent/crates/docker/src/process*.rs                      analytics:update
+apps/agent/crates/host/src/bridge_endpoint.rs                  env:sync instance:mail:update
+apps/agent/crates/host/src/busy.rs                             instance:mail:update instance:node-service:detach metrics:exporter:disable
 apps/gateway-rust/swamp/release/**                 skip
 
 # Swamp code that no case covers yet is listed as uncovered and does not fail the run.

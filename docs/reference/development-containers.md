@@ -311,7 +311,7 @@ Loopback socket proxies on `127.0.0.1:1025` and `127.0.0.1:2525` forward contain
 
 [Mail update](/cli/instance/mail-update) checks the Node’s live Mailpit translation and the guest’s existing listeners and units before opening the path. It edits an exact stock mailer assignment in the workspace-root `.env`. A monorepo still clears Laravel’s configuration from its application directory. Stored environment values stay the same.
 
-If a committed edit still needs its runtime refresh, retry verifies that edit and finishes the pending work. For a legacy app account, Orbit runs the shared guest image script and verifies the user and groups before it clears configuration. A nested guest retains its `orbit` and `work` identities.
+If a committed edit still needs its runtime refresh, retry reads the current `.env` and finishes the pending work even if another environment update changed the file. If the stock `log` assignment is back, Orbit records a new refresh obligation before editing it. For a legacy app account, Orbit runs the shared guest image script and verifies the user and groups before it clears configuration. A nested guest retains its `orbit` and `work` identities.
 
 ## Container server and T3
 
