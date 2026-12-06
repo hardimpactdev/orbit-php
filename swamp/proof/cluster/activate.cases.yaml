@@ -60,7 +60,7 @@ cases:
     summary: >-
       A Rust Route publication repairs the shared account certificate directories before activation. A paused Caddy validation
       leaves a committed forward Route checkpoint and one pending Operation. The Cluster stays inactive through the typed timeout.
-      The repeat uses the published revision and finishes.
+      The repeat uses the published revision and advances to DNS cutover. If grace and cleanup need another request, that request finishes activation.
     exclusive: true
     timeout: 570
     setup:

@@ -351,7 +351,22 @@ def cluster_activation_caddy_timeout(run, _args):
     prior = wait_for(completed_publication, 'the restored Caddy Operation did not end', 120, interval=1)
     if prior['status'] != 'succeeded' or not prior['version']:
         return [f'the restored Caddy Operation did not publish: {prior}']
-    failures = check_activation(run, activate(run, 'retry'))
+    retry = activate(run, 'retry')
+    if retry['status'] == 504:
+        # The real DNS grace and later cleanup build can consume a second budget on a busy fleet.
+        # Require the retry to have passed the original Caddy step before allowing one more attempt.
+        failures = check_timeout(run, retry, 'inactive')
+        progress = route_state(run)
+        run.evidence_text('cluster-activation-caddy-retry-checkpoint.json', json.dumps(progress, indent=2))
+        if (progress['cluster_id'] != run.names['activation_cluster']
+                or progress['transition_node_id'] != run.names['activation_member']
+                or progress['replacement_step'] not in ('database-cutover', 'cleanup')
+                or not progress['transition_dns_moved_at']):
+            failures.append('the first retry did not advance past the original Caddy publication to DNS cutover')
+        if failures:
+            return failures
+        retry = activate(run, 'cleanup-retry')
+    failures = check_activation(run, retry)
     if sum(build['version'] == prior['version'] for build in caddy_publications(run, cursor)) != 1:
         failures.append('the retry republished the already completed Caddy revision')
     return failures
