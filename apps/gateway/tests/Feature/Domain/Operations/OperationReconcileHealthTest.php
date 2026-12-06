@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use App\Domain\Operations\DirectOperation;
-use App\Domain\Operations\OperationReconcileHealth;
 use App\Domain\Operations\OperationStatus;
 use App\Infrastructure\AgentView\WebSocketClient;
 use App\Infrastructure\AgentView\WebSocketEndpoint;
@@ -12,7 +11,6 @@ use App\Jobs\Operations\ReconcileSwampOperations;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\ProblemCollectorState;
-use Carbon\CarbonImmutable;
 use Illuminate\Console\Scheduling\CallbackEvent;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Events\QueryExecuted;
@@ -350,20 +348,6 @@ it('keeps the last completed pass time when a later pass aborts outside per-Oper
     expect(ProblemCollectorState::query()->sole()->observation)->toBe($recorded)
         ->and(array_column(reconcileHealthIssues($gateway), 'code'))->toBe(['gateway.operation_reconcile_stalled']);
 });
-
-it('does not count a check that stays running for hosted CI unless its projection failed', function (bool $pending, bool $projected, int $count): void {
-    $operation = reconcileHealthOperation(reconcileHealthNode());
-    $operation->update(['kind' => 'tasks.check', 'result' => ['pending' => $pending, 'ci' => ['state' => 'pending']]]);
-    $health = new OperationReconcileHealth;
-
-    $health->observe($operation, CarbonImmutable::parse('2026-11-12T11:50:00Z'), $projected);
-    $health->record(hrtime(true), 0);
-
-    expect(ProblemCollectorState::query()->sole()->observation['operation_settlement_count'])->toBe($count);
-    $this->travelTo(new DateTimeImmutable('2026-11-12T12:01:00Z'));
-    expect(array_column($health->issues(ProblemCollectorState::query()->sole()->observation), 'code'))
-        ->toBe($count === 0 ? [] : ['gateway.operation_settlement_stuck']);
-})->with(['a current wait' => [true, true, 0], 'a wait whose result could not be applied' => [true, false, 1], 'no wait' => [false, true, 1]]);
 
 it('finishes the pass and counts an Operation whose settlement cannot be read', function (): void {
     Log::spy();

@@ -323,33 +323,6 @@ it('mints no token for an old run of a removed Pi loop kind and writes nothing',
     'a review round publish' => ['tasks.review_round', 'publish'], 'a review round comment' => ['tasks.review_round', 'pull_request'], 'a build clone' => ['tasks.build', 'clone'],
 ]);
 
-it('lets a check ask for its tokens at the same mint, and refuses a purpose it does not hold', function (): void {
-    tokenWorld();
-    [$check] = pushOperation('tasks.check', ['phase' => 'handoff', 'check_name' => 'Required checks']);
-
-    expect(app(DirectOperation::class)->definition('tasks.check')['github_token_issuer'])->toBe(TaskGitHubTokens::class)
-        ->and(fn () => app(TaskGitHubTokens::class)->issue($check, SwampNodeFixture::Id, TOKEN_RUN, 'publish'))
-        ->toThrow(ResourceOperationException::class, 'does not permit this token');
-});
-
-it('mints the write token, the checks token and the Git header of a handoff check, and only for a handoff', function (): void {
-    $socket = tokenWorld();
-    app(GitHubApi::class)->shouldReceive('repositoryChecksToken')->andReturn('checks-token-value');
-    $names = ['github_token' => ['vault' => 'orbit-control-inputs', 'key' => 'task-check-write-'.fake()->uuid()],
-        'checks_token' => ['vault' => 'orbit-control-inputs', 'key' => 'task-check-read-'.fake()->uuid()],
-        'git_authorization' => ['vault' => 'orbit-control-inputs', 'key' => 'task-check-git-'.fake()->uuid()]];
-    [$check] = pushOperation('tasks.check', ['phase' => 'handoff', 'check_name' => 'Required checks', 'execution_secrets' => $names]);
-
-    $copies = app(TaskGitHubTokens::class)->issue($check, SwampNodeFixture::Id, TOKEN_RUN);
-
-    expect($copies)->toBe($names)
-        ->and(array_column(tokenPuts($socket), 1))->toBe(array_column($names, 'key'));
-
-    $check->update(['input' => [...$check->input, 'phase' => 'baseline']]);
-    expect(fn () => app(TaskGitHubTokens::class)->issue($check, SwampNodeFixture::Id, TOKEN_RUN))
-        ->toThrow(ResourceOperationException::class, 'does not permit this token');
-});
-
 it('refuses a run that is not the Operation run, a caller that is not Swamp, an Operation that ended, and a missing or unknown purpose', function (): void {
     $socket = tokenWorld();
     [$operation] = pushOperation('tasks.publish');

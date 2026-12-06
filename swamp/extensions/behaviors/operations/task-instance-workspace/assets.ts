@@ -1,5 +1,22 @@
 import { z } from "npm:zod@4.4.3";
-import { checkParts } from "../tasks/check.ts";
+import { redactText } from "../../_lib/public_output.ts";
+
+/** One part of `bin/task-check` as its delivery receipt names it (docs/reference/tasks.md#handoffs). */
+export const CheckPart = z.object({
+    name: z.string().min(1).max(200),
+    result: z.enum(["passed", "FAILED", "skipped", "not selected"]),
+    seconds: z.number().nonnegative(),
+}).strict();
+/**
+ * A part table as every reader keeps it: a non-empty list of valid parts, each name redacted, and valid again after redaction, so a
+ * name that redaction empties is no table. Null for anything else.
+ */
+export function checkParts(value: unknown) {
+    const parts = z.array(CheckPart).min(1).safeParse(value);
+    if (!parts.success) return null;
+    const redacted = z.array(CheckPart).safeParse(parts.data.map((part) => ({ ...part, name: redactText(part.name) })));
+    return redacted.success ? redacted.data : null;
+}
 
 const Hash = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
 const Digest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -18,29 +35,9 @@ const Phase = z.enum([
     "export",
     "discard",
     "scan",
-    "check",
-    "commit",
-    "commit-ref",
     "base",
     "base-cleanup",
-    "base-merge",
 ]);
-// One guest command or Git read as the task check rules read a step: exit code and, for Git reads, stdout.
-const Run = z.object({
-    exitCode: z.number().int(),
-    stdout: z.string().optional(),
-}).strict();
-// What a check's commit records to carry an approval (docs/reference/tasks.md#a-carried-approval).
-export const MergeFacts = z.object({
-    wrapped: Hash,
-    parents: z.array(Hash).max(64),
-    default_commit: Hash,
-    default_parents: z.array(Hash).max(64),
-    git_merge: z.boolean(),
-    tree_changed: z.boolean(),
-    merge_base: Hash,
-    patch_id: Hash.nullable(),
-}).strict();
 const Snapshot = z.object({
     runtime: z.object({ project: z.string(), name: z.string() }),
     snapshot_id: z.string().uuid(),
@@ -54,41 +51,11 @@ const Snapshot = z.object({
     changed: z.literal(false),
 });
 const Evidence = z.union([
-    // The handoff check of a copy: a conflict with the default head it brought in names the paths; it comes before the plain
-    // refusal, which would drop them.
-    z.object({
-        error_code: z.literal("tasks.check_conflict"),
-        // HEAD and the tree of the work as the implementer handed it off (docs/reference/tasks.md#handoffs).
-        handed_head: Hash,
-        handed_tree: Hash,
-        default_commit: Hash,
-        conflicting_paths: z.array(z.string().min(1)).max(100).refine(
-            (paths) => new TextEncoder().encode(JSON.stringify(paths)).length <= 3000,
-        ),
-        conflicting_more: z.number().int().min(0),
-        changed: z.literal(false),
-    }).strict(),
-    // Its merge: nothing when HEAD holds the head, else the merge commit.
-    z.object({
-        handed_head: Hash,
-        handed_tree: Hash,
-        default_commit: Hash,
-        merged_default: z.null(),
-        changed: z.literal(false),
-    }).strict(),
-    z.object({
-        handed_head: Hash,
-        handed_tree: Hash,
-        default_commit: Hash,
-        merged_default: Hash,
-        commit: Hash,
-        changed: z.literal(true),
-    }).strict(),
     // The copy check adds a fixed reason to its refusal; it names no value.
     z.object({
         error_code: z.string().regex(/^tasks\.[a-z_]+$/),
         reason: z.string().regex(/^[A-Za-z0-9 ._-]{1,100}$/).optional(),
-        // A check phase that failed after it collected its part table keeps the table.
+        // A refusal that carries a part table keeps it, redacted.
         parts: z.unknown().optional(),
     }),
     Snapshot,
@@ -123,26 +90,6 @@ const Evidence = z.union([
         sha256: Digest,
         bundle: z.string().regex(/^\/tmp\/orbit-task-publish-[A-Za-z0-9]+\/candidate\.bundle$/),
         changed: z.literal(false),
-    }).strict(),
-    z.object({
-        check: z.object({
-            steps: z.record(
-                z.string().regex(/^[a-z_-]+(-[0-9]+)?$/),
-                z.object({ outputs: Run }).strict(),
-            ),
-        }).strict(),
-        changed: z.literal(false),
-    }).strict(),
-    // A clean checked tree makes no commit, so the commit phase may change nothing.
-    z.object({
-        commit_read: Run,
-        merge_facts: MergeFacts.nullable(),
-        changed: z.boolean(),
-    }).strict(),
-    z.object({
-        ref: z.string().regex(/^refs\/orbit\/check-operations\/[1-9][0-9]*$/),
-        commit: Hash,
-        changed: z.literal(true),
     }).strict(),
     // task:sync of a copy: the default head now in refs/remotes/origin/<default>, and how far the branch is behind it.
     z.object({
@@ -203,27 +150,14 @@ type Context = {
 // Core command/shell cannot turn the private JSON file into typed child evidence.
 // All machine work stays in Ansible; this method only bounds and validates its result.
 /**
- * The evidence with each part table redacted before it is first stored (docs/reference/tasks.md#the-delivery-gate): a check's `parts`
- * step and a failed check's `parts`. A table that is not one, also after redaction, is dropped.
+ * The evidence with its part table redacted before it is first stored (docs/reference/tasks.md#the-delivery-gate). A table that is
+ * not one, also after redaction, is dropped.
  */
 function redactedParts(evidence: z.infer<typeof Evidence>): z.infer<typeof Evidence> {
-    if ("parts" in evidence && evidence.parts !== undefined) {
-        const { parts, ...rest } = evidence;
-        const table = checkParts(parts);
-        return table === null ? rest : { ...rest, parts: table };
-    }
-    if (!("check" in evidence) || evidence.check.steps.parts === undefined) return evidence;
-    const { parts, ...steps } = evidence.check.steps;
-    let table = null;
-    try {
-        table = checkParts(JSON.parse(parts.outputs.stdout ?? ""));
-    } catch {
-        table = null;
-    }
-    return {
-        ...evidence,
-        check: { steps: table === null ? steps : { ...steps, parts: { outputs: { ...parts.outputs, stdout: JSON.stringify(table) } } } },
-    };
+    if (!("parts" in evidence) || evidence.parts === undefined) return evidence;
+    const { parts, ...rest } = evidence;
+    const table = checkParts(parts);
+    return table === null ? rest : { ...rest, parts: table };
 }
 
 export const behavior = {

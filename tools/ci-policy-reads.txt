@@ -94,15 +94,10 @@ swamp/tests/task_copy_publish_base_test.py
 swamp/tests/task_copy_publish_proposed_body_test.py
 swamp/tests/task_copy_publish_test.py
 swamp/tests/task_copy_scan_test.py
-swamp/tests/task_instance_check_dependencies_test.py
-swamp/tests/task_instance_check_merge_base_test.py
-swamp/tests/task_instance_check_merge_facts_test.py
-swamp/tests/task_instance_check_test.py
 swamp/tests/task_instance_workspace_base_cleanup_test.py
 swamp/tests/task_instance_workspace_base_test.py
 swamp/tests/task_instance_workspace_base_work_test.py
 swamp/tests/task_instance_workspace_export_test.py
-swamp/tests/task_instance_workspace_merge_test.py
 swamp/tests/task_instance_workspace_receipt_test.py
 swamp/tests/task_instance_workspace_scan_test.py
 swamp/tests/task_instance_workspace_snapshot_test.py

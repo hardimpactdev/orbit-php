@@ -239,10 +239,13 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `git.merge` | A fetched default head merged into one guest work tree when clean, through a private index | Built ([contract](#handoff-check-writes)) | The base merge of a `tasks.check` handoff |
 | `git.ref.ensure` | One ref, set only from an expected old value, or absent | Built | The ref moves of `instance.sync_base` and `instance.clear_base` |
 | `git.ref.push` | Fast-forward one HTTPS remote branch under an expected-head lease | Built ([contract](#push-one-remote-git-branch)) | |
+| `git.tree.export` | One tree of a guest repository extracted into a new folder | Built ([contract](#task-check-base-runs)) | The start tree of a `tasks.check` `fails_on_base` run |
 | `git.tree.read` | One commit’s directory paths as paginated hex-encoded bytes | Built ([contract](#the-git-family)) | The target tree read of `instance.deploy` |
 | `git.worktree.read` | The state of one work tree, read only | Built | `instance.work_read`, the evidence reads of `instance.sync_base` |
 | `git.worktree.snapshot` | The tree of one guest work tree as it stands, through a private index | Built ([contract](#task-check-reads)) | The snapshots of `tasks.check` |
 | `grafana.admin_password.rotate` | The administrator password of one Grafana on the Node, rotated over loopback with both generations sealed to the Node | Built ([contract](#grafana-administrator-password)) | The Swamp curl steps and the Gateway-side HTTP of `metrics.credentials_reset` |
+| `guest.dir.stage` | One staged folder of a task check: a base copy, the installed dependencies and an overlay | Built ([contract](#task-check-base-runs)) | The base folder of a `fails_on_base` run |
+| `guest.file.write` | One file of a task check from a content-store blob | Built ([contract](#task-check-base-runs)) | The script file of a long `tasks.check` command |
 | `guest.output.read` | The redacted tail of one check command's output file | Built ([contract](#task-check-reads)) | `tasks.check` output |
 | `guest.path.clear` | Clear one check path as the check's account, optionally leaving a private folder | Built ([contract](#task-check-reads)) | `tasks.check` scratch and receipt |
 | `guest.receipt.read` | The validated part table of one check's delivery receipt | Built ([contract](#task-check-reads)) | `tasks.check` part table |
@@ -1751,6 +1754,16 @@ These actions serve `tasks.check` in a task copy. Each takes `at` (the guest), t
 `guest.path.clear` runs `rm -rf` on the path inside the guest as the check account. A link is removed, never followed. With `then: "directory"`, it then makes a new 0700 folder as that account. It answers `{"cleared": true}`.
 
 `git.worktree.snapshot` takes `worktree`, `at` with the user, and an optional `diff_from` tree. It copies the real index into a private one and adds every change and untracked path there. It answers `{"head", "tree", "git_dir"}`. The repository's own index never changes. With `diff_from` it also answers `changed` and `changed_count`. `changed` holds name-status rows, at most 1,000 paths and 48 KiB.
+
+#### Task check base runs
+
+`guest.file.write`, `git.tree.export` and `guest.dir.stage` write only as the check's account (`at` and its numeric `uid` and `gid`), inside the verified guest. Host root cannot create files on the guest's user-namespace mounts, so each write is a fixed program run as the account through the Node's Incus exec API, with no shell and nothing streamed through the executor.
+
+- `guest.file.write` takes `folder`, `name` and `content`, a content-store blob of at most 64 KiB. The account runs `dd of=<folder>/<name> status=none` with the blob on stdin.
+- `git.tree.export` takes `worktree`, `at`, `tree`, `archive` and `target`. As the instance's user it runs `git archive --format=tar --output=<archive> <tree>`, `mkdir <target>` and `tar -x -f <archive> -C <target>`, then removes the archive.
+- `guest.dir.stage` takes `root`, `base`, `target`, `directory` and `paths`. It copies `base` to `target` (`cp -a --reflink=auto`), then copies in the copy's installed dependency closure and overlays `paths` (`cp -p --parents`).
+
+The dependency closure is found round by round. Each round asks one `git check-ignore --stdin -z`, finds `vendor` and `node_modules` up to the work tree, and resolves them and each link inside them with one `realpath -m`, run as the account. A resolved path outside the work tree's prefix is outside the copy. Links are read natively beneath the guest's root (`RESOLVE_IN_ROOT`), which only keeps the read inside the guest. Only links with an absolute target are rewritten, with one `xargs -0 -n 2 ln -sfn`. A dependency that resolves outside the work tree, or more than 10,000 links, answers `{"refused": "guest.stage_outside" | "guest.stage_links"}`. The stage answers `overlay` and whether the deliverable's `directory` is there.
 
 #### Handoff check writes
 

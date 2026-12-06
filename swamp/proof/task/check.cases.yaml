@@ -101,6 +101,23 @@ cases:
               - {path: status, equals: succeeded}
               - {path: result.outcome, equals: passed}
               - {path: result.output, equals: Task check PASSED}
+      # A multi-line command and a command over 3 KB run from a script file the account writes in the scratch.
+      - api: {method: PATCH, path: "projects/${project}", body: {task_check: "echo line-one\necho line-two"}, expect: {status: 200}}
+      - api:
+          method: POST
+          path: "tasks/${group}/check"
+          body: {phase: baseline}
+          key: check-multi-line
+          save: {data.id: multiline}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.output, equals: "line-one\nline-two\nTask check PASSED"}]}
+      - api: {method: PATCH, path: "projects/${project}", body: {task_check: "echo long-ran; : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, expect: {status: 200}}
+      - api:
+          method: POST
+          path: "tasks/${group}/check"
+          body: {phase: baseline}
+          key: check-long-command
+          save: {data.id: longcommand}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.output, equals: "long-ran\nTask check PASSED"}]}
       # The handoff check: a child task:sync brings the default branch in first; the planner runs the Project command and the
       # command deliverable, decides, and commits and pins only a passed check.
       - api: {method: PATCH, path: "projects/${project}", body: {task_check: "echo handoff-ran"}, expect: {status: 200}}
@@ -155,12 +172,122 @@ cases:
       - database_facts: {operation: "${failed}"}
       - database_facts: {operation: "${none}"}
       - database_facts: {operation: "${long}"}
+      - database_facts: {operation: "${multiline}"}
+      - database_facts: {operation: "${longcommand}"}
       - database_facts: {operation: "${handoff}"}
       - database_facts: {operation: "${handoff_failed}"}
+      # The fixture Node takes one task in motion: cancel this group so the next case can start its own copy.
+      - api: {method: POST, path: "tasks/${group}/cancel", body: {discard: true}, key: check-copy-release, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
       - events:
           has:
             - {event: operation.updated, where: [{path: data.id, equals: "${passed}"}, {path: data.data.status, equals: succeeded}]}
             - {event: operation.updated, where: [{path: data.id, equals: "${failed}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: fails-on-base
+    batch: fresh-fleet
+    covers: [fails-on-base]
+    summary: >-
+      A handoff check whose command deliverables must fail on the start tree. The start tree is exported, staged with the copy's
+      installed dependencies and run in its own unit before each head run. The deliverable that needs the copy's ignored .env (the
+      start tree, a git archive, lacks it) fails there and passes on the head; the one that passes on the start too fails with
+      Swamp's reason, so the check settles failed and makes no commit.
+    timeout: 1800
+    setup:
+      - api: {method: POST, path: extensions/ai-router/enable, body: {}, expect: {status: 200}}
+      - api: {method: POST, path: database-connections, body: {slug: check-proof-b, driver: redis, host: 10.45.0.2, port: 6399, database: "0"}, expect: {status: 201}}
+      - api: {method: POST, path: ai-router, body: {node_id: 3, cache_connection: check-proof-b, cliproxy_url: "http://10.45.0.2:8317", cliproxy_management_key: check-proof-inert-key}, expect: {status: 201}}
+      - api: {method: POST, path: ai-router/task-guard, body: {}, key: check-proof-b-guard, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
+      - api: {method: POST, path: extensions/tasks/enable, body: {}, expect: {status: 200}}
+      - api: {method: GET, path: projects, save: {"data[slug=webtest].id": project}, expect: {status: 200}}
+      # A started group is gated, so no command may change the tree. The difference is the copy's .env: Orbit wrote it and Git
+      # ignores it, so the start tree (a git archive of the start commit) lacks it, while the installed vendor or node_modules
+      # are staged onto both. The overlay is a test file the start tree already holds, as admission requires.
+      - api: {method: PATCH, path: "projects/${project}", body: {task_check: "true"}, expect: {status: 200}}
+      - api:
+          method: POST
+          path: tasks
+          body:
+            project_id: "${project}"
+            title: Check proof fails on base
+            status: todo
+            orchestration: external
+            brief: "**Problem:**\n- The proof needs deliverables that must fail on the start tree.\n\n**Expected outcome:**\n- The base runs decide each deliverable.\n\n**Guardrails:**\n- Decided: proof only; no change lands."
+            deliverables:
+              - {id: needs-head, type: command, description: Fails on the start., command: "test -f .env && { test -d vendor || test -d node_modules; }", fails_on_base: true, paths: [tests/TestCase.php]}
+              - {id: passes-anyway, type: command, description: Passes on the start too., command: "test -f tests/TestCase.php", fails_on_base: true, paths: [tests/TestCase.php]}
+          save: {data.id: group}
+          expect: {status: 201}
+      - api: {method: POST, path: "tasks/${group}/start", body: {}, key: check-base-start, expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: kind, equals: instance.create}]}}
+      - api: {method: GET, path: "tasks/${group}", save: {data.taskable_id: copy}, expect: {status: 200}}
+      - api: {method: GET, path: "operations?kind=instance.complete&target_type=instance&target_id=${copy}", save: {"data[0].id": complete}, expect: {status: 200}}
+      - api: {method: GET, path: "operations/${complete}", expect: {status: 200, operation: [{path: status, equals: succeeded}]}}
+      - events_listen: {}
+    act:
+      # Each base run stages the copy's installed dependencies, which outlasts an api step's 150 s follow: the check's own end
+      # event is awaited below instead.
+      - api: {method: POST, path: "tasks/${group}/check", body: {phase: handoff}, key: check-fails-on-base, save: {data.id: based}, expect: {status: 202}}
+    expect:
+      - events:
+          seconds: 900
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${based}"}, {path: data.data.status, equals: succeeded}]}
+      - api:
+          method: GET
+          path: "operations/${based}"
+          expect:
+            status: 200
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.outcome, equals: failed}
+              - {path: result.commit, equals: null}
+              - {path: "result.deliverables[0].outcome", equals: passed}
+              - {path: "result.deliverables[1].outcome", equals: failed}
+              - {path: "result.deliverables[1].failures[0]", equals: "passes-anyway: the command did not reproduce the failure on the start commit."}
+              - {path: result.evidence.commands.needs-head.base_started, equals: true}
+              - {path: result.evidence.commands.needs-head.base_exit_code, equals: 1}
+      - database_facts: {operation: "${based}"}
+      # The fixture Node takes one task in motion: cancel this group so the next case can start its own copy.
+      - api: {method: POST, path: "tasks/${group}/cancel", body: {discard: true}, key: check-base-release, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
+
+  - id: fails-on-base-missing-overlay
+    batch: fresh-fleet
+    covers: [fails-on-base, refusal]
+    summary: A fails_on_base deliverable whose overlay path does not exist ends the check with tasks.deliverable_invalid.
+    timeout: 1800
+    setup:
+      - api: {method: POST, path: extensions/ai-router/enable, body: {}, expect: {status: 200}}
+      - api: {method: POST, path: extensions/tasks/enable, body: {}, expect: {status: 200}}
+      - api: {method: GET, path: projects, save: {"data[slug=webtest].id": project}, expect: {status: 200}}
+      - api: {method: PATCH, path: "projects/${project}", body: {task_check: "true"}, expect: {status: 200}}
+      - api:
+          method: POST
+          path: tasks
+          body:
+            project_id: "${project}"
+            title: Check proof missing overlay
+            status: todo
+            orchestration: external
+            brief: "**Problem:**\n- The proof needs an overlay path that does not exist.\n\n**Expected outcome:**\n- The check ends deliverable_invalid.\n\n**Guardrails:**\n- Decided: proof only; no change lands."
+            deliverables:
+              # Admission takes the path because the file deliverable names it as created; nothing writes it, so the overlay fails.
+              - {id: overlay, type: command, description: Overlays a missing path., command: "true", fails_on_base: true, paths: [tests/missing-proof.txt]}
+              - {id: missing-file, type: file, description: Never written., path: tests/missing-proof.txt, change: created}
+          save: {data.id: group}
+          expect: {status: 201}
+      - api: {method: POST, path: "tasks/${group}/start", body: {}, key: check-overlay-start, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
+      - api: {method: GET, path: "tasks/${group}", save: {data.taskable_id: copy}, expect: {status: 200}}
+      - api: {method: GET, path: "operations?kind=instance.complete&target_type=instance&target_id=${copy}", save: {"data[0].id": complete}, expect: {status: 200}}
+      - api: {method: GET, path: "operations/${complete}", expect: {status: 200, operation: [{path: status, equals: succeeded}]}}
+      - events_listen: {}
+    act:
+      - api: {method: POST, path: "tasks/${group}/check", body: {phase: handoff}, key: check-missing-overlay, save: {data.id: overlay}, expect: {status: 202}}
+    expect:
+      - events:
+          seconds: 900
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${overlay}"}, {path: data.data.status, equals: failed}]}
+      - api: {method: GET, path: "operations/${overlay}", expect: {status: 200, operation: [{path: status, equals: failed}, {path: error_code, equals: tasks.deliverable_invalid}]}}
+      - database_facts: {operation: "${overlay}"}
 
   - id: refused-without-copy
     batch: fresh-fleet
@@ -193,6 +320,6 @@ uncovered:
   "path:handoff-conflict": "A handoff check whose base merge conflicts ends tasks.check_conflict with the conflicting paths, before any command, and the copy unchanged. Making the default branch conflict with the copy needs a commit on the Project's remote, which no proof path makes; the planner tests and TaskInstanceCheckTest cover it."
   "path:handoff-gated-merge": "A gated handoff whose copy is behind main merges the default head and then gates on the work after the merge, so a clean merge that passes is committed. Putting the copy behind main needs a commit on the Project's remote, which no proof path makes; the planner tests cover it (a_gated_handoff_whose_clean_merge_passes_is_committed, a_gated_handoff_whose_work_moved_after_the_merge_is_changed)."
   "path:handoff-cancel": "A cancel while the check waits for its base sync cancels the sync, and a cancel while a command runs stops its unit and clears the scratch (the planner's cleanup). The sync of the nested fleet ends in seconds, so the wait is not caught; TaskInstanceCheckTest and the planner tests cover both."
-  "path:fails-on-base": "Command deliverables with fails_on_base, setup steps and hosted CI still run through Swamp; fails_on_base moves to the executor in part C, with its cases."
-  "path:long-command": "A Project check command over 1,024 bytes or with a line break still runs through Swamp until its script file is on this path (part B)."
-  "refusal:executor-unavailable": "409 tasks.executor_unavailable replaces the Swamp path when the Swamp dispatch goes (part C). Until then a Node without the actions runs the check through Swamp."
+  "path:fails-on-base-timeout": "A fails_on_base run that ends without an exit code fails the whole check with tasks.workspace_phase_failed (Swamp did the same for a timeout, but counted a signal as a reproduced failure); a 600-second run is not proven, and the planner tests cover it, with a missing start commit (tasks.deliverable_invalid) and a dependency outside the copy."
+  "path:base-run-cancel": "A cancel during a fails_on_base run stops its unit and clears the scratch with the staged folders; the planner test a_long_command_runs_from_a_script_file_and_a_stopping_base_run_is_stopped covers it."
+  "refusal:executor-unavailable": "409 tasks.executor_unavailable needs a Node without the task check actions or a command the plan refuses. The proof Node has the actions, and the API caps a Project command at 4,096 bytes and stores no NUL byte, so no case reaches it. TaskInstanceCheckTest covers it for a baseline and a handoff, with nothing recorded."

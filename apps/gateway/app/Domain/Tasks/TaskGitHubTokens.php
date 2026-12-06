@@ -38,7 +38,6 @@ use Illuminate\Support\Str;
  * - `publish` writes the write token for the pull request and its Git authorization header.
  * - `pull_request` writes the write token of one pull request step: ready or merge.
  * - `dependency_merge` writes the write and read tokens of a dependency batch squash.
- * - no purpose, for a `tasks.check` handoff, writes the write token, the Checks read token and the Git authorization header of its CI wait.
  */
 final readonly class TaskGitHubTokens implements NativeGitHubTokenIssuer
 {
@@ -55,9 +54,6 @@ final readonly class TaskGitHubTokens implements NativeGitHubTokenIssuer
     {
         $operation->refresh();
         $this->direct->assertRun($operation, $runId);
-        if ($purpose === null && $operation->kind === 'tasks.check') {
-            return $this->check($operation, $callerNodeId, $runId);
-        }
         if ($purpose === 'pull_request' && $operation->kind === 'project.pr_merge') {
             return $this->projectMerge($operation, $callerNodeId, $runId);
         }
@@ -89,42 +85,6 @@ final readonly class TaskGitHubTokens implements NativeGitHubTokenIssuer
         }
 
         return $this->scoped($operation, $project, $callerNodeId, $runId, 'pull_request');
-    }
-
-    /**
-     * The handoff check of a Project with hosted CI refreshes its execution copies after the local checks. The operation's own Node
-     * may ask as well as Node 209.
-     *
-     * @return array<string,array{vault:string,key:string}>
-     */
-    private function check(Operation $operation, int $callerNodeId, string $runId): array
-    {
-        if ($operation->target_type !== 'task_group' || ! in_array($callerNodeId, [$operation->node_id, SwampNode::id()], true)
-            || $operation->status->terminal() || $operation->cancel_requested_at !== null
-            || ($operation->input['phase'] ?? null) !== 'handoff' || ! is_string($operation->input['check_name'] ?? null)
-            || ! is_string($operation->input['repository'] ?? null)) {
-            throw $this->forbidden();
-        }
-        $repository = GitHubRepository::fromOrigin('https://github.com/'.$operation->input['repository']);
-        if ($repository === null) {
-            throw new ResourceOperationException('tasks.handoff_ci_unavailable', 'The admitted repository is unavailable.', 503);
-        }
-        $checks = $this->access->checksToken($repository);
-        if ($checks === null) {
-            throw new ResourceOperationException('tasks.handoff_ci_unavailable', 'The repository requires Checks read access.', 503);
-        }
-        $token = $this->access->token($repository);
-        $values = ['github_token' => $token, 'checks_token' => $checks, 'git_authorization' => 'AUTHORIZATION: basic '.base64_encode('x-access-token:'.$token)];
-        $references = ValidatedData::object($operation->input['execution_secrets']);
-        $copies = [];
-        foreach ($values as $name => $value) {
-            $reference = ValidatedData::object($references[$name]);
-            $copies[$name] = $this->step->executionCopy(ValidatedData::string($reference['vault']), ValidatedData::string($reference['key']), $value);
-        }
-        $this->record($operation, 'Issued scoped Task check repository credentials.', $callerNodeId, $runId, $operation->input['repository'],
-            [['contents' => 'write', 'pull_requests' => 'write', 'workflows' => 'write'], ['checks' => 'read']]);
-
-        return $copies;
     }
 
     /**

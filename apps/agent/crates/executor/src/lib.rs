@@ -163,6 +163,7 @@ impl Run for Families {
                 orbit_executor_git::fetch_with_private(system, input, orbit_executor_host::NodeSystem::private_order_blob)
             }),
             Action::GitHistoryRead => git(order, orbit_executor_git::history_read),
+            Action::GitTreeExport => git(order, orbit_executor_git::tree_export),
             Action::GitMerge => git(order, orbit_executor_git::worktree_merge),
             Action::GitRefEnsure => git(order, orbit_executor_git::ref_ensure),
             Action::GitRefPush => git(order, orbit_executor_git::ref_push),
@@ -303,6 +304,8 @@ impl Run for Families {
                 orbit_executor_instance::t3_thread_send(&system, order, std::path::Path::new(&recipient))
                     .map_or_else(|failure| Outcome::failed(failure.code), json)
             }
+            Action::GuestDirStage => host(order, orbit_executor_host::guest_dir_stage, json),
+            Action::GuestFileWrite => host(order, orbit_executor_host::guest_file_write, json),
             Action::GuestOutputRead => host(order, orbit_executor_host::guest_output_read, json),
             Action::GuestPathClear => host(order, orbit_executor_host::guest_path_clear, json),
             Action::GuestReceiptRead => host(order, orbit_executor_host::guest_receipt_read, json),
