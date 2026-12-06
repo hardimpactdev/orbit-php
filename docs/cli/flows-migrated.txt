@@ -44,7 +44,6 @@ route.target_set
 route.update
 schedule.install_instance_definitions
 schedule.run
-tasks.check
 tasks.dependency_merge
 tasks.pr_merge
 tasks.pr_ready
