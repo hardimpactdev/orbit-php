@@ -106,8 +106,9 @@ pub(crate) fn container_schedule_power_plan(
 ) -> bool {
     matches!(kind, "instance.sleep" | "instance.wake")
         && state["engine"]["receipt_plan"]["kind"] == kind
-        && serde_json::from_str::<serde_json::Value>(input)
-            .is_ok_and(|input| input["container_schedule_power"] == true)
+        && serde_json::from_str::<serde_json::Value>(input).is_ok_and(|input| {
+            input["container_schedule_power"] == true && input["sleep_plan"].is_null()
+        })
 }
 
 pub(crate) fn container_schedule_plan(kind: &str, input: &str, state: &serde_json::Value) -> bool {

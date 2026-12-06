@@ -17,12 +17,14 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
+use Tests\Support\InstanceSleepFixture;
 
 uses(LazilyRefreshDatabase::class);
 require_once __DIR__.'/../Domain/Instances/ContainerInstanceHelpers.php';
 
 /** One clone whose access log is 200 s old and whose T3 is idle: asleep under a 120 s window, awake under the hour. */
 beforeEach(function (): void {
+    InstanceSleepFixture::install();
     Queue::fake();
     $this->travelTo(CarbonImmutable::parse('2026-11-14 12:00:00'));
     $node = containerDefaultNode();

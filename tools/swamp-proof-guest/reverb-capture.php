@@ -5,9 +5,9 @@ declare(strict_types=1);
 // Test support of the proof runner (swamp/proof/runner/steps.py `events_listen` and `events`), never installed in a release. Runs inside
 // the nested Gateway, as its managed user, from the Gateway app:
 //
-//   php reverb-capture.php <capture file> <gateway url> <peer address> <Reverb address> <CA file> [operation kind]
+//   php reverb-capture.php <capture file> <gateway url> <peer address> <Reverb address> <CA file> [operation kind] [channel]
 //
-// It joins the nested fleet's Reverb as the Node at <peer address>, subscribes to private-orbit, touches <capture file>.ready once the
+// It joins the nested fleet's Reverb as the Node at <peer address>, subscribes to the requested channel (private-orbit by default), touches <capture file>.ready once the
 // subscription holds, and appends one JSON line to <capture file> for every application event: {received_ms, channel, event, data}.
 // When an operation kind is supplied, it also joins the private channel of each new matching Operation.
 // It runs until it is killed. When it ends on its own (Reverb disconnected or refused, the Gateway did not answer), it writes the reason
@@ -46,14 +46,14 @@ function gatewayRequest(string $base, string $peer, string $path, string $ca, ?a
 }
 
 try {
-    capture($capture, $gateway, $peer, $reverbAddress, $ca, $argv[6] ?? null);
+    capture($capture, $gateway, $peer, $reverbAddress, $ca, ($argv[6] ?? '') ?: null, $argv[7] ?? 'private-orbit');
 } catch (Throwable $exception) {
     file_put_contents($capture.'.closed', $exception::class.': '.$exception->getMessage()."\n");
 
     throw $exception;
 }
 
-function capture(string $capture, string $gateway, string $peer, string $reverbAddress, string $ca, ?string $operationKind): never
+function capture(string $capture, string $gateway, string $peer, string $reverbAddress, string $ca, ?string $operationKind, string $channel): never
 {
     $realtime = gatewayRequest($gateway, $peer, 'realtime', $ca)['data'];
     $host = (string) parse_url($realtime['url'], PHP_URL_HOST);
@@ -66,12 +66,12 @@ function capture(string $capture, string $gateway, string $peer, string $reverbA
             $event = $frame['event'];
             if ($event === 'pusher:connection_established') {
                 $socket = json_decode($frame['data'], true, flags: JSON_THROW_ON_ERROR)['socket_id'];
-                subscribe($ws, $gateway, $peer, $ca, $socket, 'private-orbit');
+                subscribe($ws, $gateway, $peer, $ca, $socket, $channel);
             } elseif ($event === 'pusher_internal:subscription_succeeded') {
-                $channel = $frame['channel'] ?? '';
-                if ($channel === 'private-orbit') {
+                $subscribedChannel = $frame['channel'] ?? '';
+                if ($subscribedChannel === $channel) {
                     touch($capture.'.ready');
-                } elseif (preg_match('/\Aprivate-operation\.([1-9][0-9]*)\z/D', $channel, $match) === 1) {
+                } elseif (preg_match('/\Aprivate-operation\.([1-9][0-9]*)\z/D', $subscribedChannel, $match) === 1) {
                     touch($capture.'.operation-'.$match[1].'.ready');
                 }
             } elseif ($event === 'pusher:ping') {
@@ -86,8 +86,7 @@ function capture(string $capture, string $gateway, string $peer, string $reverbA
                 $id = $data['id'] ?? null;
                 if ($operationKind !== null && $event === 'operation.created' && $frame['channel'] === 'private-orbit'
                     && ($data['data']['kind'] ?? null) === $operationKind && is_int($id) && $socket !== null && ! isset($subscribed[$id])) {
-                    $channel = 'private-operation.'.$id;
-                    subscribe($ws, $gateway, $peer, $ca, $socket, $channel);
+                    subscribe($ws, $gateway, $peer, $ca, $socket, 'private-operation.'.$id);
                     $subscribed[$id] = true;
                 }
             }
