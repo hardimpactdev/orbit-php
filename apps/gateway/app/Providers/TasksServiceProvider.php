@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Console\Commands\FileProblemsCommand;
+use App\Console\Commands\ProjectMaintenanceAdmitPendingCommand;
 use App\Console\Commands\TaskInsightsBackfillCommand;
 use App\Console\Commands\TaskInsightsRefreshCommand;
 use App\Console\Commands\TaskMergeRoundCommand;
@@ -117,6 +118,7 @@ final class TasksServiceProvider extends ExtensionServiceProvider
             TaskPullRequestMergeQueuePollCommand::class,
             TaskInsightsBackfillCommand::class,
             TaskInsightsRefreshCommand::class,
+            ProjectMaintenanceAdmitPendingCommand::class,
         ]);
 
         // A canonical member selects either level. Internal Task queries keep their child scope. The work row of a task with no

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Domain\Projects;
 
 use App\Actions\Tasks\CreateTaskGroupAction;
-use App\Actions\Tasks\StartTaskProvisionAction;
 use App\Actions\Tasks\UpdateTaskGroupAction;
 use App\Data\Tasks\CreateTaskGroupData;
 use App\Data\Tasks\TaskInputData;
@@ -112,7 +111,7 @@ final readonly class ProjectMaintenanceProjection implements DirectOperationProj
                 && $group->status === TaskGroupStatus::Todo && $group->taskable_id === null
                 && ($group->maintenance['admission_pending'] ?? false) === true && ! $group->assistance_requested
                 && ! TaskExecutionHold::active($group)) {
-                DB::afterCommit(fn () => $this->startProvision($group));
+                DB::afterCommit(fn () => app(ProjectMaintenanceProvision::class)->start($group));
             }
         }
         foreach (array_map(ValidatedData::object(...), Arr::array($result, 'observations', [])) as $observation) {
@@ -217,7 +216,7 @@ final readonly class ProjectMaintenanceProjection implements DirectOperationProj
                     TaskAssistance::apply($group);
                 }
                 $group->update(['maintenance' => [...$maintenance, 'stage' => 'provision'], 'status' => TaskGroupStatus::Todo]);
-                DB::afterCommit(fn () => $this->startProvision($group));
+                DB::afterCommit(fn () => app(ProjectMaintenanceProvision::class)->start($group));
             }
             $admitted[] = $group->id;
             $operation->forceFill(['state' => [...($operation->state ?? []), 'maintenance_group_id' => $group->id]])->save();
@@ -231,26 +230,6 @@ final readonly class ProjectMaintenanceProjection implements DirectOperationProj
     {
         return $group->assistance_requested && $group->assistance_kind === AssistanceKind::Failure
             && str_starts_with((string) $group->assistance_reason, self::BacklogRefusal);
-    }
-
-    private function startProvision(Task $group): void
-    {
-        $key = 'maintenance:'.$group->id.':provision';
-        try {
-            app(OperationIdempotency::class)->under('tasks.provision', $key, hash('sha256', $key), function () use ($group): void {
-                $provision = app(StartTaskProvisionAction::class)->execute($group, 'project-maintenance', null);
-                $group->update(['maintenance' => [...($group->maintenance ?? []), 'operation_id' => $provision->id, 'admission_pending' => false]]);
-            });
-        } catch (ResourceOperationException $exception) {
-            if (in_array($exception->errorCode, ['tasks.capacity_unavailable', 'tasks.node_full'], true)) {
-                $group->update([
-                    'maintenance' => [...($group->maintenance ?? []), 'admission_pending' => true],
-                    'capacity_wait_reason' => $exception->getMessage(),
-                ]);
-            } else {
-                TaskAssistance::apply($group, AssistanceKind::Failure, reason: 'Maintenance provision admission refused: '.$exception->errorCode);
-            }
-        }
     }
 
     /** Matches an admitted maintenance group by exact brief or its stable Swamp schedule line across brief upgrades. */

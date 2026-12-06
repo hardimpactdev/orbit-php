@@ -23,7 +23,7 @@ final readonly class ProjectMaintenanceIntent
 {
     public function __construct(private StartOperationAction $start, private OperationIdempotency $idempotency) {}
 
-    /** `open` asks an inspection to admit its update group (refused until slice B); the Schedule never asks. */
+    /** `open` asks an inspection to admit its update group; the Rust plan admits it and the admit-pending sweep provisions it. */
     public function start(Project $project, string $mode, ?string $requestId = null, bool $open = false, bool $manual = false): Operation
     {
         if (! in_array($mode, ['detect', 'routine', 'observe'], true)) {
@@ -73,7 +73,7 @@ final readonly class ProjectMaintenanceIntent
                 ...($kind === 'project.observe' ? ['pr_urls' => $urls] : []), 'admitted_at' => now()->toIso8601ZuluString(),
             ];
             if ($kind === 'project.detect') {
-                return $this->detect($project->id, $input, $requestId, $open);
+                return $this->detect($project->id, $input, $requestId);
             }
             $node = SwampNode::id();
             if ($kind === ProjectRustRoutine::Kind && $manual && $requestId !== null && $this->idempotency->key !== null) {
@@ -95,16 +95,13 @@ final readonly class ProjectMaintenanceIntent
     }
 
     /**
-     * An inspection runs in the Gateway's Rust plan, never on Swamp. `open` waits for slice B and is refused with nothing recorded;
-     * so is a Gateway that cannot run the plan (docs/reference/projects.md#maintenance).
+     * An inspection runs in the Gateway's Rust plan, never on Swamp. A Gateway that cannot run the plan refuses it with nothing
+     * recorded (docs/reference/projects.md#maintenance).
      *
      * @param  array<string, mixed>  $input
      */
-    private function detect(int $projectId, array $input, ?string $requestId, bool $open): Operation
+    private function detect(int $projectId, array $input, ?string $requestId): Operation
     {
-        if ($open) {
-            throw new ResourceOperationException('project.open_unavailable', 'An inspection cannot open maintenance groups yet; inspect without open.', 409);
-        }
         try {
             $enabled = ProjectRustSettlement::enabled('project.detect');
             ForgeUrls::origins();
