@@ -246,8 +246,14 @@ function groups(int $projectId): array
             'work' => $work === null ? null : ['status' => $work->status,
                 'deliverable_ids' => array_column(json_decode((string) $work->deliverables, true) ?: [], 'id')],
             'provision' => $provision,
-            // The minute sweep took the admitted group: provision started, or a capacity wait recorded with its reason.
-            'provision_settled' => $started || ($group->capacity_wait_reason !== null && $group->capacity_wait_reason !== ''),
+            // The minute sweep took the admitted group: exactly one of provision started (its Operation named, no longer pending),
+            // a capacity wait recorded with its reason (still pending), or the provision refusal's assistance.
+            'provision_outcomes' => $outcomes = array_keys(array_filter([
+                'started' => $started,
+                'capacity' => ($group->capacity_wait_reason ?? '') !== '' && ($maintenance['admission_pending'] ?? null) === true,
+                'refused' => str_starts_with((string) $group->assistance_reason, 'Maintenance provision admission refused: '),
+            ])),
+            'provision_taken' => count($outcomes) === 1,
             'updated_at' => $group->updated_at,
         ];
     })->all();
@@ -290,7 +296,7 @@ function settle(array $request): array
     $deadline = microtime(true) + max(0, min(600, (int) ($request['seconds'] ?? 0)));
     do {
         $pending = array_values(array_filter(groups((int) $request['project']), static fn (array $group): bool => $group['status'] === 'todo'
-            && ($group['maintenance']['admission_pending'] ?? false) === true && ! $group['provision_settled'] && ! $group['assistance_requested']));
+            && ($group['maintenance']['admission_pending'] ?? false) === true && ! $group['provision_taken'] && ! $group['assistance_requested']));
         if ($pending === []) {
             return ['settled' => true];
         }
@@ -339,6 +345,13 @@ try {
         isset($input['group']) => group($input['group']),
         isset($input['read']) => read($input['read']),
         isset($input['settle']) => settle($input['settle']),
+        // Case input: a Gateway whose tasks extension is on. The proof fleet has no AI router, which the extension's enable hook
+        // requires, so the switch is planted as stored state, not enabled through the API.
+        isset($input['tasks_extension']) => (static function (): array {
+            app(App\Domain\Extensions\ExtensionStore::class)->set('tasks', true);
+
+            return ['tasks_extension' => true];
+        })(),
         default => throw new InvalidArgumentException('unknown request'),
     };
 } catch (Throwable $error) {

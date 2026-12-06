@@ -132,9 +132,9 @@ class FactsSettleTest(unittest.TestCase):
     def test_settle_waits_in_the_guest_before_the_read(self):
         run = fake_run()
         run.fleet.sh.return_value = subprocess.CompletedProcess([], 0, '', '')
-        answers = [{'settled': True}, {'inspection': None, 'groups': [{'id': 3, 'provision_settled': True}], 'group_count': 1}]
+        answers = [{'settled': True}, {'inspection': None, 'groups': [{'id': 3, 'provision_taken': True}], 'group_count': 1}]
         with patch.object(steps, 'detect_helper', side_effect=answers) as helper:
-            failures = steps.detect_facts(run, {'settle_seconds': 150, 'expect': [{'path': 'groups[id=3].provision_settled', 'equals': True}]})
+            failures = steps.detect_facts(run, {'settle_seconds': 150, 'expect': [{'path': 'groups[id=3].provision_taken', 'equals': True}]})
         self.assertEqual(failures, [])
         self.assertEqual(helper.call_args_list[0].args[1], {'settle': {'project': 900001, 'seconds': 150}})
         self.assertEqual(helper.call_args_list[1].args[1], {'read': {'project': 900001}})

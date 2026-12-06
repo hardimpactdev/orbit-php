@@ -7,6 +7,8 @@
 # `php artisan gateway:forges` (its cleanup runs `--reset`), and turns maintenance on with POST projects/{id}/maintenance/enable.
 #
 # Case inputs (labelled, never product setup):
+# - a Gateway whose tasks extension is on (`detect_fixture` plants the stored switch): an open inspection creates task groups, and the
+#   proof fleet has no AI router, which the extension's enable hook requires;
 # - the stub forge and registry (`swamp/proof/runner/forge_stub.py`, an outside service): GitHub, Packagist and npm on loopback
 #   inside the nested Gateway, serving swamp/proof/project/detect at head `a` or `b` and release set `p2` or `p2_v2`;
 # - Orbit's GitHub App as the stub knows it: App 4242 with a key pair made inside the nested Gateway (the private key never leaves
@@ -226,7 +228,7 @@ cases:
       - detect_facts:
           settle_seconds: 150
           expect:
-            - {path: "groups[id=${g}].provision_settled", equals: true}
+            - {path: "groups[id=${g}].provision_taken", equals: true}
             - {path: "groups[id=${g}].assistance_requested", equals: false}
       - events:
           has:
@@ -309,7 +311,7 @@ cases:
             - {path: "groups[0].assistance_reason", equals: null}
       - detect_facts:
           settle_seconds: 150
-          expect: [{path: "groups[0].provision_settled", equals: true}]
+          expect: [{path: "groups[0].provision_taken", equals: true}]
       - events:
           has:
             - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
