@@ -167,6 +167,26 @@ def unregister_foreign_caddy_revision(run, args):
     return []
 
 
+@registry.step('unregister_route_record_lan', ('setup',), {'on'}, set(), lock='global', names_node=True)
+def unregister_route_record_lan(run, args):
+    """Record the proof Node's actual LAN address through the product Node update."""
+    node = steps.nodes_of(run, 'unregister_route_record_lan', args['on'])[0]
+    done = run.fleet.sh(node, 'ip -4 -j address show dev eth0 scope global')
+    if done.returncode:
+        raise steps.Infra(f'unregister Route LAN address on {node} was unreadable')
+    addresses = [address['local'] for link in json.loads(done.stdout) for address in link['addr_info']]
+    if len(addresses) != 1:
+        raise steps.Infra(f'unregister Route fixture needs one LAN address on {node}')
+    address = str(ipaddress.IPv4Address(addresses[0]))
+    node_id = fixture_id(run.fleet.nodes[node]['node_id'])
+    answer = run.fleet.api({'method': 'PATCH', 'path': f'/api/v1/nodes/{node_id}',
+                            'headers': {}, 'body': {'lan_ip': address}, 'follow': None, 'seconds': 60})
+    row = (answer.get('body') or {}).get('data') or {}
+    if answer.get('status') != 200 or row.get('lan_ip') != address:
+        return [f'unregister Route LAN address was not recorded on {node}: HTTP {answer.get("status")}']
+    return []
+
+
 LAN_RULE = r"""
 import json
 import subprocess

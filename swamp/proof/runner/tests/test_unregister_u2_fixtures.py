@@ -96,6 +96,17 @@ class UnregisterU2FixtureTest(unittest.TestCase):
         self.assertEqual(json.loads(run.evidence_text.call_args.args[1]),
                          {'source': '10.23.2.3', 'port': 443, 'count': 1})
 
+    def test_lan_fixture_records_the_live_address_through_node_update(self):
+        reply = subprocess.CompletedProcess(['ip'], 0, '[{"addr_info":[{"local":"10.23.2.3"}]}]', '')
+        answer = {'status': 200, 'body': {'data': {'lan_ip': '10.23.2.3'}}}
+        run = SimpleNamespace(fleet=SimpleNamespace(sh=Mock(return_value=reply), api=Mock(return_value=answer),
+                                                  nodes={'app-prod': {'node_id': 4}}))
+        with patch.object(fixtures.steps, 'nodes_of', return_value=['app-prod']):
+            self.assertEqual(fixtures.unregister_route_record_lan(run, {'on': 'app-prod'}), [])
+        request = run.fleet.api.call_args.args[0]
+        self.assertEqual((request['method'], request['path'], request['body']),
+                         ('PATCH', '/api/v1/nodes/4', {'lan_ip': '10.23.2.3'}))
+
 
 if __name__ == '__main__':
     unittest.main()

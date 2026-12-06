@@ -178,6 +178,8 @@ cases:
     covers: []
     summary: Publish sibling private Routes through the same Cluster Router and workload Node.
     setup:
+      - unregister_route_record_lan: {'on': app-dev}
+      - unregister_route_record_lan: {'on': app-prod}
       - use: cluster-members
       - unregister_route_cluster_activate: {cluster: '${cluster}'}
       - use: {fixture: private-checkout, domain: u2-lan.u2proof}
