@@ -1,16 +1,7 @@
 import { z } from "npm:zod@4.4.3";
 import projects from "./projects.json" with { type: "json" };
 import { DependencyProjectSchema } from "../../_lib/dependency_project_schema.ts";
-import {
-    indexName,
-    IndexSchema,
-    PrSchema,
-    repositoryIdentity,
-} from "../../_lib/dependency_results_schema.ts";
-import {
-    batchEvidence,
-    BatchEvidenceSchema,
-} from "../../_lib/service_detection.ts";
+import { repositoryIdentity } from "../../_lib/dependency_results_schema.ts";
 import {
     matchesScheduleBrief,
     scheduleKey,
@@ -28,15 +19,8 @@ export const ProjectIntent = z.object({
     groups: z.array(z.record(z.string(), z.unknown())),
     admitted_at: z.iso.datetime(),
 }).strict();
-const Envelope = z.object({
-    operation_id: z.number().int().positive(),
-    node_id: z.number().int().positive(),
-    kind: z.enum(["project.detect", "project.routine", "project.observe"]),
-    intent: ProjectIntent,
-}).strict();
 const Public = z.record(z.string(), z.unknown());
 type Context = {
-    queryData(predicate: string): Promise<unknown[]>;
     writeResource(spec: string, name: string, value: unknown): Promise<unknown>;
 };
 const output = async (
@@ -179,183 +163,6 @@ export const behavior = {
                         projects: configured,
                         skipped,
                     }),
-                });
-            },
-        },
-        read: {
-            description:
-                "Bind source-owned maintenance policy to the captured Project settings",
-            arguments: Envelope,
-            async execute(raw: z.infer<typeof Envelope>, ctx: Context) {
-                const args = Envelope.parse(raw);
-                const project = configuredProject(args.intent.project);
-                const urls: string[] = [];
-                for (
-                    // Only open groups have pull requests to watch; ended groups keep URLs from older repository names.
-                    const group of args.intent.groups.filter((group) =>
-                        group.project_id === project.projectId &&
-                        !["completed", "cancelled", "failed"].includes(
-                            String(group.status),
-                        )
-                    )
-                ) {
-                    const candidates = [group.pr_url, group.watched_pr_url];
-                    urls.push(
-                        ...candidates.filter((url): url is string =>
-                            typeof url === "string" && url !== ""
-                        ),
-                    );
-                }
-                const indexes = await ctx.queryData(
-                    `modelName == "orbit-gateway" && name == ${
-                        JSON.stringify(
-                            await indexName(
-                                project.projectId,
-                                `refs/heads/${project.defaultBranch}`,
-                            ),
-                        )
-                    }`,
-                );
-                if (indexes.length > 1) {
-                    throw new Error("duplicate_dependency_index");
-                }
-                const previous = indexes.length
-                    ? IndexSchema.parse(
-                        (indexes[0] as { attributes: unknown }).attributes,
-                    ).batch_pr
-                    : null;
-                const repository = repositoryIdentity(project.repository);
-                const prPattern = new RegExp(
-                    `^https://${
-                        repository.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-                    }/pull/[1-9][0-9]*$`,
-                );
-                if (urls.some((url) => !prPattern.test(url))) {
-                    throw new Error("pr_identity_mismatch");
-                }
-                return await output(ctx, {
-                    project,
-                    groups: args.intent.groups,
-                    pr_urls: [...new Set(urls)],
-                    previous_pr: previous === null ? [] : [previous],
-                    previous_index: indexes.length
-                        ? IndexSchema.parse(
-                            (indexes[0] as { attributes: unknown }).attributes,
-                        )
-                        : null,
-                    clone_url: `https://${
-                        repositoryIdentity(project.repository)
-                    }.git`,
-                    source_ref: `refs/heads/${project.defaultBranch}`,
-                });
-            },
-        },
-        evidence: {
-            description:
-                "Combine captured groups and bounded native GitHub observations",
-            arguments: z.object({
-                project: Snapshot,
-                groups: ProjectIntent.shape.groups,
-                urls: z.array(z.string()),
-                previous_pr: z.array(PrSchema).max(1),
-                readings: z.record(z.string(), z.unknown()),
-            }).strict(),
-            async execute(
-                args: {
-                    project: z.infer<typeof Snapshot>;
-                    groups: Record<string, unknown>[];
-                    urls: string[];
-                    previous_pr: z.infer<typeof PrSchema>[];
-                    readings: Record<string, unknown>;
-                },
-                ctx: Context,
-            ) {
-                const project = configuredProject(args.project);
-                const indexes = await ctx.queryData(
-                    `modelName == "orbit-gateway" && name == ${
-                        JSON.stringify(
-                            await indexName(
-                                project.projectId,
-                                `refs/heads/${project.defaultBranch}`,
-                            ),
-                        )
-                    }`,
-                );
-                if (indexes.length > 1) {
-                    throw new Error("duplicate_dependency_index");
-                }
-                const previous = indexes.length
-                    ? IndexSchema.parse(
-                        (indexes[0] as { attributes: unknown }).attributes,
-                    )
-                    : null;
-                const evidence = await batchEvidence(
-                    project,
-                    previous?.batch_pr ?? args.previous_pr[0] ?? null,
-                    {
-                        ...ctx,
-                        definition: { name: "orbit-gateway" },
-                        writeResource: () =>
-                            Promise.reject(new Error("evidence_is_read_only")),
-                    },
-                    args.groups,
-                    (url) => {
-                        const index = args.urls.indexOf(url);
-                        const step = args.readings[`pr-${index}`] as {
-                            status?: string;
-                            outputs?: { stdout?: string };
-                        } | undefined;
-                        if (
-                            index < 0 || step?.status !== "succeeded" ||
-                            typeof step.outputs?.stdout !== "string"
-                        ) throw new Error("pr_observation_unavailable");
-                        return Promise.resolve(JSON.parse(step.outputs.stdout));
-                    },
-                );
-                const observations = args.urls.flatMap((url, index) => {
-                    const step = args.readings[`pr-${index}`] as {
-                        status?: string;
-                        outputs?: { stdout?: string };
-                    } | undefined;
-                    if (step?.status !== "succeeded" || !step.outputs?.stdout) {
-                        return [];
-                    }
-                    const pr = z.object({
-                        number: z.number().int().positive(),
-                        url: z.string(),
-                        state: z.enum(["OPEN", "CLOSED", "MERGED"]),
-                        headRefOid: z.string().regex(/^[a-f0-9]{40,64}$/),
-                    }).parse(JSON.parse(step.outputs.stdout));
-                    if (pr.url !== url || !url.endsWith(`/pull/${pr.number}`)) {
-                        throw new Error("pr_identity_mismatch");
-                    }
-                    return args.groups.filter((g) =>
-                        g.project_id === project.projectId &&
-                        (g.pr_url === url || g.watched_pr_url === url)
-                    ).map((g) => ({
-                        group_id: g.id,
-                        url,
-                        state: pr.state.toLowerCase(),
-                        head: pr.headRefOid,
-                    }));
-                });
-                return await output(ctx, {
-                    project,
-                    previous_index: previous,
-                    evidence: BatchEvidenceSchema.parse(evidence),
-                    observations,
-                    result: {
-                        project_id: project.projectId,
-                        observations,
-                        resume_group_ids: args.groups.filter((g) =>
-                            g.project_id === project.projectId &&
-                            g.status === "todo" &&
-                            (g.maintenance as
-                                    | { admission_pending?: boolean }
-                                    | null)?.admission_pending === true
-                        ).map((g) => g.id),
-                        requests: [],
-                    },
                 });
             },
         },

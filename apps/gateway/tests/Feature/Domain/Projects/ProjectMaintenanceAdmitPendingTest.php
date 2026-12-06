@@ -166,3 +166,41 @@ it('runs the sweep every minute with the lock and overlap of the task jobs', fun
     app(TaskExtensionState::class)->disable();
     expect($sweep->filtersPass(app()))->toBeFalse();
 });
+
+it('consumes an observe capacity retry with its outcome and skips the next minute', function (?string $code): void {
+    $provisions = recordedProvisions($code === null ? null : new ResourceOperationException($code, 'No room now.', 409));
+    $group = pendingGroup(['capacity_wait_reason' => 'Prior capacity wait',
+        'maintenance' => ['mode' => 'package', 'admission_pending' => true, 'observe_resume_id' => 42]]);
+
+    Artisan::call('project:maintenance:admit-pending');
+    expect(Artisan::output())->toContain('"started_group_ids":['.$group->id.']');
+    Artisan::call('project:maintenance:admit-pending');
+
+    expect(Artisan::output())->toBe('')
+        ->and($provisions->calls)->toHaveCount(1)
+        ->and($group->refresh()->maintenance)->not->toHaveKey('observe_resume_id')
+        ->and($group->maintenance['admission_pending'])->toBe($code !== null);
+    if ($code === null) {
+        expect($group->capacity_wait_reason)->toBeNull()->and($group->maintenance['operation_id'])->toBeInt();
+    } elseif ($code === 'tasks.node_full') {
+        expect($group->capacity_wait_reason)->toBe('No room now.');
+    } else {
+        expect($group->assistance_reason)->toBe('Maintenance provision admission refused: '.$code);
+    }
+})->with(['success' => [null], 'capacity refusal' => ['tasks.node_full'], 'assistance' => ['tasks.vm_runtime_removed']]);
+
+it('clears a stale observe request without attempting provision', function (Closure $prepare): void {
+    $provisions = recordedProvisions();
+    $group = pendingGroup(['maintenance' => ['admission_pending' => true, 'observe_resume_id' => 42]]);
+    $prepare($group);
+
+    Artisan::call('project:maintenance:admit-pending');
+
+    expect(Artisan::output())->toBe('')
+        ->and($provisions->calls)->toBe([])
+        ->and($group->refresh()->maintenance)->not->toHaveKey('observe_resume_id');
+})->with([
+    'ended' => [fn (Task $group) => $group->update(['status' => TaskGroupStatus::Completed])],
+    'held' => [fn (Task $group) => $group->update(['watched_pr_completion' => 'merged'])],
+    'assisted' => [fn (Task $group) => TaskAssistance::apply($group, AssistanceKind::Failure, reason: 'A person must look.')],
+]);

@@ -31,6 +31,8 @@ final readonly class OperationKinds
         'instance.finalize' => ['executor' => 'gateway'],
         'metrics.credentials_reset' => ['executor' => 'gateway'],
         'analytics.disable' => ['executor' => 'gateway'],
+        'project.detect' => ['executor' => 'gateway'],
+        'project.observe' => ['executor' => 'gateway'],
         'tasks.cancel' => ['executor' => 'gateway'],
         'tasks.maintenance_finish' => ['executor' => 'gateway'],
         'database.read' => ['executor' => 'gateway'],

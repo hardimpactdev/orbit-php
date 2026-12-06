@@ -1,130 +1,392 @@
-//! Typed observation result from the watched-PR and findings boundaries.
+//! Read a Project's watched pull requests and prepare its findings publication before taking the writer.
 
+use futures_util::{StreamExt as _, stream};
+use laravel::db::AnyTransaction;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{Snapshot, repository_identity};
+use super::{
+    Snapshot, blob_sha,
+    detect::run::{Admitted, Prepared, SCAN_FAILED, Scan},
+    repository_identity,
+};
+
+crate::families::local_plan!("project.observe");
 
 #[derive(Deserialize)]
 pub(super) struct ObserveIntent {
     pub project: Snapshot,
-    pub groups: Vec<ObserveGroup>,
-    pub pr_urls: Vec<String>,
+    groups: Vec<ObserveGroup>,
+    pr_urls: Vec<String>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct ObserveGroup {
-    pub id: i64,
-    pub project_id: i64,
-    pub status: String,
-    pub pr_url: Option<String>,
-    pub watched_pr_url: Option<String>,
-    pub watched_pr_state: Option<String>,
-    pub maintenance: Option<Value>,
+struct ObserveGroup {
+    id: i64,
+    project_id: i64,
+    status: String,
+    pr_url: Option<String>,
+    watched_pr_url: Option<String>,
+    watched_pr_state: Option<String>,
+    maintenance: Option<Value>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ObserveEvidence {
-    pub project: Snapshot,
-    pub readings: Vec<PullReading>,
-    pub findings: FindingsRefresh,
-    #[serde(default)]
-    pub maintenance_finishes: Vec<super::super::tasks_maintenance_finish::Finish>,
+fn ended(status: &str) -> bool {
+    matches!(status, "completed" | "cancelled" | "failed")
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum FindingsRefresh {
-    NoIndex,
-    Refreshed { revision: String },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct PullReading {
-    pub number: i64,
-    pub url: String,
-    pub state: PullState,
-    #[serde(rename = "headRefOid")]
-    pub head: String,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all(deserialize = "UPPERCASE", serialize = "lowercase"))]
-pub(super) enum PullState {
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PullState {
     Open,
     Closed,
     Merged,
 }
 
-#[derive(Serialize)]
-pub(super) struct Observation<'a> {
-    pub group_id: i64,
-    pub url: &'a str,
-    pub state: PullState,
-    pub head: &'a str,
-    #[serde(skip)]
-    pub number: i64,
-    #[serde(skip)]
-    pub group: &'a ObserveGroup,
+impl PullState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+            Self::Merged => "merged",
+        }
+    }
 }
 
-impl ObserveEvidence {
-    pub(super) fn observations<'a>(
-        &'a self,
-        intent: &'a ObserveIntent,
-    ) -> Option<Vec<Observation<'a>>> {
-        if self.project != intent.project
-            || intent.pr_urls.len() > 128
-            || matches!(&self.findings, FindingsRefresh::Refreshed { revision } if revision.is_empty())
-            || intent
+pub(super) struct PullReading {
+    number: i64,
+    state: PullState,
+    head: String,
+}
+
+#[cfg(test)]
+pub(super) fn closed_reading(number: i64, head: String) -> PullReading {
+    PullReading {
+        number,
+        state: PullState::Closed,
+        head,
+    }
+}
+
+#[derive(Deserialize)]
+struct ForgePull {
+    number: i64,
+    html_url: String,
+    state: String,
+    merged: bool,
+    head: ForgeHead,
+}
+
+#[derive(Deserialize)]
+struct ForgeHead {
+    sha: String,
+}
+
+fn pull_number(url: &str, repository: &str) -> Option<i64> {
+    let (repo, number) = url
+        .strip_prefix("https://github.com/")?
+        .rsplit_once("/pull/")?;
+    if !repo.eq_ignore_ascii_case(repository)
+        || number.is_empty()
+        || number.len() > 10
+        || number.starts_with('0')
+        || !number.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    number.parse().ok()
+}
+
+fn reading(body: &[u8], repository: &str, number: i64) -> Option<PullReading> {
+    let pull: ForgePull = serde_json::from_slice(body).ok()?;
+    if pull.number != number
+        || pull_number(&pull.html_url, repository) != Some(number)
+        || !blob_sha(&pull.head.sha)
+    {
+        return None;
+    }
+    let state = match (pull.state.as_str(), pull.merged) {
+        ("open", false) => PullState::Open,
+        ("closed", false) => PullState::Closed,
+        ("closed", true) => PullState::Merged,
+        _ => return None,
+    };
+    Some(PullReading {
+        number,
+        state,
+        head: pull.head.sha,
+    })
+}
+
+impl ObserveIntent {
+    fn pulls(&self, repository: &str) -> Option<Vec<i64>> {
+        if self.pr_urls.len() > 128
+            || self
                 .groups
                 .iter()
-                .any(|group| group.project_id != intent.project.id)
+                .any(|group| group.project_id != self.project.id)
         {
             return None;
         }
-        let repository = repository_identity(&intent.project.repository)?;
         let mut urls = Vec::new();
-        for group in intent
-            .groups
-            .iter()
-            .filter(|group| !matches!(group.status.as_str(), "completed" | "cancelled" | "failed"))
-        {
+        for group in self.groups.iter().filter(|group| !ended(&group.status)) {
             for url in [&group.pr_url, &group.watched_pr_url].into_iter().flatten() {
                 if !url.is_empty() && !urls.contains(&url) {
                     urls.push(url);
                 }
             }
         }
-        if !urls.into_iter().eq(intent.pr_urls.iter())
-            || self.readings.len() != intent.pr_urls.len()
-        {
+        if !urls.into_iter().eq(self.pr_urls.iter()) {
             return None;
         }
+        self.pr_urls
+            .iter()
+            .map(|url| pull_number(url, repository))
+            .collect()
+    }
+}
+
+pub(super) struct PreparedObservation {
+    pub intent: ObserveIntent,
+    pub readings: Vec<PullReading>,
+    pub findings: Prepared,
+}
+
+pub(super) async fn run(
+    intent: ObserveIntent,
+    now: i64,
+) -> laravel::Result<Result<PreparedObservation, &'static str>> {
+    let Some(repository) = repository_identity(&intent.project.repository) else {
+        return Ok(Err(super::detect::run::NOT_CONFIGURED));
+    };
+    let Some(pulls) = intent.pulls(&repository) else {
+        return Ok(Err("operation.result_invalid"));
+    };
+    let admitted = Admitted::from(&intent.project);
+    let scan = match Scan::start(&admitted, !pulls.is_empty(), now).await? {
+        Ok(scan) => scan,
+        Err(code) => return Ok(Err(code)),
+    };
+    let readings: Vec<Option<PullReading>> = stream::iter(pulls)
+        .map(|number| {
+            let scan = &scan;
+            let repository = repository.as_str();
+            async move { reading(&scan.pull(number).await?, repository, number) }
+        })
+        .buffered(8)
+        .collect()
+        .await;
+    let Some(readings) = readings.into_iter().collect::<Option<Vec<_>>>() else {
+        return Ok(Err(SCAN_FAILED));
+    };
+    let findings = match scan.inspect(&admitted, false, now).await? {
+        Ok(findings) => findings,
+        Err(code) => return Ok(Err(code)),
+    };
+    Ok(Ok(PreparedObservation {
+        intent,
+        readings,
+        findings,
+    }))
+}
+
+#[derive(Serialize)]
+struct Observation<'a> {
+    group_id: i64,
+    url: &'a str,
+    state: PullState,
+    head: &'a str,
+}
+
+#[derive(laravel::db::FromRow)]
+struct LiveGroup {
+    status: String,
+    watched_pr_url: Option<String>,
+    watched_pr_number: Option<i64>,
+    watched_pr_state: Option<String>,
+    maintenance: Option<String>,
+}
+
+impl PreparedObservation {
+    pub(super) async fn apply(
+        &self,
+        tx: &mut AnyTransaction<'_>,
+        id: i64,
+        node_id: i64,
+        matches: bool,
+        now: &str,
+    ) -> laravel::Result<Value> {
+        let project_id = self.intent.project.id;
         let mut observations = Vec::new();
-        for (reading, url) in self.readings.iter().zip(&intent.pr_urls) {
-            if &reading.url != url
-                || reading.number <= 0
-                || url != &format!("https://github.com/{repository}/pull/{}", reading.number)
-                || !super::blob_sha(&reading.head)
-            {
-                return None;
-            }
-            for group in intent.groups.iter().filter(|group| {
-                group.pr_url.as_ref() == Some(url) || group.watched_pr_url.as_ref() == Some(url)
+        for (pull, url) in self.readings.iter().zip(&self.intent.pr_urls) {
+            for group in self.intent.groups.iter().filter(|group| {
+                !ended(&group.status)
+                    && (group.pr_url.as_ref() == Some(url)
+                        || group.watched_pr_url.as_ref() == Some(url))
             }) {
                 observations.push(Observation {
                     group_id: group.id,
                     url,
-                    state: reading.state,
-                    head: &reading.head,
-                    number: reading.number,
-                    group,
+                    state: pull.state,
+                    head: &pull.head,
                 });
+                if matches {
+                    apply_reading(tx, id, node_id, project_id, group, url, pull, now).await?;
+                }
             }
         }
-        Some(observations)
+        let mut resume_group_ids = Vec::new();
+        if matches {
+            for group in self.intent.groups.iter().filter(|group| {
+                group
+                    .maintenance
+                    .as_ref()
+                    .is_some_and(|maintenance| maintenance["admission_pending"] == true)
+            }) {
+                if request_resume(tx, group, id, now).await? {
+                    resume_group_ids.push(group.id);
+                }
+            }
+            super::detect::write::publish_observation(tx, project_id, &self.findings, now).await?;
+        }
+        Ok(json!({
+            "project_id": project_id, "observations": observations, "resume_group_ids": resume_group_ids, "requests": []
+        }))
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The write binds the operation, project, group and exact reading"
+)]
+async fn apply_reading(
+    tx: &mut AnyTransaction<'_>,
+    id: i64,
+    node_id: i64,
+    project_id: i64,
+    group: &ObserveGroup,
+    url: &str,
+    pull: &PullReading,
+    now: &str,
+) -> laravel::Result<()> {
+    let Some(live) = tx
+        .query("select status, watched_pr_url, watched_pr_number, watched_pr_state, maintenance from tasks
+            where id = ? and project_id = ? and parent_id is null")
+        .bind(group.id).bind(project_id).select_one_as::<LiveGroup>().await?
+    else {
+        return Ok(());
+    };
+    let maintenance: Option<Value> = live
+        .maintenance
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
+    if ended(&live.status)
+        || live.watched_pr_url.as_deref() != Some(url)
+        || live.watched_pr_url != group.watched_pr_url
+        || live.watched_pr_state != group.watched_pr_state
+        || maintenance != group.maintenance
+    {
+        return Ok(());
+    }
+    let state = pull.state.as_str();
+    if live.watched_pr_number != Some(pull.number)
+        || live.watched_pr_state.as_deref() != Some(state)
+    {
+        tx.query("update tasks set watched_pr_number = ?, watched_pr_state = ?, updated_at = ? where id = ?")
+            .bind(pull.number).bind(state).bind(now).bind(group.id).statement().await?;
+    }
+    if pull.state != PullState::Open
+        && let Some(maintenance) = maintenance
+    {
+        super::super::tasks_maintenance_finish::apply(
+            tx,
+            group.id,
+            project_id,
+            node_id,
+            id,
+            url,
+            state,
+            &maintenance,
+            now,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn request_resume(
+    tx: &mut AnyTransaction<'_>,
+    group: &ObserveGroup,
+    id: i64,
+    now: &str,
+) -> laravel::Result<bool> {
+    let Some((maintenance,)) = tx
+        .query(
+            "select maintenance from tasks where id = ? and project_id = ? and parent_id is null
+            and status = 'todo' and taskable_id is null and not assistance_requested
+            and (watched_pr_completion is null or watched_pr_completion not in ('merged', 'closed'))
+            and json_type(maintenance, '$.admission_pending') = 'true'
+            and json_extract(maintenance, '$.observe_resume_id') is null",
+        )
+        .bind(group.id)
+        .bind(group.project_id)
+        .select_one_as::<(String,)>()
+        .await?
+    else {
+        return Ok(false);
+    };
+    if Some(serde_json::from_str::<Value>(&maintenance)?) != group.maintenance {
+        return Ok(false);
+    }
+    tx.query("update tasks set maintenance = json_set(maintenance, '$.observe_resume_id', ?), updated_at = ? where id = ?")
+        .bind(id).bind(now).bind(group.id).statement().await?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_pull_url_of_the_admitted_repository_matches() {
+        for (url, expected) in [
+            (
+                "https://github.com/orbit--proof/detect-fixture/pull/42",
+                Some(42),
+            ),
+            (
+                "https://github.com/Orbit--Proof/Detect-Fixture/pull/1",
+                Some(1),
+            ),
+            ("https://github.com/orbit--proof/foreign/pull/42", None),
+            (
+                "https://github.com/orbit--proof/detect-fixture/pull/0",
+                None,
+            ),
+            (
+                "https://github.com/orbit--proof/detect-fixture/pull/012",
+                None,
+            ),
+            (
+                "https://github.com/orbit--proof/detect-fixture/pull/12345678901",
+                None,
+            ),
+            (
+                "https://github.com/orbit--proof/detect-fixture/pull/42?x=1",
+                None,
+            ),
+            ("https://github.com/orbit--proof/detect-fixture/pull/", None),
+            (
+                "http://github.com/orbit--proof/detect-fixture/pull/42",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                pull_number(url, "orbit--proof/detect-fixture"),
+                expected,
+                "{url}"
+            );
+        }
     }
 }
