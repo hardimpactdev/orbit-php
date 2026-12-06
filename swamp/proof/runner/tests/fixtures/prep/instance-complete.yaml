@@ -47,6 +47,13 @@ fixtures:
     params: {}
     steps:
     - renew_fixture: {repository: 'https://github.com/laravel/prompts.git', branch: main}
+  app-dev-caller:
+    params: {}
+    steps:
+    - api:
+        method: PUT
+        path: nodes/${app-dev.id}/access/${app-dev.id}
+        expect: {status: 200}
 cases:
 - id: prepared-no-work
   batch: prepared-no-work
@@ -107,10 +114,7 @@ cases:
       path: extensions/conn/enable
       body: {}
       expect: {status: 200}
-  - api:
-      method: PUT
-      path: nodes/${app-dev.id}/access/${app-dev.id}
-      expect: {status: 200}
+  - use: app-dev-caller
   - api:
       method: POST
       path: conn/projects/${project}/reservations
@@ -368,6 +372,7 @@ cases:
   - use: clone
   - instance_completion_facts: {instance: '${instance}', expect: [{path: complete.status, equals: succeeded}], wait: 120}
   - instance_completion_retry_fixture: {instance: '${instance}', registration: keep}
+  - use: app-dev-caller
   - service: {'on': app-dev, name: orbit-executor, state: pause}
   - api:
       method: POST
@@ -430,6 +435,7 @@ cases:
       body: {}
       as: app-prod
       expect: {status: 403, code: node_access.required, request: none}
+  - use: app-dev-caller
   - service: {'on': app-dev, name: orbit-executor, state: pause}
   - api:
       method: POST
