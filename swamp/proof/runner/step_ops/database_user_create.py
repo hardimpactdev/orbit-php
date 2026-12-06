@@ -3,8 +3,8 @@
 import json
 import secrets
 import shlex
-import time
 
+from clone_lifecycle import wait_for
 from steps import Infra, fleet_module, newest_operation, registry
 
 PROGRAM = r"""
@@ -282,16 +282,16 @@ def user_facts(run, args):
         restarted = run.fleet.sh("app-dev", shlex.join(["docker", "container", "restart", container_id]))
         if restarted.returncode:
             raise Infra(f"dedicated PostgreSQL WAL fixture restart: exit {restarted.returncode}")
-        until = time.monotonic() + 40
-        while time.monotonic() < until:
+        def logical_wal():
             try:
-                result = php_facts(run, {**request, "mode": "wal"})
-                if result.get("wal_level") == "logical":
-                    break
+                current = php_facts(run, {**request, "mode": "wal"})
             except Infra as error:
                 if "SQLSTATE 08006" not in str(error):
                     raise
-            time.sleep(1)
+                return None
+            return current if current.get("wal_level") == "logical" else None
+
+        result = wait_for(logical_wal, "the restarted PostgreSQL server did not report logical WAL", 40, interval=1)
     run.evidence_text(f"user-facts-{len(run.log)}.json", json.dumps(result, indent=2) + "\n")
     failures = []
     if "wal" in args and result.get("wal_level") != args["wal"]:

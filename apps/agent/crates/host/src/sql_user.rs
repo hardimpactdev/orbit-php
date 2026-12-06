@@ -190,6 +190,7 @@ async fn my_role(
     Ok(found)
 }
 
+#[derive(Clone, Copy)]
 struct RoleAccess {
     plain: bool,
     open: bool,
