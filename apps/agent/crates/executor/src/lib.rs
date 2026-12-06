@@ -273,8 +273,9 @@ impl Run for Families {
             Action::PostgresRoleRead => database(order, |key| orbit_executor_host::postgres_role_read(order, key)),
             Action::PostgresRowUpdate => database(order, |key| orbit_executor_host::postgres_row_update(order, key, &|_| Err("no journal".to_owned()))),
             Action::PostgresSchemaAclRead => database(order, |key| orbit_executor_host::postgres_schema_acl_read(order, key)),
-            Action::ProofNoop => Outcome::Done,
+            Action::ProcessEnvironmentPrune => host(order, orbit_executor_host::process_environment_prune, json),
             Action::ProgramVersionRead => host(order, orbit_executor_host::program_version_read, json),
+            Action::ProofNoop => Outcome::Done,
             Action::ResolvedQueryRead => host(order, orbit_executor_host::resolved_query_read, json),
             Action::ResolvedLinkEnsure => host(order, orbit_executor_host::link_ensure, applied),
             Action::Sleep => self.sleep(order),
@@ -929,6 +930,11 @@ fn docker_sealed(
 /// `docker.container.read` of the docker family (ADR 0271 N3): one container's run, status and image as JSON in the receipt's
 /// output. It changes nothing.
 fn docker_read(order: &VerifiedOrder) -> Outcome {
+    if order.input().get("owner_labels").is_some() {
+        return orbit_executor_docker::container_read_owned(order.input())
+            .map_or_else(|failure| docker_failed(order, &failure), json);
+    }
+
     if order.input().get("presence").is_some() {
         return orbit_executor_docker::container_read_presence(order.input())
             .map_or_else(|failure| docker_failed(order, &failure), json);

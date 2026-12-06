@@ -1,0 +1,8 @@
+apps/agent/crates/host/src/file_revision.rs                          process:destroy
+apps/agent/crates/host/src/process_environment.rs                     process:destroy
+apps/agent/crates/host/src/unit_guarded_stop.rs                       process:destroy
+apps/gateway-rust/src/families/core_ops/process_destroy.rs            process:destroy
+apps/gateway/app/Domain/Processes/RustProcessDestroy.php             process:destroy
+swamp/proof/process/destroy.cases.yaml                               process:destroy
+swamp/proof/runner/step_ops/process_destroy.py                       process:destroy
+tools/swamp-proof-guest/process-env-fixture-names.php                 process:destroy

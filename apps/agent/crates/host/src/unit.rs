@@ -119,6 +119,10 @@ pub fn unit_ensure(system: &impl System, input: &serde_json::Value) -> Result<u3
 /// `host.input_invalid` for a unit name, budget or field outside the admitted shape, and `unit.ensure_failed` for a failed
 /// change, a unit still in transition when its budget ends, or a read-back that differs. A strict order answers its own codes.
 pub fn unit_ensure_answer(system: &impl System, input: &serde_json::Value) -> Result<Ensured, Failure> {
+    if input.get("guarded_stop").is_some() {
+        return crate::unit_guarded_stop::apply(system, input).map(|changes| Ensured { changes, report: None });
+    }
+
     // `null` is not absence: only an omitted field takes its default. The positional form keeps its four fields, so a
     // new field is only ever named.
     if ["enabled", "state", "report", "final_stop", "reset_failed", "try_restart", "from_invocation", "preserve_enabled", "expected_identity"]
