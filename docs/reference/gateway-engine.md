@@ -300,6 +300,7 @@ With `open`, settlement also admits the batch's maintenance group. It plans the 
 - **Reads:** the plan reads the Project row, its top-level groups and their tasks. It makes no forge or registry read under the lock.
 - **Ambiguous:** more than one group of the batch fails the Operation with `project.maintenance_ambiguous`. Nothing is written.
 - **Blocked:** changed Project settings or another unfinished group give `admission_blocked`. The inspection is written, and the Operation succeeds.
+- **Cannot create:** a new group needs the tasks extension and GitHub App access. Without them, `admission_blocked` is `tasks_extension_disabled` or `github_app_required`, and the Operation succeeds.
 - **Create:** with no match, it inserts the group and its work row with every model default set. It records `task_group.created`.
 - **Reuse:** a backlog group of the batch in Orbit's exact shape is admitted. Any other shape asks for assistance with `project.maintenance_shape_changed`.
 - **Pending provision:** an admitted group gets `admission_pending: true`. Rust starts no provision. The PHP [admit-pending sweep](/reference/projects#maintenance) starts it within about 1 minute.

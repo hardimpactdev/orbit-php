@@ -272,6 +272,8 @@ A reused backlog group is admitted only in Orbit's exact shape:
 
 Any other shape stays in backlog. It asks for assistance with `project.maintenance_shape_changed`. Restore Orbit's task or cancel it.
 
+A new group needs the tasks extension, and a Project that reads its repository through the GitHub App. Without either, the inspection is still stored and its task succeeds. Its result says why no group was opened: `admission_blocked` is `tasks_extension_disabled` or `github_app_required`. PHP failed such a run before. The hourly Schedule inspects with `--open`, so failing would lose every inspection that finds targets on such a Gateway.
+
 ### Registry facts cache
 
 The `project_registry_facts` table holds the registry facts of the inspection: one row per package, shared by every Project and reused for a day. No Project owns a row, and an inspection never deletes one.

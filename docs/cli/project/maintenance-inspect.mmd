@@ -76,6 +76,8 @@ sequenceDiagram
       %%> Blocked:
       %%> - Project settings changed since admission: `admission_blocked: project_settings_changed`
       %%> - another unfinished group of Project 4: `admission_blocked: project_has_unfinished_work`
+      %%> - a new group needs the tasks extension: `admission_blocked: tasks_extension_disabled`
+      %%> - a new group needs GitHub App access to the repository: `admission_blocked: github_app_required`
       %%> - the inspection is still stored, and task #5150 succeeds
       %%> Admitted:
       %%> - no match: group #812 in `todo`, `external`, with one work row holding the deliverables

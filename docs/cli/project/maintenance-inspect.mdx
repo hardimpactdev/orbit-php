@@ -31,6 +31,10 @@ With `--open`, the result also lists `requests` and `admitted_group_ids`:
 - **Changed backlog group:** a reused backlog group that is not exactly Orbit's shape stays in backlog. It asks for assistance with `project.maintenance_shape_changed`.
 - **Other work:** another unfinished group of the Project blocks admission. The result has `admission_blocked: project_has_unfinished_work`, and the task still succeeds.
 
+A new group also needs the tasks extension and a Project that reads its repository through the GitHub App. Without them, the result has `admission_blocked: tasks_extension_disabled` or `admission_blocked: github_app_required`. The inspection is stored, and the task succeeds.
+
+This changed with the move to the Rust plan. Before, such a run failed and stored nothing. The hourly Schedule inspects with `--open`, so a failure would lose every inspection that finds targets on such a Gateway.
+
 | Code | Status | When |
 | --- | --- | --- |
 | `project.maintenance_disabled` | 409 | Maintenance is off for the Project. Nothing is recorded. |
