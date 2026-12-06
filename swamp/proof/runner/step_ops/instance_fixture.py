@@ -108,13 +108,25 @@ def instance_guest_plant(run, args):
     return []
 
 
+MAIL_STATE = r"""
+def mail_state(rows):
+    mail = [row for row in rows if re.match(rb'^MAIL_MAILER=', row)]
+    if not mail:
+        return 'missing'
+    if len(mail) > 1:
+        return 'ambiguous'
+    smtp = (b'MAIL_MAILER=smtp', b'MAIL_MAILER="smtp"', b"MAIL_MAILER='smtp'")
+    return 'smtp' if mail[0] in smtp else 'other'
+"""
+
+
 @registry.step('instance_guest_facts', ('setup', 'expect'), {'instance'}, {'units', 'expect', 'save'}, lock='read')
 def instance_guest_facts(run, args):
     """Read guest env metadata and app memberships. Expose mailer state but no env values or digest."""
     units = args.get('units', [])
     if not isinstance(units, list) or not all(isinstance(unit, str) and re.fullmatch(r'[A-Za-z0-9._@-]+\.service', unit) for unit in units):
         raise Infra('instance_guest_facts: units must be service names')
-    script = r"""
+    script = MAIL_STATE + r"""
 import grp
 import json
 import os
@@ -140,9 +152,7 @@ else:
     if env['type'] == 'file':
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
             rows = stream.read().splitlines()
-        mail = [row for row in rows if re.match(rb'^MAIL_MAILER=', row)]
-        env['mail_state'] = ('missing' if not mail else 'ambiguous' if len(mail) > 1
-                             else 'smtp' if mail[0] == b'MAIL_MAILER=smtp' else 'other')
+        env['mail_state'] = mail_state(rows)
     facts['env'] = env
 for unit in sys.argv[1:]:
     result = subprocess.run(['systemctl', 'show', '-p', 'ActiveState', '-p', 'InvocationID', '--', unit],

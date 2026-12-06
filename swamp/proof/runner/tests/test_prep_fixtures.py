@@ -361,5 +361,15 @@ class PrepFixtureTest(unittest.TestCase):
                 self.assertEqual(access[0].args['expect'], {'status': 403, 'code': 'node_access.required', 'request': 'none'})
 
 
+    def test_guest_mail_readback_recognizes_product_quoted_smtp(self):
+        script = ('import json, re, sys\n' + instance_fixture.MAIL_STATE
+                  + '\nprint(json.dumps([mail_state([line.encode() for line in rows]) for rows in json.load(sys.stdin)]))')
+        rows = [['MAIL_MAILER=smtp'], ['MAIL_MAILER="smtp"'], ["MAIL_MAILER='smtp'"],
+                ['MAIL_MAILER="log"'], ['MAIL_MAILER=smtp', 'MAIL_MAILER="smtp"']]
+        answer = subprocess.run([sys.executable, '-I', '-c', script], input=json.dumps(rows),
+                                check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(json.loads(answer.stdout), ['smtp', 'smtp', 'smtp', 'other', 'ambiguous'])
+
+
 if __name__ == '__main__':
     unittest.main()
