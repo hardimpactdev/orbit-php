@@ -73,6 +73,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Sleep;
 use Orbit\Extensions\Conn\Models\ConnEnvironment;
+use Tests\Support\InstancePool;
 use Tests\Support\TimeBudget;
 
 /*
@@ -87,6 +88,7 @@ require_once __DIR__.'/ContainerInstanceHelpers.php';
 
 beforeEach(function (): void {
     Queue::fake();
+    InstancePool::answer();
     Http::preventStrayRequests();
     $swamp = Node::withoutEvents(fn (): Node => Node::query()->create([
         'name' => 'control', 'status' => 'active', 'platform' => 'linux', 'wireguard_ip' => '10.44.0.209', 'public_ssh_host' => '10.44.0.209', 'user' => 'orbit',

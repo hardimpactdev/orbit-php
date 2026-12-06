@@ -17,6 +17,7 @@ use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Projects\ProjectType;
 use App\Infrastructure\Instances\AgentNodeFileTimes;
+use App\Models\AgentThread;
 use App\Models\Instance;
 use App\Models\InstanceNodeServiceTarget;
 use App\Models\InstanceRuntime;
@@ -29,6 +30,7 @@ use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Orbit\Extensions\Conn\Domain\ConnAgentActivity;
+use Tests\Support\InstancePool;
 
 uses(LazilyRefreshDatabase::class);
 require_once __DIR__.'/ContainerInstanceHelpers.php';
@@ -83,7 +85,12 @@ afterEach(fn () => CarbonImmutable::setTestNow());
 /** A running development clone whose access log is `$logAge` seconds old (null: no log) and whose watch began `$watchAge` seconds ago (null: never). */
 function idleClone(object $test, string $name, ?int $logAge = 7_200, bool $taskOwned = false, ?int $watchAge = 7_200): Instance
 {
-    $owner = $taskOwned ? Task::query()->forceCreate(['project_id' => $test->project->id, 'title' => 'task', 'brief' => 'Fixture task.', 'status' => 'running'])->id : null;
+    $owner = null;
+    if ($taskOwned) {
+        $owner = Task::query()->forceCreate(['project_id' => $test->project->id, 'title' => 'task', 'brief' => 'Fixture task.', 'status' => 'running'])->id;
+        AgentThread::query()->create(['task_group_id' => $owner, 'role' => 'implementer', 'driver' => 't3', 'runtime_key' => 'task:'.$owner,
+            'external_id' => 'session-'.$owner, 'state' => 'working', 'observed_at' => $test->now]);
+    }
     $clone = Instance::query()->forceCreate(['node_id' => $test->node->id, 'project_id' => $test->project->id, 'name' => $name, 'task_workspace_owner_id' => $owner,
         'checkout_path' => '/workspace/'.$name, 'root' => 'public', 'status' => 'active', 'first_setup_pending' => false, 'source_is_laravel' => true]);
     app(InstanceContainer::class)->reserve($clone, $test->node, $test->default)->update(['power_state' => 'running',
@@ -411,6 +418,7 @@ it('keeps a default awake by the same data rules as a clone', function (string $
 })->with([['http', 'http_active'], ['keep_alive', 'keep_alive'], ['node_service', 'node_service'], ['unwatched', 'watch_starting']]);
 
 it('puts a nested-fleet default and a nested-fleet clone to sleep by the same rule', function (): void {
+    InstancePool::answer();
     // A nested-fleet Project's runtimes are placed in the nested Incus project at their reservation.
     $this->default->runtime()->delete();
     $this->default->delete();

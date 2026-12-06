@@ -82,7 +82,7 @@ The `metrics-exporters` batch of `metrics:exporter:enable` acts on two members o
 1. `metrics_fixture` runs on app-prod, as for `metrics:credentials`, so app-prod's executor runs the `host` and `docker` families.
 2. In the same step, its `converge` list runs `node:converge --base` on app-dev and the gateway Node (`fleet.base_converge`), so both members' executors run the `host` family. One step keeps both inside the batch setup's deadline.
 
-Metrics enable selects both members by their roles, so Swamp installed their exporters before the cases run. The cases run in file order on that one fleet. The nested gateway Node cannot run Docker yet, so it is a member here, not the Metrics Node.
+Metrics enable selects both members by their roles, so Swamp installed their exporters before the cases run. The cases share one fleet. The runner schedules cases that hold the fleet after those that can share it. The foreign drop-in case runs last in this batch. The nested gateway Node is a member here and app-prod is the Metrics Node.
 
 The Metrics Node's rules allow its WireGuard address, so the cases name it as `${app-prod.wg}`: the address the Gateway records for the Node, not its proof-bridge source (`${app-prod.src}`).
 
@@ -259,7 +259,8 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `grafana_credential` | `setup` | Keep the active Grafana password under the name `save` for a later `grafana_login`. It stays in memory, never in the evidence. |
 | `exporter_disable_events` | `setup` | Subscribe to Reverb's fleet channel and follow each created exporter-disable Operation on its private channel. |
 | `exporter_disable_facts` | `setup`, `expect` | Read the package, preference, install record and, for an Operation, its Rust owner, receipt Nodes and timestamps. |
-| `exporter_disable_input` | `setup`, `act` | Supply a labelled case input. Preinstall an operator-managed service, plant an exact tagged allow from a previous Metrics installation, or rename or pause the running scraper for a controlled failure. |
+| `exporter_disable_input` | `setup`, `act` | Supply a labelled case input. Preinstall an operator-managed service or rename or pause the running scraper for a controlled failure. |
+| `exporter_legacy_fpm_rules` | `setup` | Plant the old FPM allow and deny for `address` on `on`. The allow uses the Metrics Node's `source` address. The enable case checks that both disappear while FPM metrics are inactive. |
 | `grafana_down`, `grafana_up` | `setup`; `act` | Case input, an outside fault: stop the Grafana container of the Metrics Node `on` (`grafana_down`, runs alone; the cleanup starts it again), or start it again and wait for its health check (`grafana_up`). |
 | `grafana_login` | `setup`, `expect` | Log in to the Grafana of the Metrics Node `on` from the Gateway Node with a kept `password` or the `current` stored one. `expect: admin` wants HTTP 200, `refused` HTTP 401. The password reaches curl on stdin, never argv or the evidence. |
 | `metrics_fixture` | Batch setup | The [Metrics fixture](#the-metrics-fixture) on `on`. `converge` names more Nodes the fixture base-converges after the role (Metrics exporter members). `enabled: false` stops after the family selection and the recipient enrollment, for the cases of a Gateway without a Metrics role. |
@@ -317,6 +318,21 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `detect_fixture` | `setup` | The [Project inspection fixture](#the-project-inspection-fixture). `head` and `releases` set what the stub forge and registry serve. `reset_log: false` keeps the stub's request log. `credentials: false` plants no App key. Runs alone. |
 | `detect_plant` | `setup` | Labelled case input. `age` makes the registry check and some cached facts older. `app: clear` removes the App credentials. `project` plants a Project row that the checked-in policy does not name and turns its maintenance on through the API. Runs alone. |
 | `detect_facts` | `setup`, `expect` | Read what an inspection left: the Project's inspection row, the registry facts cache and the stub's requests since its log was reset. `save` binds paths; `expect` checks them. No key or token is read. |
+
+### Schedule
+
+| Step | Phase | Purpose |
+| --- | --- | --- |
+| `schedule_callback_container_probe` | `act` | Check direct and proxied requests from inside the recorded development or release container. Each path must refuse the host callback. The Caddy feature test covers the model forwarder path. |
+| `schedule_callback_fire` | `act` | Observe a real systemd fire in Gateway Activity and correlate the Run with the invocation key. Verify its terminal result and command effect. |
+| `schedule_callback_guest_target` | `setup` | Plant a retained host-timer Schedule on the container's host as a case input. The host can run this Schedule under the scoped rule. |
+| `schedule_callback_http` | `act` | Send a request from the Node using the retained service's CA file. Check its response, Operation ID or refusal, and whether it recorded an Operation. |
+| `schedule_callback_legacy` | `setup` | Plant a Schedule kept from an earlier release and any open Operation used as a case input. The public Schedule API installs the timer files. |
+| `schedule_callback_no_run` | `expect` | Compare Run Operation IDs with the expected receipts and verify the peer has no outgoing grants. |
+| `schedule_callback_release_fixture` | `setup` | Clone and deploy the default Project to a release container through the public API on the disposable app-prod Node. |
+| `schedule_callback_terminal` | `expect` | Wait for the accepted Run to succeed after migration releases it. |
+| `schedule_callback_timer_disabled` | `setup` | Verify on the Node that the installed fixture timer is disabled and inactive. |
+| `schedule_callback_ungrant` | `setup` | Remove inherited access grants from the designated caller through the public API. |
 
 ### Vault
 

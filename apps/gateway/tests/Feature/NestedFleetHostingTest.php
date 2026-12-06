@@ -77,6 +77,7 @@ require_once __DIR__.'/Domain/Instances/ContainerInstanceHelpers.php';
 require_once __DIR__.'/../Fixtures/BaselineNormalInstanceHostIntent.php';
 beforeEach(function (): void {
     Queue::fake();
+    InstancePool::answer();
     $this->withoutMiddleware([RequireActiveWireGuardPeer::class, RequireNodeAccess::class]);
 });
 
@@ -1393,6 +1394,37 @@ describe('the inner volume', function (): void {
         $moved = Instance::query()->create(['project_id' => $project->id, 'node_id' => $node->id, 'name' => 'moved', 'checkout_path' => '/test/nested/moved']);
         expect(app(InstanceContainer::class)->reserve($moved, $node)->inner_volume)->toBeNull();
     });
+
+    it('admits a nested default on the target Node with native Btrfs inner volume options', function (): void {
+        SwampNodeFixture::ensure();
+        $node = nestedSwitch(containerDefaultNode(), true);
+        InstancePool::answer('btrfs', $node->id);
+        $project = otherProject('nested', true);
+
+        $operation = containerCreate($project, $node);
+        $volume = containerIntentOf($operation)['inner_volume'];
+
+        expect($volume)->toBe(['name' => 'inner-'.$operation->target_id, 'pool' => 'orbit-instances', 'size' => '0GiB',
+            'config' => ['security.shifted' => 'true'], 'device' => 'inner-pool', 'path' => '/srv/inner-pool',
+            'inner_pool' => ['name' => 'inner', 'source' => '/srv/inner-pool/pool']]);
+    });
+
+    it('refuses to record a nested default when its pool cannot provide an inner volume', function (?string $driver, string $code): void {
+        SwampNodeFixture::ensure();
+        $node = nestedSwitch(containerDefaultNode(), true);
+        InstancePool::answer($driver, $node->id);
+        $project = otherProject('nested', true);
+        $operations = Operation::query()->count();
+        $runtimes = InstanceRuntime::query()->count();
+
+        expect(containerRefusal(fn () => containerCreate($project, $node)))->toBe($code)
+            ->and(Instance::query()->where('project_id', $project->id)->exists())->toBeFalse()
+            ->and(InstanceRuntime::query()->count())->toBe($runtimes)
+            ->and(Operation::query()->count())->toBe($operations);
+    })->with([
+        'unsupported' => ['dir', 'instance.pool_driver_unsupported'],
+        'unreadable' => [null, 'instance.host_unavailable'],
+    ]);
 
     it('is absent for a normal default and for a nested runtime that records none, as Instance 2454', function (string $shape): void {
         $node = containerDefaultNode();

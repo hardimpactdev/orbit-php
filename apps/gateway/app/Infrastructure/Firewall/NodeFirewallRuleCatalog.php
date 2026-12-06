@@ -448,6 +448,17 @@ final readonly class NodeFirewallRuleCatalog
         );
     }
 
+    /** @return list<UfwManagedRule> The tagged inbound rules shared by exporter enable and disable. */
+    public function metricsExporterAllows(Node $node, Node $metricsNode): array
+    {
+        return [
+            $this->metricsExporter($node, $metricsNode),
+            $this->metricsCadvisor($node, $metricsNode),
+            $this->metricsService($node, $metricsNode, 'fpm', true),
+            $this->metricsService($node, $metricsNode, 'caddy', true),
+        ];
+    }
+
     /** The same Metrics agent rule, sourced from another Metrics Node's address, as a relocation leaves it. */
     public function metricsAgentFromSource(UfwManagedRule $rule, string $source): UfwManagedRule
     {

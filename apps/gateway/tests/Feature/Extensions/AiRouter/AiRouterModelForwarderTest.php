@@ -347,6 +347,7 @@ it('passes the placeholder through the forwarder unchanged, so the guard alone d
                 // The guard admits the forwarder Node, so a refused request gets 401: what a forwarder run's end check expects.
                 ->and($send('/v1/responses', null)[0])->toBe(401)
                 ->and($send('/v1/responses', 'anchor-key')[0])->toBe(401)
+                ->and($send('/api/v1/schedules/7f3c9a2e-41d0-4b8a-9c11-2f6e0d5b7a10/run', 'task-key')[0])->toBe(401)
                 ->and($send('/v0/management/config', 'task-key')[0])->toBe(401);
         } finally {
             $stop($caddies);

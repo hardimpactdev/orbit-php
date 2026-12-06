@@ -101,6 +101,9 @@ sequenceDiagram
     %%> - repairs selected role configuration without changing an Instance or role assignment
     %%> - on a Node that offers proof places, other than the proof default's Node: first reads root's Incus client certificate on the default's Node, as `node:role:converge` does, and writes the seed listener's trust; on any other Node with `ci-runner` it removes the trust and stops the listener; it never opens the listener or changes its firewall rules (docs/reference/node-provisioning.md#the-seed-listener)
     %%> - on an app-dev Node: writes each Instance container's presented machine name (`/etc/hostname`, `PRETTY_HOSTNAME` in `/etc/machine-info`, the `127.0.1.1` line of `/etc/hosts`) through the file API, running, stopped or frozen; nothing restarts, so the kernel hostname follows at the container's next start and T3's label at T3's next start
+    %%> - defers a T3 restart while that container's Conn Server has an open run, and lists the container in `t3_restart_deferred`
+    %%> - records the first deferral on the Node; the fleet pass reconverges after each retry until one hour after that time
+    %%> - after that hour the pass stops, marks the Node failed with `node.converge_deferred`, and Doctor names each container
     SW->>N: Apply recorded Tools<br/>Ansible phase: tools
     %%> What it does:
     %%> - runs the Tool helper once on the Swamp Node, before it judges a Tool
@@ -149,6 +152,8 @@ sequenceDiagram
       %%> - with `ci-runner` in scope, records the seed listener in `nodes.seed_sender_id`: it keeps the sender it names when the intent names the same sender, and clears it otherwise (docs/reference/node-provisioning.md#the-seed-listener)
       %%> - with `ci-runner` in scope, records the hold script in `nodes.ci_hold_digest`: it keeps the digest when it is the digest of the script in the intent, and clears it otherwise; it keeps `nodes.ci_nested_hosting` only when the intent carries the nested branch (docs/reference/node-provisioning.md#proof-places-on-a-ci-node)
       %%> - the result lists each Instance container that got no Chromium trust store, with its reason
+      %%> - `t3_restart_deferred` names each container whose open Conn Server run deferred a T3 restart
+      %%> - the fleet pass reconverges until one hour after the first deferral, then stops and Doctor reports `node.converge_deferred` for those containers
       %%> - a full-scope run records each phase digest on the Node, whether the phase ran or was unchanged; a scoped run keeps the full-converge record it held at admission without the phases it changed, and without `network` when its network phase ran with a hub
       %%> - a repeat is another Operation, not an admission skip; its unchanged phases skip; with `--full`, matching tasks report zero changes
     else a phase fails

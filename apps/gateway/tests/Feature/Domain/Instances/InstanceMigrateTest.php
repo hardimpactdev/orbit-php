@@ -61,7 +61,6 @@ use App\Domain\Instances\NativeDevelopmentInstanceInput;
 use App\Domain\Instances\NodeServiceTargetOperation;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\DirectOperation;
-use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Operations\OperationRunBudgets;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
@@ -2573,13 +2572,16 @@ describe('migrate registered Schedule timers', function (): void {
         $source = $instance->checkout_path;
         $migration = migrateStart($instance);
         $key = 'systemd-invocation-id';
-        $admit = fn (): Operation => app(OperationIdempotency::class)->under('schedule.run', $key, 'timer-fingerprint',
-            fn (): Operation => app(RunScheduleAction::class)->admit($schedule, $instance->node));
+        $path = '/api/v1/schedules/'.$schedule->id.'/run';
+        $this->withServerVariables(['REMOTE_ADDR' => $instance->node->wireguard_ip]);
+        $admit = fn () => $this->post($path, headers: ['Idempotency-Key' => $key])->assertAccepted();
 
-        $fire = $admit();
+        $fire = Operation::query()->findOrFail($admit()->json('data.id'));
         expect($fire->status)->toBe(OperationStatus::Waiting)
             ->and($fire->input)->toMatchArray(['id' => $schedule->id, 'deferred_instance_migration' => $migration->id]);
-        expect($admit()->id)->toBe($fire->id);
+        $admit()->assertJsonPath('data.id', $fire->id);
+        $this->post($path, headers: ['Idempotency-Key' => 'second-invocation'])
+            ->assertConflict()->assertJsonPath('error.code', 'operation.target_busy');
         expect(Operation::query()->where('kind', 'schedule.run')->count())->toBe(1);
         Queue::assertNotPushed(StartAdmittedSwampRun::class, fn ($job): bool => $job->operationId === $fire->id);
 

@@ -58,7 +58,7 @@ sequenceDiagram
     %%> What it does:
     %%> - writes each PHP pool's status page, checks it with `php-fpm -t` and reloads its FPM service
     %%> - writes the Caddyfile's metrics block, validates it and reloads Caddy
-    %%> - adds allow rules for the Metrics Node on ports 9100 and 9102, and 9114 and 9103 when FPM and Caddy run
+    %%> - adds tagged allows for the Metrics Node on the member's WireGuard interface and address on ports 9100 and 9102, and 9114 and 9103 when FPM and Caddy run
     %%> - the `orbit:wireguard-members` rule already admits every WireGuard member to every port, so these rules restrict no other Node
     %%> - each write names the content it read, so a changed file stops the step
     GW->>N: Check the endpoints<br/>from the Metrics Node

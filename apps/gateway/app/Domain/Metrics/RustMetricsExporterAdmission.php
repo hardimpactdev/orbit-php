@@ -8,6 +8,7 @@ use App\Domain\Routes\RouteExecutionProof;
 use App\Domain\Routes\RouteHostSteps;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Engine\RustReceiptPlan;
+use App\Infrastructure\Firewall\NodeFirewallRuleCatalog;
 use App\Infrastructure\Metrics\MetricsFootprint;
 use App\Infrastructure\Metrics\PrometheusConfigRenderer;
 use App\Models\Node;
@@ -31,7 +32,7 @@ final readonly class RustMetricsExporterAdmission
     private const array MemberActions = ['apt.candidates_install', 'config.apply', 'file.delete_if_digest', 'file.download.ensure', 'file.ensure',
         'file.read', 'package.read', 'systemd.manager.ensure', 'systemd.unit.ensure', 'systemd.unit.restart', 'ufw.ensure_rule'];
 
-    private const array MemberFeatures = ['file.download.ensure_expected_digest', 'file.read_content', 'systemd.manager.ensure_files', 'ufw.ensure_rule_untagged_input'];
+    private const array MemberFeatures = ['file.download.ensure_expected_digest', 'file.read_content', 'systemd.manager.ensure_files', 'ufw.ensure_rule_tuple'];
 
     /** The marker every Orbit-written exporter unit and drop-in begins with. */
     private const string ManagedMarker = '# Managed by Orbit';
@@ -46,7 +47,7 @@ final readonly class RustMetricsExporterAdmission
 
     private const array RedirectHosts = ['release-assets.githubusercontent.com', 'objects.githubusercontent.com'];
 
-    public function __construct(private RustReceiptPlan $worker, private MetricsFleetCapture $capture) {}
+    public function __construct(private RustReceiptPlan $worker, private MetricsFleetCapture $capture, private NodeFirewallRuleCatalog $firewall) {}
 
     /**
      * @param  array<string, mixed>  $input  AdmitMetricsExporterAction's intent, with `runtime` and `service`
@@ -193,11 +194,17 @@ final readonly class RustMetricsExporterAdmission
             }
         }
 
-        foreach (RouteExecutionProof::objects($service['rules']) as $index => $rule) {
+        $desired = array_column(RouteExecutionProof::objects($service['rules']), 'ensure', 'port');
+        foreach ($this->firewall->metricsExporterAllows($member, $metrics) as $index => $rule) {
             $steps['exporter-rule-'.$index] = self::step('ufw.ensure_rule', [
-                'action' => $rule['action'], 'port' => (string) ValidatedData::integer($rule['port']), 'protocol' => 'tcp',
-                'source' => $rule['source'], 'comment' => '', 'ensure' => $rule['ensure'], 'route' => false, 'destination' => 'any',
+                ...$rule->executorTuple(), 'ensure' => $desired[$rule->shape->port],
             ]);
+        }
+        foreach (['fpm', 'caddy'] as $kind) {
+            $deny = $this->firewall->metricsService($member, $metrics, $kind, false);
+            if ($desired[$deny->shape->port] === 'absent') {
+                $steps['exporter-deny-'.$kind] = self::step('ufw.ensure_rule', [...$deny->executorTuple(), 'ensure' => 'absent']);
+            }
         }
 
         foreach (ValidatedData::stringList($service['checks']) as $index => $check) {

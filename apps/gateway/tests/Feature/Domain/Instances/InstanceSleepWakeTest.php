@@ -23,6 +23,9 @@ use App\Domain\Operations\OperationRunBudgets;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Projects\ProjectType;
 use App\Domain\Shared\ResourceOperationException;
+use App\Domain\Tasks\AgentThreadState;
+use App\Domain\Tasks\TaskGroupStatus;
+use App\Domain\Tasks\TaskTurn;
 use App\Infrastructure\AgentCommands\AgentCommandRunner;
 use App\Infrastructure\AgentCommands\AgentContract;
 use App\Infrastructure\AgentCommands\AgentRunnerFailure;
@@ -30,6 +33,7 @@ use App\Infrastructure\AppDev\DevelopmentCaddyConfigRenderer;
 use App\Infrastructure\AppDev\DevelopmentSite;
 use App\Infrastructure\AppDev\DevelopmentSiteRepository;
 use App\Jobs\Operations\StartAdmittedSwampRun;
+use App\Models\AgentThread;
 use App\Models\Instance;
 use App\Models\InstanceRuntime;
 use App\Models\Node;
@@ -55,14 +59,28 @@ beforeEach(function (): void {
 });
 
 /** A running development clone of a container default, with its own T3 port. */
-function sleepingClone(bool $taskOwned = false): Instance
+function sleepingClone(bool $taskOwned = false, string $agent = 'done'): Instance
 {
     $node = containerDefaultNode();
     $project = containerDefaultProject(ProjectType::LaravelApp, '8.5');
     $default = Instance::query()->create(['node_id' => $node->id, 'project_id' => $project->id, 'name' => 'default',
         'checkout_path' => '/workspace/default', 'root' => 'public', 'status' => 'active', 'first_setup_pending' => false, 'source_is_laravel' => true]);
     app(InstanceContainer::class)->reserve($default, $node)->update(['power_state' => 'running', 'seed_commit' => str_repeat('a', 40)]);
-    $owner = $taskOwned ? Task::query()->forceCreate(['project_id' => $project->id, 'title' => 'task', 'brief' => 'Fixture task.', 'status' => 'running'])->id : null;
+    $owner = null;
+    if ($taskOwned) {
+        $owner = Task::query()->forceCreate(['project_id' => $project->id, 'title' => 'task', 'brief' => 'Fixture task.', 'status' => 'running'])->id;
+        if ($agent !== 'none') {
+            [$state, $observed] = match ($agent) {
+                'dead' => [AgentThreadState::Failed, now()],
+                'stale' => [AgentThreadState::Working, now()->subSeconds(TaskTurn::TurnSeconds + 1)],
+                'asking' => [AgentThreadState::AskingForInput, now()],
+                'older done' => [AgentThreadState::Done, now()->subDay()],
+                default => [AgentThreadState::Done, now()],
+            };
+            AgentThread::query()->create(['task_group_id' => $owner, 'role' => 'implementer', 'driver' => 't3', 'runtime_key' => 'task:'.$owner,
+                'external_id' => 'session-'.$owner, 'state' => $state, 'observed_at' => $observed]);
+        }
+    }
     $clone = Instance::query()->forceCreate(['node_id' => $node->id, 'project_id' => $project->id, 'name' => 'clone', 'task_workspace_owner_id' => $owner,
         'checkout_path' => '/workspace/clone', 'root' => 'public', 'status' => 'active', 'first_setup_pending' => false, 'source_is_laravel' => true]);
     app(InstanceContainer::class)->reserve($clone, $node, $default)->update(['power_state' => 'running']);
@@ -182,6 +200,46 @@ it('refuses a sleep that the Instance does not allow, before any run', function 
     ['checkout', 'operation.kind_unavailable'],
     ['production', 'instance.sleep_unsupported'], ['lifecycle', 'instance.lifecycle_busy'],
     ['task', 'instance.lifecycle_busy'], ['instance.deploy', 'operation.target_busy'], ['instance.wake', 'operation.target_busy'],
+]);
+
+it('refuses sleep while a task agent is live and admits a running task whose agent is dead or stale', function (string $agent, bool $blocks): void {
+    $clone = sleepingClone(taskOwned: true, agent: $agent);
+    $task = Task::topLevel()->findOrFail($clone->task_workspace_owner_id);
+
+    if ($blocks) {
+        expect(fn () => app(InstanceSleep::class)->start($clone, null, null))->toThrow(
+            fn (ResourceOperationException $error) => expect($error->errorCode)->toBe('instance.lifecycle_busy'));
+        expect(Operation::query()->where('kind', InstanceSleep::Kind)->count())->toBe(0);
+    } else {
+        expect(app(InstanceSleep::class)->start($clone, null, null)->kind)->toBe(InstanceSleep::Kind);
+    }
+    expect($task->refresh()->status)->toBe(TaskGroupStatus::Running);
+})->with([
+    'between turns' => ['done', true],
+    'between turns for more than an hour' => ['older done', true],
+    'asking' => ['asking', true],
+    'dead' => ['dead', false],
+    'stale' => ['stale', false],
+    'no session yet' => ['none', true],
+]);
+
+it('treats an unfinished turn inside its bound as a live agent and an older turn as stale', function (int $age, bool $blocks): void {
+    $clone = sleepingClone(taskOwned: true, agent: 'dead');
+    $thread = AgentThread::query()->where('task_group_id', $clone->task_workspace_owner_id)->firstOrFail();
+    Operation::query()->create(['kind' => 'tasks.copy_turn', 'target_type' => 'task_group', 'target_id' => $clone->task_workspace_owner_id,
+        'node_id' => $clone->node_id, 'status' => 'running', 'input' => ['thread_id' => $thread->id], 'state' => [],
+        'started_at' => now()->subSeconds($age)]);
+
+    if ($blocks) {
+        expect(fn () => app(InstanceSleep::class)->start($clone, null, null))->toThrow(
+            fn (ResourceOperationException $error) => expect($error->errorCode)->toBe('instance.lifecycle_busy'));
+    } else {
+        expect(app(InstanceSleep::class)->start($clone, null, null)->kind)->toBe(InstanceSleep::Kind);
+    }
+    expect(Task::topLevel()->findOrFail($clone->task_workspace_owner_id)->status)->toBe(TaskGroupStatus::Running);
+})->with([
+    'inside the turn' => [60, true],
+    'older than a turn' => [TaskTurn::TurnSeconds + 60, false],
 ]);
 
 it('refuses to freeze during Schedule trigger submission and permits sleep after it settles', function (): void {

@@ -1,0 +1,191 @@
+# The API installs the actual host timer. Historical rows and open Operations are labelled case inputs.
+command: schedule:run
+chart: schedule/run
+target: app-prod
+sources: [gateway, app-prod, app-dev]
+parallel: 1
+
+uncovered:
+  forwarder-path: "Uncovered in the proof fleet (no ai-router). AiRouterModelForwarderTest sends the Schedule Run request through the rendered forwarder and guard on loopback."
+
+batches:
+  schedule-callback-host:
+    summary: Retained Node timers and caller and placement refusals on a disposable fleet.
+    budget_seconds: 2100
+  schedule-callback-container:
+    summary: A product-created development container with historical Schedule metadata.
+    budget_seconds: 2700
+  schedule-callback-release:
+    summary: A product-created release container on the nested app-prod Node.
+    budget_seconds: 3100
+
+cases:
+  - id: retained-host-timer
+    batch: schedule-callback-host
+    covers: []
+    summary: A real retained timer fires without access grants and a keyed replay returns the same Run.
+    fails_on_base: true
+    timeout: 500
+    setup:
+      - schedule_callback_ungrant: {on: app-prod}
+      - events_listen: {}
+      - schedule_callback_legacy:
+          on: app-prod
+          shape: install
+          enabled: true
+          save: &legacy {id: schedule, name: schedule_name, owner: schedule_owner, calendar: schedule_calendar, command: schedule_command, open: schedule_open, container_project: schedule_container_project, container_name: schedule_container_name}
+      - api:
+          method: POST
+          path: schedules
+          key: "${schedule}"
+          body: {target_type: node, target_id: "${schedule_owner}", name: "${schedule_name}", calendar: "${schedule_calendar}", command: "${schedule_command}", timeout_seconds: 15, start: true}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - schedule_callback_fire: {on: app-prod, schedule: "${schedule}", status: 202, save: {operation: timer_operation, key: timer_key}}
+      - schedule_callback_http:
+          path: "schedules/${schedule}/run"
+          on: app-prod
+          key: "${timer_key}"
+          expect: {status: 202, request: none, json: [{path: data.id, equals: "${timer_operation}"}]}
+      - schedule_callback_http:
+          method: GET
+          path: "schedules/${schedule}"
+          on: app-prod
+          expect: {status: 403, code: node_access.required, request: none}
+    expect:
+      - schedule_callback_no_run: {on: app-prod, schedule: "${schedule}", keep: "${timer_operation}"}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${timer_operation}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${timer_operation}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "schedule:run"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: another-node
+    batch: schedule-callback-host
+    covers: []
+    summary: Send the callback from a peer other than the recorded host of an enabled retained Schedule.
+    setup:
+      - schedule_callback_ungrant: {on: app-prod}
+      - schedule_callback_legacy: {on: app-dev, shape: node, enabled: true, save: *legacy}
+    act:
+      - schedule_callback_http: &callback
+          path: "schedules/${schedule}/run"
+          on: app-prod
+          key: "${schedule}"
+          expect: {status: 403, code: node_access.required, request: none}
+    expect:
+      - schedule_callback_no_run: {on: app-prod, schedule: "${schedule}"}
+
+  - id: disabled-timer
+    batch: schedule-callback-host
+    covers: []
+    summary: Install a retained timer disabled and exercise its callback from the recorded host.
+    timeout: 350
+    setup:
+      - schedule_callback_ungrant: {on: app-prod}
+      - schedule_callback_legacy: {on: app-prod, shape: install, enabled: false, save: *legacy}
+      - api:
+          method: POST
+          path: schedules
+          key: "${schedule}"
+          body: {target_type: node, target_id: "${schedule_owner}", name: "${schedule_name}", calendar: "${schedule_calendar}", command: "${schedule_command}", timeout_seconds: 15, start: false}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - schedule_callback_timer_disabled: {on: app-prod, schedule: "${schedule}"}
+    act:
+      - schedule_callback_http: *callback
+    expect:
+      - schedule_callback_no_run: {on: app-prod, schedule: "${schedule}"}
+
+  - id: moved-schedule
+    batch: schedule-callback-host
+    covers: []
+    summary: The old host still matches a stale recorded host ID but the target now belongs to another Node.
+    setup:
+      - schedule_callback_ungrant: {on: app-prod}
+      - schedule_callback_legacy: {on: app-prod, shape: moved, enabled: true, save: *legacy}
+    act:
+      - schedule_callback_http: *callback
+    expect:
+      - schedule_callback_no_run: {on: app-prod, schedule: "${schedule}"}
+
+  - id: instance-container
+    batch: schedule-callback-container
+    covers: []
+    summary: The peer hosts a real Instance container with a historical Node trigger value. That value alone confers no host authority.
+    timeout: 1400
+    setup:
+      - renew_fixture: {repository: "https://github.com/laravel/serializable-closure.git", branch: "2.x"}
+      - schedule_callback_ungrant: {on: app-dev}
+      - schedule_callback_legacy: {on: app-dev, shape: container, enabled: true, instance: "${instance}", save: *legacy}
+      - schedule_callback_guest_target: {on: app-dev, save: {id: guest_schedule}}
+    stages:
+      - act:
+          - schedule_callback_http: {<<: *callback, on: app-dev}
+        expect:
+          - schedule_callback_no_run: {on: app-dev, schedule: "${schedule}"}
+      - act:
+          - schedule_callback_container_probe: {on: app-dev, project: "${schedule_container_project}", container: "${schedule_container_name}", schedule: "${guest_schedule}"}
+        expect:
+          - schedule_callback_no_run: {on: app-dev, schedule: "${guest_schedule}"}
+
+  - id: migration-deferral
+    batch: schedule-callback-host
+    covers: []
+    summary: Defer a retained host callback while migration holds the Instance, then release the same Run.
+    fails_on_base: true
+    timeout: 350
+    setup:
+      - env_host_fixture: {name: callback, save: checkout}
+      - schedule_callback_ungrant: {on: app-dev}
+      - schedule_callback_legacy: {on: app-dev, shape: migration, enabled: true, instance: "${checkout}", save: *legacy}
+    stages:
+      - act:
+          - schedule_callback_http:
+              path: "schedules/${schedule}/run"
+              on: app-dev
+              key: retained-during-migration
+              save: {data.id: deferred}
+              expect: {status: 202, json: [{path: data.status, equals: waiting}]}
+        expect:
+          - schedule_callback_no_run: {on: app-dev, schedule: "${schedule}", keep: "${deferred}"}
+      - act:
+          - api:
+              method: POST
+              path: "operations/${schedule_open}/cancel"
+              expect: {status: 200, json: [{path: data.status, equals: cancelled}]}
+        expect:
+          - schedule_callback_terminal: {operation: "${deferred}"}
+          - schedule_callback_no_run: {on: app-dev, schedule: "${schedule}", keep: "${deferred}"}
+
+  - id: overlapping-scoped-run
+    batch: schedule-callback-host
+    covers: []
+    summary: A host with an open Run for the same Schedule receives a conflict before recording a second Run.
+    fails_on_base: true
+    setup:
+      - schedule_callback_ungrant: {on: app-prod}
+      - schedule_callback_legacy: {on: app-prod, shape: busy, enabled: true, save: *legacy}
+    act:
+      - schedule_callback_http: {<<: *callback, expect: {status: 409, code: operation.target_busy, request: none}}
+    expect:
+      - schedule_callback_no_run: {on: app-prod, schedule: "${schedule}", keep: "${schedule_open}"}
+
+  - id: release-container
+    batch: schedule-callback-release
+    covers: []
+    summary: From inside a serving release, probe direct and proxied access to an eligible host Schedule.
+    timeout: 1750
+    setup:
+      - schedule_callback_release_fixture: {save: {instance: release_instance}}
+      - schedule_callback_ungrant: {on: app-prod}
+      - schedule_callback_legacy: {on: app-prod, shape: release, enabled: true, instance: "${release_instance}", save: *legacy}
+      - schedule_callback_guest_target: {on: app-prod, save: {id: guest_schedule}}
+    stages:
+      - act:
+          - schedule_callback_http: *callback
+        expect:
+          - schedule_callback_no_run: {on: app-prod, schedule: "${schedule}"}
+      - act:
+          - schedule_callback_container_probe: {on: app-prod, project: "${schedule_container_project}", container: "${schedule_container_name}", schedule: "${guest_schedule}"}
+        expect:
+          - schedule_callback_no_run: {on: app-prod, schedule: "${guest_schedule}"}
