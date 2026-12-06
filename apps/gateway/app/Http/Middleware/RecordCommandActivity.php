@@ -163,24 +163,15 @@ final readonly class RecordCommandActivity
                 return $this->deferStreamCompletion($activity, $request, $response, $startedAt, $shutdown, $endDeadline);
             }
 
-            $this->deadline->cleanup(fn () => $this->complete($activity, $request, $response, $startedAt));
+            $this->complete($activity, $request, $response, $startedAt);
             $shutdown?->disarm();
 
             return $response;
         } catch (Throwable $exception) {
-            $failure = $this->activationFailure($request, $exception);
-            try {
-                $this->deadline->cleanup(fn () => $this->fail($activity, $request, $failure, $startedAt));
-                $shutdown?->disarm();
-            } catch (Throwable $recordFailure) {
-                if (! $failure instanceof ClusterActivationTimeout) {
-                    throw $recordFailure;
-                }
+            $this->fail($activity, $request, $exception, $startedAt);
+            $shutdown?->disarm();
 
-                Log::warning('Cluster activation timeout Activity could not be completed.', ['exception' => $recordFailure::class]);
-            }
-
-            throw $failure;
+            throw $exception;
         }
     }
 
@@ -318,7 +309,18 @@ final readonly class RecordCommandActivity
             return;
         }
 
-        $this->saveActivity($activity, $request);
+        try {
+            $this->deadline->cleanup(fn () => $this->saveActivity($activity, $request));
+        } catch (Throwable $exception) {
+            if (! $this->deadline->isBounded() || ! $this->deadline->causedTimeout($exception)) {
+                throw $exception;
+            }
+
+            Log::warning('Cluster activation Activity could not be saved within its deadline.', [
+                'request_id' => $activity->request_id,
+                'exception' => $exception::class,
+            ]);
+        }
     }
 
     private function saveActivity(Activity $activity, Request $request): void
