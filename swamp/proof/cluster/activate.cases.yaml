@@ -7,7 +7,10 @@ cases:
   - id: wait-out-private-dns-on-retry
     batch: fresh-fleet
     covers: []
-    summary: A private Route moves to the Router, but the client budget cannot fit its DNS grace. The old placement serves until the repeat can finish from the stored move time.
+    summary: >-
+      A Rust Route publication repairs the shared account certificate directories before activation. The seeded generated Route is
+      outside the Rust update scope. Repairing that Route through its PHP engine path depends on fix/route-cert-dir-owner-php.
+      Its private DNS moves to the Router, but the client budget cannot fit grace. The old placement serves until a repeat can finish.
     exclusive: true
     timeout: 570
     setup:
@@ -54,7 +57,10 @@ cases:
   - id: timeout-while-caddy-publishes
     batch: node-down
     covers: []
-    summary: Stopped publication workers leave a committed Route checkpoint and one pending Caddy Operation. The Cluster stays inactive through the typed timeout. The repeat uses the published revision and finishes.
+    summary: >-
+      A Rust Route publication repairs the shared account certificate directories before activation. Stopped Caddy publication workers
+      leave a committed forward Route checkpoint and one pending Operation. The Cluster stays inactive through the typed timeout.
+      The repeat uses the published revision and finishes.
     exclusive: true
     timeout: 570
     setup:

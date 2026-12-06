@@ -5,19 +5,23 @@ import json
 import shlex
 
 import registry
-from clone_lifecycle import wait_for
+from clone_lifecycle import anonymous_origin, wait_for
 from steps import SHIM_DIR, Infra, fleet_module, install_shim, remove_shim, ufw_rows
 
 ROUTER = 'app-prod'
 SQLITE = '/home/orbit/.orbit/gateway.sqlite'
 RETIRED_RULE = 'orbit:router-lan-https:2147483647'
 FOREIGN_RULE = 'proof-cluster-foreign'
+REPAIR_UNIT = 'orbit-proof-cluster-route-http'
+REPAIR_ADDRESS = f'{fleet_module.NESTED_GATEWAY}:18091'
 CADDY_WORKERS = [f'orbit-swamp-worker@{worker}.service' for worker in ('a', 'b', 'c')]
 
 
-def call(fleet, method, path, body=None, follow=None):
+def call(fleet, method, path, body=None, follow=None, *, key=None, seconds=300, url=None):
+    headers = {'Idempotency-Key': key} if key else {}
+    target = {'url': url} if url else {}
     return fleet.api({'method': method, 'path': '/api/v1/' + path, 'body': body,
-                      'headers': {}, 'follow': follow, 'seconds': 300}, timeout=365)
+                      'headers': headers, 'follow': follow, 'seconds': seconds, **target}, timeout=seconds + 65)
 
 
 def require(answer, status, label):
@@ -39,6 +43,70 @@ def shell(fleet, node, command):
     if done.returncode:
         raise Infra(f'{node}: Cluster activation fixture failed: {done.stderr.strip()}')
     return done.stdout
+
+
+
+def succeeded(answer, label):
+    require(answer, 202, label)
+    operation = answer.get('operation') or {}
+    if operation.get('status') != 'succeeded':
+        raise Infra(f'{label}: {operation.get("status")} {operation.get("failed_step")} {operation.get("error_code")}')
+    return operation
+
+
+def repair_instance(fleet, project, name):
+    answer = call(fleet, 'POST', 'instances', {'project_id': project, 'name': name,
+                                               'node_id': int(fleet.nodes['app-dev']['node_id'])},
+                  follow='data.id', key=f'activation-repair-instance-{name}', seconds=200)
+    operation = succeeded(answer, f'provision repair Instance {name}')
+    completion = (operation.get('result') or {}).get('completion_operation_id')
+    if completion:
+        def complete():
+            record = require(call(fleet, 'GET', f'operations/{int(completion)}', seconds=6), 200, 'repair Instance completion')
+            return record if record['status'] in ('succeeded', 'failed', 'cancelled', 'interrupted') else None
+
+        terminal = wait_for(complete, 'the repair Instance did not complete', 105, interval=1)
+        if terminal['status'] != 'succeeded':
+            raise Infra(f'repair Instance completion: {terminal.get("error_code")}')
+    return int(operation['target_id'])
+
+
+def repair_certificate_parents(run):
+    fleet = run.fleet
+    parent = '/home/orbit/.orbit/certificates'
+    metadata = shlex.join(['stat', '-c', '%U:%G %a', '/home/orbit/.orbit', parent])
+    before = shell(fleet, 'app-dev', metadata).strip().splitlines()
+    project = require(call(fleet, 'POST', 'projects', {
+        'slug': 'activation-certificate-repair', 'type': 'laravel-package', 'root': 'src',
+        'repository_url': anonymous_origin('https://github.com/laravel/prompts.git'), 'default_branch': 'main',
+    }), 201, 'create repair Project')['id']
+    repair_instance(fleet, project, 'default')
+    instance = repair_instance(fleet, project, 'certificate-repair')
+    # Scope Rust Route selection to a temporary HTTP process on the disposable Gateway.
+    # The normal listener and its dependent Caddy publisher keep the proof base configuration.
+    serve = ['systemd-run', '--quiet', '--collect', f'--unit={REPAIR_UNIT}', '--uid=orbit',
+             f'--working-directory={fleet_module.NODE_CHECKOUT}/apps/gateway', '--property=RuntimeMaxSec=200',
+             '/usr/bin/env', 'ORBIT_RUST_FAMILIES=route', '/usr/bin/php', '-S', REPAIR_ADDRESS, '-t', 'public', 'public/index.php']
+    shell(fleet, 'gateway', shlex.join(serve))
+    url = f'http://{REPAIR_ADDRESS}'
+    try:
+        probe = shlex.join(['curl', '--noproxy', '*', '-fsS', '--max-time', '1', '-o', '/dev/null', f'{url}/up'])
+        wait_for(lambda: fleet.sh('gateway', probe).returncode == 0, 'the Rust Route fixture listener did not start', 10)
+        answer = call(fleet, 'POST', 'routes', {'instance_id': instance, 'domain': 'activation-certificate-repair.nested-dev'},
+                      follow='data.id', key='activation-repair-publication', seconds=120, url=url)
+        operation = succeeded(answer, 'upgrade repair via Rust Route create')
+    finally:
+        shell(fleet, 'gateway', shlex.join(['systemctl', 'stop', REPAIR_UNIT]))
+    operation_id = int(operation['id'])
+    owner = rows(fleet, f"SELECT json_extract(state,'$.engine.owner') AS owner FROM operations WHERE id={operation_id}")[0]['owner']
+    after = shell(fleet, 'app-dev', metadata).strip().splitlines()
+    run.evidence_text('cluster-activation-upgrade-repair.json', json.dumps({
+        'operation': operation_id, 'engine': owner, 'before': before, 'after': after,
+    }, indent=2))
+    if owner != 'rust' or after != ['orbit:orbit 755', 'orbit:orbit 755']:
+        raise Infra('the product Rust Route publication did not repair the managed certificate parents')
+    succeeded(call(fleet, 'DELETE', f'instances/{instance}', {'force': True}, follow='data.id',
+                   key='activation-repair-remove', seconds=140), 'remove the repair witness Instance')
 
 
 def input_rule(fleet, source, comment):
@@ -93,6 +161,8 @@ def fixture(fleet, member):
 
 @registry.step('cluster_activation_fixture', ('setup',), {'member'}, {'stale_rule'}, lock='global')
 def cluster_activation_fixture(run, args):
+    if args['member'] == 'app-dev':
+        repair_certificate_parents(run)
     record = fixture(run.fleet, args['member'])
     input_rule(run.fleet, '203.0.113.11', FOREIGN_RULE)
     if args.get('stale_rule'):
