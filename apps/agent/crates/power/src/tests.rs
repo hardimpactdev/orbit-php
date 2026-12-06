@@ -1,5 +1,10 @@
 use super::*;
+use std::io::{BufRead as _, BufReader};
+use std::os::unix::net::UnixListener;
 use std::sync::Mutex;
+
+const NESTED_PROJECT: &str = "orbit-instances-nested";
+const NESTED_UUID: &str = "1c351747-ca8e-4e78-b477-fdea3771dfbf";
 
 struct Fake {
     instance: Mutex<Instance>,
@@ -404,15 +409,115 @@ fn threaded_subgroups_without_a_memory_controller_do_not_block_sleep() {
     assert_eq!(limits.opened.len(), 1);
 }
 
-#[test]
-fn swap_full_resumes_a_nested_fleet_and_never_stops_it() {
+fn nested_fixture() -> (tempfile::TempDir, Power, Fake) {
     let (_dir, power, mut api) = fixture();
     let nested = power
         .cgroups
-        .join("lxc.payload.orbit-instances-nested_instance-2");
+        .join(format!("lxc.payload.{NESTED_PROJECT}_instance-2"));
     fs::rename(&api.root, &nested).expect("nested cgroup");
     api.root = nested;
-    api.instance.lock().expect("instance").project = "orbit-instances-nested".to_owned();
+    let instance = api.instance.get_mut().expect("instance");
+    instance.project = NESTED_PROJECT.to_owned();
+    instance.incarnation = NESTED_UUID.to_owned();
+    (_dir, power, api)
+}
+
+fn nested_guest() -> SleepGuest {
+    SleepGuest {
+        project: NESTED_PROJECT.to_owned(),
+        name: "instance-2".to_owned(),
+        uuid: NESTED_UUID.to_owned(),
+    }
+}
+
+fn nested_read(listener: &UnixListener, uuid: &str) {
+    let answer = serde_json::json!({"metadata": {"status": "Running", "state": {"pid": 1}, "config": {"volatile.uuid": uuid}}});
+    let (line, body) = incus_exchange(listener, 200, &answer.to_string());
+    assert_eq!(
+        line,
+        "GET /1.0/instances/instance-2?project=orbit-instances-nested&recursion=1 HTTP/1.1"
+    );
+    assert!(body.is_empty());
+}
+
+#[test]
+fn bound_nested_sleep_freezes_the_same_guest_and_captures_its_lineage() {
+    let (_dir, power, api) = nested_fixture();
+    let listener = UnixListener::bind(&power.incus.0).expect("Incus socket");
+    let instance = api.instance("2").expect("read").expect("instance");
+    let identity = power.identity(&instance).expect("identity before sleep");
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            nested_read(&listener, NESTED_UUID);
+        }
+        let (line, body) = incus_exchange(&listener, 202, r#"{"operation":"/1.0/operations/1"}"#);
+        assert_eq!(
+            line,
+            "PUT /1.0/instances/instance-2/state?project=orbit-instances-nested HTTP/1.1"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).expect("action"),
+            serde_json::json!({"action": "freeze", "timeout": 5})
+        );
+        api.change(&instance, "freeze")
+            .expect("simulate the frozen kernel state");
+        let (line, _) = incus_exchange(&listener, 200, r#"{"metadata":{"status_code":200}}"#);
+        assert_eq!(
+            line,
+            "GET /1.0/operations/1/wait?project=orbit-instances-nested&timeout=5 HTTP/1.1"
+        );
+        (api, instance.pid)
+    });
+    let receipt = power
+        .sleep_bound("2", "42:sleep", &nested_guest(), PowerCheck::Default)
+        .expect("sleep");
+    assert_eq!(
+        (
+            receipt.sleep.as_str(),
+            receipt.plan.as_str(),
+            receipt.swap_subtree
+        ),
+        ("frozen", "ready", 1)
+    );
+    let (api, pid) = server.join().expect("Incus exchanges");
+    let plan: Plan = load(&power.state.join("2/plan.json")).expect("plan");
+    assert_eq!(plan.identity, identity);
+    assert_eq!(plan.operation, "42:sleep");
+    assert_eq!((plan.init_pid, plan.init_start_ticks), (pid, 99));
+    assert_eq!(*api.actions.lock().expect("actions"), vec!["freeze"]);
+    assert_eq!(
+        read(&api.root.join("cgroup.freeze")).expect("freeze flag"),
+        "1"
+    );
+    assert!(power.marker("2").is_file());
+}
+
+#[test]
+fn bound_nested_sleep_refuses_a_replaced_uuid_before_changing_the_guest() {
+    let (_dir, power, api) = nested_fixture();
+    let listener = UnixListener::bind(&power.incus.0).expect("Incus socket");
+    let server =
+        std::thread::spawn(move || nested_read(&listener, "b7a56cac-3f53-4d63-8a8b-3daef13da396"));
+    let error = power
+        .sleep_bound("2", "42:sleep", &nested_guest(), PowerCheck::Default)
+        .expect_err("replaced guest");
+    assert_eq!(error.to_string(), SLEEP_TARGET_CHANGED);
+    server.join().expect("Incus read");
+    assert_eq!(
+        read(&api.root.join("cgroup.freeze")).expect("freeze flag"),
+        "0"
+    );
+    assert_eq!(
+        read(&api.root.join("memory.swap.max")).expect("swap limit"),
+        "0"
+    );
+    assert!(!power.state.join("2").exists());
+    assert!(!power.marker("2").exists());
+}
+
+#[test]
+fn swap_full_resumes_a_nested_fleet_and_never_stops_it() {
+    let (_dir, power, api) = nested_fixture();
     fs::write(
         api.root.join("memory.stat"),
         format!("anon {}\nfile 0\n", RESIDUAL_ANON + 1),
@@ -430,14 +535,19 @@ fn swap_full_resumes_a_nested_fleet_and_never_stops_it() {
         vec!["freeze", "unfreeze"]
     );
     assert_eq!(api.instance.lock().expect("instance").status, "running");
+    assert_eq!(
+        read(&api.root.join("memory.swap.max")).expect("swap limit"),
+        "0"
+    );
     assert!(!power.state.join("2/plan.json").exists());
     assert!(!power.state.join("2/limits.json").exists());
+    assert!(!power.state.join("2/receipt.json").exists());
     assert!(!power.markers.join("app-instance-2.asleep").exists());
 }
 
 #[test]
-fn a_capture_failure_after_freeze_reports_incomplete_sleep() {
-    let (_dir, power, api) = fixture();
+fn a_nested_capture_failure_after_freeze_reports_incomplete_sleep() {
+    let (_dir, power, api) = nested_fixture();
     fs::remove_file(api.root.join("memory.stat")).expect("remove stats to interrupt capture");
 
     let error = power
@@ -764,46 +874,52 @@ fn the_asleep_marker_is_visible_before_incus_freezes_the_container() {
     );
 }
 
-/// Answers each request on a stand-in Incus socket and returns the request lines and bodies it saw.
+/// Answer one request on a stand-in Incus socket and return its request line and body.
+fn incus_exchange(listener: &UnixListener, status: u16, answer: &str) -> (String, String) {
+    let (stream, _) = listener.accept().expect("accept");
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("request line");
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        assert_ne!(reader.read_line(&mut header).expect("header"), 0);
+        if header == "\r\n" {
+            break;
+        }
+        if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().expect("length");
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).expect("body");
+    write!(
+        reader.get_mut(),
+        "HTTP/1.1 {status} Incus\r\nContent-Length: {}\r\n\r\n{answer}",
+        answer.len()
+    )
+    .expect("answer");
+    (
+        line.trim_end().to_owned(),
+        String::from_utf8(body).expect("body UTF-8"),
+    )
+}
+
 fn incus_requests(action: &str) -> Vec<String> {
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-    use std::os::unix::net::UnixListener;
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("incus.socket");
     let listener = UnixListener::bind(&socket).expect("bind the stand-in socket");
     let server = std::thread::spawn(move || {
         let mut seen = Vec::new();
-        for answer in [
-            r#"{"operation":"/1.0/operations/1"}"#,
-            r#"{"metadata":{"status_code":200}}"#,
+        for (status, answer) in [
+            (202, r#"{"operation":"/1.0/operations/1"}"#),
+            (200, r#"{"metadata":{"status_code":200}}"#),
         ] {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("request line");
-            seen.push(line.trim_end().to_owned());
-            let mut length = 0;
-            loop {
-                let mut header = String::new();
-                reader.read_line(&mut header).expect("header");
-                if header == "\r\n" {
-                    break;
-                }
-                if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().expect("length");
-                }
+            let (line, body) = incus_exchange(&listener, status, answer);
+            seen.push(line);
+            if !body.is_empty() {
+                seen.push(body);
             }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).expect("body");
-            if length > 0 {
-                seen.push(String::from_utf8(body).expect("utf-8 body"));
-            }
-            write!(
-                reader.get_mut(),
-                "HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\n\r\n{answer}",
-                answer.len()
-            )
-            .expect("answer");
         }
         seen
     });
@@ -815,7 +931,9 @@ fn incus_requests(action: &str) -> Vec<String> {
         pid: 1,
         address: None,
     };
-    let _ = incus::Incus(socket).change(&instance, action);
+    incus::Incus(socket)
+        .change(&instance, action)
+        .expect("Incus action");
     server.join().expect("stand-in socket")
 }
 

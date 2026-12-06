@@ -62,10 +62,14 @@ beforeEach(function (): void {
 });
 
 /** A running development clone of a container default, with its own T3 port. */
-function sleepingClone(bool $taskOwned = false): Instance
+function sleepingClone(bool $taskOwned = false, bool $nested = false): Instance
 {
     $node = containerDefaultNode();
     $project = containerDefaultProject(ProjectType::LaravelApp, '8.5');
+    if ($nested) {
+        $node->update(['settings' => [...($node->settings ?? []), 'nested_fleet' => true]]);
+        $project->forceFill(['nested_fleet' => true])->save();
+    }
     $default = Instance::query()->create(['node_id' => $node->id, 'project_id' => $project->id, 'name' => 'default',
         'checkout_path' => '/workspace/default', 'root' => 'public', 'status' => 'active', 'first_setup_pending' => false, 'source_is_laravel' => true]);
     app(InstanceContainer::class)->reserve($default, $node)->update(['power_state' => 'running', 'seed_commit' => str_repeat('a', 40)]);
@@ -861,6 +865,50 @@ it('keeps the stopped outcome and the signed reclaim measurements for an ordinar
             'processes' => 17, 'residual_anon_bytes' => 39731200, 'residual_file_bytes' => 11628544])
         ->and(ContainerResume::frozenSleep($clone))->toBeNull();
 });
+
+it('binds a nested clone to its live identity and preserves its freeze lineage and fleet state', function (): void {
+    $clone = sleepingClone(nested: true);
+    $runtime = $clone->runtime()->firstOrFail();
+    $runtime->update(['fleet_start_pending' => true]);
+
+    $sleep = app(InstanceSleep::class)->start($clone, null, null);
+    $step = OperationEngineStep::query()->where('operation_id', $sleep->id)->sole();
+    expect($sleep->state['engine']['owner'])->toBe('rust')
+        ->and($sleep->input['sleep_plan'])->toBe(['project' => InstancePlacement::NestedProject, 'name' => $runtime->container_name,
+            'uuid' => InstanceSleepFixture::GuestUuid, 'runtime_id' => $runtime->id, 'power_state' => 'running'])
+        ->and($step->action)->toBe('sleep')
+        ->and($step->target)->toBe((string) $clone->id);
+
+    $done = InstanceSleepFixture::settle($sleep, ['sleep' => 'frozen', 'plan' => 'ready', 'swap_subtree' => 1]);
+    InstanceSleepFixture::historical($clone, [], signed: true, code: 'instance.container_freeze_failed');
+
+    expect($done->status->value)->toBe('succeeded')
+        ->and($done->result)->toMatchArray(['sleep' => 'frozen', 'power_state' => 'stopped', 'swap_subtree' => 1])
+        ->and($runtime->refresh()->power_state)->toBe(InstanceRuntimePowerState::Stopped)
+        ->and($runtime->fleet_start_pending)->toBeTrue()
+        ->and(ContainerResume::frozenSleep($clone)?->id)->toBe($sleep->id);
+});
+
+it('settles nested sleep failures according to whether the freeze took effect', function (string $code, bool $frozen): void {
+    $clone = sleepingClone(nested: true);
+    $runtime = $clone->runtime()->firstOrFail();
+    $runtime->update(['fleet_start_pending' => true]);
+    $sleep = app(InstanceSleep::class)->start($clone, null, null);
+
+    $done = InstanceSleepFixture::settle($sleep, [], $code);
+
+    expect($done->status->value)->toBe('failed')
+        ->and($done->error_code)->toBe($code)
+        ->and($done->lock_key)->toBeNull()
+        ->and($done->result['sleep'] ?? null)->toBe($frozen ? 'incomplete' : null)
+        ->and($runtime->refresh()->power_state)->toBe($frozen ? InstanceRuntimePowerState::Stopped : InstanceRuntimePowerState::Running)
+        ->and($runtime->fleet_start_pending)->toBeTrue()
+        ->and(ContainerResume::frozenSleep($clone)?->id)->toBe($frozen ? $sleep->id : null);
+})->with([
+    'swap pressure or a refused freeze' => ['instance.container_freeze_failed', false],
+    'guest UUID changed' => ['instance.sleep_target_changed', false],
+    'capture failed after freezing' => [InstanceSleep::IncompleteFreeze, true],
+]);
 
 it('projects incomplete sleep for the same runtime and refuses to change a replaced row', function (bool $replaced): void {
     $clone = sleepingClone();

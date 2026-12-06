@@ -20,6 +20,9 @@ batches:
 uncovered:
   placement: "Pest covers checkout and production refusals."
 
+waits:
+  base-idmaps: "no migration clone can host a third nesting level: the clone UID map has 1,000,000 IDs and a nested default needs ≥1,165,536; moves into a case once the base idmaps grow. Evidence: ~/migration-proofs/orbit-instance-sleep-nested-beast-failure.json"
+
 cases:
   - id: invalid-id
     batch: fresh-fleet
@@ -141,6 +144,7 @@ cases:
     batch: sleep-guests
     covers: [nested, frozen]
     summary: Freeze a nested clone and retain the guest init and fleet ownership.
+    waits: base-idmaps
     timeout: 1450
     setup:
       - sleep_fixture: {repository: "https://github.com/laravel/serializable-closure.git", branch: 2.x, nested: true, save: {instance: instance}}
