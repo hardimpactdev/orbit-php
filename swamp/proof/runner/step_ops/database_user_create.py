@@ -7,7 +7,6 @@ import time
 
 from steps import Infra, fleet_module, newest_operation, registry
 
-
 PROGRAM = r"""
 require 'vendor/autoload.php';
 $app = require 'bootstrap/app.php';
@@ -40,6 +39,15 @@ function login($server, $record, string $username, string $password): bool {
     }
 }
 
+function plantLogin(PDO $pdo, string $username, string $password): void {
+    $verifier = App\Domain\DatabaseServers\DatabaseStatements::scram($password, random_bytes(16));
+    $pdo->beginTransaction();
+    $pdo->exec("SET LOCAL log_statement = 'none'; SET LOCAL log_min_duration_statement = -1;
+        SET LOCAL log_min_error_statement = 'panic'; SET LOCAL log_min_messages = 'panic'");
+    $pdo->exec("CREATE ROLE {$username} LOGIN PASSWORD ".$pdo->quote($verifier));
+    $pdo->commit();
+}
+
 $input = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
 $mode = $input['mode'];
 $slug = (string) ($input['connection'] ?? '');
@@ -68,10 +76,13 @@ try {
     }
     $admin = $driver === 'pgsql' ? 'postgres' : 'root';
     $catalog = $driver === 'pgsql' ? 'postgres' : 'mysql';
-    $database = in_array($mode, ['arm-login-fault', 'check-login-fault', 'clear-rotation-fault'], true) ? $record->database : $catalog;
+    $database = in_array($mode, ['arm-login-fault', 'arm-login-delay', 'check-login-fault', 'clear-rotation-fault', 'check-login-delay'], true) ? $record->database : $catalog;
     $pdo = connectTo($server, $database, $admin, (string) $server->root_password);
-    if ($mode === 'arm-login-fault') {
+    if (in_array($mode, ['arm-login-fault', 'arm-login-delay'], true)) {
         $role = $pdo->quote($username);
+        $action = $mode === 'arm-login-delay'
+            ? "PERFORM pg_sleep(2);"
+            : "RAISE EXCEPTION 'labelled proof login refusal';";
         $pdo->exec('CREATE SCHEMA IF NOT EXISTS proof_login_fault');
         $pdo->exec('CREATE SEQUENCE IF NOT EXISTS proof_login_fault.once');
         $pdo->exec('ALTER SEQUENCE proof_login_fault.once RESTART');
@@ -79,7 +90,7 @@ try {
             LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, proof_login_fault AS \$fixture\$
             BEGIN
                 IF session_user = {$role} AND nextval('proof_login_fault.once') = 1 THEN
-                    RAISE EXCEPTION 'labelled proof login refusal';
+                    {$action}
                 END IF;
             END \$fixture\$");
         $pdo->exec('CREATE EVENT TRIGGER proof_reject_login ON login EXECUTE FUNCTION proof_login_fault.reject_once()');
@@ -102,14 +113,14 @@ try {
         if ($driver !== 'pgsql' || $username !== 'proof_dbuc_external') {
             failFixture('outside PostgreSQL fixture identity differs');
         }
-        $pdo->exec("CREATE ROLE {$username} LOGIN PASSWORD ".$pdo->quote($input['password']));
+        plantLogin($pdo, $username, $input['password']);
         $pdo->exec("CREATE DATABASE {$username} OWNER {$username}");
         echo json_encode(['host' => $server->node->wireguard_ip, 'port' => $server->port]);
         exit;
     }
 
     if ($mode === 'plant-foreign') {
-        $pdo->exec("CREATE ROLE {$username} LOGIN PASSWORD ".$pdo->quote($input['password']));
+        plantLogin($pdo, $username, $input['password']);
         $pdo->exec("COMMENT ON ROLE {$username} IS 'labelled foreign test role'");
         $pdo->exec("GRANT CONNECT ON DATABASE ".$record->database." TO ".$username);
         echo '{"ok":true}';
@@ -141,7 +152,7 @@ try {
         $answer['foreign'] = $tag->fetchColumn() === 'labelled foreign test role'
             && login($server, $record, $username, $input['password']);
     }
-    if (in_array($mode, ['check-login-fault', 'clear-rotation-fault'], true)) {
+    if (in_array($mode, ['check-login-fault', 'clear-rotation-fault', 'check-login-delay'], true)) {
         $answer['seen'] = (bool) $pdo->query('SELECT is_called FROM proof_login_fault.once')->fetchColumn();
         $pdo->exec('DROP EVENT TRIGGER proof_reject_login');
     }
@@ -289,8 +300,8 @@ def user_facts(run, args):
         failures.append(f"expected {args['roles']} live roles, observed {result.get('roles')}")
     if "user" in args and bool(result.get("user_id")) != args["user"]:
         failures.append(f"expected database user presence {args['user']}, observed {result.get('user_id')}")
-    if mode == "check-login-fault" and not result.get("seen"):
-        failures.append("the armed PostgreSQL login fault did not fire")
+    if mode in {"check-login-fault", "clear-rotation-fault", "check-login-delay"} and not result.get("seen"):
+        failures.append("the labelled PostgreSQL login trigger did not fire")
     if "operation" in args:
         if result.get("engine") != "rust":
             failures.append("the operation was not Rust-owned")

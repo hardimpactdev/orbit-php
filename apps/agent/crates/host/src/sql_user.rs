@@ -13,14 +13,20 @@ struct UserInput {
     username: String,
     attempt: String,
     adopt: bool,
-    read_only: bool,
-    replication: bool,
-    recorded_replication: bool,
+    grants: Grants,
     server: Option<String>,
     #[serde(rename = "sealed")]
     _sealed: Option<String>,
     #[serde(rename = "private_secret")]
     _private_secret: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grants {
+    read_only: bool,
+    replication: bool,
+    recorded_replication: bool,
 }
 
 impl UserInput {
@@ -39,7 +45,7 @@ impl UserInput {
             }
             || user == &self.owner
             || !identifier(&self.owner, self.driver.owner_max())
-            || self.replication && (self.driver != Driver::Pgsql || !self.read_only)
+            || self.grants.replication && (self.driver != Driver::Pgsql || !self.grants.read_only)
         {
             return Err(invalid("invalid database user scope"));
         }
@@ -68,6 +74,7 @@ struct PgRole {
     tag: Option<String>,
     plain: bool,
     open: bool,
+    replication: bool,
 }
 
 struct MyRole {
@@ -95,26 +102,34 @@ async fn pg_role(
     connection: &mut PgConnection,
     input: &UserInput,
 ) -> Result<Option<PgRole>, Failure> {
-    let found = sqlx::query_as::<_, (i64, Option<String>, bool, bool)>(
+    let found = sqlx::query_as::<_, (i64, Option<String>, bool, bool, bool)>(
         "SELECT oid::bigint AS oid, shobj_description(oid, 'pg_authid') AS tag, rolcanlogin AS open,
-           NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR (rolreplication AND NOT $2)) AS plain
+           NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR (rolreplication AND NOT $2)) AS plain, rolreplication
          FROM pg_catalog.pg_authid WHERE rolname = $1::name",
     )
     .bind(&input.username)
-    .bind(input.replication || input.adopt && input.recorded_replication)
+    .bind(input.grants.replication || input.adopt && input.grants.recorded_replication)
     .fetch_optional(&mut *connection)
     .await
     .map_err(|_| query_failed())?;
-    let found = found.map(|(oid, tag, open, plain)| PgRole {
+    let found = found.map(|(oid, tag, open, plain, replication)| PgRole {
         oid,
         tag,
-        open,
         plain,
+        open,
+        replication,
     });
     if let Some(role) = &found {
-        check_role(input, role.tag.as_deref(), role.plain, role.open)?;
+        check_role(
+            input,
+            role.tag.as_deref(),
+            RoleAccess {
+                plain: role.plain,
+                open: role.open,
+            },
+        )?;
     }
-    if input.replication {
+    if input.grants.replication {
         let wal: String = sqlx::query_scalar("SHOW wal_level")
             .fetch_one(connection)
             .await
@@ -157,7 +172,14 @@ async fn my_role(
         plain,
     });
     if let Some(role) = &found {
-        check_role(input, role.tag.as_deref(), role.plain == 1, role.open == 1)?;
+        check_role(
+            input,
+            role.tag.as_deref(),
+            RoleAccess {
+                plain: role.plain == 1,
+                open: role.open == 1,
+            },
+        )?;
         if !matches!(
             role.plugin.as_str(),
             "caching_sha2_password" | "mysql_native_password" | "sha256_password"
@@ -168,13 +190,13 @@ async fn my_role(
     Ok(found)
 }
 
-fn check_role(
-    input: &UserInput,
-    tag: Option<&str>,
+struct RoleAccess {
     plain: bool,
     open: bool,
-) -> Result<(), Failure> {
-    if plain && (tag == Some(&input.attempt) || input.adopt && open) {
+}
+
+fn check_role(input: &UserInput, tag: Option<&str>, access: RoleAccess) -> Result<(), Failure> {
+    if access.plain && (tag == Some(&input.attempt) || input.adopt && access.open) {
         Ok(())
     } else {
         Err(name_conflict())
@@ -212,7 +234,17 @@ pub fn database_role_ensure(order: &VerifiedOrder, key: &Path) -> Result<Value, 
     let input: UserInput = database_run::input(order)?;
     input.validate()?;
     let secret: UserSecret = database_run::private_secret(order, key)?;
-    database_run::validate_password(&secret.credential)?;
+    if secret.credential.is_empty()
+        || secret.credential.chars().count() > 1024
+        || secret.credential.contains(['\0', '\r', '\n'])
+        || input.driver == Driver::Pgsql
+            && !secret
+                .credential
+                .bytes()
+                .all(|byte| (b' '..=b'~').contains(&byte))
+    {
+        return Err(invalid("invalid sealed database user password"));
+    }
     let exact = Exact::attach(&input.run, input.driver)?;
     let server = input.server.as_deref().ok_or_else(stale)?;
     within_write(exact.deadline, async {
@@ -304,20 +336,24 @@ async fn pg_ensure(
     let prior = pg_role(connection, input).await?;
     let user = &input.username;
     let rollback = if let Some(role) = &prior {
-        let stored: Option<String> = sqlx::query_scalar(
-            "SELECT rolpassword FROM pg_catalog.pg_authid WHERE oid::bigint = $1",
-        )
-        .bind(role.oid)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(|_| query_failed())?;
-        input.adopt.then(|| stored.map(Zeroizing::new))
+        if input.adopt {
+            let stored: Option<String> = sqlx::query_scalar(
+                "SELECT rolpassword FROM pg_catalog.pg_authid WHERE oid::bigint = $1",
+            )
+            .bind(role.oid)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| query_failed())?;
+            Some((role, stored.map(Zeroizing::new)))
+        } else {
+            None
+        }
     } else {
         pg_exec(connection, pg_create_role_sql(user, &input.attempt)).await?;
         None
     };
     pg_set_verifier(connection, user, Some(verifier)).await?;
-    let replication = if input.replication {
+    let replication = if input.grants.replication {
         "REPLICATION"
     } else {
         "NOREPLICATION"
@@ -334,14 +370,14 @@ async fn pg_ensure(
         .map_err(|_| unknown())?;
 
     if attest(input, exact, &secret.credential).await.is_err() {
-        if let Some(before) = rollback {
+        if let Some((role, before)) = rollback {
             // Restore the same role only while it still has this action's verifier.
             pg_begin(connection).await.map_err(|_| unknown())?;
             let unchanged: bool = sqlx::query_scalar(
                 "SELECT coalesce((SELECT rolpassword = $2::text FROM pg_catalog.pg_authid
                   WHERE oid::bigint = $1 AND rolname = $3::name), false)",
             )
-            .bind(prior.ok_or_else(unknown)?.oid)
+            .bind(role.oid)
             .bind(verifier)
             .bind(user)
             .fetch_one(&mut *connection)
@@ -354,6 +390,17 @@ async fn pg_ensure(
                 connection,
                 user,
                 before.as_ref().map(|value| value.as_str()),
+            )
+            .await
+            .map_err(|_| unknown())?;
+            let previous_replication = if role.replication {
+                "REPLICATION"
+            } else {
+                "NOREPLICATION"
+            };
+            pg_exec(
+                connection,
+                format!("ALTER ROLE \"{user}\" {previous_replication}"),
             )
             .await
             .map_err(|_| unknown())?;
@@ -374,12 +421,12 @@ fn pg_grants(input: &UserInput) -> String {
         owner,
         ..
     } = input;
-    let tables = if input.read_only {
+    let tables = if input.grants.read_only {
         "SELECT"
     } else {
         "SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER"
     };
-    let sequences = if input.read_only {
+    let sequences = if input.grants.read_only {
         "SELECT"
     } else {
         "USAGE, SELECT, UPDATE"
@@ -449,7 +496,7 @@ async fn my_ensure(
         None
     };
     let db = crate::mysql::escape_grant_database(&input.database);
-    let privilege = if input.read_only {
+    let privilege = if input.grants.read_only {
         "SELECT"
     } else {
         "ALL PRIVILEGES"
@@ -491,7 +538,7 @@ async fn attest(input: &UserInput, exact: &Exact<'_>, password: &str) -> Result<
     // Limit the login check separately so a connection timeout leaves a budget for restoring the old verifier.
     tokio::time::timeout(Duration::from_secs(8), async {
         let probe = Zeroizing::new(probe_password()?);
-        if &*probe == password {
+        if probe.as_str() == password {
             return Err(login_failed());
         }
         match Session::open(
@@ -554,7 +601,7 @@ async fn pg_attest(connection: &mut PgConnection, input: &UserInput) -> Result<b
                AND (a.privilege_type = 'SELECT' OR NOT $3)
            ) = CASE WHEN $3 THEN 2 ELSE 10 END",
     )
-    .bind(&input.username).bind(&input.database).bind(input.read_only).bind(input.replication).bind(&input.owner)
+    .bind(&input.username).bind(&input.database).bind(input.grants.read_only).bind(input.grants.replication).bind(&input.owner)
     .fetch_one(connection).await.map_err(|_| login_failed())
 }
 
@@ -564,7 +611,7 @@ async fn my_attest(connection: &mut MySqlConnection, input: &UserInput) -> Resul
         .await
         .map_err(|_| login_failed())?;
     let account = format!("`{}`@`%`", input.username);
-    let expected = if input.read_only {
+    let expected = if input.grants.read_only {
         "SELECT"
     } else {
         "ALL PRIVILEGES"
@@ -581,3 +628,7 @@ async fn my_attest(connection: &mut MySqlConnection, input: &UserInput) -> Resul
             && grants.contains(&format!("GRANT {expected} ON `{database}`.* TO {account}")),
     )
 }
+
+#[cfg(test)]
+#[path = "sql_user_tests.rs"]
+mod tests;

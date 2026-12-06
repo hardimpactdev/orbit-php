@@ -239,8 +239,8 @@ fn role_input(intent: &Value, previous: Option<&Value>) -> laravel::Result<Value
                "port":intent["port"],"container_port":intent["container_port"],"user":intent["user"]},
         "driver":intent["driver"],"database":intent["database"],"owner":intent["owner"],
         "username":intent["username"],"attempt":intent["create_attempt"],"adopt":intent["known_user"],
-        "read_only":intent["read_only"],"replication":intent["replication"],
-        "recorded_replication":intent["recorded_replication"],
+        "grants":{"read_only":intent["read_only"],"replication":intent["replication"],
+                  "recorded_replication":intent["recorded_replication"]},
     }))
 }
 

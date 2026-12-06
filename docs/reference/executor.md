@@ -181,6 +181,8 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `database.owner.read` | The server identity and whether one owner and its planned databases are free on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The name guard of the `operation-database-create` batch |
 | `database.removal.drop` | The databases and users a removal read found Orbit's, dropped by OID behind a journaled connection fence (PostgreSQL) or after a fresh check in the same session (MySQL) | Built ([contract](#managed-database-removal)) | The fence, drop, check and restore batches of the `operation-database-destroy` workflow |
 | `database.removal.read` | The classification of one connection's owner, extra users and databases, and what still uses them, on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-removal)) | The blocker query of the `operation-database-destroy` drop batch |
+| `database.role.ensure` | Ensure an owned SQL login and verify it on the exact PostgreSQL or MySQL run | Built ([contract](#managed-database-users)) | The apply and login checks of the database user batch |
+| `database.role.read` | Read ownership of one live SQL login and PostgreSQL WAL qualification | Built ([contract](#managed-database-users)) | The role and WAL guards of the database user batch |
 | `database.schema.create` | The planned databases of one owner and their grants on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The database and grant part of the `operation-database-create` batch |
 | `database.sql.read` | One bounded read as the connection's user, answered as text: a managed or external server's `READ ONLY` transaction, or a SQLite file opened read only | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
 | `directory.create.private` | One vacant directory created with mode `0700` | Built; [its contract](#a-directory) | Stage a private archive |
@@ -1340,7 +1342,7 @@ The login read first offers a wrong password and requires the server to refuse i
 
 ##### Managed database users
 
-`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt`, `read_only` and `replication`. The Gateway sets `adopt` only for a user recorded on that connection. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
+`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt` and a `grants` object with `read_only`, `replication` and `recorded_replication`. The Gateway sets `adopt` only for a user recorded on that connection. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
 
 | Action | Additional input | Box's `secret` | JSON receipt output |
 | --- | --- | --- | --- |

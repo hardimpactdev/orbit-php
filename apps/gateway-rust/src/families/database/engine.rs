@@ -371,6 +371,7 @@ fn fleet_broadcast(kind: &str) -> bool {
         || kind == super::destroy::KIND
         || kind == super::import::KIND
         || kind == super::read::KIND
+        || kind == super::user_create::KIND
 }
 
 fn is_recovery(run: &Run) -> bool {

@@ -6,30 +6,30 @@ sequenceDiagram
   %% lane GW icon=gateway pill=intent tone=blue
   %% lane EX icon=server pill=executor tone=green
   %% lane SQL icon=database pill=target tone=amber
-  participant CLI as HTTP / CLI / MCP
-  participant GW as Gateway<br/>Rust admission and worker
+  participant CLI as HTTP / MCP<br/>orbit CLI
+  participant GW as Gateway<br/>Rust worker
   participant EX as Server Node<br/>Orbit executor
-  participant SQL as MySQL / PostgreSQL
+  participant SQL as Database<br/>MySQL / PostgreSQL
   CLI->>GW: Create or rotate a user
-  Note over GW: Validate request and check server fence
-  GW->>EX: Inspect the managed Docker run
+  Note over GW: Validate and lock<br/>one request per server
+  GW->>EX: Inspect Docker run
   GW->>EX: Signed role ownership read
   EX->>SQL: Read live role with sqlx
   alt executor unavailable or foreign role
-    GW-->>CLI: 409 executor_unavailable or name_conflict
+    GW-->>CLI: 409 refused<br/>executor unavailable or name taken
   else admitted
-    GW-->>CLI: 202 Accepted with Operation id
-    GW->>EX: NATS inspect, role read and sealed ensure
-    EX->>SQL: Check ownership and logical WAL
-    EX->>SQL: Install credential and grants
-    EX->>SQL: Attest the real TCP login and grants
+    GW-->>CLI: 202 Accepted<br/>Operation id
+    GW->>EX: NATS orders<br/>inspect, read and ensure role
+    EX->>SQL: Check role and WAL
+    EX->>SQL: Set credential and grants
+    EX->>SQL: Verify login and grants
     alt login verified
       EX-->>GW: Signed verified result
-      Note over GW: Store user and encrypted password
+      Note over GW: Store user<br/>and encrypted password
       GW-->>CLI: Operation succeeded
     else login verification failed
-      EX->>SQL: Restore previous verifier for a rotation
-      EX-->>GW: database.user_login_failed
+      EX->>SQL: Restore old verifier<br/>on rotation
+      EX-->>GW: Login check failed<br/>database.user_login_failed
       GW-->>CLI: Operation failed
     end
   end

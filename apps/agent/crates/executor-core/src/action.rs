@@ -226,9 +226,9 @@ actions! {
     DatabaseRemovalDrop = "database.removal.drop", Host, Node, fenced, at_most_once;
     /// Classify a connection's owner, users and databases and read what still uses them, on one exact PostgreSQL or MySQL run.
     DatabaseRemovalRead = "database.removal.read", Host, Node, fenced, once_per_order;
-    /// Ensure and independently attest an attempt-tagged SQL user on its exact run (database_user.create).
+    /// Ensure and independently attest an attempt-tagged SQL user on its exact run (`database_user.create`).
     DatabaseRoleEnsure = "database.role.ensure", Host, Node, fenced, at_most_once;
-    /// Read live user ownership and replication qualification before accepting a write (database_user.create).
+    /// Read live user ownership and replication qualification before accepting a write (`database_user.create`).
     DatabaseRoleRead = "database.role.read", Host, Node, read_only;
     /// Create the planned databases for their owner and restrict their grants on one exact PostgreSQL or MySQL run.
     DatabaseSchemaCreate = "database.schema.create", Host, Node, fenced, at_most_once;
