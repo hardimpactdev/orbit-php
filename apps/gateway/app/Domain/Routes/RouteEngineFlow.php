@@ -360,9 +360,9 @@ final readonly class RouteEngineFlow implements EngineAdmission, EngineDefinitio
         }
         foreach (RouteExecutionProof::objects($plan['leaves']) as $index => $leaf) {
             if (ValidatedData::integer($leaf['node_id']) === $node && ($indexes === null || in_array($index, $indexes, true))) {
-                $parts = [...$parts, ["cert-{$index}", 'file.ensure', [], 60_000], ["current-{$index}", 'file.ensure', [], 60_000],
-                    ["folder-{$index}", 'file.ensure', [], 60_000], ["key-{$index}", 'file.ensure', [], 60_000],
-                    ["copy-{$index}", 'file.ensure', [], 60_000], ["copylink-{$index}", 'file.ensure', [], 60_000]];
+                foreach (['cert', 'current', 'orbitdir', 'certdir', 'scopedir', 'versions', 'folder', 'key', 'copy', 'copylink'] as $name) {
+                    $parts[] = ["{$name}-{$index}", 'file.ensure', [], 60_000];
+                }
             }
         }
         if (in_array($node, ValidatedData::integerList($plan['trust']), true)) {
@@ -662,7 +662,8 @@ final readonly class RouteEngineFlow implements EngineAdmission, EngineDefinitio
         $named = static fn (string $name): string => preg_match(self::Name, $name) === 1 ? $name : throw new EngineUnsupported('An account outside the executor\'s shape runs on Swamp.');
         $pools = static fn (): array => RouteHostSteps::pools(self::pools($mine('php_files'), $mine('php_tests'), $mine('php_reloads')), $who($account)[0], $who($account)[1],
             static fn (int $index): ?string => $read("pool-{$index}"));
-        $copies = static fn (): string => rtrim($who($account)[1], '/').'/.orbit/certificates/';
+        $orbit = static fn (): string => rtrim($who($account)[1], '/').'/.orbit';
+        $copies = static fn (): string => $orbit().'/certificates/';
         $leaf = static function () use ($plan, $index, $account): array {
             $leaf = RouteExecutionProof::objects($plan['leaves'])[$index];
             $scope = ValidatedData::string($leaf['scope']);
@@ -697,8 +698,12 @@ final readonly class RouteEngineFlow implements EngineAdmission, EngineDefinitio
                 array_map(static fn (string $unit): array => ['unit' => $unit, 'load' => 'reload'], $pools()['units'])),
             'cert' => RouteHostSteps::plain($leaf()[2].'/cert.pem', self::leafPem($signed($index)), 'root', 'caddy', '0644'),
             'current' => RouteHostSteps::link($leaf()[3], $leaf()[1], 'root', 'root'),
-            // `install -D` made the account copy's folders as root, 0755.
-            'folder' => RouteHostSteps::directory($copies().$leaf()[0].'/'.$leaf()[1], 'root', 'root', '0755'),
+            // Ensure each parent before the leaf copy so implicit directories cannot be created as root.
+            'orbitdir' => RouteHostSteps::directory($orbit(), $who($account)[3], $who($account)[0], '0755'),
+            'certdir' => RouteHostSteps::directory(rtrim($copies(), '/'), $who($account)[3], $who($account)[0], '0755'),
+            'scopedir' => RouteHostSteps::directory($copies().$leaf()[0], $who($account)[3], $who($account)[0], '0755'),
+            'versions' => RouteHostSteps::directory($copies().$leaf()[0].'/versions', $who($account)[3], $who($account)[0], '0700'),
+            'folder' => RouteHostSteps::directory($copies().$leaf()[0].'/'.$leaf()[1], $who($account)[3], $who($account)[0], '0700'),
             'key' => RouteHostSteps::copy($copies().$leaf()[0].'/'.$leaf()[1].'/key.pem', $leaf()[2].'/key.pem', $who($account)[3], $who($account)[0], '0600'),
             'copy' => RouteHostSteps::plain($copies().$leaf()[0].'/'.$leaf()[1].'/cert.pem', self::leafPem($signed($index)), $who($account)[3], $who($account)[0], '0600'),
             'copylink' => RouteHostSteps::link($copies().$leaf()[0].'/current', $leaf()[1], $who($account)[3], $who($account)[0]),
