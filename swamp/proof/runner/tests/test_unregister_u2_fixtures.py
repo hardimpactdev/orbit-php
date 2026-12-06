@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'runner'))
 sys.path.insert(0, str(ROOT.parent / 'tools/swamp-proof-guest'))
 
-import spec
-import steps
-from step_ops import instance_unregister_u2 as fixtures
+import spec  # noqa: E402
+import steps  # noqa: E402
+from step_ops import instance_unregister_u2 as fixtures  # noqa: E402
 
 
 class UnregisterU2FixtureTest(unittest.TestCase):
