@@ -55,12 +55,12 @@ def instance_completion_retry_fixture(run, args):
     """)
     if rows != [{'id': instance}]:
         raise Infra('instance_completion_retry_fixture: expected an idle active product clone with its ended create')
-    return []
 
     if registration == 'missing':
         gone = gateway_rows(run, f'DELETE FROM conn_environments WHERE instance_id={instance} RETURNING instance_id')
         if gone != [{'instance_id': instance}]:
             raise Infra('instance_completion_retry_fixture: the product clone had no unique Conn registration')
+    return []
 
 
 @registry.step('conn_reservation_ready_fixture', ('setup',), {'reservation'}, {'seconds'}, lock='global')

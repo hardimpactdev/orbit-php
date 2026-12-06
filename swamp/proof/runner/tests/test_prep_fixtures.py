@@ -149,6 +149,16 @@ class PrepFixtureTest(unittest.TestCase):
                 instance_complete.instance_completion_retry_fixture(run, {'instance': 41})
             self.assertIn("o.kind='instance.create'", sql.call_args.args[1])
 
+    def test_missing_registration_fixture_removes_the_product_clones_own_row(self):
+        run = fake_run()
+        answers = [[{'id': 41}], [{'instance_id': 41}]]
+        with patch.object(instance_complete, 'gateway_rows', side_effect=answers) as rows:
+            self.assertEqual(instance_complete.instance_completion_retry_fixture(
+                run, {'instance': 41, 'registration': 'missing'},
+            ), [])
+        self.assertIn('FROM conn_environments WHERE instance_id=41', rows.call_args.args[1])
+        self.assertEqual(rows.call_count, 2)
+
     def test_completion_facts_saves_link_without_payload(self):
         run = fake_run()
         with patch.object(instance_complete, 'gateway_rows', return_value=[{'id': 42, 'kind': 'complete', 'status': 'succeeded'}]):
