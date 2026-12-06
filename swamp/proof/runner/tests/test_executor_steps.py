@@ -1,5 +1,6 @@
 """The executor proof steps: the signer runs on the nested Gateway, the order reaches the Node as one named caller, and each
 expectation fails on the wrong reply."""
+import errno
 import json
 import subprocess
 import sys
@@ -60,11 +61,14 @@ class ExecutorStepsTest(unittest.TestCase):
         self.assertTrue(self.run_step([signer, logged, ('libexec/orbit-executor relay', done('{"status":"accepted"}\n'))], args)[0])
 
     def test_another_user_is_refused_by_the_socket_mode(self):
-        signer = ('executor-order.php', done(json.dumps({'order': 'o', 'nonce': 'ef' * 16})))
         args = {'on': 'app-dev', 'operation': 'proof-3', 'as': 'other_user', 'expect': {'connect': 'denied'}}
-        denied = ('runuser -u nobody', done(code=1, err='orbit-executor: relay i/o: Permission denied (os error 13)'))
-        self.assertEqual(self.run_step([signer, denied], args)[0], [])
-        self.assertTrue(self.run_step([signer, ('runuser -u nobody', done('{"status":"accepted"}\n'))], args)[0])
+        probe = 'runuser -u nobody'
+        failures, calls, _ = self.run_step([(probe, done(str(errno.EACCES)))], args)
+        self.assertEqual(failures, [])
+        self.assertEqual(calls, [('app-dev', steps.EXECUTOR_SOCKET_PROBE, None)])
+        for reply in (done('0'), done(str(errno.ENOENT)), done(str(errno.EACCES), code=1)):
+            with self.subTest(reply=reply):
+                self.assertTrue(self.run_step([(probe, reply)], args)[0])
 
 
     def publish(self, answers, args):

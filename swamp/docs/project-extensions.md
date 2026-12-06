@@ -28,9 +28,9 @@ The retained shared native launcher uses Node 209's monorepo Swamp repository,
 local CLI repository argument and group discovery path. Retained worker-model callers use that repository. Project maintenance uses native workflow steps instead. The frozen `orbit-swamp`
 checkout is not a fallback.
 
-Project inspection and routine entrypoints are shared: `project-maintenance-inspect` and
-`project-routine` take the full Gateway-selected Project snapshot as run inputs.
-Both run on Node209. The configuration file holds data only; it does not publish a pair of workflows or a baked-in Project schedule. Producers
+The Project routine entrypoint `project-routine` takes the full Gateway-selected Project snapshot as run inputs and runs on
+Node209. Project inspection (`project.detect`) no longer runs on Swamp: the Gateway's Rust plan reads GitHub and the registries
+itself ([Projects: Maintenance](../../docs/reference/projects.md#maintenance)). The configuration file holds data only; it does not publish a pair of workflows or a baked-in Project schedule. Producers
 supply the Project and group state when they admit a run.
 
 The native-host dispatcher's `project_scan` and `project_routine` actions are

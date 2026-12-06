@@ -4,7 +4,7 @@
 //! The parsers take the registry's answers, so the differential corpus can feed them recorded bodies; `fetch_facts` reads the
 //! answers from the configured origins (`ORBIT_PACKAGIST_URL`, `ORBIT_NPM_REGISTRY_URL`).
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use futures_util::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,9 @@ use super::{
 
 /// Registry reads one inspection runs at once, as before.
 pub(crate) const CONCURRENCY: usize = 8;
+
+/// The largest registry answer read: npm's biggest package documents are tens of MB.
+pub(crate) const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,27 +162,36 @@ pub(crate) fn composer_facts(
     facts(Ecosystem::Composer, name, now, releases, found)
 }
 
+/// The parts of an npm package document `npmFacts` reads. Each version's manifest is skipped, not kept: a popular package's
+/// document is tens of MB.
+#[derive(Deserialize)]
+struct NpmDocument {
+    name: String,
+    #[serde(default)]
+    versions: Option<HashMap<String, serde::de::IgnoredAny>>,
+    #[serde(default)]
+    time: Option<Map<String, Value>>,
+}
+
 /// The versions npm's bulk advisory request names, from the package document (`npmFacts`' first half).
 pub(crate) fn npm_releases(name: &str, package: Answer) -> Result<Vec<Release>, RegistryError> {
-    let body = decode(package, "npm")?;
-    let Value::Object(body) = body else {
-        return Err(invalid("npm"));
-    };
-    let Some(Value::String(found)) = body.get("name") else {
-        return Err(invalid("npm"));
-    };
-    let record = |key: &str| -> Result<Map<String, Value>, RegistryError> {
-        match body.get(key) {
-            None => Ok(Map::new()),
-            Some(Value::Object(map)) => Ok(map.clone()),
-            Some(_) => Err(invalid("npm")),
-        }
-    };
-    let (versions, time) = (record("versions")?, record("time")?);
+    let (status, body) = package?;
+    if !(200..300).contains(&status) {
+        return Err(RegistryError(format!("npm_{status}")));
+    }
+    let document: NpmDocument =
+        serde_json::from_slice(&body).map_err(|error| match error.classify() {
+            serde_json::error::Category::Data => invalid("npm"),
+            _ => RegistryError("npm_invalid_json".into()),
+        })?;
+    let (versions, time) = (
+        document.versions.unwrap_or_default(),
+        document.time.unwrap_or_default(),
+    );
     if !time.values().all(Value::is_string) {
         return Err(invalid("npm"));
     }
-    if found != name {
+    if document.name != name {
         return Err(RegistryError("npm_foreign_package".into()));
     }
     // `time` also lists unpublished releases; only those still in `versions` can be installed.
@@ -293,11 +305,26 @@ async fn answer(request: reqwest::RequestBuilder, what: &str) -> Answer {
         .await
         .map_err(|_| RegistryError(format!("{what}_unreachable")))?;
     let status = response.status().as_u16();
-    let body = response
-        .bytes()
+    // At most MAX_ANSWER_BYTES per answer: up to CONCURRENCY answers are read at once inside the Gateway.
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_ANSWER_BYTES as u64)
+    {
+        return Err(RegistryError(format!("{what}_too_large")));
+    }
+    let mut response = response;
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| RegistryError(format!("{what}_unreachable")))?;
-    Ok((status, body.to_vec()))
+        .map_err(|_| RegistryError(format!("{what}_unreachable")))?
+    {
+        if body.len() + chunk.len() > MAX_ANSWER_BYTES {
+            return Err(RegistryError(format!("{what}_too_large")));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((status, body))
 }
 
 /// Read one package's facts from its registry.
@@ -376,8 +403,12 @@ pub(crate) async fn fetch_all(
     now: i64,
 ) -> Result<Vec<RegistryFacts>, RegistryError> {
     let client = client()?;
-    stream::iter(stale)
-        .map(|wanted| fetch(&client, origins, wanted, now))
+    stream::iter(stale.to_vec())
+        .map(|wanted| {
+            // Owned captures keep the stream's futures Send for the engine worker.
+            let (client, origins) = (client.clone(), origins.clone());
+            async move { fetch(&client, &origins, &wanted, now).await }
+        })
         .buffer_unordered(CONCURRENCY)
         .collect::<Vec<_>>()
         .await

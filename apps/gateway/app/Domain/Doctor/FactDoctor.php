@@ -22,6 +22,7 @@ use App\Domain\NodeFacts\NodeAgentLiveness;
 use App\Domain\NodeFacts\NodeAgentState;
 use App\Domain\NodeFacts\NodeFactKind;
 use App\Domain\Nodes\ManagedNodeEligibility;
+use App\Domain\Nodes\NodeConvergeDeferral;
 use App\Domain\Shared\LifecycleStatus;
 use App\Infrastructure\Nodes\NodeRoleServiceCatalog;
 use App\Models\Instance;
@@ -115,6 +116,13 @@ final readonly class FactDoctor
                 'rebooted within '.FleetRebootAlerts::OverdueDays.' days', 'due since '.$due->toIso8601String());
         }
         $check->observed($node->id, 'node.reboot_due');
+        $deferral = app(NodeConvergeDeferral::class);
+        if ($deferral->expired($node)) {
+            $names = implode(', ', $deferral->containers($node));
+            $check->issue('node.converge_deferred', $node->id, $node->name, $deferral->finding($node),
+                'restarted within one hour', $names !== '' ? $names : 'still deferred');
+        }
+        $check->observed($node->id, 'node.converge_deferred');
         $this->idRanges($check);
         // Signed orders expire seconds after the Gateway signs them, so a Node's clock must follow a time source. The Node's
         // executor reports it on the machine bus; a Node without a fresh executor report is not checked.

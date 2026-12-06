@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -195,7 +196,7 @@ class SetupTest(unittest.TestCase):
 
     def test_preparation_does_not_consume_the_batch_setup_budget(self):
         clock = [1000]
-        def prepare():
+        def prepare(*args, **kwargs):
             clock[0] += 121
             return FakeFleet()
         with patch.object(fleet_module, 'prepare', side_effect=prepare), \
@@ -219,7 +220,7 @@ class MandatoryPreparationTest(unittest.TestCase):
         # These are the released workflow's existing argv: no setup call and no new input are required.
         for batch in ('fresh-fleet', 'dual-stack'):
             events = []
-            def prepare():
+            def prepare(*args, **kwargs):
                 events.append('prepare')
                 return FakeFleet()
             def run_case(case, *args):
@@ -313,12 +314,12 @@ class FleetPreparationTest(unittest.TestCase):
         self.assertGreaterEqual(gateway.kwargs['timeout'], command_budget + 10)
 
     def test_preparation_has_one_hard_budget_including_discovery(self):
-        done = type('Done', (), {'stdout': '{"nodes": {"app-dev": {"node_id": 1}}, "agent": {}, "executor": {}}'})()
-        with patch.object(fleet_module.Fleet, 'must', return_value=done) as must:
+        done = subprocess.CompletedProcess([], 0, '{"nodes": {"app-dev": {"node_id": 1}}, "agent": {}, "executor": {}}', '')
+        with patch.object(fleet_module.subprocess, 'run', return_value=done) as run:
             fleet = fleet_module.prepare()
         self.assertEqual(fleet.nodes, {'app-dev': {'node_id': 1}})
-        self.assertEqual(must.call_args.args[0][:2], ['timeout', '330'])
-        self.assertEqual(must.call_args.kwargs['timeout'], 340)
+        self.assertEqual(run.call_args.args[0][:2], ['timeout', '330'])
+        self.assertEqual(run.call_args.kwargs['timeout'], 340)
 
     def test_missing_or_invalid_candidate_pin_fails_before_preparation(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(fleet_module, 'agent_source_commit', return_value='a' * 40), \

@@ -13,7 +13,7 @@ mod settlement;
 
 use laravel::time::{Timestamp, ToSpan, tz::TimeZone};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 pub(super) fn register(routing: &mut laravel::routing::Routing) {
     routing.api(|route| {
@@ -151,17 +151,6 @@ fn routine_capture(intent: RoutineIntent) -> Option<Value> {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DetectPrefix {
-    open: bool,
-    check_due: bool,
-    commit: String,
-    manifests: Map<String, Value>,
-    changed: Vec<String>,
-    fetch: String,
-}
-
 fn object_sha(sha: &str) -> bool {
     sha.len() == 40 && lowercase_hex(sha)
 }
@@ -173,27 +162,6 @@ fn blob_sha(sha: &str) -> bool {
 fn lowercase_hex(sha: &str) -> bool {
     sha.bytes()
         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn detect_capture(prefix: DetectPrefix) -> Option<Value> {
-    // The Gateway adapter must supply the actual selector output from its authenticated attempt.
-    // Keep the selector's map order for the next stock inspection's JSON comparison.
-    // Extra captures would make the PHP projector replace retained inspection fields.
-    (!prefix.open
-        && !prefix.check_due
-        && prefix.changed.is_empty()
-        && prefix.fetch.is_empty()
-        && object_sha(&prefix.commit)
-        && prefix.manifests.values().all(|files| {
-            files
-                .as_object()
-                .is_some_and(|files| files.values().all(|sha| sha.as_str().is_some_and(blob_sha)))
-        }))
-    .then(|| {
-        json!({"manifests": {
-            "commit": prefix.commit, "manifests": prefix.manifests, "changed": [], "fetch": ""
-        }})
-    })
 }
 
 crate::families::engine_handler!(ENGINE_HANDLER);
@@ -231,62 +199,5 @@ mod tests {
         let mut fixture = routine_fixture();
         fixture["groups"][0]["status"] = json!("cancelled");
         assert!(routine_capture(serde_json::from_value(fixture).unwrap()).is_none());
-    }
-
-    #[test]
-    fn unchanged_detect_matches_stock_selector() {
-        let commit = "b".repeat(40);
-        let manifests = json!({
-            "[\"apps/gateway\",\"composer\",\"composer\"]": {
-                "apps/gateway/composer.json": "a".repeat(40),
-                "apps/gateway/composer.lock": "c".repeat(40)
-            }
-        });
-        let mut selection = json!({
-            "commit": commit, "manifests": manifests, "changed": [], "fetch": ""
-        });
-        let expected = json!({"manifests": selection});
-        if let Some(path) = std::env::var_os("ORBIT_PROJECT_DETECT_STOCK_CAPTURE") {
-            let stock: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(stock, expected);
-            selection = stock["manifests"].clone();
-        }
-        selection["open"] = json!(false);
-        selection["check_due"] = json!(false);
-        assert_eq!(
-            detect_capture(serde_json::from_value(selection).unwrap()),
-            Some(expected)
-        );
-    }
-
-    #[test]
-    fn detect_keeps_selector_path_order() {
-        let sha = "a".repeat(40);
-        let prefix: DetectPrefix = serde_json::from_str(&format!(
-            r#"{{"open":false,"check_due":false,"commit":"{sha}","manifests":{{"npm":{{"z/package.json":"{sha}","a/package.json":"{sha}"}}}},"changed":[],"fetch":""}}"#
-        ))
-        .unwrap();
-        let capture = detect_capture(prefix).unwrap().to_string();
-        assert!(capture.find("z/package.json").unwrap() < capture.find("a/package.json").unwrap());
-    }
-
-    #[test]
-    fn unchanged_detect_omits_fields_owned_by_php_projection() {
-        let sha = "a".repeat(40);
-        let mut prefix = json!({
-            "open": false, "check_due": false, "commit": sha,
-            "manifests": {".": {"composer.json": sha}}, "changed": [], "fetch": ""
-        });
-        assert_eq!(
-            detect_capture(serde_json::from_value(prefix.clone()).unwrap()),
-            Some(json!({"manifests": {
-                "commit": sha, "manifests": {".": {"composer.json": sha}}, "changed": [], "fetch": ""
-            }}))
-        );
-        prefix["changed"] = json!(["."]);
-        assert!(detect_capture(serde_json::from_value(prefix.clone()).unwrap()).is_none());
-        prefix["changed"] = json!([]);
-        prefix["check_due"] = json!(true);
-        assert!(detect_capture(serde_json::from_value(prefix).unwrap()).is_none());
     }
 }

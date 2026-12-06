@@ -1,0 +1,2 @@
+swamp/proof/node/remove.cases.yaml                        node:remove
+apps/gateway-rust/src/families/node_tool/remove.rs        node:remove

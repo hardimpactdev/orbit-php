@@ -33,7 +33,7 @@ Run [`vault:setup`](/cli/vault/setup) with the origin, API key, master password,
 
 Setup starts an [Operation](/reference/operations) that logs in with the pinned Bitwarden CLI, unlocks the account, verifies write access to the collection by creating and deleting a temporary probe item, logs out, and removes its private scratch directory. The Gateway stores the configuration only after verification and cleanup both succeed. You can re-run setup to rotate the API key or master password; changing the organization or collection while items are published fails with `vault.items_published` (run [`vault:destroy`](#tear-down) first).
 
-Setup runs on the Gateway itself: its Rust engine worker runs the pinned CLI, with no Swamp run and no order to any Node ([How setup keeps the secrets](#how-setup-keeps-the-secrets)). When the worker cannot run it, setup is refused with `vault.worker_unavailable` (409) before anything is recorded.
+Setup runs on the Gateway itself: its Rust engine worker runs the pinned CLI, with no Swamp run and no order to any Node ([How setup keeps the secrets](#how-setup-keeps-the-secrets)). If the worker lacks the CLI or plan, Orbit refuses setup before recording anything. With `vault` in `ORBIT_RUST_FAMILIES`, the refusal is `vault.worker_unavailable` (409) and includes `error.details.reason`. With the family off, it is `vault.executor_unavailable` (409) without `error.details.reason`.
 
 No response or Activity entry exposes the API key or master password. Because the MCP `vault-setup` tool receives them as arguments, prefer the CLI (which reads them from files) when keeping secrets out of an agent transcript matters.
 
@@ -136,7 +136,8 @@ The API returns these errors synchronously before admitting an Operation:
 | `vault.not_configured` | 409 | Sync or teardown called before setup. |
 | `vault.sync_busy` | 409 | Another setup, sync, or teardown Operation is running. |
 | `vault.gateway_missing` | 409 | The Gateway Node record is missing. |
-| `vault.worker_unavailable` | 409 | Setup only: the Gateway's engine worker cannot run it. `error.details.reason` says why ([the pinned CLI](#the-pinned-cli-on-the-gateway)). |
+| `vault.executor_unavailable` | 409 | `vault` is absent from `ORBIT_RUST_FAMILIES` and the local worker lacks the CLI or plan. The response omits `error.details.reason`. Nothing is recorded. |
+| `vault.worker_unavailable` | 409 | `vault` is selected in `ORBIT_RUST_FAMILIES` and the worker lacks the CLI or plan. `error.details.reason` says why ([the pinned CLI](#the-pinned-cli-on-the-gateway)). |
 | `validation.failed` | 422 | Invalid field length, or `url` is not an HTTPS origin on a `.orbit` host. |
 
 ### Operation errors
@@ -210,7 +211,9 @@ The Rust Gateway's install (`orbit-gateway-rust-install`) runs `orbit-bw-install
 - `@bitwarden/cli@2026.6.0`, from the committed lockfile with `npm ci`, which checks every package's integrity;
 - both under `/opt/orbit-bw`, run through `/usr/local/libexec/orbit-bw`.
 
-The engine worker unit names that path in `ORBIT_RUST_VAULT_CLI`, and the worker checks its version once per installed binary. When the worker does not advertise the plan `vault.setup.r1`, setup answers `vault.worker_unavailable` with `details.reason` `plan_unavailable`. When `ORBIT_RUST_VAULT_CLI` is unset, is not an executable file or is not version 2026.6.0, the reason is `cli_unavailable`. Either way nothing is recorded and no Swamp run starts. The worker keeps the stock CLI because no maintained native Rust Bitwarden client exists. A native client would mean writing the account's key derivation and the organization's RSA and cipher-string encryption in Orbit.
+The engine worker unit names that path in `ORBIT_RUST_VAULT_CLI`, and the worker checks its version once per installed binary. With `vault` selected in `ORBIT_RUST_FAMILIES`, a worker that does not advertise the plan `vault.setup.r1` answers setup with `vault.worker_unavailable` with `details.reason` `plan_unavailable`. When `ORBIT_RUST_VAULT_CLI` is unset, is not an executable file or is not version 2026.6.0, the reason is `cli_unavailable`. With the family off, the same condition returns `vault.executor_unavailable` without `details.reason`. Orbit records nothing and starts no Swamp run in either case.
+
+The worker keeps the stock CLI because no maintained native Rust Bitwarden client exists. A native client would mean writing the account's key derivation and the organization's RSA and cipher-string encryption in Orbit.
 
 ### Scheduled sync with the official CLI
 

@@ -25,6 +25,8 @@ struct Snapshot {
     _repositories: Vec<Value>,
     #[serde(rename = "github_error_code")]
     _github_error_code: Option<String>,
+    #[serde(default, rename = "github_observed_at")]
+    _github_observed_at: Option<String>,
     jobs: Vec<Job>,
 }
 

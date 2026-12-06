@@ -5,7 +5,10 @@ declare(strict_types=1);
 use App\Domain\Engine\NodeReadBus;
 use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Instances\Environment\InstanceEnvironmentContext;
+use App\Domain\Instances\Environment\NativeInstanceEnvironmentSync;
 use App\Domain\Instances\Environment\RustInstanceEnvironmentSync;
+use App\Domain\Instances\RustInstanceAdmission;
+use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Shared\ResourceOperationException;
@@ -226,7 +229,7 @@ it('settles the .env.testing write beside the .env write', function (): void {
 it('never binds the host unregister plan to a production Instance, though app-prod reports the host actions', function (): void {
     hostSyncFixture(['file.ensure', 'file.read'], []);
     $node = containerDefaultNode('app-prod', '10.44.0.9');
-    $node->roles()->update(['role' => App\Domain\Nodes\RoleName::AppProd]);
+    $node->roles()->update(['role' => RoleName::AppProd]);
     $instance = Instance::query()->create(['project_id' => containerDefaultProject()->id, 'node_id' => $node->id, 'name' => 'prod',
         'checkout_path' => '/home/orbit-app-1', 'root' => '.', 'status' => 'active', 'provisioning_step' => 'active',
         'source_is_laravel' => false, 'first_setup_pending' => false]);
@@ -237,19 +240,70 @@ it('never binds the host unregister plan to a production Instance, though app-pr
         'native_destroy' => ['native_runtime' => ['processes' => [], 'schedules' => []]]];
 
     expect($instance->refresh()->placedOnAppDev())->toBeFalse()
-        ->and(app(App\Domain\Instances\RustInstanceAdmission::class)->unregister($instance, $input, 'operator', null))->toBeNull()
+        ->and(app(RustInstanceAdmission::class)->unregister($instance, $input, 'operator', null))->toBeNull()
         ->and(Operation::query()->count())->toBe(0);
 });
 
 it('plans no host PHP runtime for a production Instance that records none, and validates one that records it', function (): void {
     [$context, $instance] = hostSyncContext('production', 'orbit-app-16');
     $instance->forceFill(['selected_php_version' => '8.4', 'production_user' => 'orbit-app-16', 'production_home' => '/home/orbit-app-16'])->saveOrFail();
-    $runtime = (new ReflectionMethod(App\Domain\Instances\Environment\NativeInstanceEnvironmentSync::class, 'runtime'));
+    $runtime = (new ReflectionMethod(NativeInstanceEnvironmentSync::class, 'runtime'));
 
-    expect($runtime->invoke(app(App\Domain\Instances\Environment\NativeInstanceEnvironmentSync::class), $instance->refresh()))
+    expect($runtime->invoke(app(NativeInstanceEnvironmentSync::class), $instance->refresh()))
         ->toBe(['config' => null, 'fpm_service' => null, 'processes' => []]);
 
     $instance->forceFill(['production_php_service' => 'orbit-orbit-app-16-php8.4-fpm.service'])->saveOrFail();
-    expect(fn () => $runtime->invoke(app(App\Domain\Instances\Environment\NativeInstanceEnvironmentSync::class), $instance->refresh()))
+    expect(fn () => $runtime->invoke(app(NativeInstanceEnvironmentSync::class), $instance->refresh()))
         ->toThrow(ResourceOperationException::class);
+});
+
+/** A serving-release sync Operation whose engine run ended with `$outcome`, the planner's `$result` and these steps. */
+function releaseSyncSettled(array $outcome, array $result, array $steps = [], bool $instanceId = false): Operation
+{
+    [, $instance] = hostSyncContext('production', 'orbit');
+    if ($instanceId) {
+        $result['instance_id'] = $instance->id;
+    }
+    $lock = OperationStore::lockKey('instance', $instance->id);
+    $operation = app(OperationStore::class)->create(RustInstanceEnvironmentSync::Kind, 'instance', $instance->id, $instance->node_id,
+        ['production_control' => ['instance_id' => $instance->id, 'release' => str_repeat('f', 40)],
+            'direct_environment' => ['keys' => ['APP_KEY'], 'testing' => null, 'runtime' => null]],
+        'operator', null, lockKey: $lock, prepareNativeStart: false);
+    $now = now()->getTimestampMs();
+    $operation->forceFill(['status' => OperationStatus::Running, 'state' => ['swamp_run_id' => 'engine-'.$operation->id,
+        'engine' => ['owner' => 'rust', 'started_ms' => $now, 'finished_ms' => $now + 50, 'receipt_result' => $result,
+            'receipt_plan' => ['kind' => RustInstanceEnvironmentSync::Kind, 'fence' => $lock, 'dynamic' => true], 'receipt_outcome' => $outcome]]])->saveOrFail();
+    foreach ($steps as $name => $status) {
+        OperationEngineStep::query()->create(['operation_id' => $operation->id, 'name' => $name, 'node_id' => $instance->node_id,
+            'action' => 'file.ensure', 'target' => (string) $instance->node_id, 'after' => [], 'status' => $status, 'budget_ms' => 1000, 'resend_ms' => 100]);
+    }
+    app(RustReceiptSettlement::class)->apply($operation->id);
+
+    return $operation->refresh();
+}
+
+it('settles a serving-release sync from the planner result, naming the files it wrote', function (): void {
+    $operation = releaseSyncSettled(['status' => 'succeeded'], ['release' => str_repeat('f', 40), 'environment_changed' => true,
+        'testing_status' => null, 'restarted_process_ids' => [7], 'written' => ['/srv/workspace/current/.env']], instanceId: true);
+
+    expect($operation->status)->toBe(OperationStatus::Succeeded)
+        ->and($operation->result)->toMatchArray(['environment_changed' => true, 'restarted_process_ids' => [7],
+            'written' => ['/srv/workspace/current/.env'], 'runtime_refresh' => 'refreshed']);
+});
+
+it('settles a failed config cache as env.runtime_refresh_failed, naming what was and was not written', function (): void {
+    $operation = releaseSyncSettled(['status' => 'failed', 'failed_step' => 'config-cache'],
+        ['written' => ['/srv/workspace/current/.env'], 'unwritten' => ['/srv/workspace/current/admin/.env']]);
+
+    expect($operation->status)->toBe(OperationStatus::Failed)
+        ->and($operation->error_code)->toBe('env.runtime_refresh_failed')
+        ->and($operation->result)->toMatchArray(['error_code' => 'env.runtime_refresh_failed', 'failed_step' => 'config-cache',
+            'written' => ['/srv/workspace/current/.env'], 'unwritten' => ['/srv/workspace/current/admin/.env']]);
+});
+
+it('settles a planner refusal before any write with its own code and nothing written', function (): void {
+    $operation = releaseSyncSettled(['status' => 'failed', 'error_code' => 'env.sync_would_drop_keys'], ['written' => [], 'unwritten' => ['/srv/workspace/current/.env']]);
+
+    expect($operation->error_code)->toBe('env.sync_would_drop_keys')
+        ->and($operation->result['written'])->toBe([]);
 });

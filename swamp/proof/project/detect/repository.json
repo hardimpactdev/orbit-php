@@ -1,0 +1,23 @@
+{
+  "_comment": "The fixture repository of the project:maintenance:inspect proof: two heads of one composer source. Head b changes only composer.lock (acme/secure-lib now also needs acme/extra).",
+  "repository": "orbit--proof/detect-fixture",
+  "branch": "main",
+  "heads": {
+    "a": {
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "files": {
+        "composer.json": "{\n    \"name\": \"orbit-proof/detect-fixture\",\n    \"require\": {\n        \"php\": \"^8.3\",\n        \"acme/major-lib\": \"^1.0\",\n        \"acme/secure-lib\": \"^1.0\"\n    }\n}\n",
+        "composer.lock": "{\n    \"packages\": [\n        {\n            \"name\": \"acme/major-lib\",\n            \"version\": \"1.2.0\",\n            \"dist\": {\n                \"type\": \"zip\"\n            }\n        },\n        {\n            \"name\": \"acme/secure-lib\",\n            \"version\": \"1.0.0\",\n            \"dist\": {\n                \"type\": \"zip\"\n            },\n            \"require\": {\n                \"acme/util\": \"^1.0\"\n            }\n        },\n        {\n            \"name\": \"acme/util\",\n            \"version\": \"1.0.0\",\n            \"dist\": {\n                \"type\": \"zip\"\n            }\n        }\n    ],\n    \"packages-dev\": []\n}\n",
+        "README.md": "Detect fixture\n"
+      }
+    },
+    "b": {
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "files": {
+        "composer.json": "{\n    \"name\": \"orbit-proof/detect-fixture\",\n    \"require\": {\n        \"php\": \"^8.3\",\n        \"acme/major-lib\": \"^1.0\",\n        \"acme/secure-lib\": \"^1.0\"\n    }\n}\n",
+        "composer.lock": "{\n    \"packages\": [\n        {\n            \"name\": \"acme/major-lib\",\n            \"version\": \"1.2.0\",\n            \"dist\": {\n                \"type\": \"zip\"\n            }\n        },\n        {\n            \"name\": \"acme/secure-lib\",\n            \"version\": \"1.0.0\",\n            \"dist\": {\n                \"type\": \"zip\"\n            },\n            \"require\": {\n                \"acme/util\": \"^1.0\",\n                \"acme/extra\": \"^0.1\"\n            }\n        },\n        {\n            \"name\": \"acme/extra\",\n            \"version\": \"0.1.0\",\n            \"dist\": {\n                \"type\": \"zip\"\n            }\n        },\n        {\n            \"name\": \"acme/util\",\n            \"version\": \"1.0.0\",\n            \"dist\": {\n                \"type\": \"zip\"\n            }\n        }\n    ],\n    \"packages-dev\": []\n}\n",
+        "README.md": "Detect fixture\n"
+      }
+    }
+  }
+}

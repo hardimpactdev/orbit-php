@@ -13,7 +13,6 @@ case "$operation" in
     session_hold) suites=(ConnHeldSession) ;;
     gateway_sessions_revoke) suites=(ConnEnvironmentRenew ConnNodeAccess) ;;
     environment_renew) suites=(ConnEnvironmentRenew) ;;
-    environment_restart) suites=(ConnEnvironmentRestart) ;;
     *) exit 2 ;;
 esac
 [[ -d "$vendor_dir" && -f "$vendor_dir/bin/pest" ]]

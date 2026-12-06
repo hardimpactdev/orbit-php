@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Engine;
 
 use App\Domain\Extensions\ExtensionStore;
+use App\Domain\Shared\LifecycleStatus;
 use App\Http\Middleware\RequireActiveWireGuardPeer;
 use App\Infrastructure\Engine\EngineBus;
 use App\Infrastructure\Engine\GatewayBus;
@@ -70,6 +71,23 @@ final readonly class NodeBusAccess
      * The callout's answer to one authorization request from `nats-server`: a signed response with the Node's user JWT, a
      * signed refusal, or '' for a request it cannot read, which the server treats as a refusal.
      */
+    /**
+     * The Node an executor's own bus connection comes from: an active Node, or one whose removal is running or failed. A
+     * node.remove reaches the departing Node's executor over the bus until its Hub cut, and a token's expiry, a reconnect or
+     * a retry must not lose it: the Node keeps its own subjects only, until its record is deleted. HTTP, and the websocket
+     * peers, keep requiring an active Node.
+     */
+    public static function executorNodeAt(string $address): ?Node
+    {
+        if (filter_var($address, FILTER_VALIDATE_IP) === false) {
+            return null;
+        }
+
+        return Node::query()->where('wireguard_ip', $address)
+            ->whereIn('status', [LifecycleStatus::Active->value, LifecycleStatus::Removing->value, LifecycleStatus::Failed->value])
+            ->first();
+    }
+
     public static function authorize(#[\SensitiveParameter] string $request): string
     {
         $claims = NatsCredentials::claims($request);
@@ -83,7 +101,7 @@ final readonly class NodeBusAccess
         $seed = GatewayBus::calloutSeed();
         $now = Carbon::now()->getTimestamp();
         $host = is_string($client['host'] ?? null) ? $client['host'] : '';
-        $node = RequireActiveWireGuardPeer::activeNodeAt($host);
+        $node = ($client['type'] ?? null) === 'nats' ? self::executorNodeAt($host) : RequireActiveWireGuardPeer::activeNodeAt($host);
         if (! $node instanceof Node) {
             logger()->warning('engine.bus_peer_refused', ['host' => $host]);
 

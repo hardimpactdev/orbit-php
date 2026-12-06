@@ -12,7 +12,7 @@ covers:
   - apps/gateway/app/Console/Commands/FinalizeInterruptedActivitiesCommand.php
 ---
 
-The Gateway records an Activity for every request that can change something and for every request that fails. It keeps a sample of successful reads, as [What the Gateway records](#what-the-gateway-records) explains. The `activity` family lists records and shows one in full. Use it to answer what changed, who changed it, and whether it succeeded. The Gateway keeps Activity for 30 days; [disk retention](/reference/gateway-recovery#disk-retention) explains the daily cleanup.
+The Gateway records requests that change something and samples successful reads. [What the Gateway records](#what-the-gateway-records) explains which reads it records. The `activity` family lists records and shows one in full. Use it to answer what changed, who changed it, and whether it succeeded. The Gateway keeps Activity for 30 days. See [disk retention](/reference/gateway-recovery#disk-retention) for the daily cleanup.
 
 Every result that the CLI prints carries a Gateway request ID. That ID is the link between a command you ran and the Activity the Gateway kept for it. Project create and update requests record the sent display name, source defaults, and task check as activity fields; an omitted field stays omitted.
 
@@ -51,12 +51,14 @@ Every command accepts `--json`. The list and show commands need Gateway access.
 | --- | --- |
 | Any method other than `GET` or `HEAD` | Always, except on the routes listed below. The record is `running` while the request is in flight. A request that ends without recording its outcome is marked interrupted, as [Interrupted requests](#interrupted-requests) explains. |
 | A command from an active peer rejected at the [Gateway body limit](/reference/gateway-recovery#move-the-gateway-to-release-containers) | One failed Activity with `http.413`, the request ID, and empty input. Routes excluded from Activity still skip recording. |
-| A `GET` or `HEAD` request that fails | Always, written when the request ends. |
+| A `GET` or `HEAD` request that fails | One record when the request ends, if the write succeeds. |
 | A successful `GET` or `HEAD` request | Once per command, caller address, and target path in any 60 seconds. Other identical reads in that window write nothing. |
 | A `schedule:*` operation | Always. |
 | A successful read of a `:credentials` route | Always. |
 
 The target is the request path, so reading the logs of two Processes keeps a record for each. A polling client therefore adds about one record per command and target per minute. When the sampling cache fails, the Gateway records the read and logs a warning. `--request-id` finds no record for a successful read inside another read's window. A read has no `running` state, because the Gateway writes it once, when it ends.
+
+If the database rejects a `GET` or `HEAD` Activity insert, the Gateway sends the original response. It logs one warning with the request ID, route name, and error class. Use the request ID to find that warning in the Gateway log.
 
 These routes record no Activity, for any method: the Node agent endpoints, the Grafana access check, the two GitHub App registration pages, the Schedule completion report, the Instance wake check, the Conn Project list and Instance name check, the log stream renewals, and the task agent list and stream. An MCP tool call records the Activity of the API request it runs. In an [MCP batch](/reference/mcp#endpoints), a call that starts after the batch has used up its forward time is recorded as `failed` with `command.deadline_exceeded`.
 
@@ -129,7 +131,7 @@ These reasons explain the design. Check them before you propose a change.
 
 ### Sampled reads
 
-The log answers what changed, who changed it, and whether it succeeded. A successful read changes nothing. Keeping every read would cost two SQLite writes per poll and would hide the changes between thousands of polls. Dropping every successful read would hide whether a Node or an agent reads the API at all. One record per command, caller, and target each minute keeps that answer. A failed read stays, because it can show a broken Node or a missing access grant. A credential read stays, because it shows who holds a secret. Every `schedule:*` operation stays, as the Schedule contract promises.
+The log answers what changed, who changed it, and whether it succeeded. A successful read changes nothing. Keeping every read would cost two SQLite writes per poll and would hide the changes between thousands of polls. Dropping every successful read would hide whether a Node or an agent reads the API at all. One record per command, caller, and target each minute keeps that answer. Failed reads bypass sampling because they can show a broken Node or a missing access grant. Credential reads bypass sampling because they show who holds a secret. Every `schedule:*` operation bypasses sampling, as the Schedule contract promises.
 
 ### Interrupted, not a new status
 

@@ -48,7 +48,7 @@ fn config_cache(system: &impl System, raw: &Value, refresh: bool) -> Result<u32,
     };
     let input: Input = parse(&body)?;
     if !bounded(&input.application) || !bounded(&input.php) || !NAME.is_match(&input.user)
-        || !(1..=30).contains(&input.timeout_seconds)
+        || !(1..=120).contains(&input.timeout_seconds)
         || Path::new(&input.php).file_name().is_none_or(|name| name != "php")
     {
         return Err(invalid("application, php, user and timeout_seconds"));

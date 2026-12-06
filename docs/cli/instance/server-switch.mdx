@@ -48,7 +48,7 @@ For a live switch, Orbit reads the pinned Conn executable's version as the Insta
 | `instance.container_server_none` | The Instance has no container runtime or runs no container server (for example, a default Instance). |
 | `instance.container_server_already_conn` | The runtime already records `conn`. |
 | `project.container_server_unavailable` | The recipe's agent folder pins no `conn-server` release. |
-| `instance.container_server_busy` | An agent turn, pending request, active task, T3 terminal or command runs in the container; retry once it is idle. |
+| `instance.container_server_busy` | An agent turn, a pending request, a task with a live agent, a T3 terminal, or a command runs in the container. Retry once it is idle. |
 | `instance.t3_unreadable` | The running container's T3 server could not be read to confirm it is idle. |
 | `instance.lifecycle_busy`, `operation.target_busy` | Other lifecycle work runs on the Instance. |
 | `instance.t3_unready` | The Conn Server did not answer `/.well-known/t3/environment` within 600 seconds of the restart. It listens only once its import of T3's threads has finished. The drop-in is already written, so the runtime records `conn` and the result names `container_server: conn`. The unit keeps importing, and nothing restarts it: a retry is refused with `instance.container_server_already_conn`. |

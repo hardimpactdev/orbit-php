@@ -139,8 +139,6 @@ pub async fn local_plans() -> Result<Json<serde_json::Value>, StatusCode> {
         "schedule.container.r1",
         crate::families::core_ops::schedule_install::PLAN,
         crate::families::core_ops::schedule_run::PLAN,
-        crate::families::core_ops::metrics_exporter::METRICS_EXPORTER,
-        crate::families::core_ops::metrics_exporter::RECEIPT_PLAN,
         "metrics.credentials_reset",
         "metrics.enable.r1",
         "metrics.disable.r1",

@@ -238,7 +238,7 @@ Projects own ordered [setup and teardown steps](/reference/instance-setup) for d
 
 Dependency maintenance is opt-in per Project and off by default. Enable it with [`project:maintenance:enable`](/cli/project/maintenance-enable) on a `github_app` Project that has a default branch, a `task_check`, and an entry in `swamp/extensions/behaviors/operations/project-maintenance/projects.json` (otherwise runs fail with `project.maintenance_not_configured`). Disable it with [`project:maintenance:disable`](/cli/project/maintenance-disable); direct runs on disabled Projects fail with `project.maintenance_disabled` (409).
 
-An hourly schedule inspects the default branch's lockfiles via the GitHub App (skipping unchanged blob SHAs and caching registry lookups daily), selects weekly routine update tasks, and observes open maintenance PRs to refresh the [dependency findings index](/reference/instance-dependency-contracts). You can also trigger runs directly with [`project:maintenance:inspect`](/cli/project/maintenance-inspect) or the `project-maintenance-inspect` and `project-maintenance-routine` MCP tools.
+The Gateway's own [Rust plan](/reference/gateway-engine#projectdetect) inspects the default branch's lockfiles via the GitHub App. It skips unchanged blob SHAs and caches registry lookups daily. An hourly schedule runs these inspections, selects weekly routine update tasks, and observes open maintenance PRs to refresh the [dependency findings index](/reference/instance-dependency-contracts). You can also trigger runs directly with [`project:maintenance:inspect`](/cli/project/maintenance-inspect) or the `project-maintenance-inspect` and `project-maintenance-routine` MCP tools.
 
 Observation reads the current findings publication before reconciling its pull request state. The refresh writes a new revision when the evidence changes and the publication is still current. A superseded publication keeps the newer findings in place.
 
@@ -248,7 +248,7 @@ Each weekly routine admits at most one maintenance task per Project. Orbit uses 
 
 ### Registry facts cache
 
-The `project_registry_facts` table holds the registry facts of the Rust inspection: one row per package, shared by every Project and reused for a day. It stays empty until Rust runs the inspection. The Swamp run keeps its facts in Swamp data.
+The `project_registry_facts` table holds the registry facts of the inspection: one row per package, shared by every Project and reused for a day. No Project owns a row, and an inspection never deletes one.
 
 ## Nested fleet setting
 

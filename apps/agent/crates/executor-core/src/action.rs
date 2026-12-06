@@ -228,6 +228,10 @@ actions! {
     DatabaseRemovalRead = "database.removal.read", Host, Node, fenced, once_per_order;
     /// Create the planned databases for their owner and restrict their grants on one exact PostgreSQL or MySQL run.
     DatabaseSchemaCreate = "database.schema.create", Host, Node, fenced, at_most_once;
+    /// Run one bounded read (a caller's query, the table names, the schema or one table's columns) as the connection's user
+    /// inside a READ ONLY transaction on one exact PostgreSQL or MySQL run, and answer its rows as text (database.read). It
+    /// runs outside the journal and the target lock, so no answer is kept on the Node and a resend is a fresh read.
+    DatabaseSqlRead = "database.sql.read", Host, Node, read_only;
     /// Create a vacant private directory and return its filesystem identity. Its target is the Node.
     DirectoryCreatePrivate = "directory.create.private", Host, Node, fenced, at_most_once;
     /// Remove one directory after matching its filesystem identity. Its target is the Node.
@@ -504,10 +508,14 @@ actions! {
     MysqlRestore = "mysql.restore", Host, Node, fenced;
     /// Converge one privately owned network namespace pin, with optional identity guarding.
     NetnsEnsure = "netns.ensure", Host, Node, fenced;
+    /// Read one link's kind, MTU, state, addresses and routes over rtnetlink. Read-only. Its target is the Node.
+    NetworkLinkRead = "network.link.read", Host, Node, read_only;
     /// Compare one guest inet chain's base policy and first rule. Its target is the Node.
     NftChainRead = "nft.chain.read", Host, Node, read_only;
     /// Read the anonymous counters of one inet nftables table (ADR 0271 N3). Read-only. Its target is the Node.
     NftCounterRead = "nft.counter.read", Host, Node, read_only;
+    /// Digest the whole `nf_tables` ruleset of every family over netlink. Read-only. Its target is the Node.
+    NftRulesetRead = "nft.ruleset.read", Host, Node, read_only;
     /// Converge one inet nftables table, or delete it (ADR 0271 N3). Its target is the Node.
     NftTableEnsure = "nft.table.ensure", Host, Node, fenced;
     /// Converge one Debian package to one exact version, or to absent (ADR 0271 N3). Its target is the Node.
@@ -650,6 +658,8 @@ actions! {
     ViteNodeSelect = "vite.node.select", Host, Node, read_only;
     /// Restore and resume a sleeping Instance container.
     Wake = "wake", Power, Instance;
+    /// Read one `WireGuard` device's public key, port, mark and peers over generic netlink; never a private key.
+    WireguardDeviceRead = "wireguard.device.read", Host, Node, read_only;
     /// Replace the managed split-DNS hook of a local peer under the peer writer lock.
     WireguardDnsHookEnsure = "wireguard.dns_hook.ensure", Host, Node, fenced;
     /// Derive the public key of one `WireGuard` private key file.

@@ -16,6 +16,7 @@ use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Projects\ProjectType;
 use App\Infrastructure\Instances\AgentNodeFileTimes;
+use App\Models\AgentThread;
 use App\Models\Instance;
 use App\Models\InstanceNodeServiceTarget;
 use App\Models\InstanceRuntime;
@@ -84,7 +85,12 @@ afterEach(fn () => CarbonImmutable::setTestNow());
 /** A running development clone whose access log is `$logAge` seconds old (null: no log) and whose watch began `$watchAge` seconds ago (null: never). */
 function idleClone(object $test, string $name, ?int $logAge = 7_200, bool $taskOwned = false, ?int $watchAge = 7_200): Instance
 {
-    $owner = $taskOwned ? Task::query()->forceCreate(['project_id' => $test->project->id, 'title' => 'task', 'brief' => 'Fixture task.', 'status' => 'running'])->id : null;
+    $owner = null;
+    if ($taskOwned) {
+        $owner = Task::query()->forceCreate(['project_id' => $test->project->id, 'title' => 'task', 'brief' => 'Fixture task.', 'status' => 'running'])->id;
+        AgentThread::query()->create(['task_group_id' => $owner, 'role' => 'implementer', 'driver' => 't3', 'runtime_key' => 'task:'.$owner,
+            'external_id' => 'session-'.$owner, 'state' => 'working', 'observed_at' => $test->now]);
+    }
     $clone = Instance::query()->forceCreate(['node_id' => $test->node->id, 'project_id' => $test->project->id, 'name' => $name, 'task_workspace_owner_id' => $owner,
         'checkout_path' => '/workspace/'.$name, 'root' => 'public', 'status' => 'active', 'first_setup_pending' => false, 'source_is_laravel' => true]);
     app(InstanceContainer::class)->reserve($clone, $test->node, $test->default)->update(['power_state' => 'running',

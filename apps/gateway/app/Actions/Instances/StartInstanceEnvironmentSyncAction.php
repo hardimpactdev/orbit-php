@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Actions\Instances;
 
-use App\Actions\Operations\StartOperationAction;
 use App\Domain\Instances\Deployment\ProductionContainerRelease;
 use App\Domain\Instances\Environment\ContainerConnectionEnvironment;
 use App\Domain\Instances\Environment\InstanceEnvironmentContextResolver;
@@ -12,7 +11,6 @@ use App\Domain\Instances\Environment\NativeInstanceEnvironmentSync;
 use App\Domain\Instances\Environment\ObservedInstanceEnvironment;
 use App\Domain\Instances\Environment\RustInstanceEnvironmentSync;
 use App\Domain\Instances\InstanceContainer;
-use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Shared\ResourceOperationException;
 use App\Models\Instance;
@@ -22,7 +20,7 @@ use Illuminate\Support\Facades\DB;
 
 final readonly class StartInstanceEnvironmentSyncAction
 {
-    public function __construct(private StartOperationAction $operations, private OperationIdempotency $idempotency,
+    public function __construct(private OperationIdempotency $idempotency,
         private InstanceEnvironmentContextResolver $contexts, private NativeInstanceEnvironmentSync $sync, private ObservedInstanceEnvironment $observed) {}
 
     /**
@@ -43,9 +41,6 @@ final readonly class StartInstanceEnvironmentSyncAction
             return $replay;
         }
         InstanceContainer::assertCheckout($instance);
-        if (app(DirectOperation::class)->definition('instance.sync_environment') === null) {
-            throw new ResourceOperationException('operation.kind_unavailable', 'Native environment synchronization is unavailable.', 409);
-        }
 
         return DB::transaction(function () use ($instance, $caller, $requestId, $force): Operation {
             $target = ProductionContainerRelease::target($instance->refresh());
@@ -53,7 +48,8 @@ final readonly class StartInstanceEnvironmentSyncAction
             if (! $instance->environmentValues()->exists()) {
                 throw new ResourceOperationException('env.configuration_missing', 'Import or store environment configuration before synchronization.', 409);
             }
-            // For a release container the locked guest checks the real file and its tracked status.
+            // A host checkout's file is checked here from the key names the Node agent reports. In a serving release container
+            // the engine's planner reads each live file's key names and Git's tracked status before its first write.
             $testingSkip = $target === null ? $this->observed->admit($instance, $context, $force) : null;
             // The serving release keeps the Valkey routes it was selected with; a changed route needs a deploy.
             $input = ['instance_id' => $instance->id, 'direct_environment' => $this->sync->plan($context, includeRuntime: $target === null, testingSkip: $testingSkip,
@@ -62,14 +58,12 @@ final readonly class StartInstanceEnvironmentSyncAction
                 $input['production_control'] = $target;
                 $input['force'] = $force;
             }
-            // A host checkout or production home runs on the Rust engine, or is refused with nothing recorded. The serving
-            // release keeps its locked control helper until its engine planner lands.
-            if ($target === null) {
-                return app(RustInstanceEnvironmentSync::class)->admit($context, $input, $caller, $requestId);
-            }
 
-            return $this->operations->execute('instance.sync_environment', 'instance', $instance->id, $instance->node_id,
-                $input, $caller, $requestId);
+            // Every placement runs on the Rust engine, or is refused with nothing recorded: a host checkout or production home
+            // as a bound receipt graph, the serving release container through the engine's planner.
+            return $target === null
+                ? app(RustInstanceEnvironmentSync::class)->admit($context, $input, $caller, $requestId)
+                : app(RustInstanceEnvironmentSync::class)->admitRelease($context, $instance, $input, $caller, $requestId);
         });
     }
 }

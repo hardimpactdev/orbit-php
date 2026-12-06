@@ -98,7 +98,7 @@ Include `vault` in `ORBIT_RUST_FAMILIES` to opt in to keep-items teardown. Keep 
 
 Set `ORBIT_RUST_ANALYTICS_DISABLE_SOCKET` on PHP to the listener configured by Rust's `SPIKE_ANALYTICS_DISABLE_SOCKET` to opt in to record-only Analytics detachment. Set `SPIKE_ANALYTICS_DISABLE_GATEWAY` on Rust to the deployed PHP Gateway directory so the private planner reads the same configuration. The Gateway engine subscriber relays the committed notices.
 
-Set `ORBIT_RUST_METRICS_EXPORTER_PREFERENCE=1` on PHP to opt in to [preference-only exporter Operations](/reference/gateway-engine#preference-only-metrics-exporter-operations-in-the-development-spike). The PHP engine subscriber and Rust worker share `ORBIT_RUST_ENGINE_SOCKET` and the Gateway database. Keep both running until admitted Operations settle after clearing the opt-in.
+The [Metrics exporter Operations](/reference/gateway-engine#metrics-exporter-operations) require the PHP engine subscriber and Rust worker to share `ORBIT_RUST_ENGINE_SOCKET` and the Gateway database.
 
 ## Where the file lives
 

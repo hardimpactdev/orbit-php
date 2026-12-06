@@ -168,6 +168,39 @@ fn authorized_key_preserves_options_comments_unmanaged_bytes_and_mode() {
 }
 
 #[test]
+fn authorized_key_absent_removes_every_copy_and_keeps_other_bytes() {
+    let system = Fake::new();
+    let mut blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+    blob.extend([1; 32]);
+    let key = format!("ssh-ed25519 {}", STANDARD.encode(&blob));
+    *blob.last_mut().expect("public key byte") = 2;
+    let other = format!("ssh-ed25519 {} someone else", STANDARD.encode(&blob));
+    let before = format!(
+        "# local entry\n{key} orbit gateway\nfrom=\"10.0.0.1\",no-pty {key} orbit copy\n{other}\n# no trailing newline"
+    );
+    system.write("/authorized_keys", before.as_bytes());
+    let input = json!({
+        "path": "/authorized_keys", "key": format!("{key} any comment"), "state": "absent",
+        "owner": {"user": "self", "group": "self", "mode": "0600"},
+    });
+    assert_eq!(authorized_key_ensure(&system, &input).expect("remove"), 2);
+    assert_eq!(
+        system.read("/authorized_keys"),
+        format!("# local entry\n{other}\n# no trailing newline").as_bytes(),
+        "every other byte stays"
+    );
+    assert_eq!(authorized_key_ensure(&system, &input).expect("repeat"), 0);
+    let missing = json!({
+        "path": "/missing_keys", "key": key, "state": "absent",
+        "owner": {"user": "self", "group": "self", "mode": "0600"},
+    });
+    assert_eq!(authorized_key_ensure(&system, &missing).expect("no file holds no key"), 0);
+    let mut wrong = input;
+    wrong["state"] = json!("removed");
+    assert!(authorized_key_ensure(&system, &wrong).is_err());
+}
+
+#[test]
 fn sealed_file_checks_recipient_expected_revision_and_match_only_output() {
     let system = Fake::new();
     fs::set_permissions(system.root(), fs::Permissions::from_mode(0o700))

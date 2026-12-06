@@ -67,6 +67,8 @@ The failed phase remains in `result.failed_phase`. The Operation's error detail 
 
 On an [Instance container host](/reference/development-containers#trust), the roles phase also lists in `result.browser_trust` each container that got no Chromium trust store: its `container` (`<project>/<name>`) and its `reason`. Such a container never fails the converge. The list is empty when every running, stopped or frozen container has its store. A container in another state, such as `Error`, is left out of the whole files step and of this list.
 
+A T3 restart waits while that container's Conn Server has an open run. The result lists those containers in `t3_restart_deferred`. The Node records the time of the first deferral with its converge state. The fleet pass converges the Node again after each retry. One hour after the first deferral, the pass stops and Doctor reports `node.converge_deferred`, naming each listed container. A converge that finds every such run idle restarts T3 and clears the record.
+
 <div className="flow-at" data-chart="node/converge"></div>
 
 ## Errors

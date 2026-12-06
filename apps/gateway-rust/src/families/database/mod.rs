@@ -29,7 +29,6 @@ pub(super) fn register(routing: &mut Routing) {
     create::register(routing);
     destroy::register(routing);
     public_sql::register(routing);
-    read::register(routing);
     server_close::register(routing);
     server_create::register(routing);
     server_destroy::register(routing);

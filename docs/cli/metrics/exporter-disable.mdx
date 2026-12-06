@@ -12,7 +12,14 @@ orbit metrics:exporter:disable <node> [--json]
 | --- | --- | --- |
 | `node` | yes | Node ID or name. |
 
-The command fails with `metrics.exporter_node_inactive` for a Node that is not active. It fails with `node.role_conflict` for the Metrics Node.
+The Gateway returns HTTP 202 with an Operation from `DELETE /api/v1/metrics/exporters/{node}`. MCP exposes the same change through `metrics-exporter-disable`. Follow the Operation until it ends. Without a Metrics Node, the Operation stores the disabled preference and returns `preference_only: true`.
+
+With a Metrics Node, Orbit withdraws the member's scrape targets and confirms their absence before cleaning up the member. It preserves preinstalled packages, operator-managed services, and legacy untagged firewall rules. The result lists preserved resources in `residue`.
+
+- `metrics.exporter_node_inactive` applies to an inactive Node. `node.role_conflict` applies to the Metrics Node.
+- `metrics.executor_unavailable` (409) lists the Nodes to base-converge in `details.converge`.
+- `metrics.exporter_footprint_foreign` (409) identifies a managed path whose ownership Orbit cannot verify.
+- `operation.target_busy` (409) means another Metrics change holds the fence. Retry after it settles.
 
 ## How it works
 

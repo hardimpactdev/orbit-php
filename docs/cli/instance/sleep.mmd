@@ -11,7 +11,8 @@ sequenceDiagram
     participant I as Guest<br/>Incus and cgroups
 
     Caller->>GW: Request sleep<br/>API, MCP, idle sweep, or Conn
-    GW->>GW: Check access and state<br/>Lifecycle and active tasks
+    GW->>GW: Check access and state<br/>Lifecycle work and task liveness
+    %%> An active task can release the guard after its latest session fails or goes stale. A done session still blocks sleep between turns.
     GW->>N: Read the live guest<br/>Check executor capabilities
     N->>E: Signed instance read
     E->>I: Read Incus identity<br/>Project, name and UUID

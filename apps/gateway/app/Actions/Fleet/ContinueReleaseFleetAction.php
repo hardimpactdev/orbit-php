@@ -24,6 +24,7 @@ use App\Domain\GatewayReleases\GatewayReleaseLayout;
 use App\Domain\GatewayReleases\GatewayVersion;
 use App\Domain\Instances\NestedFleetRefresh;
 use App\Domain\Nodes\ManagedNodeEligibility;
+use App\Domain\Nodes\NodeConvergeDeferral;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Proof\ProofSeeds;
@@ -669,7 +670,10 @@ final readonly class ContinueReleaseFleetAction
             if ($row['host'] === 'unchanged') {
                 $row['host'] = 'converged';
             }
-            if (($roleOperation->result['t3_restart_deferred'] ?? []) !== []) {
+            $deferred = array_values(array_filter(is_array($roleOperation->result['t3_restart_deferred'] ?? null) ? $roleOperation->result['t3_restart_deferred'] : [], is_string(...)));
+            if ($deferred !== []) {
+                // An open Conn Server run holds the restart. After one hour from the first deferral the pass stops (NodeConvergeDeferral).
+                $this->pastDeferralDeadline($node, $deferred);
                 $row['status'] = 'pending';
                 if ($roleOperation->finished_at?->gt(now()->subSeconds(FleetReleaseLag::RetryAfterSeconds))) {
                     return FleetReleaseLag::RetryAfterSeconds;
@@ -711,6 +715,19 @@ final readonly class ContinueReleaseFleetAction
         $row['status'] = 'current';
 
         return null;
+    }
+
+    /**
+     * A pass stops if its converge still reports a T3 deferral past the deadline. Doctor names the affected containers.
+     *
+     * @param  list<string>  $containers
+     */
+    private function pastDeferralDeadline(Node $node, array $containers): void
+    {
+        $deferral = app(NodeConvergeDeferral::class);
+        if ($deferral->expired($node)) {
+            throw new ResourceOperationException('node.converge_deferred', $deferral->finding($node, $containers), 409);
+        }
     }
 
     /** @param array<string,mixed> $row */

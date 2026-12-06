@@ -11,6 +11,8 @@ use App\Domain\Metrics\MetricsExporterProjection;
 use App\Domain\Metrics\MetricsFirewallExpectationProvider;
 use App\Domain\Metrics\MetricsFleetRuntimeMaterial;
 use App\Domain\Metrics\MetricsStatusReader;
+use App\Domain\Metrics\MetricsReceiptProjections;
+use App\Domain\Operations\DirectReceiptContribution;
 use App\Domain\Operations\OperationSecretSource;
 use App\Infrastructure\Caddy\Build\NodeCaddySiteSource;
 use App\Infrastructure\Caddy\Build\Sources\MetricsCaddySiteSource;
@@ -39,6 +41,7 @@ final class MetricsServiceProvider extends ServiceProvider
 
     public function register(): void
     {
+        $this->app->tag(MetricsReceiptProjections::class, DirectReceiptContribution::class);
         $this->app->tag(MetricsFleetRuntimeMaterial::class, OperationSecretSource::class);
         $this->app->tag([ServiceMetricsCaddySiteSource::class], NodeCaddySiteSource::class);
         $this->app->tag([MetricsCaddySiteSource::class], NodeCaddySiteSource::class);

@@ -72,6 +72,8 @@ A `POST` that refuses any body carries `x-orbit-bodyless`, so its MCP tool sends
 
 `GET /api/v1/projects` and `project-list` return each Project as `allOf` the `Project` schema and the `ProjectSummary` schema (`repository`, `node_name`, `icon`, `color`, `instance_count`), described in [Project summary](/reference/projects#project-summary). `bin/docs-openapi` maps the action to both schemas by hand, because the response merges two data classes.
 
+`GET /api/v1/ci/runners` returns the collected GitHub job window with nullable `github_observed_at` and each CI Node with nullable `runner_state.observed_at`. An unavailable source is marked inline in the HTTP 200 response. See [CI runner view](/reference/ci-runner-view#read-the-view) for the collection intervals and error codes.
+
 ## Typed client contract rules
 
 `bin/docs-openapi` generates exact request, response, error, and authentication schemas for every route under `/api/v1/conn` and the six operations Conn calls outside it (`operation-show`, `instance-wake`, `realtime-show`, `realtime-auth`, `task-insights`, and `project-list`).

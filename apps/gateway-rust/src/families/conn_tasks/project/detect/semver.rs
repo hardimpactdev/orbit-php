@@ -504,9 +504,13 @@ fn parse_range(range: &str) -> Option<Vec<Comparator>> {
         .into_iter()
         .map(|comp| replace(&p.gte0, js_trim(comp), false, |_| String::new()))
         .collect::<Vec<_>>();
+    // node-semver builds every comparator before it looks for the null set, so a later invalid one still invalidates the range.
+    let comparators = list
+        .iter()
+        .map(|raw| Comparator::parse(raw))
+        .collect::<Option<Vec<_>>>()?;
     let mut values: Vec<Comparator> = Vec::new();
-    for raw in &list {
-        let comparator = Comparator::parse(raw)?;
+    for comparator in comparators {
         if comparator.value == "<0.0.0-0" {
             return Some(vec![comparator]);
         }

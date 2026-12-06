@@ -22,7 +22,6 @@ use App\Models\DatabaseConnection;
 use App\Models\DatabaseServer;
 use App\Models\DatabaseUser;
 use App\Models\Instance;
-use App\Models\Operation;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -51,11 +50,6 @@ final readonly class CreateServerDatabaseAction
         private RecordDatabaseOperationAction $operations,
         private RetryDatabaseCreateAction $retries,
     ) {}
-
-    public function execute(CreateServerDatabaseData $data, ?string $createdBy): Operation
-    {
-        return DB::transaction(fn (): Operation => $this->operations->start($this->prepare($data, $createdBy)));
-    }
 
     public function prepare(CreateServerDatabaseData $data, ?string $createdBy): PreparedDatabaseOperation
     {

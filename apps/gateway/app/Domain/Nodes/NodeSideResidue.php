@@ -20,9 +20,9 @@ namespace App\Domain\Nodes;
  */
 final readonly class NodeSideResidue
 {
-    private const string EXPORTER = 'Metrics node exporter package, its Orbit systemd drop-in and its firewall rule for port 9100';
+    public const string EXPORTER = 'Metrics node exporter package, its Orbit systemd drop-in and its firewall rule for port 9100';
 
-    private const string AGENT = 'Node agent, its systemd unit, binary, and /etc/orbit/agent configuration';
+    public const string AGENT = 'Node agent, its systemd unit, binary, and /etc/orbit/agent configuration';
 
     /** The node is gone from Orbit, so nothing on it is managed any more. */
     public const string FOLLOW_UP_NODE_REMOVED = 'Discard this node, or clear only the leftovers listed above by hand once it is reachable.';
@@ -59,7 +59,7 @@ final readonly class NodeSideResidue
     }
 
     /** @return list<string> */
-    private function forRole(RoleName $role): array
+    public function forRole(RoleName $role): array
     {
         return match ($role) {
             RoleName::AppDev => [

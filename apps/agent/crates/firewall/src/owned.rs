@@ -761,16 +761,19 @@ pub fn ensure(ufw: &impl Ufw, input: Input) -> Result<u32, Failure> {
 ///
 /// # Errors
 ///
-/// `firewall.input_invalid` unless the prefix has a comment's shape ([`exact_comment`]); `firewall.read_failed`;
+/// An empty prefix selects only untagged records. A nonempty prefix must have a comment's shape ([`exact_comment`]).
+/// `firewall.input_invalid` for invalid input; `firewall.read_failed`;
 /// `firewall.output_too_large` past [`MAX_RULES`].
 pub fn list(ufw: &impl Ufw, input: &serde_json::Value) -> Result<Listed, Failure> {
     let prefix = serde_json::from_value::<ListInput>(input.clone())
         .ok()
-        .filter(|input| exact_comment(&input.comment_prefix))
+        .filter(|input| input.comment_prefix.is_empty() || exact_comment(&input.comment_prefix))
         .ok_or(Failure::from(BAD))?
         .comment_prefix;
     let mut rules: Vec<Entry> = Vec::new();
-    for record in records(ufw, usable(ufw)?)?.iter().filter(|record| record.comment.starts_with(&prefix)) {
+    for record in records(ufw, usable(ufw)?)?.iter().filter(|record| {
+        if prefix.is_empty() { record.comment.is_empty() } else { record.comment.starts_with(&prefix) }
+    }) {
         let entry = tuple(record)
             .map_or_else(|| Entry::Unaddressable { unaddressable: true, comment: record.comment.clone() }, Entry::Rule);
         if !rules.contains(&entry) {

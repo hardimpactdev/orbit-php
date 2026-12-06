@@ -133,6 +133,8 @@ mod postgres_removal;
 mod sql_create;
 mod sql_dump;
 mod sql_load;
+mod sql_read;
+mod sqlite_read;
 mod valkey;
 mod snapshot;
 mod systemd_bus;
@@ -264,6 +266,8 @@ pub use sql_create::{
     database_schema_create,
 };
 pub use sql_load::{database_dump_load_read, database_dump_load_start};
+pub use sql_read::database_sql_read;
+pub use sqlite_read::{helper as sqlite_read_helper, SUBCOMMAND as SQLITE_READ_SUBCOMMAND};
 pub use postgres_managed::{postgres_catalog_read, postgres_row_update};
 pub use postgres_removal::{postgres_database_drop, postgres_database_guard, postgres_role_drop, postgres_role_read};
 pub use valkey::{valkey_acl_file_create, valkey_acl_user_ensure, valkey_config_read, valkey_endpoint_authenticate, valkey_endpoint_read};
@@ -979,154 +983,161 @@ pub(crate) fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
+/// The table that [`features`] answers. A static, so a new feature adds a line here and never lengthens the function.
+static FEATURES: &[(u8, &str, &[&str])] = &[
+    // `account.ensure` takes `assign` when a uid or gid is omitted, and `state: group` for one standalone group.
+    (5, "account.ensure", &["account.ensure_assigned"]),
+    (5, "account.ensure", &["account.ensure_guest_member"]),
+    (5, "account.read", &["account.read_group"]),
+    // `laravel.config.cache` without `at`: one host release's existing cache on the Node, as its non-root account.
+    (5, "laravel.config.cache", &["laravel.config.cache_node"]),
+    (5, "archive.pack", &["archive.pack.checkout", "archive.pack.source_identity"]),
+    (5, "archive.unpack.new", &["archive.unpack.new.at", "archive.unpack.new.replace_empty"]),
+    // `posix.acl.ensure` takes `scope: tree`, one entry over one folder tree (docs/reference/executor.md#primitives).
+    (5, "posix.acl.ensure", &["posix.acl.tree"]),
+    // `posix.acl.ensure` takes the tree options `mask`, `owner` and `walk` and answers the typed skip counts.
+    (5, "posix.acl.ensure", &["posix.acl.tree_options"]),
+    // `posix.acl.ensure` takes `hard_links: change`: the tree walk changes a plain file of more than one name, as `setfacl -R`.
+    (5, "posix.acl.ensure", &["posix.acl.tree_hard_links"]),
+    // `config.apply` takes a `sudoers` validator: `visudo -c -f` on the candidate set, before any live write, with no command from the order.
+    (5, "config.apply", &["config.apply_sudoers", "config.caddy_staged_publication", "config.apply_guarded_link"]),
+    // `systemd.unit.ensure` takes `strict` and its fields `report` and `final_stop`, and an absent `state` with it. A strict
+    // order runs the process family's calls, each with its own limit (`strict_parity`), which an executor without it does not.
+    (5, "systemd.unit.ensure", &["systemd.unit.strict", "systemd.unit.strict_parity"]),
+    // `systemd.unit.restart` takes `parity` and its fields `enabled`, `expect_invocation`, `call_ms`, `polls` and `poll_ms`: the
+    // unit branch of `process.restart`, once per order with its journaled note.
+    (5, "systemd.unit.restart", &["systemd.unit.restart_parity", "systemd.unit.restart_guest_guard", "systemd.unit.restart_guest_members"]),
+    // `systemd.unit.read` takes `replay: "first"`: the journal answers its first answer to every later delivery of its order.
+    (5, "systemd.unit.read", &["systemd.unit.read_replay"]),
+    (5, "systemd.unit.read", &["systemd.unit.read_runtime", "systemd.unit.read_guest_processes", "systemd.unit.read_template"]),
+    (5, "systemd.unit.read", &["systemd.unit.read_stability"]),
+    // `stability: true` with `at`: the same observation of one service inside a running guest.
+    (5, "systemd.unit.read", &["systemd.unit.read_stability_at"]),
+    (5, "file.download.ensure", &["file.download.ensure_expected_digest"]),
+    (5, "systemd.unit.read", &["systemd.unit.read_guest_diagnostics"]),
+    (5, "systemd.unit.read", &["systemd.unit.read_effective"]),
+    (5, "tcp.listen.read", &["tcp.listen.read_at"]),
+    (5, "systemd.unit.read", &["systemd.unit.read_guest_runtime"]),
+    (5, "systemd.unit.read", &["systemd.unit.read_guest_active_services"]),
+    // `file.read` takes `content: {offset, length}`: one range of a plain file's bytes, beside the whole file's digest.
+    (5, "file.read", &["file.read_content", "file.read_link_revision"]),
+    (5, "file.read", &["file.read_root"]),
+    // `file.read` takes `dotenv_keys` with `at`: one plain guest file's owner, mode and dotenv names, never a value.
+    (5, "file.read", &["file.read.guest_dotenv_keys"]),
+    // `http.probe` takes `at`: the Node's curl reads the answer in one Incus instance's network namespace, without a proxy.
+    (5, "http.probe", &["http.probe.at", "http.probe.namespace"]),
+    (5, "tcp.connect.read", &["tcp.connect.read_at", "tcp.connect.read_namespace"]),
+    (5, "http.probe", &["http.probe.guest_exec"]),
+    (5, "http.probe", &["http.probe.guest_account"]),
+    // `http.probe` takes `method`, `body`, `headers` and `insecure`: a `GET` or `POST` with its body on curl's standard input,
+    // and a 2xx final status.
+    (5, "http.probe", &["http.probe.request"]),
+    // `http.probe` takes `prefix`: text the body must start with.
+    (5, "http.probe", &["http.probe.prefix"]),
+    // `http.probe` takes `answer: "body"`: the answer that met the expectation returns `{"body"}`, fitted to one reply.
+    (5, "http.probe", &["http.probe.body"]),
+    (5, "http.probe", &["http.probe.expect"]),
+    (5, "http.probe", &["http.probe.status_mode"]),
+    // `file.read` takes `at`: the path inside one Incus instance on the Node, read through `incus file` alone.
+    (5, "file.read", &["file.read_at"]),
+    (5, "file.read", &["file.read_guest_prefix"]),
+    (5, "file.ensure", &["file.ensure_metadata"]),
+    // `file.ensure` takes `expect_absent` for publication and `from_revision` for removal.
+    (5, "file.ensure", &["file.ensure.path_guard"]),
+    // `file.ensure` takes `owner_line`: a live file must hold that line (the order's own marker), a missing one is written.
+    (5, "file.ensure", &["file.ensure.owner_line"]),
+    (5, "file.sealed.ensure", &["file.sealed.ensure_numeric_owner"]),
+    // `file.sealed.ensure` opens a recipient file in base64 text, as converge writes it, beside the raw 32 bytes.
+    (5, "file.sealed.ensure", &["file.sealed.ensure_recipient_base64"]),
+    (5, "file.private.match", &["file.private.match_numeric_owner"]),
+    (5, "postgres.role.create", &["postgres.role.create_attempt"]),
+    (5, "postgres.database.create", &["postgres.database.create_attempt"]),
+    // database.create (sqlx): the owner and its databases are tagged with the create attempt, so a repeat answers its own.
+    (5, "database.owner.create", &["database.owner.create_attempt"]),
+    (5, "database.schema.create", &["database.schema.create_attempt"]),
+    (5, "postgres.database.guard", &["postgres.database.guard_create_binding"]),
+    (5, "postgres.role.drop", &["postgres.role.drop_create_binding"]),
+    (5, "file.ensure", &["file.ensure.guest_move"]),
+    (5, "file.ensure", &["file.ensure.guest_metadata"]),
+    (5, "file.ensure", &["file.ensure.guest_directory_publish_account"]),
+    (5, "file.ensure", &["file.ensure.guest_directory_copy"]),
+    (5, "file.ensure", &["file.ensure.link_guard"]),
+    (5, "file.ensure", &["file.ensure.guest_path_guard"]),
+    (5, "file.ensure", &["file.ensure.guest_stopped", "file.ensure.guest_link"]),
+    (5, "file.ensure", &["file.ensure.account"]),
+    // `systemd.unit.read` takes `at`: the unit inside one running Incus instance, read as root through `incus exec`.
+    (5, "systemd.unit.read", &["systemd.unit.read_at"]),
+    // `systemd.unit.restart` takes `at`: the unit inside one running Incus instance, restarted as root through `incus exec`.
+    (5, "systemd.unit.restart", &["systemd.unit.restart_at"]),
+    // `systemd.unit.restart` takes `reset_failed: true`: a unit the first read finds `failed` is reset before its restart.
+    (5, "systemd.unit.restart", &["systemd.unit.restart_reset_failed"]),
+    // `systemd.unit.signal` takes `at`: the unit inside one running Incus instance, signalled as root through `incus exec`.
+    (5, "systemd.unit.signal", &["systemd.unit.signal_at"]),
+    // `file.line.ensure` takes `at`: one file inside one Incus instance, through `incus file` alone.
+    (5, "file.line.ensure", &["file.line.ensure_at", "file.line.ensure_existing", "file.line.ensure_first_key"]),
+    (5, "file.line.ensure", &["file.line.ensure_section_insert"]),
+    (5, "wireguard.dns_hook.ensure", &["wireguard.dns_hook.insert"]),
+    // `json.ensure` takes `at`: one JSON file inside one Incus instance, through `incus file` alone.
+    (5, "json.ensure", &["json.ensure_at", "json.ensure_stopped"]),
+    // `systemd.unit.ensure` takes `at` with `strict`: the unit inside one running Incus instance, through `incus exec`, with
+    // `daemon-reload` there when systemd reports `NeedDaemonReload=yes` for it.
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_at", "systemd.unit.ensure_uuid"]),
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_activity_at"]),
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_preserve_enabled"]),
+    // `systemd.unit.ensure` takes `reset_failed`: a failed unit is cleared and not started, including one systemd has not loaded.
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_reset_failed", "systemd.unit.ensure_expected_identity"]),
+    // `systemd.unit.ensure` takes `try_restart` and `from_invocation`: the read immediately before `try-restart` must still be
+    // that invocation. The command itself is not conditional on it, and a stopped unit stays stopped.
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_try_restart", "systemd.unit.ensure_try_restart_at"]),
+    // `file.read` takes `filesystem: true`: the type of the file system that holds the path (`fstatfs`), also inside one
+    // running Incus instance under its init's root.
+    (5, "file.read", &["file.read_filesystem"]),
+    // `file.read` takes `seal_to` with `content`: the range comes back sealed to that X25519 key, never in clear.
+    (5, "file.read", &["file.read_sealed"]),
+    (5, "file.read", &["file.read_sealed_guard"]),
+    // `file.read` takes `entries`: the stored symlink target or a directory's names, bounded, without following the path.
+    (5, "file.read", &["file.read_entries", "file.read_guest_entries"]),
+    (5, "file.read", &["file.read_resolve"]),
+    (5, "file.executable.version", &["file.executable.version_typed_probe"]),
+    (5, "archive.unpack", &["archive.unpack_owner"]),
+    (5, "file.ensure", &["file.ensure_expected_link"]),
+    (5, "file.read", &["file.read.guest_entries"]),
+    (5, "file.read", &["file.read.guest_line_prefix"]),
+    (5, "vite.node.install", &["vite.node.guest_proxy"]),
+    (5, "conn.project.ensure", &["conn.project.guest"]),
+    (5, "conn.guest_session.issue", &["conn.guest_session.verify"]),
+    (5, "ca.trust.ensure", &["ca.trust.ensure_guest_bundle", "ca.trust.ensure_guest_nss"]),
+    (5, "file.ensure", &["file.ensure.link_at", "file.ensure.private_at"]),
+    (5, "file.read", &["file.read_entries_at"]),
+    (5, "file.stat", &["file.stat.guest_revision"]),
+    (5, "file.stat", &["file.stat.guest_permissions"]),
+    (5, "file.stat", &["file.stat.guest_metadata"]),
+    // A refresh can require a package index, and a package ensure can verify its pin without writing.
+    (5, "apt.index_refresh", &["apt.index_refresh_require_packages", "apt.index_refresh_all_sources"]),
+    (5, "apt.apply", &["apt.apply_local_archive"]),
+    (5, "package.ensure", &["package.ensure_verify_only"]),
+    // `hostname.ensure` takes `at`: one running Incus instance's `/etc/hostname` through `incus file`, and its kernel name in
+    // its init's UTS namespace.
+    (5, "hostname.ensure", &["hostname.ensure_at"]),
+    // `dotenv.ensure` takes `at`: one regular file inside one local container. The user's id is that instance's own.
+    (5, "dotenv.ensure", &["dotenv.ensure_at"]),
+    (5, "dotenv.ensure", &["dotenv.ensure_guest_report", "dotenv.ensure_guest_literal"]),
+    // `systemd.unit.restart` takes `at: {instance, socket_root, socket}`: the unit inside an instance of an inner Incus,
+    // restarted through that Incus's exec API.
+    (5, "systemd.unit.restart", &["systemd.unit.restart_at_nested"]),
+    // `systemd.manager.ensure` takes `files`: one nonce for unit files `show '*'` omits, reloaded once and recorded.
+    (5, "systemd.manager.ensure", &["systemd.manager.ensure_files"]),
+    (5, "systemd.manager.ensure", &["systemd.manager.ensure_force", "systemd.manager.ensure_force_at", "systemd.manager.ensure_environment_at"]),
+    // `resolved.link.ensure` takes `state: "reverted"`: `resolvectl revert` of one link behind its two guards.
+    (5, "resolved.link.ensure", &["resolved.link.ensure_revert"]),
+    // `ssh.authorized_key.ensure` takes `state: "absent"`: every line holding the key goes, every other byte stays.
+    (5, "ssh.authorized_key.ensure", &["ssh.authorized_key.ensure_absent"]),
+];
+
 /// The optional inputs that this family's actions take, each with its block of the capability report and the wire name of the action that takes
 /// it: the report (`features`) names those of the enabled actions, block by block, and the Gateway sends an input only to a
 /// Node that names it.
 #[must_use]
 pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
-    &[
-        // `account.ensure` takes `assign` when a uid or gid is omitted, and `state: group` for one standalone group.
-        (5, "account.ensure", &["account.ensure_assigned"]),
-        (5, "account.ensure", &["account.ensure_guest_member"]),
-        (5, "account.read", &["account.read_group"]),
-        // `laravel.config.cache` without `at`: one host release's existing cache on the Node, as its non-root account.
-        (5, "laravel.config.cache", &["laravel.config.cache_node"]),
-        (5, "archive.pack", &["archive.pack.checkout", "archive.pack.source_identity"]),
-        (5, "archive.unpack.new", &["archive.unpack.new.at", "archive.unpack.new.replace_empty"]),
-        // `posix.acl.ensure` takes `scope: tree`, one entry over one folder tree (docs/reference/executor.md#primitives).
-        (5, "posix.acl.ensure", &["posix.acl.tree"]),
-        // `posix.acl.ensure` takes the tree options `mask`, `owner` and `walk` and answers the typed skip counts.
-        (5, "posix.acl.ensure", &["posix.acl.tree_options"]),
-        // `posix.acl.ensure` takes `hard_links: change`: the tree walk changes a plain file of more than one name, as `setfacl -R`.
-        (5, "posix.acl.ensure", &["posix.acl.tree_hard_links"]),
-        // `config.apply` takes a `sudoers` validator: `visudo -c -f` on the candidate set, before any live write, with no command from the order.
-        (5, "config.apply", &["config.apply_sudoers", "config.caddy_staged_publication", "config.apply_guarded_link"]),
-        // `systemd.unit.ensure` takes `strict` and its fields `report` and `final_stop`, and an absent `state` with it. A strict
-        // order runs the process family's calls, each with its own limit (`strict_parity`), which an executor without it does not.
-        (5, "systemd.unit.ensure", &["systemd.unit.strict", "systemd.unit.strict_parity"]),
-        // `systemd.unit.restart` takes `parity` and its fields `enabled`, `expect_invocation`, `call_ms`, `polls` and `poll_ms`: the
-        // unit branch of `process.restart`, once per order with its journaled note.
-        (5, "systemd.unit.restart", &["systemd.unit.restart_parity", "systemd.unit.restart_guest_guard", "systemd.unit.restart_guest_members"]),
-        // `systemd.unit.read` takes `replay: "first"`: the journal answers its first answer to every later delivery of its order.
-        (5, "systemd.unit.read", &["systemd.unit.read_replay"]),
-        (5, "systemd.unit.read", &["systemd.unit.read_runtime", "systemd.unit.read_guest_processes", "systemd.unit.read_template"]),
-        (5, "systemd.unit.read", &["systemd.unit.read_stability"]),
-        // `stability: true` with `at`: the same observation of one service inside a running guest.
-        (5, "systemd.unit.read", &["systemd.unit.read_stability_at"]),
-        (5, "file.download.ensure", &["file.download.ensure_expected_digest"]),
-        (5, "systemd.unit.read", &["systemd.unit.read_guest_diagnostics"]),
-        (5, "systemd.unit.read", &["systemd.unit.read_effective"]),
-        (5, "tcp.listen.read", &["tcp.listen.read_at"]),
-        (5, "systemd.unit.read", &["systemd.unit.read_guest_runtime"]),
-        (5, "systemd.unit.read", &["systemd.unit.read_guest_active_services"]),
-        // `file.read` takes `content: {offset, length}`: one range of a plain file's bytes, beside the whole file's digest.
-        (5, "file.read", &["file.read_content", "file.read_link_revision"]),
-        (5, "file.read", &["file.read_root"]),
-        // `http.probe` takes `at`: the Node's curl reads the answer in one Incus instance's network namespace, without a proxy.
-        (5, "http.probe", &["http.probe.at", "http.probe.namespace"]),
-        (5, "tcp.connect.read", &["tcp.connect.read_at", "tcp.connect.read_namespace"]),
-        (5, "http.probe", &["http.probe.guest_exec"]),
-        (5, "http.probe", &["http.probe.guest_account"]),
-        // `http.probe` takes `method`, `body`, `headers` and `insecure`: a `GET` or `POST` with its body on curl's standard input,
-        // and a 2xx final status.
-        (5, "http.probe", &["http.probe.request"]),
-        // `http.probe` takes `prefix`: text the body must start with.
-        (5, "http.probe", &["http.probe.prefix"]),
-        // `http.probe` takes `answer: "body"`: the answer that met the expectation returns `{"body"}`, fitted to one reply.
-        (5, "http.probe", &["http.probe.body"]),
-        (5, "http.probe", &["http.probe.expect"]),
-        (5, "http.probe", &["http.probe.status_mode"]),
-        // `file.read` takes `at`: the path inside one Incus instance on the Node, read through `incus file` alone.
-        (5, "file.read", &["file.read_at"]),
-        (5, "file.read", &["file.read_guest_prefix"]),
-        (5, "file.ensure", &["file.ensure_metadata"]),
-        // `file.ensure` takes `expect_absent` for publication and `from_revision` for removal.
-        (5, "file.ensure", &["file.ensure.path_guard"]),
-        // `file.ensure` takes `owner_line`: a live file must hold that line (the order's own marker), a missing one is written.
-        (5, "file.ensure", &["file.ensure.owner_line"]),
-        (5, "file.sealed.ensure", &["file.sealed.ensure_numeric_owner"]),
-        // `file.sealed.ensure` opens a recipient file in base64 text, as converge writes it, beside the raw 32 bytes.
-        (5, "file.sealed.ensure", &["file.sealed.ensure_recipient_base64"]),
-        (5, "file.private.match", &["file.private.match_numeric_owner"]),
-        (5, "postgres.role.create", &["postgres.role.create_attempt"]),
-        (5, "postgres.database.create", &["postgres.database.create_attempt"]),
-        // database.create (sqlx): the owner and its databases are tagged with the create attempt, so a repeat answers its own.
-        (5, "database.owner.create", &["database.owner.create_attempt"]),
-        (5, "database.schema.create", &["database.schema.create_attempt"]),
-        (5, "postgres.database.guard", &["postgres.database.guard_create_binding"]),
-        (5, "postgres.role.drop", &["postgres.role.drop_create_binding"]),
-        (5, "file.ensure", &["file.ensure.guest_move"]),
-        (5, "file.ensure", &["file.ensure.guest_metadata"]),
-        (5, "file.ensure", &["file.ensure.guest_directory_publish_account"]),
-        (5, "file.ensure", &["file.ensure.guest_directory_copy"]),
-        (5, "file.ensure", &["file.ensure.link_guard"]),
-        (5, "file.ensure", &["file.ensure.guest_path_guard"]),
-        (5, "file.ensure", &["file.ensure.guest_stopped", "file.ensure.guest_link"]),
-        (5, "file.ensure", &["file.ensure.account"]),
-        // `systemd.unit.read` takes `at`: the unit inside one running Incus instance, read as root through `incus exec`.
-        (5, "systemd.unit.read", &["systemd.unit.read_at"]),
-        // `systemd.unit.restart` takes `at`: the unit inside one running Incus instance, restarted as root through `incus exec`.
-        (5, "systemd.unit.restart", &["systemd.unit.restart_at"]),
-        // `systemd.unit.restart` takes `reset_failed: true`: a unit the first read finds `failed` is reset before its restart.
-        (5, "systemd.unit.restart", &["systemd.unit.restart_reset_failed"]),
-        // `systemd.unit.signal` takes `at`: the unit inside one running Incus instance, signalled as root through `incus exec`.
-        (5, "systemd.unit.signal", &["systemd.unit.signal_at"]),
-        // `file.line.ensure` takes `at`: one file inside one Incus instance, through `incus file` alone.
-        (5, "file.line.ensure", &["file.line.ensure_at", "file.line.ensure_existing", "file.line.ensure_first_key"]),
-        (5, "file.line.ensure", &["file.line.ensure_section_insert"]),
-        (5, "wireguard.dns_hook.ensure", &["wireguard.dns_hook.insert"]),
-        // `json.ensure` takes `at`: one JSON file inside one Incus instance, through `incus file` alone.
-        (5, "json.ensure", &["json.ensure_at", "json.ensure_stopped"]),
-        // `systemd.unit.ensure` takes `at` with `strict`: the unit inside one running Incus instance, through `incus exec`, with
-        // `daemon-reload` there when systemd reports `NeedDaemonReload=yes` for it.
-        (5, "systemd.unit.ensure", &["systemd.unit.ensure_at", "systemd.unit.ensure_uuid"]),
-        (5, "systemd.unit.ensure", &["systemd.unit.ensure_activity_at"]),
-        (5, "systemd.unit.ensure", &["systemd.unit.ensure_preserve_enabled"]),
-        // `systemd.unit.ensure` takes `reset_failed`: a failed unit is cleared and not started, including one systemd has not loaded.
-        (5, "systemd.unit.ensure", &["systemd.unit.ensure_reset_failed"]),
-        // `systemd.unit.ensure` takes `try_restart` and `from_invocation`: the read immediately before `try-restart` must still be
-        // that invocation. The command itself is not conditional on it, and a stopped unit stays stopped.
-        (5, "systemd.unit.ensure", &["systemd.unit.ensure_try_restart", "systemd.unit.ensure_try_restart_at"]),
-        // `file.read` takes `filesystem: true`: the type of the file system that holds the path (`fstatfs`), also inside one
-        // running Incus instance under its init's root.
-        (5, "file.read", &["file.read_filesystem"]),
-        // `file.read` takes `seal_to` with `content`: the range comes back sealed to that X25519 key, never in clear.
-        (5, "file.read", &["file.read_sealed"]),
-        (5, "file.read", &["file.read_sealed_guard"]),
-        // `file.read` takes `entries`: the stored symlink target or a directory's names, bounded, without following the path.
-        (5, "file.read", &["file.read_entries", "file.read_guest_entries"]),
-        (5, "file.read", &["file.read_resolve"]),
-        (5, "file.executable.version", &["file.executable.version_typed_probe"]),
-        (5, "archive.unpack", &["archive.unpack_owner"]),
-        (5, "file.ensure", &["file.ensure_expected_link"]),
-        (5, "file.read", &["file.read.guest_entries"]),
-        (5, "file.read", &["file.read.guest_line_prefix"]),
-        (5, "vite.node.install", &["vite.node.guest_proxy"]),
-        (5, "conn.project.ensure", &["conn.project.guest"]),
-        (5, "conn.guest_session.issue", &["conn.guest_session.verify"]),
-        (5, "ca.trust.ensure", &["ca.trust.ensure_guest_bundle", "ca.trust.ensure_guest_nss"]),
-        (5, "file.ensure", &["file.ensure.link_at", "file.ensure.private_at"]),
-        (5, "file.read", &["file.read_entries_at"]),
-        (5, "file.stat", &["file.stat.guest_revision"]),
-        (5, "file.stat", &["file.stat.guest_permissions"]),
-        (5, "file.stat", &["file.stat.guest_metadata"]),
-        // A refresh can require a package index, and a package ensure can verify its pin without writing.
-        (5, "apt.index_refresh", &["apt.index_refresh_require_packages", "apt.index_refresh_all_sources"]),
-        (5, "apt.apply", &["apt.apply_local_archive"]),
-        (5, "package.ensure", &["package.ensure_verify_only"]),
-        // `hostname.ensure` takes `at`: one running Incus instance's `/etc/hostname` through `incus file`, and its kernel name in
-        // its init's UTS namespace.
-        (5, "hostname.ensure", &["hostname.ensure_at"]),
-        // `dotenv.ensure` takes `at`: one regular file inside one local container. The user's id is that instance's own.
-        (5, "dotenv.ensure", &["dotenv.ensure_at"]),
-        (5, "dotenv.ensure", &["dotenv.ensure_guest_report", "dotenv.ensure_guest_literal"]),
-        // `systemd.unit.restart` takes `at: {instance, socket_root, socket}`: the unit inside an instance of an inner Incus,
-        // restarted through that Incus's exec API.
-        (5, "systemd.unit.restart", &["systemd.unit.restart_at_nested"]),
-        // `systemd.manager.ensure` takes `files`: one nonce for unit files `show '*'` omits, reloaded once and recorded.
-        (5, "systemd.manager.ensure", &["systemd.manager.ensure_files"]),
-        (5, "systemd.manager.ensure", &["systemd.manager.ensure_force", "systemd.manager.ensure_force_at", "systemd.manager.ensure_environment_at"]),
-        // `resolved.link.ensure` takes `state: "reverted"`: `resolvectl revert` of one link behind its two guards.
-        (5, "resolved.link.ensure", &["resolved.link.ensure_revert"]),
-    ]
+    FEATURES
 }

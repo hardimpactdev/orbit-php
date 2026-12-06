@@ -12,15 +12,6 @@ return [
             'captures' => ['maintenance' => ['job' => 'observe', 'step' => 'Refresh the findings index', 'field' => 'result', 'artifact' => 'refresh-result']]],
         'projection' => ProjectMaintenanceProjection::class,
         'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^project-dependency-read-[1-9][0-9]*$']]],
-    // project:maintenance:inspect: the update steps run only when something changed or the check is due.
-    'project.detect' => ['workflow' => 'project-maintenance-inspect', 'workflow_inputs' => true,
-        'terminal_result' => ['job' => 'inspect', 'step' => 'Find the updates', 'alternatives' => ['Read the manifest SHAs'], 'native' => true, 'captures' => [
-            'manifests' => ['job' => 'inspect', 'step' => 'Select the changed sources'],
-            'sources' => ['job' => 'inspect', 'step' => 'List the packages', 'field' => 'sources'],
-            'registries' => ['job' => 'inspect', 'step' => 'Check latest, advisories', 'field' => 'checked_at'],
-            'updates' => ['job' => 'inspect', 'step' => 'Find the updates'],
-        ]], 'projection' => ProjectMaintenanceProjection::class,
-        'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^project-dependency-read-[1-9][0-9]*$']]],
     // project:pr-merge: the same Swamp run as task:pr-merge, for a pull request that no Task group watches.
     'project.pr_merge' => ['workflow' => 'operation-task-pr-merge', 'github_token_issuer' => TaskGitHubTokens::class, 'projection' => ProjectPullRequestMergeProjection::class,
         'workflow_inputs' => true,

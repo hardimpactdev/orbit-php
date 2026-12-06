@@ -7,6 +7,7 @@ use App\Domain\Nodes\CiRunnerStateFiles;
 use App\Domain\Nodes\GatewayPrivateDnsInput;
 use App\Domain\Nodes\GatewayPrivateDnsState;
 use App\Domain\Nodes\NativeNodeRoleRemovalInput;
+use App\Domain\Nodes\NodeConvergeDeferral;
 use App\Domain\Nodes\NodeConvergePhaseDigest;
 use App\Domain\Nodes\NodeConvergeProjection;
 use App\Domain\Nodes\NodeConvergeResult;
@@ -524,7 +525,38 @@ it('retains the deferred T3 receipt without crediting its role, then credits an 
     $retry->save();
     $projection->apply($retry, [...$this->native, 'result' => $result + ['t3_restart_deferred' => []]]);
     expect($this->node->refresh()->release_inputs)->toBe(['roles' => [$role->id => str_repeat('a', 64)]])
-        ->and($this->node->converge_digests)->toBe(['roles' => str_repeat('b', 64)]);
+        ->and($this->node->converge_digests)->toBe(['roles' => str_repeat('b', 64)])
+        ->and($this->node->converge_deferral)->toBeNull();
+});
+
+it('keeps the first T3 deferral time until a converge restarts every container', function (): void {
+    $this->travelTo(now()->startOfSecond());
+    $observations = $this->tools->map(fn (Tool $tool): array => ['id' => $tool->id, 'status' => 'installed', 'installed_version' => '2.3.4'])->all();
+    $result = converge_receipt(null, $observations);
+    $projection = app(NodeConvergeProjection::class);
+    $deferred = ['orbit-instances/instance-7'];
+
+    $projection->apply($this->operation, [...$this->native, 'result' => $result + ['t3_restart_deferred' => $deferred]]);
+    $since = $this->node->refresh()->converge_deferral['since'] ?? null;
+    expect($since)->toBe(now()->utc()->toIso8601ZuluString())
+        ->and($this->node->converge_deferral['containers'])->toBe($deferred)
+        ->and(app(NodeConvergeDeferral::class)->expired($this->node))->toBeFalse();
+
+    $this->travel(NodeConvergeDeferral::DeadlineSeconds - 1)->seconds();
+    $again = $this->operation->replicate(['result', 'finished_at'])->forceFill(['status' => OperationStatus::Running]);
+    $again->save();
+    $projection->apply($again, [...$this->native, 'result' => $result + ['t3_restart_deferred' => ['orbit-instances/instance-8']]]);
+    expect($this->node->refresh()->converge_deferral['since'])->toBe($since)
+        ->and($this->node->converge_deferral['containers'])->toBe(['orbit-instances/instance-8'])
+        ->and(app(NodeConvergeDeferral::class)->expired($this->node))->toBeFalse();
+
+    $this->travel(1)->seconds();
+    expect(app(NodeConvergeDeferral::class)->expired($this->node->refresh()))->toBeTrue();
+    $idle = $again->replicate(['result', 'finished_at'])->forceFill(['status' => OperationStatus::Running]);
+    $idle->save();
+    $projection->apply($idle, [...$this->native, 'result' => $result + ['t3_restart_deferred' => []]]);
+    expect($this->node->refresh()->converge_deferral)->toBeNull()
+        ->and(app(NodeConvergeDeferral::class)->expired($this->node))->toBeFalse();
 });
 
 it('records each apt repository by its own reported publication, and leaves one the report does not name', function (?string $failure, array $reported, string $status, ?string $code): void {

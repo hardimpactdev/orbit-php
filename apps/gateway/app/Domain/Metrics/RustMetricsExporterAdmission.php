@@ -37,7 +37,7 @@ final readonly class RustMetricsExporterAdmission
     private const string ManagedMarker = '# Managed by Orbit';
 
     /** How much of a managed file admission reads to find the marker. */
-    private const int HeadBytes = 4096;
+    public const int HeadBytes = 4096;
 
     private const array MetricsActions = ['docker.container.signal', 'docker.promtool.validate', 'file.delete_if_digest', 'file.ensure',
         'file.overwrite_in_place', 'file.read', 'http.probe'];
@@ -204,8 +204,21 @@ final readonly class RustMetricsExporterAdmission
             $steps['check-endpoint-'.$index] = ['node' => $metrics->id, ...self::step('http.probe', ['url' => $check, 'budget_ms' => 30_000])];
         }
 
-        $configuration = ValidatedData::string($runtime['configuration']);
-        $published = self::digest($scraper['prometheus'] ?? null, self::PrometheusConfig);
+        $steps = [...$steps, ...self::prometheusSteps($metrics, $operationId, ValidatedData::string($runtime['configuration']),
+            $scraper['prometheus'] ?? null)];
+        $steps['scrape-target'] = ['node' => $metrics->id, ...self::step('http.probe', [
+            'url' => 'http://127.0.0.1:9090/api/v1/targets?state=active', 'budget_ms' => 60_000,
+            'contains' => ['"'.ValidatedData::string($input['exporter_address']).':9100"'],
+        ])];
+
+        return ['steps' => $steps, 'participants' => $metrics->id === $member->id ? [] : [$metrics->id]];
+    }
+
+    /** @return array<string,array<string,mixed>> */
+    public static function prometheusSteps(Node $metrics, int $operationId, string $configuration, mixed $read): array
+    {
+        $steps = [];
+        $published = self::digest($read, self::PrometheusConfig);
         if ($published === null) {
             self::unavailable([$metrics]);
         }
@@ -221,23 +234,24 @@ final readonly class RustMetricsExporterAdmission
             $steps['publish-prometheus'] = ['node' => $metrics->id, ...self::step('file.overwrite_in_place', [
                 'path' => self::PrometheusConfig, 'from_sha256' => $published, 'content' => ['blob' => ['content' => $configuration]],
             ])];
-            // The signal answers {"id", "started_at", "signal"}: an output receipt, checked for the signal sent.
-            $steps['reload-prometheus'] = ['node' => $metrics->id, ...self::step('docker.container.signal', [
-                'name' => self::PrometheusContainer, 'signal' => 'HUP', 'timeout_seconds' => 20,
-            ]), 'receipt_expect' => ['signal' => 'HUP']];
+            $steps['reload-prometheus'] = self::signal($metrics);
             $steps['remove-prometheus-candidate'] = ['node' => $metrics->id,
                 ...self::step('file.delete_if_digest', ['path' => $candidate, 'sha256' => $desired]), 'cleanup_after' => 'stage-prometheus'];
         }
-        $steps['scrape-target'] = ['node' => $metrics->id, ...self::step('http.probe', [
-            'url' => 'http://127.0.0.1:9090/api/v1/targets?state=active', 'budget_ms' => 60_000,
-            'contains' => ['"'.ValidatedData::string($input['exporter_address']).':9100"'],
-        ])];
+        return $steps;
+    }
 
-        return ['steps' => $steps, 'participants' => $metrics->id === $member->id ? [] : [$metrics->id]];
+    /** @return array<string,mixed> */
+    public static function signal(Node $metrics): array
+    {
+        // The signal answers {"id", "started_at", "signal"}; check the signal sent.
+        return ['node' => $metrics->id, ...self::step('docker.container.signal', [
+            'name' => self::PrometheusContainer, 'signal' => 'HUP', 'timeout_seconds' => 20,
+        ]), 'receipt_expect' => ['signal' => 'HUP']];
     }
 
     /** The digest a plain file holds, null when the path is absent; anything else at a managed path is refused. */
-    private static function digest(mixed $read, string $path): ?string
+    public static function digest(mixed $read, string $path): ?string
     {
         $read = is_array($read) ? $read : [];
         if (($read['state'] ?? null) === 'absent') {
@@ -256,7 +270,7 @@ final readonly class RustMetricsExporterAdmission
      *
      * @param  list<string>  $known
      */
-    private static function owned(mixed $read, string $path, array $known, Node $member): ?string
+    public static function owned(mixed $read, string $path, array $known, Node $member): ?string
     {
         $digest = self::digest($read, $path);
         if ($digest === null || in_array($digest, $known, true)) {
@@ -273,7 +287,7 @@ final readonly class RustMetricsExporterAdmission
     }
 
     /** @param list<Node> $nodes */
-    private static function unavailable(array $nodes): never
+    public static function unavailable(array $nodes): never
     {
         $names = array_map(static fn (Node $node): string => $node->name, $nodes);
         throw new ResourceOperationException('metrics.executor_unavailable',

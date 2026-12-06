@@ -27,6 +27,12 @@ Each row names a retained path, its replacement, and the evidence required befor
 
 Responses keep `vm_power` and `task_vm_id` as `null` and `task_vm_guest` as `false`; consumers must not infer workspace state from them.
 
+## T3 machine-name restarts
+
+The Instance and Node T3 restart commands handled a one-time machine-name update. Their HTTP routes now return 404, and their MCP tool names return the standard unknown-tool error. Read completed `conn.environment_restart` Operations through [Operation show](/cli/operation/show).
+
+The previous [Instance command](https://github.com/hardimpactdev/orbit/blob/cli-v0.11247.0/docs/cli/conn/environment-restart.mdx) and [Node command](https://github.com/hardimpactdev/orbit/blob/cli-v0.11247.0/docs/cli/conn/node-environments-restart.mdx) are documented in the previous CLI release.
+
 ## The task VM proof run
 
 Container copy proofs do not yet pass `head` and `merge_base` to run merge-base replay. Until replay is ported to copies, keep:

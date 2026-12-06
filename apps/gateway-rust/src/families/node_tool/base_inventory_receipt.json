@@ -1,961 +1,1457 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "properties": {
-    "node_id": {
-      "type": "integer",
-      "exclusiveMinimum": 0,
-      "maximum": 9007199254740991
-    },
-    "captured_at": {
-      "$ref": "#/$defs/__schema0"
-    },
-    "os": {
-      "anyOf": [
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "anyOf": [
         {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "id": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "release": {
-              "$ref": "#/$defs/__schema1"
-            }
-          },
-          "required": [
-            "status",
-            "id",
-            "release"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "architecture": {
-      "$ref": "#/$defs/__schema1"
-    },
-    "kernel": {
-      "$ref": "#/$defs/__schema1"
-    },
-    "boot_id": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "value": {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            }
-          },
-          "required": [
-            "status",
-            "value"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "uptime": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "seconds": {
-              "$ref": "#/$defs/__schema3"
-            }
-          },
-          "required": [
-            "status",
-            "seconds"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "cli": {
-      "type": "object",
-      "properties": {
-        "link": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "status": {
-                  "type": "string",
-                  "const": "ok"
+            "type": "object",
+            "properties": {
+                "node_id": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
                 },
-                "owner": {
-                  "$ref": "#/$defs/__schema1"
+                "captured_at": {
+                    "$ref": "#/$defs/__schema0"
                 },
-                "group": {
-                  "$ref": "#/$defs/__schema1"
-                },
-                "mode": {
-                  "$ref": "#/$defs/__schema4"
-                },
-                "type": {
-                  "$ref": "#/$defs/__schema5"
-                },
-                "link": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "ok"
+                "os": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "id": {
+                                    "$ref": "#/$defs/__schema1"
+                                },
+                                "release": {
+                                    "$ref": "#/$defs/__schema1"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "id",
+                                "release"
+                            ],
+                            "additionalProperties": false
                         },
-                        "managed": {
-                          "type": "boolean"
-                        },
-                        "target": {
-                          "type": "string",
-                          "pattern": "^(?:\\/usr\\/local\\/bin\\/)?orbit-0[.][1-9][0-9]{0,9}[.]0$"
+                        {
+                            "$ref": "#/$defs/__schema2"
                         }
-                      },
-                      "required": [
-                        "status",
-                        "managed"
-                      ],
-                      "additionalProperties": false
+                    ]
+                },
+                "architecture": {
+                    "$ref": "#/$defs/__schema1"
+                },
+                "kernel": {
+                    "$ref": "#/$defs/__schema1"
+                },
+                "boot_id": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "value": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "value"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "uptime": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "seconds": {
+                                    "$ref": "#/$defs/__schema3"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "seconds"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "cli": {
+                    "type": "object",
+                    "properties": {
+                        "link": {
+                            "anyOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "status": {
+                                            "type": "string",
+                                            "const": "ok"
+                                        },
+                                        "owner": {
+                                            "$ref": "#/$defs/__schema1"
+                                        },
+                                        "group": {
+                                            "$ref": "#/$defs/__schema1"
+                                        },
+                                        "mode": {
+                                            "$ref": "#/$defs/__schema4"
+                                        },
+                                        "type": {
+                                            "$ref": "#/$defs/__schema5"
+                                        },
+                                        "link": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "status": {
+                                                            "type": "string",
+                                                            "const": "ok"
+                                                        },
+                                                        "managed": {
+                                                            "type": "boolean"
+                                                        },
+                                                        "target": {
+                                                            "type": "string",
+                                                            "pattern": "^(?:\\/usr\\/local\\/bin\\/)?orbit-0[.][1-9][0-9]{0,9}[.]0$"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "status",
+                                                        "managed"
+                                                    ],
+                                                    "additionalProperties": false
+                                                },
+                                                {
+                                                    "$ref": "#/$defs/__schema2"
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "owner",
+                                        "group",
+                                        "mode",
+                                        "type"
+                                    ],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "$ref": "#/$defs/__schema2"
+                                }
+                            ]
+                        },
+                        "versions": {
+                            "anyOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "status": {
+                                            "type": "string",
+                                            "const": "ok"
+                                        },
+                                        "files": {
+                                            "type": "object",
+                                            "propertyNames": {
+                                                "type": "string",
+                                                "pattern": "^\\/usr\\/local\\/bin\\/orbit-0[.][1-9][0-9]{0,9}[.]0$"
+                                            },
+                                            "additionalProperties": {
+                                                "$ref": "#/$defs/__schema6"
+                                            }
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "files"
+                                    ],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "$ref": "#/$defs/__schema2"
+                                }
+                            ]
+                        }
                     },
-                    {
-                      "$ref": "#/$defs/__schema2"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "status",
-                "owner",
-                "group",
-                "mode",
-                "type"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "$ref": "#/$defs/__schema2"
-            }
-          ]
-        },
-        "versions": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "status": {
-                  "type": "string",
-                  "const": "ok"
+                    "required": [
+                        "link",
+                        "versions"
+                    ],
+                    "additionalProperties": false
+                },
+                "sysctl": {
+                    "type": "object",
+                    "properties": {
+                        "effective": {
+                            "$ref": "#/$defs/__schema9"
+                        },
+                        "recorded": {
+                            "$ref": "#/$defs/__schema9"
+                        }
+                    },
+                    "required": [
+                        "effective",
+                        "recorded"
+                    ],
+                    "additionalProperties": false
+                },
+                "packages": {
+                    "type": "object",
+                    "properties": {
+                        "unattended-upgrades": {
+                            "$ref": "#/$defs/__schema10"
+                        },
+                        "needrestart": {
+                            "$ref": "#/$defs/__schema10"
+                        }
+                    },
+                    "required": [
+                        "unattended-upgrades",
+                        "needrestart"
+                    ],
+                    "additionalProperties": false
+                },
+                "apt_cache": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "age_seconds": {
+                                    "$ref": "#/$defs/__schema3"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "age_seconds"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "orbit_env_group": {
+                    "$ref": "#/$defs/__schema11"
+                },
+                "agent_secret_match": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "match": {
+                                    "type": "boolean"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "match"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "agent_running": {
+                    "$ref": "#/$defs/__schema7"
+                },
+                "executor_running": {
+                    "$ref": "#/$defs/__schema7"
+                },
+                "profile": {
+                    "type": "string",
+                    "const": "services"
                 },
                 "files": {
-                  "type": "object",
-                  "propertyNames": {
-                    "type": "string",
-                    "pattern": "^\\/usr\\/local\\/bin\\/orbit-0[.][1-9][0-9]{0,9}[.]0$"
-                  },
-                  "additionalProperties": {
-                    "$ref": "#/$defs/__schema6"
-                  }
-                }
-              },
-              "required": [
-                "status",
-                "files"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "$ref": "#/$defs/__schema2"
-            }
-          ]
-        }
-      },
-      "required": [
-        "link",
-        "versions"
-      ],
-      "additionalProperties": false
-    },
-    "sysctl": {
-      "type": "object",
-      "properties": {
-        "effective": {
-          "$ref": "#/$defs/__schema9"
-        },
-        "recorded": {
-          "$ref": "#/$defs/__schema9"
-        }
-      },
-      "required": [
-        "effective",
-        "recorded"
-      ],
-      "additionalProperties": false
-    },
-    "packages": {
-      "type": "object",
-      "properties": {
-        "unattended-upgrades": {
-          "$ref": "#/$defs/__schema10"
-        },
-        "needrestart": {
-          "$ref": "#/$defs/__schema10"
-        }
-      },
-      "required": [
-        "unattended-upgrades",
-        "needrestart"
-      ],
-      "additionalProperties": false
-    },
-    "apt_cache": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "age_seconds": {
-              "$ref": "#/$defs/__schema3"
-            }
-          },
-          "required": [
-            "status",
-            "age_seconds"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "orbit_env_group": {
-      "$ref": "#/$defs/__schema11"
-    },
-    "agent_secret_match": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "match": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "status",
-            "match"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "agent_running": {
-      "$ref": "#/$defs/__schema7"
-    },
-    "executor_running": {
-      "$ref": "#/$defs/__schema7"
-    },
-    "profile": {
-      "type": "string",
-      "const": "services"
-    },
-    "files": {
-      "type": "object",
-      "properties": {
-        "/usr/local/bin/orbit-agent": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/orbit/agent/config.toml": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/orbit/agent/ca.pem": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/systemd/system/orbit-agent.service": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/modprobe.d/orbit-no-sctp.conf": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/sysctl.d/60-orbit-nonlocal-bind.conf": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/apt/apt.conf.d/20auto-upgrades": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/apt/apt.conf.d/52orbit-unattended-upgrades": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/apt/apt.conf.d/53orbit-reboot-due": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/needrestart/conf.d/50-orbit.conf": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/usr/local/lib/orbit/reboot-due": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/orbit/agent": {
-          "$ref": "#/$defs/__schema12"
-        },
-        "/etc/orbit/agent/secret": {
-          "$ref": "#/$defs/__schema12"
-        },
-        "/root/.orbit/config.json": {
-          "$ref": "#/$defs/__schema12"
-        },
-        "/usr/local/libexec/orbit-executor": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/run/orbit-executor.sock": {
-          "$ref": "#/$defs/__schema12"
-        },
-        "/usr/local/libexec": {
-          "$ref": "#/$defs/__schema12"
-        },
-        "/etc/orbit/executor": {
-          "$ref": "#/$defs/__schema12"
-        },
-        "/var/lib/orbit/executor": {
-          "$ref": "#/$defs/__schema12"
-        },
-        "/var/lib/orbit/executor/journal": {
-          "$ref": "#/$defs/__schema12"
-        },
-        "/etc/orbit/executor/gateway.pub": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/orbit/executor/node": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/orbit/executor/enabled": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/orbit/executor/restore-threads": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/systemd/system/orbit-executor.service": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/sudoers.d/orbit-executor-relay": {
-          "$ref": "#/$defs/__schema6"
-        },
-        "/etc/systemd/system/orbit-websocket.service": {
-          "$ref": "#/$defs/__schema6"
-        }
-      },
-      "required": [
-        "/usr/local/bin/orbit-agent",
-        "/etc/orbit/agent/config.toml",
-        "/etc/orbit/agent/ca.pem",
-        "/etc/systemd/system/orbit-agent.service",
-        "/etc/modprobe.d/orbit-no-sctp.conf",
-        "/etc/sysctl.d/60-orbit-nonlocal-bind.conf",
-        "/etc/apt/apt.conf.d/20auto-upgrades",
-        "/etc/apt/apt.conf.d/52orbit-unattended-upgrades",
-        "/etc/apt/apt.conf.d/53orbit-reboot-due",
-        "/etc/needrestart/conf.d/50-orbit.conf",
-        "/usr/local/lib/orbit/reboot-due",
-        "/etc/orbit/agent",
-        "/etc/orbit/agent/secret",
-        "/root/.orbit/config.json",
-        "/usr/local/libexec/orbit-executor",
-        "/run/orbit-executor.sock",
-        "/usr/local/libexec",
-        "/etc/orbit/executor",
-        "/var/lib/orbit/executor",
-        "/var/lib/orbit/executor/journal",
-        "/etc/orbit/executor/gateway.pub",
-        "/etc/orbit/executor/node",
-        "/etc/orbit/executor/enabled",
-        "/etc/orbit/executor/restore-threads",
-        "/etc/systemd/system/orbit-executor.service",
-        "/etc/sudoers.d/orbit-executor-relay",
-        "/etc/systemd/system/orbit-websocket.service"
-      ],
-      "additionalProperties": false
-    },
-    "units": {
-      "type": "object",
-      "properties": {
-        "orbit-agent.service": {
-          "$ref": "#/$defs/__schema13"
-        },
-        "orbit-executor.service": {
-          "$ref": "#/$defs/__schema13"
-        },
-        "apt-daily.timer": {
-          "$ref": "#/$defs/__schema13"
-        },
-        "apt-daily-upgrade.timer": {
-          "$ref": "#/$defs/__schema13"
-        },
-        "wg-quick@orbit.service": {
-          "$ref": "#/$defs/__schema13"
-        },
-        "docker.service": {
-          "$ref": "#/$defs/__schema13"
-        },
-        "containerd.service": {
-          "$ref": "#/$defs/__schema13"
-        },
-        "orbit-websocket.service": {
-          "$ref": "#/$defs/__schema13"
-        }
-      },
-      "required": [
-        "orbit-agent.service",
-        "orbit-executor.service",
-        "apt-daily.timer",
-        "apt-daily-upgrade.timer",
-        "wg-quick@orbit.service",
-        "docker.service",
-        "containerd.service",
-        "orbit-websocket.service"
-      ],
-      "additionalProperties": false
-    },
-    "active_services": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "units": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string",
-                "pattern": "^(?:postgresql|mysql|clickhouse|plausible)[A-Za-z0-9_.@-]*[.]service$"
-              },
-              "additionalProperties": {
-                "$ref": "#/$defs/__schema13"
-              }
-            }
-          },
-          "required": [
-            "status",
-            "units"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "websocket_ready": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "ready": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "status",
-            "ready"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "backing_containers": {
-      "type": "object",
-      "propertyNames": {
-        "type": "string",
-        "pattern": "^orbit-process-[1-9][0-9]*-[a-z0-9-]+$"
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/__schema14"
-      }
-    },
-    "executor_relay_user": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "id": {
-              "$ref": "#/$defs/__schema3"
-            },
-            "primary_gid": {
-              "$ref": "#/$defs/__schema3"
-            }
-          },
-          "required": [
-            "status",
-            "id",
-            "primary_gid"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "executor_relay_group": {
-      "$ref": "#/$defs/__schema11"
-    },
-    "powersync": {
-      "type": "object",
-      "propertyNames": {
-        "type": "string",
-        "enum": [
-          "orbit-process-264-powersync-hauzer-dev",
-          "orbit-process-265-powersync-mealou-dev",
-          "orbit-process-267-powersync-mealou",
-          "orbit-process-268-powersync-hauzer"
-        ]
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/__schema14"
-      },
-      "required": [
-        "orbit-process-264-powersync-hauzer-dev",
-        "orbit-process-265-powersync-mealou-dev",
-        "orbit-process-267-powersync-mealou",
-        "orbit-process-268-powersync-hauzer"
-      ]
-    }
-  },
-  "required": [
-    "node_id",
-    "captured_at",
-    "os",
-    "architecture",
-    "kernel",
-    "boot_id",
-    "uptime",
-    "cli",
-    "sysctl",
-    "packages",
-    "apt_cache",
-    "orbit_env_group",
-    "agent_secret_match",
-    "agent_running",
-    "executor_running",
-    "profile",
-    "files",
-    "units",
-    "active_services",
-    "websocket_ready",
-    "backing_containers",
-    "executor_relay_user",
-    "executor_relay_group",
-    "powersync"
-  ],
-  "additionalProperties": false,
-  "$defs": {
-    "__schema0": {
-      "type": "string",
-      "format": "date-time",
-      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-    },
-    "__schema1": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+~-]{0,100}$"
-    },
-    "__schema2": {
-      "type": "object",
-      "properties": {
-        "status": {
-          "type": "string",
-          "enum": [
-            "missing",
-            "read_error"
-          ]
-        }
-      },
-      "required": [
-        "status"
-      ],
-      "additionalProperties": false
-    },
-    "__schema3": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9007199254740991
-    },
-    "__schema4": {
-      "type": "string",
-      "pattern": "^[0-7]{4}$"
-    },
-    "__schema5": {
-      "type": "string",
-      "enum": [
-        "regular",
-        "directory",
-        "symlink",
-        "socket",
-        "other"
-      ]
-    },
-    "__schema6": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "owner": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "group": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "mode": {
-              "$ref": "#/$defs/__schema4"
-            },
-            "type": {
-              "$ref": "#/$defs/__schema5"
-            },
-            "digest": {
-              "$ref": "#/$defs/__schema7"
-            }
-          },
-          "required": [
-            "status",
-            "owner",
-            "group",
-            "mode",
-            "type",
-            "digest"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "__schema7": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "sha256": {
-              "$ref": "#/$defs/__schema8"
-            },
-            "matches_intent": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "status",
-            "sha256"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "__schema8": {
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
-    },
-    "__schema9": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "value": {
-              "anyOf": [
-                {
-                  "type": "number",
-                  "const": 0
-                },
-                {
-                  "type": "number",
-                  "const": 1
-                }
-              ]
-            },
-            "matches_intent": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "status",
-            "value",
-            "matches_intent"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "__schema10": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "installed": {
-              "type": "boolean"
-            },
-            "state": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "version": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9.+~:-]{1,100}$"
-            }
-          },
-          "required": [
-            "status",
-            "installed",
-            "state",
-            "version"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "__schema11": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "id": {
-              "$ref": "#/$defs/__schema3"
-            }
-          },
-          "required": [
-            "status",
-            "id"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "__schema12": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "owner": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "group": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "mode": {
-              "$ref": "#/$defs/__schema4"
-            },
-            "type": {
-              "$ref": "#/$defs/__schema5"
-            }
-          },
-          "required": [
-            "status",
-            "owner",
-            "group",
-            "mode",
-            "type"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "__schema13": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "load": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "active": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "enabled": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "sub": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "pid": {
-              "$ref": "#/$defs/__schema3"
-            },
-            "restarts": {
-              "$ref": "#/$defs/__schema3"
-            },
-            "start_monotonic_us": {
-              "$ref": "#/$defs/__schema3"
-            },
-            "main_start_monotonic_us": {
-              "$ref": "#/$defs/__schema3"
-            },
-            "last_trigger_monotonic_us": {
-              "$ref": "#/$defs/__schema3"
-            }
-          },
-          "required": [
-            "status",
-            "load",
-            "active"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/__schema2"
-        }
-      ]
-    },
-    "__schema14": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "status": {
-              "type": "string",
-              "const": "ok"
-            },
-            "id": {
-              "$ref": "#/$defs/__schema8"
-            },
-            "state": {
-              "$ref": "#/$defs/__schema1"
-            },
-            "running": {
-              "type": "boolean"
-            },
-            "pid": {
-              "$ref": "#/$defs/__schema3"
-            },
-            "started_at": {
-              "$ref": "#/$defs/__schema0"
-            },
-            "restarts": {
-              "$ref": "#/$defs/__schema3"
-            },
-            "start_ticks": {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "status": {
-                      "type": "string",
-                      "const": "ok"
+                    "type": "object",
+                    "properties": {
+                        "/usr/local/bin/orbit-agent": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/orbit/agent/config.toml": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/orbit/agent/ca.pem": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/systemd/system/orbit-agent.service": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/modprobe.d/orbit-no-sctp.conf": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/sysctl.d/60-orbit-nonlocal-bind.conf": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/apt/apt.conf.d/20auto-upgrades": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/apt/apt.conf.d/52orbit-unattended-upgrades": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/apt/apt.conf.d/53orbit-reboot-due": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/needrestart/conf.d/50-orbit.conf": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/usr/local/lib/orbit/reboot-due": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/orbit/agent": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/etc/orbit/agent/secret": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/root/.orbit/config.json": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/usr/local/libexec/orbit-executor": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/run/orbit-executor.sock": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/usr/local/libexec": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/etc/orbit/executor": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/var/lib/orbit/executor": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/var/lib/orbit/executor/journal": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/etc/orbit/executor/gateway.pub": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/orbit/executor/node": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/orbit/executor/enabled": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/orbit/executor/restore-threads": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/systemd/system/orbit-executor.service": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/sudoers.d/orbit-executor-relay": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/systemd/system/orbit-websocket.service": {
+                            "$ref": "#/$defs/__schema6"
+                        }
                     },
-                    "value": {
-                      "$ref": "#/$defs/__schema3"
-                    }
-                  },
-                  "required": [
-                    "status",
-                    "value"
-                  ],
-                  "additionalProperties": false
+                    "required": [
+                        "/usr/local/bin/orbit-agent",
+                        "/etc/orbit/agent/config.toml",
+                        "/etc/orbit/agent/ca.pem",
+                        "/etc/systemd/system/orbit-agent.service",
+                        "/etc/modprobe.d/orbit-no-sctp.conf",
+                        "/etc/sysctl.d/60-orbit-nonlocal-bind.conf",
+                        "/etc/apt/apt.conf.d/20auto-upgrades",
+                        "/etc/apt/apt.conf.d/52orbit-unattended-upgrades",
+                        "/etc/apt/apt.conf.d/53orbit-reboot-due",
+                        "/etc/needrestart/conf.d/50-orbit.conf",
+                        "/usr/local/lib/orbit/reboot-due",
+                        "/etc/orbit/agent",
+                        "/etc/orbit/agent/secret",
+                        "/root/.orbit/config.json",
+                        "/usr/local/libexec/orbit-executor",
+                        "/run/orbit-executor.sock",
+                        "/usr/local/libexec",
+                        "/etc/orbit/executor",
+                        "/var/lib/orbit/executor",
+                        "/var/lib/orbit/executor/journal",
+                        "/etc/orbit/executor/gateway.pub",
+                        "/etc/orbit/executor/node",
+                        "/etc/orbit/executor/enabled",
+                        "/etc/orbit/executor/restore-threads",
+                        "/etc/systemd/system/orbit-executor.service",
+                        "/etc/sudoers.d/orbit-executor-relay",
+                        "/etc/systemd/system/orbit-websocket.service"
+                    ],
+                    "additionalProperties": false
                 },
-                {
-                  "$ref": "#/$defs/__schema2"
+                "units": {
+                    "type": "object",
+                    "properties": {
+                        "orbit-agent.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "orbit-executor.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "apt-daily.timer": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "apt-daily-upgrade.timer": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "wg-quick@orbit.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "docker.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "containerd.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "orbit-websocket.service": {
+                            "$ref": "#/$defs/__schema13"
+                        }
+                    },
+                    "required": [
+                        "orbit-agent.service",
+                        "orbit-executor.service",
+                        "apt-daily.timer",
+                        "apt-daily-upgrade.timer",
+                        "wg-quick@orbit.service",
+                        "docker.service",
+                        "containerd.service",
+                        "orbit-websocket.service"
+                    ],
+                    "additionalProperties": false
+                },
+                "active_services": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "units": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                        "type": "string",
+                                        "pattern": "^(?:postgresql|mysql|clickhouse|plausible)[A-Za-z0-9_.@-]*[.]service$"
+                                    },
+                                    "additionalProperties": {
+                                        "$ref": "#/$defs/__schema13"
+                                    }
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "units"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "websocket_ready": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "ready": {
+                                    "type": "boolean"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "ready"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "backing_containers": {
+                    "type": "object",
+                    "propertyNames": {
+                        "type": "string",
+                        "pattern": "^orbit-process-[1-9][0-9]*-[a-z0-9-]+$"
+                    },
+                    "additionalProperties": {
+                        "$ref": "#/$defs/__schema14"
+                    }
+                },
+                "executor_relay_user": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "id": {
+                                    "$ref": "#/$defs/__schema3"
+                                },
+                                "primary_gid": {
+                                    "$ref": "#/$defs/__schema3"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "id",
+                                "primary_gid"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "executor_relay_group": {
+                    "$ref": "#/$defs/__schema11"
+                },
+                "powersync": {
+                    "type": "object",
+                    "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                            "orbit-process-264-powersync-hauzer-dev",
+                            "orbit-process-265-powersync-mealou-dev",
+                            "orbit-process-267-powersync-mealou",
+                            "orbit-process-268-powersync-hauzer"
+                        ]
+                    },
+                    "additionalProperties": {
+                        "$ref": "#/$defs/__schema14"
+                    },
+                    "required": [
+                        "orbit-process-264-powersync-hauzer-dev",
+                        "orbit-process-265-powersync-mealou-dev",
+                        "orbit-process-267-powersync-mealou",
+                        "orbit-process-268-powersync-hauzer"
+                    ]
                 }
-              ]
-            }
-          },
-          "required": [
-            "status",
-            "id",
-            "state",
-            "running",
-            "pid",
-            "started_at",
-            "restarts",
-            "start_ticks"
-          ],
-          "additionalProperties": false
+            },
+            "required": [
+                "node_id",
+                "captured_at",
+                "os",
+                "architecture",
+                "kernel",
+                "boot_id",
+                "uptime",
+                "cli",
+                "sysctl",
+                "packages",
+                "apt_cache",
+                "orbit_env_group",
+                "agent_secret_match",
+                "agent_running",
+                "executor_running",
+                "profile",
+                "files",
+                "units",
+                "active_services",
+                "websocket_ready",
+                "backing_containers",
+                "executor_relay_user",
+                "executor_relay_group",
+                "powersync"
+            ],
+            "additionalProperties": false
         },
         {
-          "$ref": "#/$defs/__schema2"
+            "type": "object",
+            "properties": {
+                "node_id": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "captured_at": {
+                    "$ref": "#/$defs/__schema0"
+                },
+                "os": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "id": {
+                                    "$ref": "#/$defs/__schema1"
+                                },
+                                "release": {
+                                    "$ref": "#/$defs/__schema1"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "id",
+                                "release"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "architecture": {
+                    "$ref": "#/$defs/__schema1"
+                },
+                "kernel": {
+                    "$ref": "#/$defs/__schema1"
+                },
+                "boot_id": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "value": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "value"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "uptime": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "seconds": {
+                                    "$ref": "#/$defs/__schema3"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "seconds"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "cli": {
+                    "type": "object",
+                    "properties": {
+                        "link": {
+                            "anyOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "status": {
+                                            "type": "string",
+                                            "const": "ok"
+                                        },
+                                        "owner": {
+                                            "$ref": "#/$defs/__schema1"
+                                        },
+                                        "group": {
+                                            "$ref": "#/$defs/__schema1"
+                                        },
+                                        "mode": {
+                                            "$ref": "#/$defs/__schema4"
+                                        },
+                                        "type": {
+                                            "$ref": "#/$defs/__schema5"
+                                        },
+                                        "link": {
+                                            "anyOf": [
+                                                {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "status": {
+                                                            "type": "string",
+                                                            "const": "ok"
+                                                        },
+                                                        "managed": {
+                                                            "type": "boolean"
+                                                        },
+                                                        "target": {
+                                                            "type": "string",
+                                                            "pattern": "^(?:\\/usr\\/local\\/bin\\/)?orbit-0[.][1-9][0-9]{0,9}[.]0$"
+                                                        }
+                                                    },
+                                                    "required": [
+                                                        "status",
+                                                        "managed"
+                                                    ],
+                                                    "additionalProperties": false
+                                                },
+                                                {
+                                                    "$ref": "#/$defs/__schema2"
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "owner",
+                                        "group",
+                                        "mode",
+                                        "type"
+                                    ],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "$ref": "#/$defs/__schema2"
+                                }
+                            ]
+                        },
+                        "versions": {
+                            "anyOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "status": {
+                                            "type": "string",
+                                            "const": "ok"
+                                        },
+                                        "files": {
+                                            "type": "object",
+                                            "propertyNames": {
+                                                "type": "string",
+                                                "pattern": "^\\/usr\\/local\\/bin\\/orbit-0[.][1-9][0-9]{0,9}[.]0$"
+                                            },
+                                            "additionalProperties": {
+                                                "$ref": "#/$defs/__schema6"
+                                            }
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "files"
+                                    ],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "$ref": "#/$defs/__schema2"
+                                }
+                            ]
+                        }
+                    },
+                    "required": [
+                        "link",
+                        "versions"
+                    ],
+                    "additionalProperties": false
+                },
+                "sysctl": {
+                    "type": "object",
+                    "properties": {
+                        "effective": {
+                            "$ref": "#/$defs/__schema9"
+                        },
+                        "recorded": {
+                            "$ref": "#/$defs/__schema9"
+                        }
+                    },
+                    "required": [
+                        "effective",
+                        "recorded"
+                    ],
+                    "additionalProperties": false
+                },
+                "packages": {
+                    "type": "object",
+                    "properties": {
+                        "unattended-upgrades": {
+                            "$ref": "#/$defs/__schema10"
+                        },
+                        "needrestart": {
+                            "$ref": "#/$defs/__schema10"
+                        }
+                    },
+                    "required": [
+                        "unattended-upgrades",
+                        "needrestart"
+                    ],
+                    "additionalProperties": false
+                },
+                "apt_cache": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "age_seconds": {
+                                    "$ref": "#/$defs/__schema3"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "age_seconds"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "orbit_env_group": {
+                    "$ref": "#/$defs/__schema11"
+                },
+                "agent_secret_match": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "match": {
+                                    "type": "boolean"
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "match"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "agent_running": {
+                    "$ref": "#/$defs/__schema7"
+                },
+                "executor_running": {
+                    "$ref": "#/$defs/__schema7"
+                },
+                "profile": {
+                    "type": "string",
+                    "const": "router"
+                },
+                "files": {
+                    "type": "object",
+                    "properties": {
+                        "/usr/local/bin/orbit-agent": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/orbit/agent/config.toml": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/orbit/agent/ca.pem": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/systemd/system/orbit-agent.service": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/modprobe.d/orbit-no-sctp.conf": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/sysctl.d/60-orbit-nonlocal-bind.conf": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/apt/apt.conf.d/20auto-upgrades": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/apt/apt.conf.d/52orbit-unattended-upgrades": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/apt/apt.conf.d/53orbit-reboot-due": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/needrestart/conf.d/50-orbit.conf": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/usr/local/lib/orbit/reboot-due": {
+                            "$ref": "#/$defs/__schema6"
+                        },
+                        "/etc/orbit/agent": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/etc/orbit/agent/secret": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/root/.orbit/config.json": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/usr/local/libexec/orbit-executor": {
+                            "$ref": "#/$defs/__schema12"
+                        },
+                        "/run/orbit-executor.sock": {
+                            "$ref": "#/$defs/__schema12"
+                        }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                        "/usr/local/bin/orbit-agent",
+                        "/etc/orbit/agent/config.toml",
+                        "/etc/orbit/agent/ca.pem",
+                        "/etc/systemd/system/orbit-agent.service",
+                        "/etc/modprobe.d/orbit-no-sctp.conf",
+                        "/etc/sysctl.d/60-orbit-nonlocal-bind.conf",
+                        "/etc/apt/apt.conf.d/20auto-upgrades",
+                        "/etc/apt/apt.conf.d/52orbit-unattended-upgrades",
+                        "/etc/apt/apt.conf.d/53orbit-reboot-due",
+                        "/etc/needrestart/conf.d/50-orbit.conf",
+                        "/usr/local/lib/orbit/reboot-due",
+                        "/etc/orbit/agent",
+                        "/etc/orbit/agent/secret",
+                        "/root/.orbit/config.json",
+                        "/usr/local/libexec/orbit-executor",
+                        "/run/orbit-executor.sock"
+                    ]
+                },
+                "units": {
+                    "type": "object",
+                    "properties": {
+                        "orbit-agent.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "orbit-executor.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "apt-daily.timer": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "apt-daily-upgrade.timer": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "wg-quick@orbit.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "caddy.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "orbit-node-worker.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "docker.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "containerd.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "incus.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "dnsmasq.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "systemd-resolved.service": {
+                            "$ref": "#/$defs/__schema13"
+                        },
+                        "orbit-cluster-dns.service": {
+                            "$ref": "#/$defs/__schema13"
+                        }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                        "orbit-agent.service",
+                        "orbit-executor.service",
+                        "apt-daily.timer",
+                        "apt-daily-upgrade.timer",
+                        "wg-quick@orbit.service",
+                        "caddy.service",
+                        "orbit-node-worker.service",
+                        "docker.service",
+                        "containerd.service",
+                        "incus.service",
+                        "dnsmasq.service",
+                        "systemd-resolved.service",
+                        "orbit-cluster-dns.service"
+                    ]
+                },
+                "active_services": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "status": {
+                                    "type": "string",
+                                    "const": "ok"
+                                },
+                                "units": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                        "type": "string",
+                                        "pattern": "^(?:php[0-9.]+-fpm|orbit-process-[0-9]+-[A-Za-z0-9_.@-]+|incus[A-Za-z0-9_.@-]*|orbit-[A-Za-z0-9_.@-]*-(?:dns|ingress)[A-Za-z0-9_.@-]*)[.]service$"
+                                    },
+                                    "additionalProperties": {
+                                        "$ref": "#/$defs/__schema13"
+                                    }
+                                }
+                            },
+                            "required": [
+                                "status",
+                                "units"
+                            ],
+                            "additionalProperties": false
+                        },
+                        {
+                            "$ref": "#/$defs/__schema2"
+                        }
+                    ]
+                },
+                "wireguard": {
+                    "$ref": "#/$defs/__schema7"
+                },
+                "firewall": {
+                    "$ref": "#/$defs/__schema7"
+                },
+                "publication": {
+                    "$ref": "#/$defs/__schema7"
+                }
+            },
+            "required": [
+                "node_id",
+                "captured_at",
+                "os",
+                "architecture",
+                "kernel",
+                "boot_id",
+                "uptime",
+                "cli",
+                "sysctl",
+                "packages",
+                "apt_cache",
+                "orbit_env_group",
+                "agent_secret_match",
+                "agent_running",
+                "executor_running",
+                "profile",
+                "files",
+                "units",
+                "active_services",
+                "wireguard",
+                "firewall",
+                "publication"
+            ],
+            "additionalProperties": false
         }
-      ]
+    ],
+    "$defs": {
+        "__schema0": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "__schema1": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+~-]{0,100}$"
+        },
+        "__schema2": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "missing",
+                        "read_error"
+                    ]
+                }
+            },
+            "required": [
+                "status"
+            ],
+            "additionalProperties": false
+        },
+        "__schema3": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+        },
+        "__schema4": {
+            "type": "string",
+            "pattern": "^[0-7]{4}$"
+        },
+        "__schema5": {
+            "type": "string",
+            "enum": [
+                "regular",
+                "directory",
+                "symlink",
+                "socket",
+                "other"
+            ]
+        },
+        "__schema6": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "const": "ok"
+                        },
+                        "owner": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "group": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "mode": {
+                            "$ref": "#/$defs/__schema4"
+                        },
+                        "type": {
+                            "$ref": "#/$defs/__schema5"
+                        },
+                        "digest": {
+                            "$ref": "#/$defs/__schema7"
+                        }
+                    },
+                    "required": [
+                        "status",
+                        "owner",
+                        "group",
+                        "mode",
+                        "type",
+                        "digest"
+                    ],
+                    "additionalProperties": false
+                },
+                {
+                    "$ref": "#/$defs/__schema2"
+                }
+            ]
+        },
+        "__schema7": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "const": "ok"
+                        },
+                        "sha256": {
+                            "$ref": "#/$defs/__schema8"
+                        },
+                        "matches_intent": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "status",
+                        "sha256"
+                    ],
+                    "additionalProperties": false
+                },
+                {
+                    "$ref": "#/$defs/__schema2"
+                }
+            ]
+        },
+        "__schema8": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+        },
+        "__schema9": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "const": "ok"
+                        },
+                        "value": {
+                            "anyOf": [
+                                {
+                                    "type": "number",
+                                    "const": 0
+                                },
+                                {
+                                    "type": "number",
+                                    "const": 1
+                                }
+                            ]
+                        },
+                        "matches_intent": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "status",
+                        "value",
+                        "matches_intent"
+                    ],
+                    "additionalProperties": false
+                },
+                {
+                    "$ref": "#/$defs/__schema2"
+                }
+            ]
+        },
+        "__schema10": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "const": "ok"
+                        },
+                        "installed": {
+                            "type": "boolean"
+                        },
+                        "state": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "version": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9.+~:-]{1,100}$"
+                        }
+                    },
+                    "required": [
+                        "status",
+                        "installed",
+                        "state",
+                        "version"
+                    ],
+                    "additionalProperties": false
+                },
+                {
+                    "$ref": "#/$defs/__schema2"
+                }
+            ]
+        },
+        "__schema11": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "const": "ok"
+                        },
+                        "id": {
+                            "$ref": "#/$defs/__schema3"
+                        }
+                    },
+                    "required": [
+                        "status",
+                        "id"
+                    ],
+                    "additionalProperties": false
+                },
+                {
+                    "$ref": "#/$defs/__schema2"
+                }
+            ]
+        },
+        "__schema12": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "const": "ok"
+                        },
+                        "owner": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "group": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "mode": {
+                            "$ref": "#/$defs/__schema4"
+                        },
+                        "type": {
+                            "$ref": "#/$defs/__schema5"
+                        }
+                    },
+                    "required": [
+                        "status",
+                        "owner",
+                        "group",
+                        "mode",
+                        "type"
+                    ],
+                    "additionalProperties": false
+                },
+                {
+                    "$ref": "#/$defs/__schema2"
+                }
+            ]
+        },
+        "__schema13": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "const": "ok"
+                        },
+                        "load": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "active": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "enabled": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "sub": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "pid": {
+                            "$ref": "#/$defs/__schema3"
+                        },
+                        "restarts": {
+                            "$ref": "#/$defs/__schema3"
+                        },
+                        "start_monotonic_us": {
+                            "$ref": "#/$defs/__schema3"
+                        },
+                        "main_start_monotonic_us": {
+                            "$ref": "#/$defs/__schema3"
+                        },
+                        "last_trigger_monotonic_us": {
+                            "$ref": "#/$defs/__schema3"
+                        }
+                    },
+                    "required": [
+                        "status",
+                        "load",
+                        "active"
+                    ],
+                    "additionalProperties": false
+                },
+                {
+                    "$ref": "#/$defs/__schema2"
+                }
+            ]
+        },
+        "__schema14": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "const": "ok"
+                        },
+                        "id": {
+                            "$ref": "#/$defs/__schema8"
+                        },
+                        "state": {
+                            "$ref": "#/$defs/__schema1"
+                        },
+                        "running": {
+                            "type": "boolean"
+                        },
+                        "pid": {
+                            "$ref": "#/$defs/__schema3"
+                        },
+                        "started_at": {
+                            "$ref": "#/$defs/__schema0"
+                        },
+                        "restarts": {
+                            "$ref": "#/$defs/__schema3"
+                        },
+                        "start_ticks": {
+                            "anyOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "status": {
+                                            "type": "string",
+                                            "const": "ok"
+                                        },
+                                        "value": {
+                                            "$ref": "#/$defs/__schema3"
+                                        }
+                                    },
+                                    "required": [
+                                        "status",
+                                        "value"
+                                    ],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "$ref": "#/$defs/__schema2"
+                                }
+                            ]
+                        }
+                    },
+                    "required": [
+                        "status",
+                        "id",
+                        "state",
+                        "running",
+                        "pid",
+                        "started_at",
+                        "restarts",
+                        "start_ticks"
+                    ],
+                    "additionalProperties": false
+                },
+                {
+                    "$ref": "#/$defs/__schema2"
+                }
+            ]
+        }
     }
-  }
 }

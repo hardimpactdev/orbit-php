@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Domain\Fleet\FleetPublicationLease;
 use App\Domain\Operations\OperationKinds;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\RoutePublicationHolds;
@@ -26,6 +27,7 @@ use Illuminate\Support\Carbon;
  * @property string $kind
  * @property string|null $idempotency_key Never prune a keyed operation when ADR 0218 adds retention.
  * @property string|null $idempotency_fingerprint
+ * @property string|null $idempotency_secret_verifier
  * @property string $target_type
  * @property int $target_id
  * @property int|null $node_id
@@ -58,6 +60,10 @@ final class Operation extends Model
 {
     /** @var list<string> */
     #[\Override]
+    protected $hidden = ['idempotency_secret_verifier'];
+
+    /** @var list<string> */
+    #[\Override]
     protected $fillable = [
         'kind',
         'operation_version',
@@ -65,6 +71,7 @@ final class Operation extends Model
         'child_versions',
         'idempotency_key',
         'idempotency_fingerprint',
+        'idempotency_secret_verifier',
         'target_type',
         'target_id',
         'node_id',
@@ -159,12 +166,19 @@ final class Operation extends Model
                 };
             }
         });
+        // The same save releases a Node publication lease. OperationStore::change is not the only writer of a terminal status.
+        self::saved(static function (self $operation): void {
+            if ($operation->wasChanged('status') && $operation->status->terminal()) {
+                app(FleetPublicationLease::class)->settle($operation);
+            }
+        });
     }
 
     /** @return array<string, string> */
     protected function casts(): array
     {
         return [
+            'idempotency_secret_verifier' => 'encrypted',
             'target_id' => 'integer',
             'node_id' => 'integer',
             'input' => 'array',

@@ -53,7 +53,7 @@ beforeEach(function (): void {
     $this->preferences = app(ExporterPreferenceRepository::class);
     $this->preferences->put($this->member->id, ExporterPreference::Disabled);
     $store = stat($this->database);
-    Http::fake(['*/engine/local-plans' => Http::response(['plans' => ['metrics.exporter_enable.r1'],
+    Http::fake(['*/engine/local-plans' => Http::response(['plans' => ['metrics.exporter_enable.r1', 'metrics.exporter_disable.r1'],
         'store' => ['device' => $store['dev'], 'inode' => $store['ino']]])]);
     Bus::fake();
 });
@@ -66,18 +66,22 @@ beforeEach(function (): void {
  * @param  list<string>  $features
  * @param  array<string, array<string, mixed>>  $paths
  */
-function exporterNodes(array $actions, array $features, array $paths = []): void
+function exporterNodes(array $actions, array $features, array $paths = [], array $observations = []): void
 {
     $client = Mockery::mock(Client::class);
     $client->shouldReceive('dispatch')->andReturn(new Payload(json_encode(['actions' => $actions, 'node_targets' => $actions, 'features' => $features], JSON_THROW_ON_ERROR)));
     app()->instance(EngineBus::class, new EngineBus(static fn (): Client => $client));
     $paths[MetricsExporterPrometheus] = ['state' => 'present', 'type' => 'file', 'sha256' => hash('sha256', "old\n"), 'uid' => 0, 'gid' => 0, 'mode' => '0644'];
     test()->mock(NodeReadBus::class)->shouldReceive('readAll')->andReturnUsing(static fn (int $node, array $orders): array => array_map(
-        static function ($order) use ($node, $paths): array {
+        static function ($order) use ($node, $paths, $observations): array {
             $payload = json_decode(base64_decode(explode('.', $order->wire)[0]), true, flags: JSON_THROW_ON_ERROR);
-            $value = $payload['action'] === 'package.read'
-                ? ['present' => false, 'held' => false, 'coordinate' => null]
-                : $paths[$payload['input']['path']] ?? ['state' => 'absent'];
+            $input = $payload['input'];
+            $value = match ($payload['action']) {
+                'package.read' => $observations['package'] ?? ['present' => false, 'held' => false, 'coordinate' => null],
+                'systemd.unit.read' => $observations['units'][$input['unit']] ?? ['load_state' => 'not-found'],
+                'ufw.rule.list' => ['rules' => $observations['rules'][$input['comment_prefix']] ?? []],
+                'file.read' => $paths[$input['path']] ?? ['state' => 'absent'],
+            };
 
             return ['status' => 'output', 'action' => $payload['action'], 'target' => (string) $node, 'operation' => $order->operation, 'stdout' => json_encode($value, JSON_THROW_ON_ERROR)];
         }, $orders));
@@ -88,6 +92,10 @@ const ExporterMemberActions = ['apt.candidates_install', 'config.apply', 'file.d
     'file.read', 'package.read', 'systemd.manager.ensure', 'systemd.unit.ensure', 'systemd.unit.restart', 'ufw.ensure_rule',
     'docker.container.signal', 'docker.promtool.validate', 'file.overwrite_in_place', 'http.probe'];
 const ExporterFeatures = ['file.download.ensure_expected_digest', 'file.read_content', 'systemd.manager.ensure_files', 'ufw.ensure_rule_untagged_input', 'docker.promtool.validate_rules'];
+
+const ExporterRemovalActions = [...ExporterMemberActions, 'package.ensure', 'systemd.unit.read', 'ufw.rule.list'];
+const ExporterRemovalFeatures = [...ExporterFeatures, 'systemd.unit.read_effective', 'systemd.unit.ensure_expected_identity',
+    'systemd.manager.ensure_force', 'systemd.unit.ensure_reset_failed', 'ufw.rule.list_untagged', 'ufw.ensure_rule_tuple', 'http.probe.body'];
 
 it('refuses a member whose executor lacks the host actions, recording nothing and pointing to a converge', function (): void {
     exporterNodes(['file.read', 'ufw.ensure_rule'], []);
@@ -173,6 +181,9 @@ function exporterFile(string $content): array
 }
 
 const ExporterDropIn = '/etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf';
+const ExporterIncusDropIn = '/run/systemd/system/service.d/zzz-lxc-service.conf';
+const ExporterIncusDefaults = "[Service]\nProcSubset=all\nProtectProc=default\nProtectControlGroups=no\n"
+    ."ProtectKernelTunables=no\nNoNewPrivileges=no\nLoadCredential=\nPrivateNetwork=no\nImportCredential=\n";
 
 it('refuses a PHP pool whose runtime carries no Orbit identity marker, recording nothing', function (): void {
     [$user] = exporterProductionPool($this->member);
@@ -228,14 +239,14 @@ it('replaces an Orbit-marked drop-in only while it still holds what admission re
     expect($write['action'])->toBe('file.ensure')->and($write['input']['from_sha256'])->toBe(hash('sha256', $old));
 });
 
-it('records that Orbit installed the package from its install receipt, and a disable carries it', function (): void {
-    exporterNodes(ExporterMemberActions, ExporterFeatures);
-    $this->mock(MachineBus::class)->shouldReceive('publishStart')->once();
+it('records that Orbit installed the package from a completed install receipt, and a disable carries it', function (): void {
+    exporterNodes(ExporterRemovalActions, ExporterRemovalFeatures);
+    $this->mock(MachineBus::class)->shouldReceive('publishStart')->twice();
     $id = $this->putJson('/api/v1/metrics/exporters/'.$this->member->id, [])->assertAccepted()->json('data.id');
     $ownership = app(ExporterPackageOwnership::class);
     expect($ownership->owns($this->member->id))->toBeFalse();
 
-    OperationEngineStep::query()->where('operation_id', $id)->where('name', 'install-exporter-package')->update(['status' => 'done', 'output' => '1']);
+    OperationEngineStep::query()->where('operation_id', $id)->where('name', 'install-exporter-package')->update(['status' => 'done']);
     $operation = Operation::query()->findOrFail($id);
     $state = $operation->state;
     $state['engine'] = [...$state['engine'], 'started_ms' => 1, 'finished_ms' => 2, 'receipt_outcome' => ['status' => 'succeeded', 'published' => true]];
@@ -245,5 +256,87 @@ it('records that Orbit installed the package from its install receipt, and a dis
     expect($ownership->owns($this->member->id))->toBeTrue()
         ->and(Operation::query()->findOrFail($id)->status->value)->toBe('succeeded');
     $disable = $this->deleteJson('/api/v1/metrics/exporters/'.$this->member->id)->assertAccepted()->json('data.id');
-    expect(Operation::query()->findOrFail($disable)->input['package_owned'])->toBeTrue();
+    $operation = Operation::query()->findOrFail($disable);
+    $steps = $operation->state['engine']['receipt_plan']['steps'];
+    expect($operation->input['package_owned'])->toBeTrue()
+        ->and(RustReceiptPlan::owns($operation))->toBeTrue()
+        ->and($steps['verify-exporter-package-absent']['receipt_expect'])->toBe(['present' => false]);
+    OperationEngineStep::query()->where('operation_id', $disable)->where('name', 'verify-exporter-package-absent')->update(['status' => 'done']);
+    $state = $operation->state;
+    $state['engine'] = [...$state['engine'], 'started_ms' => 3, 'finished_ms' => 4, 'receipt_outcome' => ['status' => 'succeeded']];
+    $operation->forceFill(['state' => $state])->save();
+    app(MetricsExporterOperationProjection::class)->applyReceipt($operation);
+
+    expect($ownership->owns($this->member->id))->toBeFalse()
+        ->and($operation->fresh()->result['preference_only'])->toBeFalse();
 });
+
+
+it('withdraws scrape targets before taking down the owned member and restoring its PHP pool', function (): void {
+    [$user, $marker] = exporterProductionPool($this->member);
+    $generated = "/etc/orbit/php-fpm/{$user}/generated";
+    $drop = "# Managed by Orbit: metrics\n[Service]\n";
+    exporterNodes(ExporterRemovalActions, ExporterRemovalFeatures, [
+        ExporterDropIn => exporterFile($drop),
+        ExporterIncusDropIn => exporterFile(ExporterIncusDefaults),
+        "{$generated}/php-fpm.conf" => exporterFile('main'),
+        "{$generated}/pool.conf" => exporterFile('status-enabled'),
+        "/etc/orbit/php-fpm/{$user}/orbit.identity" => exporterFile($marker),
+    ], [
+        'package' => ['present' => true],
+        'units' => ['prometheus-node-exporter.service' => [
+            'load_state' => 'loaded', 'active_state' => 'active', 'fragment_path' => '/usr/lib/systemd/system/prometheus-node-exporter.service',
+            'drop_in_paths' => ExporterDropIn.' '.ExporterIncusDropIn,
+        ]],
+    ]);
+    app(ExporterPackageOwnership::class)->record($this->member->id);
+    $this->mock(MachineBus::class)->shouldReceive('publishStart')->once();
+
+    $id = $this->deleteJson('/api/v1/metrics/exporters/'.$this->member->id)->assertAccepted()->json('data.id');
+    $operation = Operation::query()->findOrFail($id);
+    $steps = $operation->state['engine']['receipt_plan']['steps'];
+    $ordered = array_keys($steps);
+    expect(array_search('verify-scrape-withdrawal', $ordered))->toBeLessThan(array_search('stop-unit-0', $ordered))
+        ->and($steps['verify-scrape-withdrawal']['input']['lacks'])->toBe(['"10.44.0.2:9100"', '"10.44.0.2:9102"', '"10.44.0.2:9103"', '"10.44.0.2:9114"'])
+        ->and($steps['verify-incus-service-defaults']['receipt_expect'])->toBe(['type' => 'file', 'uid' => 0, 'sha256' => hash('sha256', ExporterIncusDefaults)])
+        ->and($steps['stop-unit-0']['input']['expected_identity']['drop_in_paths'])->toBe(ExporterDropIn.' '.ExporterIncusDropIn)
+        ->and($steps['restore-pool-0']['action'])->toBe('config.apply')
+        ->and(json_encode($steps['restore-pool-0']['input'], JSON_THROW_ON_ERROR))->toContain(hash('sha256', 'status-enabled'))
+        ->and($steps['remove-exporter-package']['input']['state'])->toBe('absent');
+});
+
+it('preserves the service and package when the Incus drop-in has operator changes', function (): void {
+    exporterNodes(ExporterRemovalActions, ExporterRemovalFeatures, [
+        ExporterDropIn => exporterFile("# Managed by Orbit: metrics\n[Service]\n"),
+        ExporterIncusDropIn => exporterFile(ExporterIncusDefaults."ExecStart=/opt/another-exporter\n"),
+    ], [
+        'package' => ['present' => true],
+        'units' => ['prometheus-node-exporter.service' => [
+            'load_state' => 'loaded', 'active_state' => 'active', 'fragment_path' => '/usr/lib/systemd/system/prometheus-node-exporter.service',
+            'drop_in_paths' => ExporterDropIn.' '.ExporterIncusDropIn,
+        ]],
+    ]);
+    app(ExporterPackageOwnership::class)->record($this->member->id);
+    $this->mock(MachineBus::class)->shouldReceive('publishStart')->once();
+
+    $id = $this->deleteJson('/api/v1/metrics/exporters/'.$this->member->id)->assertAccepted()->json('data.id');
+    $operation = Operation::query()->findOrFail($id);
+    $steps = $operation->state['engine']['receipt_plan']['steps'];
+
+    expect(array_intersect_key($steps, array_flip(['stop-unit-0', 'refresh-packaged-service', 'remove-exporter-package'])))->toBe([])
+        ->and($operation->state['exporter_residue'])->toContain(['package' => 'prometheus-node-exporter', 'reason' => 'operator_service']);
+});
+
+it('refuses a foreign managed path before changing the preference, or creating an Operation', function (array $file): void {
+    $this->preferences->put($this->member->id, ExporterPreference::Enabled);
+    exporterNodes(ExporterRemovalActions, ExporterRemovalFeatures, [ExporterDropIn => $file]);
+
+    $this->deleteJson('/api/v1/metrics/exporters/'.$this->member->id)
+        ->assertConflict()->assertJsonPath('error.code', 'metrics.exporter_footprint_foreign');
+    $this->assertDatabaseCount('operations', 0);
+    $this->assertDatabaseCount('operation_engine_steps', 0);
+    expect($this->preferences->get($this->member->id))->toBe(ExporterPreference::Enabled);
+})->with([
+    'foreign file' => [exporterFile('[Service]')],
+    'symlink' => [['state' => 'present', 'type' => 'symlink']],
+]);

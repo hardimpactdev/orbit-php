@@ -59,7 +59,7 @@ final class ProcessesController extends Controller
         ]);
     }
 
-    #[StartsOperation('process.create')]
+    #[StartsOperation('process.create', secretInputs: ['environment'], compareSecretInputs: true)]
     public function store(StoreProcessRequest $request, CreateProcessAction $action): JsonResponse
     {
         $data = $request->payload();
@@ -67,7 +67,7 @@ final class ProcessesController extends Controller
         return $this->operationResponse($request, $action->admit($data, $this->caller($request), $request->attributes->getString('orbit.request_id')));
     }
 
-    #[StartsOperation('process.update')]
+    #[StartsOperation('process.update', secretInputs: ['environment'], compareSecretInputs: true)]
     public function update(UpdateProcessRequest $request, Process $process, UpdateProcessAction $action): JsonResponse
     {
         return $this->operationResponse($request, $action->admit($process, $request->updates(), $this->caller($request), $request->attributes->getString('orbit.request_id')));

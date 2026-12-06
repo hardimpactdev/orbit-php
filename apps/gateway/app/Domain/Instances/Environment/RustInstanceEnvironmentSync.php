@@ -11,7 +11,10 @@ use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Engine\RustReceiptPlan;
+use App\Infrastructure\Processes\SystemdProcessRenderer;
+use App\Models\Instance;
 use App\Models\Operation;
+use App\Models\Process;
 use App\Support\ValidatedData;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -122,6 +125,49 @@ final readonly class RustInstanceEnvironmentSync
                 'expect' => ['state' => 'present', 'type' => 'file', 'uid' => $uid, ...($gid === null ? [] : ['gid' => $gid]), 'mode' => '0640', 'sha256' => $digest]];
         }
         $this->receipts->bind($operation, [...$steps, ...$this->refresh($runtime)]);
+
+        return $operation;
+    }
+
+    /** What the serving-release planner needs from the Node's executor (`instance_fleet/instance_sync_environment.rs`). */
+    private const array ReleaseActions = ['account.read', 'file.read', 'file.ensure', 'git.worktree.read', 'incus.instance.read',
+        'laravel.config.cache', 'systemd.unit.read', 'systemd.unit.restart'];
+
+    private const array ReleaseFeatures = ['file.read_at', 'file.read_content', 'file.read_link_revision', 'file.read.guest_dotenv_keys',
+        'git.worktree.tracked', 'git.at_safe_directory', 'incus.instance.read_devices', 'systemd.unit.read_at', 'systemd.unit.restart_at',
+        'file.ensure.guest_path_guard'];
+
+    /**
+     * Binds a sync of the serving release container to the engine's dynamic planner, which checks the release, every target
+     * file and every key before its first write. The input carries what it needs and no value: the Process units that
+     * restart on deploy, the keys Orbit may replace, and the SQL proxy devices the release must still hold.
+     *
+     * @param  array<string,mixed>  $input
+     *
+     * @throws ResourceOperationException `env.executor_unavailable` when the Node cannot run the planner
+     */
+    public function admitRelease(InstanceEnvironmentContext $context, Instance $instance, array $input, ?string $caller, ?string $requestId): Operation
+    {
+        $plan = ValidatedData::object($input['direct_environment']);
+        if (! $this->receipts->available(self::Kind, $context->nodeId, self::ReleaseActions, self::ReleaseFeatures, owned: true)) {
+            throw new ResourceOperationException('env.executor_unavailable', 'The Instance Node\'s executor cannot synchronize this release. Converge the Node and try again.', 409);
+        }
+        $renderer = app(SystemdProcessRenderer::class);
+        $units = Process::query()->whereIn('owner_type', Instance::morphTypes())->where('owner_id', $instance->id)
+            ->where('status', 'active')->where('desired_state', 'running')->where('restart_on_deploy', true)->orderBy('id')->get()
+            ->map(fn (Process $process): array => ['id' => $process->id, 'unit' => $renderer->unitName($process)])->values()->all();
+        $devices = [];
+        $members = isset($plan['release_members']) ? ValidatedData::stringList($plan['release_members']) : null;
+        foreach ($this->sync->sqlRoutes($context, $members) as $row) {
+            $devices['orbit-sql-'.$row['target_id']] = ['type' => 'proxy', 'bind' => 'instance',
+                'listen' => 'tcp:'.$row['listen'].':'.$row['port'], 'connect' => 'tcp:'.$row['host'].':'.$row['port']];
+        }
+        $input['release_sync'] = ['laravel' => $instance->source_is_laravel === true, 'units' => $units,
+            'managed_keys' => array_values(array_unique([...ValidatedData::stringList($plan['keys']), ...ValidatedData::stringList($plan['owned_keys'])])),
+            'sql_devices' => $devices === [] ? (object) [] : $devices];
+        $operation = $this->operations->execute(self::Kind, 'instance', $context->instanceId, $context->nodeId,
+            $input, $caller, $requestId, lockKey: OperationStore::lockKey('instance', $context->instanceId), start: false);
+        $this->receipts->bind($operation, [], dynamic: true);
 
         return $operation;
     }

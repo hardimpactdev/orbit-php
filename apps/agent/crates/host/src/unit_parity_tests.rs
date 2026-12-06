@@ -73,6 +73,25 @@ impl Script {
     }
 }
 
+#[test]
+fn effective_read_reports_the_loaded_timer_identity() {
+    let timer = "orbit-zfs-pools.timer";
+    let properties = [
+        "LoadState=loaded", "ActiveState=active", "SubState=waiting", "UnitFileState=enabled",
+        "InvocationID=", "Job=", "Result=success", "FragmentPath=/etc/systemd/system/orbit-zfs-pools.timer", "DropInPaths=",
+    ];
+    let mut system = Script::new(vec![(
+        &["show", "--property=LoadState,ActiveState,SubState,UnitFileState,InvocationID,Job,Result,FragmentPath,DropInPaths,Listen"],
+        Answer::Out(properties.join("\n")),
+    )]);
+    system.unit = timer;
+    let answer: Value = serde_json::from_str(&unit_read(&system, &json!({"unit": timer, "budget_ms": 2000, "effective": true})).unwrap()).unwrap();
+    assert_eq!(answer["load_state"], "loaded");
+    assert_eq!(answer["fragment_path"], "/etc/systemd/system/orbit-zfs-pools.timer");
+    assert_eq!(answer["drop_in_paths"], "");
+    assert_eq!(answer["listen"], "");
+}
+
 impl System for Script {
     fn unit_bus(&self) -> std::boxed::Box<dyn crate::UnitBus + '_> {
         crate::test_units::SystemctlAs::boxed(self, crate::test_units::Via::RunFor)

@@ -1200,26 +1200,36 @@ pub(crate) fn sign_order_with(
     input: Value,
     prepare: impl FnOnce(&mut OrderPayload) -> laravel::Result<()>,
 ) -> laravel::Result<(String, String, u64)> {
-    let mut nonce = [0_u8; 16];
-    getrandom::fill(&mut nonce).map_err(fail)?;
-    let nonce = hex::encode(nonce);
-    let expires_ms = u64::try_from(now_ms()).map_err(fail)? + EXPIRES_AFTER_MS;
-    let mut payload = OrderPayload {
-        action: action.to_owned(),
-        node: node_id(node)?,
-        target: target.parse().map_err(fail)?,
-        operation: format!("{id}:{step}").parse().map_err(fail)?,
-        nonce: nonce.parse().map_err(fail)?,
-        expires_ms,
-        power_check: PowerCheck::Default,
-        input,
-    };
+    let mut payload = order_payload(id, step, node, action, target, input)?;
+    let expires_ms = payload.expires_ms;
     prepare(&mut payload)?;
     let wire = OrderSigner::from_seed(signing_key()?.as_bytes())
         .sign(&payload)
         .map_err(fail)?
         .0;
     Ok((wire, payload.nonce.to_string(), expires_ms))
+}
+
+pub(crate) fn order_payload(
+    id: i64,
+    step: &str,
+    node: i64,
+    action: &str,
+    target: &str,
+    input: Value,
+) -> laravel::Result<OrderPayload> {
+    let mut nonce = [0_u8; 16];
+    getrandom::fill(&mut nonce).map_err(fail)?;
+    Ok(OrderPayload {
+        action: action.to_owned(),
+        node: node_id(node)?,
+        target: target.parse().map_err(fail)?,
+        operation: format!("{id}:{step}").parse().map_err(fail)?,
+        nonce: hex::encode(nonce).parse().map_err(fail)?,
+        expires_ms: u64::try_from(now_ms()).map_err(fail)? + EXPIRES_AFTER_MS,
+        power_check: PowerCheck::Default,
+        input,
+    })
 }
 
 /// Signed point read on the Node's authenticated core NATS read subject, separate from ORDERS.
@@ -1808,16 +1818,25 @@ async fn reconcile_graph_runs() -> laravel::Result<()> {
          and (kind in ('route.create','route.update','route.destroy',?,?)
               or json_extract(state,'$.engine.plan') in ('schedule.first-timer-enable')
               or (kind = 'analytics.update' and json_extract(state,'$.engine.receipt_plan.kind') = kind)
-              or (kind = 'metrics.credentials_reset' and json_extract(state,'$.engine.local_plan') = kind))
+              or (kind in ('metrics.credentials_reset','project.detect') and json_extract(state,'$.engine.local_plan') = kind))
          and updated_at <= datetime('now','-5 seconds')",
     ).bind(route_caddy::KIND).bind(route_target_set::KIND).select_as::<Run>().await?;
     for run in runs {
-        if run.kind == "metrics.credentials_reset" {
+        if matches!(
+            run.kind.as_str(),
+            "metrics.credentials_reset" | "project.detect"
+        ) {
+            // A local plan's start again: a worker restart lost its run, or a run still going ignores it.
             let id = run.id;
             let tick = now_ms().div_euclid(5_000);
+            let plan = if run.kind == "project.detect" {
+                "project-detect"
+            } else {
+                "metrics-reset"
+            };
             publish(
                 subjects::ENGINE_START.into(),
-                headers(&[("Nats-Msg-Id", format!("nudge-metrics-reset-{id}-{tick}"))]),
+                headers(&[("Nats-Msg-Id", format!("nudge-{plan}-{id}-{tick}"))]),
                 json!({"operation":id}).to_string().into_bytes(),
             )
             .await?;

@@ -17,6 +17,7 @@ use App\Data\Ci\CiRunnerStateData;
 use App\Data\Ci\CiRunnerStatsData;
 use App\Data\Ci\CiUsageData;
 use App\Data\Nodes\NodeCiData;
+use App\Domain\Ci\CiRunnerSnapshots;
 use App\Domain\NodeFacts\NodeFactKind;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Nodes\Storage\NodeSettingsNormalizer;
@@ -30,8 +31,7 @@ use Carbon\CarbonImmutable;
 
 /**
  * The CI runner view (docs/reference/ci-runner-view.md): each CI Node's places, resources and runners, and the self-hosted jobs of
- * the window. It only reads: runner state from Prometheus, proof copies from the Gateway's records, resources from the Node agent's
- * snapshot and jobs from GitHub, each through its own cache. A source that cannot answer marks its part and fails nothing.
+ * the window. Runner states and jobs come from stored snapshots. Proof copies and resources come from Gateway records.
  *
  * @phpstan-import-type CiNodeRunnerStates from PrometheusCiRunnerStates
  */
@@ -44,8 +44,7 @@ final readonly class ShowCiRunnersAction
     private const array Failures = ['failure', 'timed_out', 'startup_failure'];
 
     public function __construct(
-        private PrometheusCiRunnerStates $states,
-        private GitHubActionsJobs $github,
+        private CiRunnerSnapshots $snapshots,
         private ShowNodeMetricsAction $metrics,
         private NodeSettingsNormalizer $settings,
     ) {}
@@ -55,15 +54,23 @@ final readonly class ShowCiRunnersAction
         $now = CarbonImmutable::now();
         $nodes = Node::query()->whereHas('roles', static fn ($roles) => $roles->where('role', RoleName::CiRunner)->where('status', LifecycleStatus::Active))
             ->orderBy('name')->get();
-        $jobs = $this->github->read();
-        $states = $nodes->isEmpty() ? [] : $this->states->states();
+        $github = $this->snapshots->githubJobs();
+        $jobs = $github['data'];
+        $states = $nodes->isEmpty() ? [] : $this->snapshots->runnerStates();
+
+        $jobsByRunner = [];
+        foreach ($jobs->jobs as $job) {
+            if ($job->runner_name !== null) {
+                $jobsByRunner[$job->runner_name][] = $job;
+            }
+        }
         $copies = $this->proofCopies($nodes->map(static fn (Node $node): int => $node->id)->all());
         $facts = NodeFact::query()->whereIn('node_id', $nodes->modelKeys())->where('kind', NodeFactKind::Metrics)->get()->keyBy('node_id');
 
         $views = [];
         foreach ($nodes as $node) {
-            $state = $states === null ? null : ($states[$node->name] ?? null);
-            $runners = $state !== null && $state['read_ok'] ? $this->runners($state, $jobs->jobs) : [];
+            $state = $states[$node->name] ?? null;
+            $runners = $state === null ? [] : $this->runners($state, $jobsByRunner);
             $own = $copies[$node->id] ?? [];
             $busy = count(array_filter($runners, static fn (CiRunnerData $runner): bool => $runner->busy));
             $fact = $facts->get($node->id);
@@ -80,7 +87,7 @@ final readonly class ShowCiRunnersAction
         }
 
         return new CiRunnersData($now->utc()->toIso8601ZuluString(), GitHubActionsJobs::WindowHours, $views,
-            $jobs->repositories, $jobs->github_error_code, $jobs->jobs);
+            $jobs->repositories, $jobs->github_error_code, $jobs->jobs, $github['observed_at']);
     }
 
     /**
@@ -115,15 +122,15 @@ final readonly class ShowCiRunnersAction
 
     /**
      * @param  CiNodeRunnerStates  $state
-     * @param  list<CiJobData>  $jobs
+     * @param  array<string, list<CiJobData>>  $jobsByRunner
      * @return list<CiRunnerData>
      */
-    private function runners(array $state, array $jobs): array
+    private function runners(array $state, array $jobsByRunner): array
     {
         $runners = [];
 
         foreach ($state['runners'] as $name => $runner) {
-            $own = array_values(array_filter($jobs, static fn (CiJobData $job): bool => $job->runner_name === $name));
+            $own = $jobsByRunner[$name] ?? [];
             $current = array_find($own, static fn (CiJobData $job): bool => $job->status === 'in_progress');
             $done = array_values(array_filter($own, static fn (CiJobData $job): bool => $job->status === 'completed'));
             $runs = array_values(array_filter(array_map(static fn (CiJobData $job): ?int => $job->run_seconds, $done), is_int(...)));

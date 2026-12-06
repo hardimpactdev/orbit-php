@@ -56,11 +56,11 @@ cases:
             - {to: 9102/tcp, action: ALLOW, from: "${app-prod.wg}"}
       - metrics_scrape: {on: app-prod, expect: {started: before, up: {gateway: [9100, 9102]}, others_up: true}}
 
-  - id: enable-after-swamp-disable
+  - id: enable-after-disable
     batch: metrics-exporters
     covers: [main, succeeded, receipt-plan, prometheus-hup]
     summary: >-
-      After a Swamp disable, enable runs on app-dev's and app-prod's executors: the exporters run, the Metrics Node is allowed once on
+      After an exporter disable, enable runs on app-dev's and app-prod's executors: the exporters run, the Metrics Node is allowed once on
       each port, and Prometheus scrapes app-dev without a restart while every other target stays up.
     setup:
       - cli: {run: [metrics:exporter:disable, "${app-dev.id}"], expect: {exit: 0, status: succeeded}}
@@ -89,22 +89,15 @@ cases:
             - {to: 9102/tcp, action: ALLOW, from: "${app-prod.wg}"}
       - metrics_scrape: {on: app-prod, expect: {started: before, up: {app-dev: [9100, 9102]}, others_up: true}}
 
-  - id: disable-swamp-after-rust-enable
+  - id: disable-after-rust-enable
     batch: metrics-exporters
-    covers: [interop, swamp-disable]
-    summary: The Swamp disable of an exporter Rust enabled leaves no exporter, no rule and no target behind.
+    covers: [interop, disable]
+    summary: Disable withdraws the target and removes cAdvisor while preserving the unrecorded distro package and legacy untagged rules.
     act:
       - cli: {run: [metrics:exporter:disable, "${app-dev.id}"], expect: {exit: 0, status: succeeded}}
     expect:
-      - service: {on: app-dev, name: prometheus-node-exporter, state: inactive}
       - service: {on: app-dev, name: orbit-cadvisor, state: inactive}
-      - ufw:
-          on: app-dev
-          family: 4
-          rows: []
-          absent:
-            - {to: 9100/tcp, action: ALLOW, from: "${app-prod.wg}"}
-            - {to: 9102/tcp, action: ALLOW, from: "${app-prod.wg}"}
+      - path_facts: {on: app-dev, path: /etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf, expect: [{path: type, equals: absent}]}
       - metrics_scrape: {on: app-prod, expect: {absent: {app-dev: [9100, 9102]}}}
 
   - id: retry-after-mid-plan-failure

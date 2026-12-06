@@ -51,6 +51,8 @@ Address every blocking finding and repeat affected checks before merging.
 
 Pull requests and merge queue runs restore caches saved on `main`. The `gateway-test-caches`, `web-test-caches`, `agent-test-caches` and `agent-release-cache` jobs warm those caches on pushes to `main` and gate no checks.
 
+On hosted Ubuntu jobs, `bin/ci-runner-prerequisites` gives each package mirror a shared deadline for the index update and package download. Once the packages are downloaded, apt installs them offline and dpkg can finish within the job's overall timeout.
+
 The `agent` check-and-lint job has four minutes and the test job has eight. The test job installs nftables and wireguard-tools after the crate tests and runs the firewall's kernel tests as root (`crates/firewall/scripts/netns-tests`). Each test gets separate network, mount and PID namespaces and a 30-second limit.
 
 The two Rust agent caches hold the registry, Git dependencies and compiled dependencies in `apps/agent/target`. The musl release build uses a separate key from lint and tests. Both warm jobs use the same pinned compiler as the checks and clear workspace outputs before saving. After a lockfile change, each build can restore its latest dependencies for the same compiler, OS and architecture.

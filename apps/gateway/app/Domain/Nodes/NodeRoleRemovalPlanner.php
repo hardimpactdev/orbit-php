@@ -19,5 +19,5 @@ interface NodeRoleRemovalPlanner
      *
      * @throws ResourceOperationException
      */
-    public function plan(Node $node, array $intent, bool $purge, bool $offline = false): array;
+    public function plan(Node $node, array $intent, bool $purge, bool $offline = false, bool $confirm = true): array;
 }

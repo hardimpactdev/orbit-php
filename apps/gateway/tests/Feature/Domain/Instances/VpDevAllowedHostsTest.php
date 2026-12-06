@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Actions\Instances\InstantiateProjectRuntimeDefinitionsAction;
 use App\Domain\InstanceMigration\MigratedProcessDefinitions;
 use App\Domain\Instances\ContainerProcesses;
+use App\Domain\Processes\ProcessRuntimeDigest;
 use App\Domain\Processes\ProcessTargetResolver;
 use App\Domain\Processes\VpDevPreset;
 use App\Domain\Shared\ResourceOperationException;
@@ -395,9 +396,12 @@ it('preserves main bytes for non-recipients and Project-supplied origins', funct
         'path' => $renderer->environmentPath($process, $target)];
     $baseline = originAliasMainBytes($case);
 
-    expect($actual['unit'])->toBe($baseline['unit']);
+    $environmentPath = ProcessRuntimeDigest::environmentPath($process->id, $baseline['environment']);
+    $expectedUnit = str_replace("EnvironmentFile={$baseline['path']}\n", "EnvironmentFile={$environmentPath}\n", $baseline['unit']);
+
+    expect($actual['unit'])->toBe($expectedUnit);
     expect($actual['environment'])->toBe($baseline['environment']);
-    expect($actual['path'])->toBe($baseline['path']);
+    expect($actual['path'])->toBe($environmentPath);
     expect($actual['unit'])->not->toContain('Environment=DEV_SERVER_ORIGIN=', '"DEV_SERVER_ORIGIN=');
     if (str_contains($case, 'supplied')) {
         $value = str_contains($case, 'empty') ? '' : 'https://project.example/own';

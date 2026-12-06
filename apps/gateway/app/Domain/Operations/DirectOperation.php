@@ -8,6 +8,7 @@ use App\Domain\Instances\Power\InstanceSleep;
 use App\Domain\Engine\RustLocalOperation;
 use App\Domain\Firewall\FirewallEngineFlow;
 use App\Domain\GitHub\NativeGitHubTokenIssuer;
+use App\Domain\Instances\Environment\NativeInstanceEnvironmentImportProjection;
 use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Tasks\TaskRustPublish;
 use App\Infrastructure\Engine\RustReceiptPlan;
@@ -103,11 +104,10 @@ final readonly class DirectOperation
                     }
                     $versions[$kind][$version] = $definition;
                 }
-                $definitions[$kind] = $versions[$kind][$active];
+                if (! OperationKinds::gatewayJob($kind)) {
+                    $definitions[$kind] = $versions[$kind][$active];
+                }
             }
-        }
-        if (array_filter(array_diff(array_keys($policies), array_keys($definitions)), static fn (string $kind): bool => ! OperationKinds::gatewayJob($kind)) !== []) {
-            throw new LogicException('Versioned Operations require a registered native declaration.');
         }
         foreach ($policies as $kind => $policy) {
             if (OperationKinds::gatewayJob($kind) && ($policy['current'] !== 1 || $policy['retained'] !== [])) {
@@ -118,11 +118,15 @@ final readonly class DirectOperation
         foreach ($receiptContributions as $contribution) {
             foreach ($contribution->receiptProjections() as $kind => $projection) {
                 if (preg_match(OperationKinds::NamePattern, $kind) !== 1 || isset($versions[$kind]) || isset($receipts[$kind])
-                    || isset($policies[$kind]) || ! is_a($projection, DirectOperationReceiptProjection::class, true)) {
+                    || ($policies[$kind]['retained'] ?? []) !== [] || ! is_a($projection, DirectOperationReceiptProjection::class, true)) {
                     throw new LogicException("Invalid receipt-only Operation declaration [{$kind}].");
                 }
                 $receipts[$kind] = $projection;
             }
+        }
+        $registered = $definitions + $receipts;
+        if (array_filter(array_diff(array_keys($policies), array_keys($registered)), static fn (string $kind): bool => ! OperationKinds::gatewayJob($kind)) !== []) {
+            throw new LogicException('Versioned Operations require a registered declaration.');
         }
         $this->versions = $versions;
         $this->definitions = $definitions;
@@ -243,6 +247,9 @@ final readonly class DirectOperation
     {
         $required = array_map(static fn (array $definition): array => ['workflow' => $definition['workflow'], 'execution_copies' => $definition['execution_copies'] ?? []], $this->definitions);
         foreach ($this->versions as $kind => $versions) {
+            if (! isset($this->definitions[$kind])) {
+                continue;
+            }
             foreach ($versions as $version => $definition) {
                 if ($definition !== $this->definitions[$kind]) {
                     foreach ([$definition['workflow'], ...($definition['alternate_workflows'] ?? [])] as $workflow) {
@@ -352,12 +359,24 @@ final readonly class DirectOperation
         return $this->definitions;
     }
 
+    /** @return list<string> Gateway jobs whose previously bound Swamp runs the reconciler still reads */
+    public function historicalKinds(): array
+    {
+        return array_keys(array_diff_key($this->versions, $this->definitions));
+    }
+
     /** @return array{workflow: string, alternate_workflows?:list<string>, alternate_results?:array<string,array{job:string,step:string,captures?:array<string,array{job:string,step:string,field?:string,artifact?:string}>,native?:true,data?:string}>, child_versions?:array<string,int>, workflow_inputs?: bool, execution_copies?: list<array{vault:string,key_pattern:string}>, terminal_result?: array{job:string,step:string,captures?:array<string,array{job:string,step:string,field?:string,artifact?:string}>,native?:true,data?:string}, scheduled_result?: array{workflow:string,workflow_id:string,terminal_result:array{job:string,step:string,captures?:array<string,array{job:string,step:string,field?:string,artifact?:string}>,native?:true,data?:string},rows:string}, projection: class-string<DirectOperationProjection>, child_projection?: class-string<DirectOperationChildProjection>, primitive?: class-string<DirectOperationPrimitive>, writer_scope?: array<string, bool|int|string|null>, private_material?: array<string,string>, secret_outputs?: array<string,string>, result_hook?: class-string<DirectOperationResultHook>, github_token_issuer?: class-string<NativeGitHubTokenIssuer>}|null */
     public function definition(string|Operation $kind, ?int $version = null): ?array
     {
         if ($kind instanceof Operation) {
+            // A Gateway job may retain a projector for runs bound before it moved off Swamp.
+            if (OperationKinds::gatewayJob($kind->kind) && ! isset($kind->state['swamp_run_id'])) {
+                return null;
+            }
             $version = OperationVersions::pinned($kind);
             $kind = $kind->kind;
+        } elseif (OperationKinds::gatewayJob($kind)) {
+            return null;
         }
 
         return $version === null ? ($this->definitions[$kind] ?? null) : ($this->versions[$kind][$version] ?? null);
@@ -503,7 +522,8 @@ final readonly class DirectOperation
     {
         $operation->refresh();
         if (! self::owns($operation) && ! FirewallEngineFlow::owns($operation)
-            && ! (isset($this->receipts[$operation->kind]) && RustReceiptPlan::owns($operation))) {
+            && ! (isset($this->receipts[$operation->kind])
+                && (RustReceiptPlan::owns($operation) || NativeInstanceEnvironmentImportProjection::owns($operation)))) {
             throw new ResourceOperationException('operation.direct_invalid', 'A declared direct Swamp intent is required.', 422);
         }
         $this->assertRun($operation, ValidatedData::string($data['run_id']));

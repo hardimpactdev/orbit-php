@@ -36,6 +36,7 @@ apps/gateway-rust/src/families/instance_fleet/power.rs instance:sleep instance:w
 apps/gateway-rust/src/families/core_ops/websocket_admission.rs  websocket:app:create websocket:app:destroy websocket:app:rotate websocket:sync
 apps/gateway-rust/src/families/database/import.rs  none: database:import has no runnable fleet cases yet (swamp/proof/database/import.cases.yaml has cases: [])
 apps/gateway-rust/src/families/database/public_create.rs  database:create database:destroy
+apps/gateway-rust/src/families/database/public_sql.rs  database:query database:import
 apps/gateway-rust/src/families/core_ops/analytics_update.rs  analytics:update
 apps/agent/crates/docker/src/process*.rs                      analytics:update
 apps/gateway-rust/swamp/release/**                 skip

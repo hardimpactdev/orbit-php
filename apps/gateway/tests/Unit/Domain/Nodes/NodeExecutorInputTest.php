@@ -378,5 +378,6 @@ it('keeps the enabled families at agent 0.56.0, which adds git.at_safe_directory
 it('enables the host and Incus reads on app-prod for env:import of a production home or release (beside the clone families), each once the pinned delivery knows it', function () use ($artifacts): void {
     expect(NodeExecutorInput::intent('7', 'orbit', 'executor-linux-x86_64', [RoleName::AppProd], $artifacts, ['k'], '0.35.0')['enabled'] ?? null)->toBe("firewall\nproof\nroute\n")
         ->and(NodeExecutorInput::intent('7', 'orbit', 'executor-linux-x86_64', [RoleName::AppProd], $artifacts, ['k'], '0.36.0')['enabled'] ?? null)->toBe("firewall\nhost\nproof\nroute\n")
-        ->and(NodeExecutorInput::intent('7', 'orbit', 'executor-linux-x86_64', [RoleName::AppProd], $artifacts, ['k'], '0.39.0')['enabled'] ?? null)->toBe("firewall\nhost\nincus\nproof\nroute\n");
+        ->and(NodeExecutorInput::intent('7', 'orbit', 'executor-linux-x86_64', [RoleName::AppProd], $artifacts, ['k'], '0.39.0')['enabled'] ?? null)->toBe("firewall\nhost\nincus\nproof\nroute\n")
+        ->and(NodeExecutorInput::intent('7', 'orbit', 'executor-linux-x86_64', [RoleName::AppProd], $artifacts, ['k'], '0.42.0')['enabled'] ?? null)->toBe("firewall\ngit\nhost\nincus\nproof\nroute\n");
 });

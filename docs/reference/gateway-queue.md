@@ -50,6 +50,8 @@ When the queue is configured, the scheduler dispatches these commands as unique 
 | `gateway:release:auto` | every 5 minutes | `tasks` | 300 seconds |
 | `orbit:vault-sync` | every minute | `tasks` | 900 seconds |
 | `orbit:activity-finalize-interrupted` | every 5 minutes | `tasks` | 600 seconds |
+| `ci:collect-runner-states` | every 15 seconds | `tasks` | 60 seconds |
+| `ci:collect-runner-jobs` | every minute | `tasks` | 120 seconds |
 | `horizon:snapshot` | every 5 minutes | `tasks` | 300 seconds |
 | `operations:repair-fence` | every 5 minutes | `operations` | 300 seconds |
 | `conn:threads:read` | every minute | `problems` | 120 seconds |

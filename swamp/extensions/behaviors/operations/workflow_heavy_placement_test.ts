@@ -15,7 +15,6 @@ const read = async (name: string) =>
         await Deno.readTextFile(`${ROOT}/workflows/workflow-${name}.yaml`),
     ) as Workflow;
 const native = [
-    "project-maintenance-inspect",
     "project-routine",
     "project-observe",
     "maintenance-projects",

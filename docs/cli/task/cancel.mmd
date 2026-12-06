@@ -1,5 +1,5 @@
 sequenceDiagram
-  %% Target design: orchestrator 2026-11-08: keeping approved work is a precondition of the cancel, not a step of it. 2026-11-15: the task VMs and their release are removed (docs/reference/old-paths.md); a cancel starts no run. 2026-11-16: the place release workflows are deleted; `operation-task-cancel` keeps its inputs and its end check, and calls no release.
+  %% Target design: orchestrator 2026-11-08: keeping approved work is a precondition of the cancel, not a step of it. 2026-11-15: the task VMs and their release are removed (docs/reference/old-paths.md); a cancel starts no run.
   %% Orchestrator 2026-11-13: a task copy ends through its Instance destroy. Orchestrator 2026-11-14: work that only the copy holds, or a copy that cannot be read, refuses the cancel unless the caller discards it; the cancel is recorded under the group lock, in one transaction with the destroy's admission, after the destroy's reads. A commit a publish pushed counts as on origin. 2026-11-16 (group 5615): published means content on the default branch, not commit SHAs: the copy's content read, made by the `base` phase that task:sync runs, decides for committed work, so a squash-merged or hand-carried copy cancels without discard.
   %% status: draft
   %% command: task:cancel

@@ -1,0 +1,5 @@
+# Retired Conn T3 restart entry points and the public proof at their former command selector.
+swamp/proof/conn/environment-restart.cases.yaml            conn:environment-restart
+apps/gateway/extensions/conn/routes/api.php                conn:environment-restart
+apps/gateway/extensions/conn/src/Domain/ConnDirectOperations.php conn:environment-restart
+tools/swamp-proof-guest/conn_renew.py                       conn:environment-restart

@@ -8,20 +8,36 @@ sequenceDiagram
   %% kind: instance.sync_environment
   autonumber
   %% lane CLI icon=terminal pill=caller tone=gray
-  %% lane GW icon=gateway pill=intent tone=blue
-  %% lane SW icon=workflow pill=executes tone=green
+  %% lane GW icon=gateway pill=executes tone=blue
   %% lane N icon=server pill=target tone=amber
   participant CLI as CLI / MCP<br/>orbit · MCP tools
-  participant GW as Gateway<br/>Laravel API
-  participant SW as Swamp<br/>serve on Node 209
+  participant GW as Gateway<br/>state machine
   participant N as Instance Node<br/>agent executor
-  alt Confirmed AppProd container
+  alt Serving AppProd release container
     CLI->>GW: env:sync<br/>Instance 42
-    GW->>SW: Start environment sync<br/>private Operation input
-    Note over SW: Check the environment<br/>owner
-    SW->>N: Apply the live environment
-    N-->>SW: Release and changes<br/>Restarted Processes
-    SW-->>GW: Record the result
+    %%> Engine flow (phase 1):
+    %%> - the engine's planner runs the sync step by step on Node 12's executor, with no Swamp path
+    %%> - an executor without the planner's reads and writes answers `env.executor_unavailable` (HTTP 409) before anything is recorded
+    GW-->>CLI: 202 Accepted<br/>task #5131
+    GW->>N: Check the release<br/>file.read · incus.instance.read
+    %%> What it checks before any write:
+    %%> - the `live` link, `inventory.json` and the operation record: this release serves and no switch runs
+    %%> - the container is present, running and labelled with the release; its SQL proxy devices are the admitted ones
+    %%> - every folder down to each application folder, and each `.env`: a plain file whose key names Orbit manages
+    %%> - `.env.testing`: whether Git tracks it, and that an untracked one is absent or a plain file
+    %%> Refuses:
+    %%> - `env.keys_not_observed` or `env.sync_would_drop_keys` unless `--force`; `env.file_unsafe`; `deployment.database_endpoint_changed`
+    GW->>N: Write each .env<br/>file.ensure · orbit 0600
+    %%> What it does:
+    %%> - writes `.env`, and an untracked planned `.env.testing`, in each application folder as `orbit`, mode 0600
+    GW->>N: Refresh the runtime<br/>config cache · restarts
+    %%> What it does:
+    %%> - `laravel.config.cache`, then restarts the web unit and each running Process unit that restarts on deploy
+    GW->>N: Check the release again
+    %%> What it checks:
+    %%> - the same release still serves, and nothing switched during the sync
+    %%> On a failure:
+    %%> - nothing is rolled back: the result names the `.env` files written and not, and a rerun converges
   else Host or development Instance
   CLI->>GW: env:sync --instance=42
   %%> Command:

@@ -22,8 +22,8 @@ use Illuminate\Support\Facades\Cache;
  * never reads a runner list.
  *
  * Only the runs of workflows whose file can ask for a self-hosted runner are read; the workflows of a repository are kept for
- * {@see self::WorkflowSeconds}. Run lists and job lists are read to their last page. One answer serves every viewer for
- * {@see self::CacheSeconds}. The jobs of a completed run do not change, so they are kept until the run leaves the window, and only
+ * {@see self::WorkflowSeconds}. Run lists and job lists are read to their last page.
+ * The jobs of a completed run do not change, so they are kept until the run leaves the window, and only
  * the runs that have not completed are read again. Each answer reads workflow files and jobs that are not kept for at most
  * {@see self::BudgetSeconds}. A repository with a run or a file left unread is `truncated`, and a later answer starts with it.
  */
@@ -31,13 +31,9 @@ final readonly class GitHubActionsJobs
 {
     public const int WindowHours = 48;
 
-    public const int CacheSeconds = 60;
-
     public const int WorkflowSeconds = 3600;
 
     public const float BudgetSeconds = 20.0;
-
-    private const string AnswerKey = 'orbit:ci-runners:jobs';
 
     private const string RunKey = 'orbit:ci-runners:run-jobs:';
 
@@ -54,23 +50,11 @@ final readonly class GitHubActionsJobs
 
     public function read(): CiJobListData
     {
-        $cached = Cache::get(self::AnswerKey);
-        if (is_array($cached)) {
-            return CiJobListData::from($cached);
-        }
-
-        $answer = $this->fresh();
-        Cache::put(self::AnswerKey, $answer->toArray(), self::CacheSeconds);
-
-        return $answer;
-    }
-
-    private function fresh(): CiJobListData
-    {
         if ($this->apps->credentials() === null) {
             return new CiJobListData('github.app_missing', [], []);
         }
 
+        $actions = $this->actions->withCollectorRateLimit();
         $ends = CarbonImmutable::now()->addMilliseconds((int) ($this->budgetSeconds * 1000));
         $until = CarbonImmutable::now()->utc();
         $since = $until->subHours(self::WindowHours);
@@ -84,7 +68,7 @@ final readonly class GitHubActionsJobs
                 continue;
             }
 
-            $read = $this->repository($slug, $repository, $since, $until, $ends);
+            $read = $this->repository($actions, $slug, $repository, $since, $until, $ends);
             if ($read === null) {
                 continue;
             }
@@ -124,19 +108,19 @@ final readonly class GitHubActionsJobs
      *
      * @return array{0: CiRepositoryData, 1: list<CiJobData>}|null
      */
-    private function repository(string $slug, GitHubRepository $repository, DateTimeInterface $since, DateTimeInterface $until, CarbonImmutable $ends): ?array
+    private function repository(GitHubActionsReader $actions, string $slug, GitHubRepository $repository, DateTimeInterface $since, DateTimeInterface $until, CarbonImmutable $ends): ?array
     {
         $jobs = [];
         $token = null;
-        $actions = function () use ($repository, &$token): string {
-            return $token ??= $this->actions->token($repository);
+        $tokenForActions = static function () use ($actions, $repository, &$token): string {
+            return $token ??= $actions->token($repository);
         };
 
         try {
-            [$workflows, $truncated] = $this->workflows($slug, $repository, $actions, $ends);
+            [$workflows, $truncated] = $this->workflows($actions, $slug, $repository, $tokenForActions, $ends);
 
             foreach ($workflows as $workflow) {
-                foreach ($this->actions->workflowRuns($repository, $actions(), $workflow, $since, $until) as $run) {
+                foreach ($actions->workflowRuns($repository, $tokenForActions(), $workflow, $since, $until) as $run) {
                     $id = $run['id'] ?? null;
                     $attempt = $run['run_attempt'] ?? 1;
                     if (! is_int($id) || ! is_int($attempt) || ($run['conclusion'] ?? null) === 'skipped') {
@@ -159,7 +143,7 @@ final readonly class GitHubActionsJobs
                         continue;
                     }
 
-                    $read = $this->jobs($slug, $id, is_string($run['name'] ?? null) ? $run['name'] : '', $this->actions->runJobs($repository, $actions(), $id));
+                    $read = $this->jobs($slug, $id, is_string($run['name'] ?? null) ? $run['name'] : '', $actions->runJobs($repository, $tokenForActions(), $id));
                     if ($completed) {
                         Cache::put($key, array_map(static fn (CiJobData $job): array => $job->toArray(), $read), (self::WindowHours + 1) * 3600);
                     }
@@ -167,6 +151,10 @@ final readonly class GitHubActionsJobs
                 }
             }
         } catch (GitHubActionsUnavailable $exception) {
+            if ($exception->rateLimited) {
+                throw $exception;
+            }
+
             return $exception->status === 404 && $token === null ? null : [new CiRepositoryData($slug, 'github.unavailable', false), $jobs];
         }
 
@@ -178,12 +166,12 @@ final readonly class GitHubActionsJobs
      * budget was spent. The list is kept for {@see self::WorkflowSeconds}, each file's verdict for as long, and a workflow that once
      * could ask for a self-hosted runner stays in the list while its runs can be in the window.
      *
-     * @param  Closure(): string  $actions
+     * @param  Closure(): string  $tokenForActions
      * @return array{0: list<int>, 1: bool}
      *
      * @throws GitHubActionsUnavailable
      */
-    private function workflows(string $slug, GitHubRepository $repository, Closure $actions, CarbonImmutable $ends): array
+    private function workflows(GitHubActionsReader $actions, string $slug, GitHubRepository $repository, Closure $tokenForActions, CarbonImmutable $ends): array
     {
         $key = self::WorkflowKey.strtolower($slug);
         $kept = Cache::get($key);
@@ -194,7 +182,7 @@ final readonly class GitHubActionsJobs
         $contents = null;
         $ids = [];
         $unread = false;
-        foreach ($this->actions->workflows($repository, $actions()) as $workflow) {
+        foreach ($actions->workflows($repository, $tokenForActions()) as $workflow) {
             $id = $workflow['id'] ?? null;
             $path = $workflow['path'] ?? null;
             if (! is_int($id)) {
@@ -208,8 +196,8 @@ final readonly class GitHubActionsJobs
 
                     continue;
                 }
-                $contents ??= $this->actions->token($repository, 'contents');
-                $file = is_string($path) && $path !== '' ? $this->actions->file($repository, $contents, $path) : null;
+                $contents ??= $actions->token($repository, 'contents');
+                $file = is_string($path) && $path !== '' ? $actions->file($repository, $contents, $path) : null;
                 $verdict = $file === null || GitHubWorkflowFile::canAskForSelfHosted($file);
                 Cache::put($key.':'.$id, $verdict, self::WorkflowSeconds);
                 if ($verdict) {

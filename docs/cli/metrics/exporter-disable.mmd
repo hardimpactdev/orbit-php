@@ -1,102 +1,59 @@
 sequenceDiagram
-  %% Target design: inverse of metrics.exporter_enable. ADR 0244 task, DECISIONS R1-R4, official @swamp/cfgmgmt behaviors. Prometheus stops scraping first, then the exporters go.
-  %% Tightened: flow-tighten 2026-11-02, rule 22 (allows removed with cfgmgmt firewall).
-  %% status: migrated
+  %% Sources: Metrics reference and Gateway receipt plan
+  %% status: draft
   %% command: metrics:exporter:disable
   %% kind: metrics.exporter_disable
   autonumber
-  %% lane CLI icon=terminal pill=caller tone=gray
-  %% lane GW icon=gateway pill=intent tone=blue
-  %% lane SW icon=workflow pill=executes tone=green
-  %% lane N icon=server pill=target tone=amber
+  %% lane C icon=terminal pill=caller tone=gray
+  %% lane G icon=gateway pill=executes tone=blue
   %% lane M icon=server pill=target tone=purple
-  participant CLI as CLI / MCP<br/>orbit · MCP tools
-  participant GW as Gateway<br/>Laravel API
-  participant SW as Swamp<br/>serve on Node 209
-  participant N as Node 12<br/>exporters removed
-  participant M as Metrics Node<br/>Prometheus
-  CLI->>GW: metrics:exporter:disable<br/>12 · Node id
+  %% lane N icon=server pill=target tone=amber
+  participant C as CLI / MCP<br/>orbit · MCP tools
+  participant G as Gateway<br/>Rust engine
+  participant M as Metrics Node<br/>agent executor
+  participant N as Member Node<br/>agent executor
+  C->>G: metrics:exporter:disable<br/>NODE
   %%> Command:
-  %%> - `orbit metrics:exporter:disable 12`
-  %%> - syntax: `<node>`
-  %%> What it does:
-  %%> - stops collecting metrics from Node 12 and removes its exporters
-  %%> - metrics already collected stay in Prometheus until they expire (7 days)
-  Note over GW: Check, record<br/>preference · task #5141
+  %%> - orbit metrics:exporter:disable NODE
+  %%> - syntax: <node>
+  Note over G: Check access and fence
   %%> Requirements:
-  %%> - your Node has an access grant to Node 12
-  %%> - Node 12 is not the Metrics Node itself
-  %%> - no other exporter change runs for this Metrics Node; the Gateway holds one lock
-  %%> Builds:
-  %%> - the complete new Prometheus configuration, without Node 12
-  %%> Result:
-  %%> - Node 12's exporter preference recorded as `disabled`
-  %%> - task #5141 recorded with the full intent
-  %%> - nothing has happened on any Node yet
-  GW->>SW: Start run, full intent<br/>operation-metrics-exporter-disable
-  %%> What it does:
-  %%> - starts one Swamp run on serve (Node 209)
-  %%> Inputs:
-  %%> - Node 12's and the Metrics Node's addresses and SSH host keys
-  %%> - the complete Prometheus configuration without Node 12
-  GW-->>CLI: 202 Accepted<br/>task #5141
-  %%> What you get:
-  %%> - the task number, at once
-  %%> Next:
-  %%> - the CLI follows the task with `operation:show`
-  SW->>M: Publish the config<br/>validate, reload Prometheus
-  %%> What it does:
-  %%> - validates the configuration without Node 12 with `promtool`
-  %%> - copies it over the live file in place (Prometheus bind-mounts the file) and sends Prometheus SIGHUP, so it reloads while running
-  %%> - no restart, so collection from every other Node continues without a gap; Grafana keeps running
-  %%> When a restart is needed:
-  %%> - only when the Prometheus container itself changes, which is a role update, not an exporter change
-  %%> Why first:
-  %%> - Prometheus stops scraping Node 12 before its exporters go, so no scrape errors show up in between
-  SW->>N: Stop, remove exporters<br/>node-exporter · cAdvisor
-  %%> What it does:
-  %%> - stops and disables both units
-  %%> - removes the drop-in, the cAdvisor binary and the `prometheus-node-exporter` package
-  %%> How:
-  %%> - official `@swamp/cfgmgmt` behaviors (systemd, file, apt) over SSH from 209
-  SW->>N: Remove the allows<br/>@swamp/cfgmgmt/firewall absent
-  %%> What it does:
-  %%> - removes the firewall allows for the Metrics Node on ports 9100 and 9102, with `ensure: absent`
-  Note over SW: Prove the exporter state<br/>end check · assert
-  %%> What it does:
-  %%> - Publish the config already proved that Prometheus no longer lists Node 12's exporter address
-  %%> - requires the exporter removal to have succeeded; it is the operation's end check
-  %%> - with no Metrics Node it passes at once, because only the preference is recorded
-  alt all steps pass
-    N-->>SW: exporters gone
-    %%> Returns:
-    %%> - both units are gone and the ports are closed
-    SW-->>GW: Run succeeded<br/>terminal event
-    %%> How the Gateway learns it:
-    %%> - its shared run reader sees the terminal event; Swamp never calls the Gateway
-    Note over GW: Record result<br/>exporter off · task succeeded
+  %%> - The member is an active, managed Linux Node. Another Metrics write holds the fence until it settles.
+  alt no Metrics owner
+    G-->>C: 202 Accepted<br/>preference-only Operation
     %%> Result:
-    %%> - Node 12's exporter recorded as off
-    %%> - task #5141 succeeds
-  else a step fails
-    M--xSW: config bad or step fails
-    %%> When:
-    %%> - the configuration doesn't validate, Prometheus isn't ready, or a removal step fails
-    SW--xGW: Run failed<br/>error_code, failed step
-    %%> The Gateway reads:
-    %%> - which step failed and its error code
-    Note over GW: Keep the preference<br/>failed · resume the failed step
-    %%> Result:
-    %%> - the preference stays `disabled`; the exporter is marked failed
-    %%> - task #5141 fails
-    %%> Retry:
-    %%> - Swamp resumes from the failed step; finished steps don't run again
+    %%> - Rust settles the disabled preference without executor orders.
+  else active Metrics owner
+    G->>N: Read member ownership
+    %%> Reads:
+    %%> - Orbit checks live unit fragments, file digests, package state, firewall rules and publication.
+    G->>M: Read scraper state
+    %%> Reads:
+    %%> - Live configuration and, on a retry, active targets.
+    alt missing executor support or foreign path
+      G--xC: 409 Refused
+      %%> Result:
+      %%> - Orbit records neither an Operation nor a preference change.
+    else admitted
+      G-->>C: 202 Accepted<br/>queued Operation
+      %%> Result:
+      %%> - Orbit records the disabled preference and returns the Operation.
+      G->>M: Withdraw scrape targets
+      %%> What it does:
+      %%> - Validate changed bytes, overwrite the mounted config in place, send SIGHUP, and verify target absence.
+      G->>N: Remove owned exporters
+      %%> What it does:
+      %%> - Stop owned units, remove files with matching digests, restore PHP and Caddy, withdraw tagged allows, and remove an Orbit-installed package.
+      Note over G: Record result and residue
+      %%> Result:
+      %%> - The Operation lists preserved resources. A new request after failure plans from live state.
+    end
   end
-  loop every 2 s until terminal
-    CLI->>GW: operation:show #5141
+  loop until terminal
+    C->>G: operation:show<br/>OPERATION
     %%> What it does:
-    %%> - asks for the task's status every 2 seconds until it has ended
-    GW-->>CLI: status + result
+    %%> - Follow the Operation until it ends.
+    G-->>C: Status and result
     %%> Returns:
-    %%> - the current status, and the result once the task has ended
+    %%> - The current status and the terminal result.
   end

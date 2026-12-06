@@ -154,12 +154,12 @@ it('persists Hub step custody separately from the departing Node target', functi
         ->and(data_get($operation->state, 'engine.receipt_plan.steps.read-hub-link.node'))->toBe($hub->id);
 });
 
-it('settles removal through the stock projection and releases its publication hold', function (string $status, bool $timedOut, ?string $error): void {
+it('settles removal through the stock projection and releases its publication hold', function (string $status, bool $timedOut, ?string $error, bool $offline = true): void {
     $node = nodeReceiptTarget();
     $node->update(['status' => 'removing']);
     $operation = nodeReceiptOutcome($node, 'node.remove', [
         '_node_removal' => ['node_id' => $node->id, 'name' => $node->name, 'roles' => [], 'route_ids' => []],
-        'intent' => ['node_id' => $node->id, 'name' => $node->name, 'roles' => [],
+        'intent' => ['node_id' => $node->id, 'name' => $node->name, 'roles' => [], 'offline' => $offline,
             'preserved_on_node' => ['host-side WireGuard'], 'retained_on_node' => ['Orbit management SSH keys']],
     ], $status, 'verify-departing-dns');
     $state = $operation->state;
@@ -181,9 +181,10 @@ it('settles removal through the stock projection and releases its publication ho
         expect($node->fresh())->toBeNull()
             ->and($operation->result)->toBe([
                 'schema_version' => 1, 'node_id' => $node->id, 'name' => $node->name,
-                'removed' => true, 'offline' => true, 'roles_shed' => [],
-                'retained_on_node' => ['host-side WireGuard', 'Orbit management SSH keys'],
-                'follow_up' => 'Discard the Node or clear the reported retained artifacts when it is reachable.',
+                'removed' => true, 'offline' => $offline, 'roles_shed' => [],
+                // An online removal removed the departing artifacts: it lists only what Orbit preserves on purpose.
+                'retained_on_node' => $offline ? ['host-side WireGuard', 'Orbit management SSH keys'] : ['host-side WireGuard'],
+                'follow_up' => $offline ? 'Discard the Node or clear the reported retained artifacts when it is reachable.' : null,
             ]);
 
         return;
@@ -192,6 +193,7 @@ it('settles removal through the stock projection and releases its publication ho
         ->and($operation->result)->toBe($error === null ? [] : ['error_code' => $error]);
 })->with([
     'verified' => ['succeeded', false, null],
+    'verified online' => ['succeeded', false, null, false],
     'failed observation' => ['failed', false, 'operation.native_failed'],
     'cancelled' => ['cancelled', false, null],
     'settled timeout' => ['failed', true, 'operation.timed_out'],

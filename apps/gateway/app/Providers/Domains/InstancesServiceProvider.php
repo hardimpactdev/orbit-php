@@ -18,6 +18,7 @@ use App\Domain\Instances\DevelopmentInstanceConfigurator;
 use App\Domain\Instances\DevelopmentRouteProjector;
 use App\Domain\Instances\DevelopmentSourceAccess;
 use App\Domain\Instances\Environment\InstanceEnvironmentOperationLock;
+use App\Domain\Instances\Environment\InstanceEnvironmentReceiptProjections;
 use App\Domain\Instances\Environment\InstanceEnvironmentSynchronizer;
 use App\Domain\Instances\Environment\InstanceEnvironmentWriter;
 use App\Domain\Instances\Environment\InstanceOperationPreflight;
@@ -36,6 +37,7 @@ use App\Domain\Instances\ProductionPhpRuntimeManager;
 use App\Domain\Instances\ProductionRepositoryBinding;
 use App\Domain\Instances\Queue\InstanceQueueReader;
 use App\Domain\Instances\RouteApplicationUrlWriter;
+use App\Domain\Operations\DirectReceiptContribution;
 use App\Domain\Operations\OperationRecordCoordinator;
 use App\Domain\Operations\OperationSecretSource;
 use App\Domain\Processes\ProcessRemovalGuard;
@@ -88,6 +90,8 @@ final class InstancesServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->tag([InstanceNodeServiceProcessRemovalGuard::class], ProcessRemovalGuard::class);
+        // instance.sync_environment runs only as a Rust receipt plan; this projection settles it.
+        $this->app->tag([InstanceEnvironmentReceiptProjections::class], DirectReceiptContribution::class);
         $this->app->tag([InstanceFleetOperation::class, InstanceFinalize::class], OperationRecordCoordinator::class);
         $this->app->tag([NativeInstanceProvisioningSetup::class, InstanceDestroyTeardownSecret::class], OperationSecretSource::class);
         $this->app->bind(SwampDependencyReader::class, static fn (): SwampDependencyReader => new WebSocketSwampDependencyReader(

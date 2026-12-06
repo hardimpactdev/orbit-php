@@ -18,7 +18,7 @@ use App\Models\Process;
 use App\Support\ValidatedData;
 use Illuminate\Support\Arr;
 
-/** The public sync plan at admission, and the run inputs with each rendered file as its own vault copy. */
+/** The public sync plan at admission, and the files the engine writes, rendered again at its start. */
 final readonly class NativeInstanceEnvironmentSync
 {
     public function __construct(
@@ -59,7 +59,11 @@ final readonly class NativeInstanceEnvironmentSync
             'runtime' => $context->environment === 'production' && $includeRuntime ? $this->runtime($instance) : null];
     }
 
-    /** @return array{intent:array<string,mixed>,execution_secrets:array<string,array{vault:string,key:string}>} */
+    /** The environment part of a host-release production deploy's Swamp run (`ProductionDeployInput::workflowInput`): each
+     * rendered file as its own vault copy. `instance.sync_environment` itself no longer runs on Swamp.
+     *
+     * @return array{intent:array<string,mixed>,execution_secrets:array<string,array{vault:string,key:string}>}
+     */
     public function inputs(Operation $operation): array
     {
         $plan = ValidatedData::object($operation->input['direct_environment']);
@@ -114,6 +118,15 @@ final readonly class NativeInstanceEnvironmentSync
         }
 
         return $files;
+    }
+
+    /** The private SQL routes a production container's environment names: target, host, port and the listen address.
+     * @param  list<string>|null  $releaseMembers
+     * @return list<array<string,int|string|null>>
+     */
+    public function sqlRoutes(InstanceEnvironmentContext $context, ?array $releaseMembers): array
+    {
+        return $this->render($context, false, $releaseMembers)['sql'];
     }
 
     /** @param  list<string>|null  $releaseMembers

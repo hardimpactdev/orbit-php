@@ -7,7 +7,6 @@ conn.gateway_sessions_revoke
 conn.pairing_create
 conn.pairing_revoke
 conn.session_hold
-database.read
 database.update
 database.write
 database_server.close
@@ -27,7 +26,6 @@ instance.transfer
 instance.unregister
 metrics.disable
 metrics.enable
-metrics.exporter_disable
 node.add
 node.ssh_access_converge
 node.update
@@ -37,7 +35,6 @@ process.restart
 process.start
 process.stop
 process.update
-project.detect
 project.observe
 project.pr_merge
 project.routine

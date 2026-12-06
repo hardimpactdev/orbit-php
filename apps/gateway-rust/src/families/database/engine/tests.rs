@@ -514,6 +514,40 @@ fn only_the_imports_poll_is_an_order_outside_the_journal() {
     assert!(
         fleet_broadcast(import.kind)
             && fleet_broadcast(super::super::create::worker::KIND)
+            && fleet_broadcast(super::super::read::KIND)
             && !fleet_broadcast("database.test")
     );
+}
+
+#[test]
+fn the_read_step_may_run_outside_the_journal_only_for_reads() {
+    let read = &super::super::read::ENGINE;
+    let step = &read.steps[1];
+    assert_eq!(step.name, super::super::read::READ_STEP);
+    assert!(step.action.read_only());
+    let intent = json!({"container_port":5432,"host":"10.45.0.2","port":15432,"user":"shop","driver":"pgsql",
+        "database":"shop","mode":"tables","table":null});
+    let inspected = json!({"id":"c","started_at":"2026-12-06T00:00:00Z"});
+    assert!(order_input(read.kind, &read.steps[0], &intent, None).is_ok());
+    assert!(order_input(read.kind, step, &intent, Some(&inspected)).is_ok());
+    assert!(order_input("database.test", step, &intent, Some(&inspected)).is_err());
+}
+
+#[test]
+fn an_external_read_runs_only_its_read_step() {
+    let read = &super::super::read::ENGINE;
+    let intent = json!({"external":true,"host":"db.example.com","port":5432,"user":"shop","driver":"pgsql",
+        "database":"shop","mode":"query","table":null});
+    let steps = steps_for(read, &intent);
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].name, super::super::read::READ_STEP);
+    let order = order_input(read.kind, &steps[0], &intent, None).unwrap();
+    assert_eq!(
+        order["external"],
+        json!({"host":"db.example.com","port":5432,"user":"shop"})
+    );
+    assert!(order.get("run").is_none());
+    let managed = json!({"container_port":5432,"host":"10.45.0.2","port":15432,"user":"shop","driver":"pgsql",
+        "database":"shop","mode":"tables","table":null});
+    assert_eq!(steps_for(read, &managed).len(), 2);
 }

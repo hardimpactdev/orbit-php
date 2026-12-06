@@ -3,7 +3,6 @@ name: '@nckrtl/project-maintenance-input'
 version: 2026.11.06.1
 visibility: private
 license: MIT
-description: Public Project maintenance input and result metadata, and the no-clone dependency inspection.
+description: Public Project maintenance input and result metadata.
 behaviors:
 - operations/project-maintenance/metadata.ts
-- operations/project-maintenance/inspect.ts

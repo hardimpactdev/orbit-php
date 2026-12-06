@@ -12,6 +12,7 @@ use App\Domain\Instances\InstanceHostIntent;
 use App\Domain\Instances\InstanceState;
 use App\Domain\Nodes\LinuxUserName;
 use App\Domain\Nodes\ManagedUserAccount;
+use App\Domain\Processes\ProcessRuntimeDigest;
 use App\Domain\Processes\ProcessTarget;
 use App\Domain\Processes\RequiredMountPaths;
 use App\Domain\Processes\VitePreset;
@@ -48,7 +49,7 @@ final readonly class SystemdProcessRenderer
         return '/etc/systemd/system/'.$this->unitName($process);
     }
 
-    public function render(Process $process, ProcessTarget $target, ?ManagedUserAccount $managedAccount = null, bool $resolveNames = true): string
+    public function render(Process $process, ProcessTarget $target, ?ManagedUserAccount $managedAccount = null, bool $resolveNames = true, bool $legacyEnvironmentPath = false): string
     {
         $runtimeConfig = $this->runtimeConfig($process);
         $mountPaths = RequiredMountPaths::parse($runtimeConfig['required_mount_paths'] ?? []);
@@ -110,7 +111,7 @@ final readonly class SystemdProcessRenderer
                 : ['Environment=HOME='.($productionContainer ? '/home/orbit' : InstanceHostIntent::AppHome), 'Environment=PATH='.InstanceContainer::path($target->instance->project)]),
             'Environment=NODE_USE_SYSTEM_CA=1',
             ...$environmentFileLine,
-            ...($this->managedEnvironment($process, $target) === [] ? [] : ['EnvironmentFile='.$this->environmentPath($process, $target)]),
+            ...($this->managedEnvironment($process, $target) === [] ? [] : ['EnvironmentFile='.$this->environmentPath($process, $target, $legacyEnvironmentPath)]),
             ...$environmentProjection['directives'],
             ...($process->isVpDev() && $target->container === null ? ['EnvironmentFile='.self::viteEnvironmentPath((int) $target->instance?->id)] : []),
             ...($process->isDevServerPreset() ? ['UnsetEnvironment=VITE_DEV_SERVER_CERT VITE_DEV_SERVER_KEY'] : []),
@@ -134,11 +135,14 @@ final readonly class SystemdProcessRenderer
         ]);
     }
 
-    public function environmentPath(Process $process, ProcessTarget $target): string
+    public function environmentPath(Process $process, ProcessTarget $target, bool $legacy = false): string
     {
         $this->unitName($process);
 
-        return '/etc/orbit/processes/'.$process->id.'/'.hash('sha256', $this->environmentContent($process, $target)).'.env';
+        $content = $this->environmentContent($process, $target);
+
+        return $legacy ? '/etc/orbit/processes/'.$process->id.'/'.hash('sha256', $content).'.env'
+            : ProcessRuntimeDigest::environmentPath($process->id, $content);
     }
 
     public function environmentContent(#[SensitiveParameter] Process $process, ProcessTarget $target): string

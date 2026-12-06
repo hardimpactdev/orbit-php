@@ -13,6 +13,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod kernel;
+pub mod netread;
 pub mod nft;
 pub mod nl;
 pub mod owned;
@@ -208,5 +209,6 @@ pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
         (4, "ufw.ensure_rule", &["ufw.ensure_rule_tuple", "ufw.ensure_rule_fenced", "ufw.ensure_rule_placed"]),
         (4, "ufw.ensure_rule", &["ufw.ensure_rule_untagged_input"]),
         (4, "ufw.ensure_rule", &["ufw.ensure_rule_interface_ipv4_any"]),
+        (4, "ufw.rule.list", &["ufw.rule.list_untagged"]),
     ]
 }

@@ -200,6 +200,7 @@ fn describe(unit: &str, shown: &Shown, invocation: &str) -> String {
 /// even for an unloaded unit. Every property must be present.
 /// With `stability: true`, one service observation returns `active_state` and `n_restarts`, on the host or, with `at`, in a
 /// running guest (`systemd.unit.read_stability_at`).
+/// With `effective: true`, reads the loaded properties of one service, socket or timer.
 /// With `diagnostics: true`, read the service's guest-side state, result, exit status, and restart count.
 ///
 /// # Errors
@@ -246,8 +247,9 @@ pub fn unit_read(system: &impl System, input: &Value) -> Result<String, Failure>
         return Err(invalid("runtime and processes cannot combine"));
     }
     if effective {
-        if runtime || input.processes || !input.unit.ends_with(".service") && !input.unit.ends_with(".socket") {
-            return Err(invalid("effective service or socket read"));
+        let supported = [".service", ".socket", ".timer"].into_iter().any(|suffix| input.unit.ends_with(suffix));
+        if runtime || input.processes || !supported {
+            return Err(invalid("effective service, socket or timer read"));
         }
         return effective_snapshot(system, at.as_ref(), &input);
     }

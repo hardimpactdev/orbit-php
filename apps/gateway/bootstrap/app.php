@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Actions\Doctor\RunDoctorAction;
+use App\Console\Commands\CollectCiRunnerJobsCommand;
+use App\Console\Commands\CollectCiRunnerStatesCommand;
 use App\Console\Kernel as GatewayConsoleKernel;
 use App\Console\Scheduling\GatewaySchedule;
 use App\Domain\Instances\InstanceRemovalReaper;
@@ -86,6 +88,9 @@ $app = Application::configure(basePath: dirname(__DIR__))
         $schedule->command('operations:repair-fence')->everyFiveMinutes()->withoutOverlapping(5);
         GatewaySchedule::command($schedule, 'queue:prune-failed', uniqueFor: 3600, overlapMinutes: 60, arguments: ['--hours='.config()->integer('retention.failed_jobs_hours')])->daily();
         GatewaySchedule::command($schedule, 'activitylog:clean', uniqueFor: 3600, overlapMinutes: 60, arguments: ['--days='.config()->integer('retention.activity_log_days'), '--force'])->daily();
+        // Provider reads for the CI runner view. Each command has its own queue uniqueness and inline overlap lock.
+        GatewaySchedule::command($schedule, CollectCiRunnerStatesCommand::Name, uniqueFor: 60, overlapMinutes: 1)->everyFifteenSeconds();
+        GatewaySchedule::command($schedule, CollectCiRunnerJobsCommand::Name, uniqueFor: 120, overlapMinutes: 2)->everyMinute();
         // The daily release check of Process artifacts: GitHub only, no Node and no Swamp work (ADR 0273).
         GatewaySchedule::command($schedule, 'process:artifacts:check-latest', uniqueFor: 3600, overlapMinutes: 60)->daily();
         // A failed destroy starts again with backoff through the same admission as instance:destroy (InstanceRemovalReaper).

@@ -20,6 +20,22 @@ final readonly class OperationRequestFingerprint
     /** @param array<string, mixed> $parameters */
     public function make(?Node $caller, ?string $command, array $parameters, #[\SensitiveParameter] string $content, StartsOperation $start): string
     {
+        return $this->fingerprint($caller, $command, $parameters, $content, $start, includeSecrets: false);
+    }
+
+    /**
+     * This verifier must be encrypted at rest. It retains the original full-body comparison, including for old receipts.
+     *
+     * @param  array<string, mixed>  $parameters
+     */
+    public function secretVerifier(?Node $caller, ?string $command, array $parameters, #[\SensitiveParameter] string $content, StartsOperation $start): string
+    {
+        return $this->fingerprint($caller, $command, $parameters, $content, $start, includeSecrets: true);
+    }
+
+    /** @param array<string, mixed> $parameters */
+    private function fingerprint(?Node $caller, ?string $command, array $parameters, #[\SensitiveParameter] string $content, StartsOperation $start, bool $includeSecrets): string
+    {
         // Public selectors changed; retries still identify the original logical operation. The turn route's kind was `tasks.turn`
         // until the Pi turn left (docs/reference/old-paths.md); a copy turn's key keeps the fingerprint it had under that kind.
         if (str_starts_with($command ?? '', 'task:') && str_starts_with($start->kind, 'tasks.')) {
@@ -48,12 +64,12 @@ final readonly class OperationRequestFingerprint
         return hash('sha256', json_encode([
             ...($start->bindCaller ? ['caller_node_id' => $caller?->id, 'command' => $command] : []),
             'target' => array_map(static fn (mixed $value): mixed => $value instanceof Model ? $value->getKey() : $value, $parameters),
-            'input' => $this->input($content, $start->maxJsonBytes, $start->secretInputs),
+            'input' => $this->input($content, $start->maxJsonBytes, $includeSecrets ? [] : $start->secretInputs, $includeSecrets || ! $start->compareSecretInputs),
         ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
     }
 
     /** @param list<string> $secrets */
-    private function input(#[\SensitiveParameter] string $content, ?int $limit, array $secrets): string
+    private function input(#[\SensitiveParameter] string $content, ?int $limit, array $secrets, bool $hashInvalid): string
     {
         try {
             if ($limit !== null) {
@@ -79,8 +95,8 @@ final readonly class OperationRequestFingerprint
 
             return json_encode($this->canonical($input), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
         } catch (JsonException|InvalidArgumentException|UnexpectedValueException) {
-            // Invalid input still conflicts with an existing key before the Form Request validates it.
-            return 'invalid-json:'.hash('sha256', $content);
+            // If there is a separate verifier, only it may compare malformed bodies that could contain secrets.
+            return $hashInvalid ? 'invalid-json:'.hash('sha256', $content) : 'invalid-json';
         }
     }
 

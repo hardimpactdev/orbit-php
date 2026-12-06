@@ -1,0 +1,334 @@
+command: metrics:exporter:disable
+chart: metrics/exporter-disable
+target: app-dev
+sources: [gateway]
+baseline: [operations]
+parallel: 1
+rust_families: [metrics]
+
+uncovered:
+  "case:php-and-caddy-member": "The base puts its production PHP workload on the Metrics Node. A fleet with a separate production PHP and ingress member is needed to exercise the live PHP and Caddy restore."
+  "case:inactive-ineligible-non-linux": "The fixture's Nodes are active, managed Linux. Existing PHP guards stay in place."
+
+batches:
+  exporter-preference:
+    summary: The nested Gateway serves Metrics without a Metrics assignment.
+    setup:
+      - metrics_fixture: {on: app-prod, enabled: false}
+  exporter-with-scraper:
+    summary: Disable app-dev's preference before enabling Metrics, so Orbit leaves its package absent. Keep the gateway's stock exporter.
+    setup:
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          expect:
+            status: 202
+            operation: [{path: status, equals: succeeded}]
+      - metrics_fixture: {on: app-prod, converge: [app-dev, gateway]}
+
+cases:
+  - id: preference-only
+    batch: exporter-preference
+    covers: [mcp, http, idempotent, rust-owner, events]
+    summary: MCP disables an explicit preference through the zero-order plan, and a replay reuses the same Operation.
+    setup:
+      - api:
+          method: PUT
+          path: "metrics/exporters/${app-dev.id}"
+          expect:
+            status: 202
+            operation: [{path: status, equals: succeeded}]
+      - events_listen: {}
+    act:
+      - mcp:
+          tool: metrics-exporter-disable
+          arguments: {node: "${app-dev.id}"}
+          is_error: false
+          save: {operation.id: local}
+          expect:
+            json: [{path: operation.kind, equals: metrics.exporter_disable}]
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.preference_only, equals: true}
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          key: exporter-disable-replay
+          save: {data.id: replay}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.preference_only, equals: true}
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          key: exporter-disable-replay
+          expect:
+            status: 202
+            json: [{path: data.id, equals: "${replay}"}]
+    expect:
+      - exporter_disable_facts:
+          on: app-dev
+          operation: "${local}"
+          expect:
+            - {path: preference, equals: disabled}
+            - {path: operation.owner, equals: rust}
+            - {path: operation.local_plan, equals: metrics.exporter_preference}
+            - {path: operation.orders, equals: 0}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${local}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${local}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: owned-removal
+    batch: exporter-with-scraper
+    covers: [http, rust-owner, package-ownership, firewall, prometheus-hup, events, ordering]
+    summary: Withdraw every scrape target first, then remove the files, units, tagged allow and package Orbit owns.
+    setup:
+      - exporter_disable_facts: {on: app-dev, expect: [{path: package_present, equals: false}]}
+      - api: &enable-member
+          method: PUT
+          path: "metrics/exporters/${app-dev.id}"
+          expect:
+            status: 202
+            operation: [{path: status, equals: succeeded}]
+      - exporter_disable_facts: {on: app-dev, expect: [{path: package_owner, equals: orbit}]}
+      # Historical case input: an exact tagged Orbit Metrics allow from the stock firewall projection.
+      - exporter_disable_input: {on: app-dev, input: tagged-legacy-rule, source: "${app-prod.wg}", address: "${app-dev.wg}"}
+      - metrics_scrape: {on: app-prod, expect: {up: {app-dev: [9100, 9102]}}}
+      - metrics_scrape: {on: app-prod, save: started}
+      - exporter_disable_events: {}
+    act:
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          save: {data.id: removed, meta.request_id: request}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: metrics.exporter_disable}
+              - {path: data.target_id, equals: "${app-prod.id}"}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.preference_only, equals: false}
+              - {path: result.status, equals: disabled}
+    expect:
+      - exporter_disable_facts:
+          on: app-dev
+          operation: "${removed}"
+          expect:
+            - {path: preference, equals: disabled}
+            - {path: package_present, equals: false}
+            - {path: package_owner, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: operation.scraper, equals: "${app-prod.id}"}
+            - {path: operation.member, equals: "${app-dev.id}"}
+            - {path: operation.withdrawn_before_stop, equals: true}
+      - path_facts: {on: app-dev, path: /usr/local/bin/orbit-cadvisor, expect: [{path: type, equals: absent}]}
+      - path_facts: {on: app-dev, path: /etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf, expect: [{path: type, equals: absent}]}
+      - service: {on: app-dev, name: orbit-cadvisor, state: inactive}
+      - ufw:
+          on: app-dev
+          family: 4
+          rows: []
+          absent:
+            - {comment: orbit:metrics-node-exporter}
+      - metrics_scrape: {on: app-prod, expect: {started: started, absent: {app-dev: [9100, 9102, 9103, 9114]}, others_up: true}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${removed}"}]}
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${removed}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${removed}"}, {path: data.id, equals: "${removed}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "metrics:exporter:disable"}, {path: data.data.request_id, equals: "${request}"}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "metrics:exporter:disable"}, {path: data.data.request_id, equals: "${request}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: preserve-preinstalled
+    batch: exporter-with-scraper
+    covers: [foreign-package, foreign-service, residue]
+    summary: Remove the Orbit drop-in and scrape targets while preserving the operator's package, configuration and running service.
+    setup:
+      # Foreign input: the package and a separate systemd configuration belong to the operator.
+      - exporter_disable_input: {on: app-dev, input: operator-service}
+      - api: *enable-member
+    act:
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          save: {data.id: preserved}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: "result.residue[0].package", equals: prometheus-node-exporter}
+    expect:
+      - exporter_disable_facts:
+          on: app-dev
+          operation: "${preserved}"
+          expect:
+            - {path: package_present, equals: true}
+            - {path: package_owner, equals: null}
+            - {path: operation.owner, equals: rust}
+      - service: {on: app-dev, name: prometheus-node-exporter, state: active}
+      - path_facts: {on: app-dev, path: /etc/systemd/system/prometheus-node-exporter.service.d/10-operator.conf, expect: [{path: type, equals: file}]}
+      - path_facts: {on: app-dev, path: /etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf, expect: [{path: type, equals: absent}]}
+      - metrics_scrape: {on: app-prod, expect: {absent: {app-dev: [9100, 9102, 9103, 9114]}}}
+
+  - id: retry-live-reload
+    batch: exporter-with-scraper
+    covers: [retry, failed, live-digest, legacy-footprint, replay]
+    summary: A successful config write and failed HUP leave the old live targets. A new request reloads without rewriting the same bytes.
+    setup:
+      - metrics_scrape: {on: app-prod, expect: {up: {gateway: [9100, 9102]}}}
+      - metrics_scrape: {on: app-prod, save: live}
+      # Fault input: keep the scraper process serving, but hide its name from the signal action.
+      - exporter_disable_input: {on: app-prod, input: rename-scraper}
+    act:
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${gateway.id}"
+          key: failed-exporter-reload
+          save: {data.id: failed}
+          expect:
+            status: 202
+            operation: [{path: status, equals: failed}]
+      - exporter_disable_input: {on: app-prod, input: restore-scraper}
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${gateway.id}"
+          key: failed-exporter-reload
+          expect:
+            status: 202
+            json: [{path: data.id, equals: "${failed}"}]
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${gateway.id}"
+          key: retried-exporter-reload
+          save: {data.id: retried}
+          expect:
+            status: 202
+            operation: [{path: status, equals: succeeded}]
+    expect:
+      - exporter_disable_facts:
+          on: gateway
+          operation: "${retried}"
+          expect:
+            - {path: package_present, equals: true}
+            - {path: package_owner, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: operation.publications, equals: 0}
+            - {path: operation.reload, equals: done}
+      - path_facts: {on: gateway, path: /usr/local/bin/orbit-cadvisor, expect: [{path: type, equals: absent}]}
+      - metrics_scrape: {on: app-prod, expect: {started: live, absent: {gateway: [9100, 9102, 9103, 9114]}, others_up: true}}
+
+  - id: fenced
+    batch: exporter-with-scraper
+    covers: [contention, pending, nothing-recorded]
+    summary: A stopped Prometheus process keeps the first withdrawal open. A competing DELETE refuses until the first settles.
+    setup:
+      - api: *enable-member
+      # Fault input: pause the process so active-target readback waits after the config write.
+      - exporter_disable_input: {on: app-prod, input: pause-scraper}
+    act:
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          key: fenced-exporter
+          save: {data.id: held}
+          expect: {status: 202}
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${gateway.id}"
+          expect: {status: 409, request: none, json: [{path: error.code, equals: operation.target_busy}]}
+      - exporter_disable_input: {on: app-prod, input: resume-scraper}
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          key: fenced-exporter
+          expect:
+            status: 202
+            json: [{path: data.id, equals: "${held}"}]
+            operation: [{path: status, equals: succeeded}]
+    expect:
+      - metrics_scrape: {on: app-prod, expect: {absent: {app-dev: [9100, 9102, 9103, 9114], gateway: [9100, 9102]}}}
+
+  - id: role-and-id-refusals
+    batch: exporter-with-scraper
+    covers: [refused, role-conflict, bad-id, nothing-recorded]
+    summary: The Metrics Node and an unresolvable Node ID each keep their existing refusal.
+    act:
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-prod.id}"
+          expect: {status: 422, request: none, json: [{path: error.code, equals: node.role_conflict}]}
+      - api:
+          method: DELETE
+          path: metrics/exporters/987654321
+          expect: {status: 404, request: none}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+
+  - id: stale-member
+    batch: exporter-with-scraper
+    covers: [refused, executor-unavailable, nothing-recorded]
+    summary: A member without the firewall family refuses before admitting the change.
+    setup:
+      # Case input: the member reports an older executor enrollment.
+      - executor_families: {on: app-dev, without: [firewall]}
+    act:
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          expect:
+            status: 409
+            request: none
+            json:
+              - {path: error.code, equals: metrics.executor_unavailable}
+              - {path: "error.details.converge[0].node_id", equals: "${app-dev.id}"}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+
+  - id: stale-scraper
+    batch: exporter-with-scraper
+    covers: [refused, executor-unavailable, nothing-recorded]
+    summary: A Metrics Node without the Docker family refuses before admitting the change.
+    setup:
+      # Case input: the scraper has not enrolled the Docker family.
+      - executor_families: {on: app-prod, without: [docker]}
+    act:
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          expect:
+            status: 409
+            request: none
+            json:
+              - {path: error.code, equals: metrics.executor_unavailable}
+              - {path: "error.details.converge[0].node_id", equals: "${app-prod.id}"}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+
+  - id: foreign-path
+    batch: exporter-with-scraper
+    covers: [refused, footprint-foreign, nothing-recorded]
+    summary: An unrecognised file in a managed path refuses the change.
+    setup:
+      # Foreign input: a drop-in Orbit never wrote.
+      - dump_file:
+          on: app-dev
+          owner: root
+          path: /etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf
+          content: "[Service]\nEnvironment=EXPORTER_OWNER=operator\n"
+    act:
+      - api:
+          method: DELETE
+          path: "metrics/exporters/${app-dev.id}"
+          expect:
+            status: 409
+            request: none
+            json:
+              - {path: error.code, equals: metrics.exporter_footprint_foreign}
+              - {path: error.details.path, equals: /etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+      - path_facts: {on: app-dev, path: /etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf, expect: [{path: type, equals: file}]}

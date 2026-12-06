@@ -1,64 +1,65 @@
-//! Candidate admission for the fixed PostgreSQL tables operation. The other
-//! database candidates share the authorization, replay and executor gate here.
+//! `database.read` on the executor (docs/reference/database-connections.md): a caller's query, the table names, the schema or
+//! one table's columns, read as the connection's own user through the `database.sql.read` action of a Node's host family: on
+//! one exact managed PostgreSQL or MySQL run, on a registered external server from the Gateway Node, or on a SQLite file as
+//! its owner on the file's Node.
+//!
+//! The run inspects the exact container run, then reads. Each read takes its own fence, so reads of one connection run side
+//! by side, as they did before. The executor answers the rows as text; the Gateway shapes them into PHP's result (rows for a
+//! query, names for tables, columns for describe and schema) within the same limits, and redacts the password from it.
+//! An external or SQLite read is one step, with no container read before it.
+//!
+//! The shared step pieces of the other database kinds also live here: the exact-run inspect, the connection fence and the
+//! order secrets of `postgres.row.update` and `valkey.config.read`.
+
 use std::net::SocketAddr;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use laravel::axum::{
-    Extension,
-    extract::{ConnectInfo, Path},
+    Extension as AxumExtension,
     http::{HeaderMap, StatusCode},
     response::Response,
 };
 use laravel::db::AnyTransaction;
-use laravel::routing::Routing;
-use orbit_executor_core::{action::Action, seal};
+use orbit_executor_core::action::Action;
 use orbit_nats::machine::{NodeCapabilities, Outcome};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-use super::engine as worker;
-use serde_json::json;
-
+use super::{
+    engine as worker,
+    engine::{Extension, Verdict},
+    server_create::reject,
+};
 use crate::{
     activity_http::{
         Answer, active_peer, error, gateway_db, gateway_nodes_access, request_id, respond,
     },
-    engine,
+    credential_admission::Replay,
+    engine as bus,
     firewall::operation_data,
     firewall_ingress::PhpIngress,
 };
 
-pub(super) fn register(routing: &mut Routing) {
-    routing.api(|route| {
-        route.get(
-            "/v1/database-connections/{database_connection}/tables",
-            tables,
-        );
-    });
-}
+pub(super) const KIND: &str = "database.read";
 
-async fn tables(
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(slug): Path<String>,
-    ingress: Option<Extension<PhpIngress>>,
-    headers: HeaderMap,
-) -> Response {
-    handle(peer, &slug, ingress, &headers, TABLES, |_| {
-        Ok(json!({"mode":"tables","table":null}))
-    })
-    .await
-}
+const INSPECT_STEP: &str = "inspect-container";
+pub(super) const READ_STEP: &str = "run-read";
+/// PHP's public name of the failed step.
+const FAILED_STEP: &str = "Run the read";
 
+/// The actions a Node must report, as Node targets, to run a read.
+const REQUIRED: &[Action] = &[Action::DockerContainerRead, Action::DatabaseSqlRead];
+
+/// The capability features the exact-run container read needs.
+const FEATURES: &[&str] = &[
+    "docker.container.read_membership",
+    "docker.container.read_replay",
+];
+
+/// The candidate admission other database kinds share (database.update): authorization, replay, the executor gate.
 pub(super) struct Candidate {
     pub kind: &'static str,
     pub driver: &'static str,
     pub definition: &'static worker::Definition,
 }
-
-const TABLES: Candidate = Candidate {
-    kind: "database.read",
-    driver: "pgsql",
-    definition: &ENGINE,
-};
 
 #[derive(laravel::db::FromRow)]
 pub(super) struct Connection {
@@ -85,7 +86,7 @@ struct StoredOperation {
 pub(super) async fn handle(
     peer: SocketAddr,
     slug: &str,
-    ingress: Option<Extension<PhpIngress>>,
+    ingress: Option<AxumExtension<PhpIngress>>,
     headers: &HeaderMap,
     candidate: Candidate,
     validate: impl FnOnce(&Connection) -> Result<Value, Answer>,
@@ -109,7 +110,7 @@ pub(super) async fn handle(
 async fn admit(
     peer: SocketAddr,
     slug: &str,
-    ingress: Option<Extension<PhpIngress>>,
+    ingress: Option<AxumExtension<PhpIngress>>,
     headers: &HeaderMap,
     request: &str,
     candidate: Candidate,
@@ -122,7 +123,7 @@ async fn admit(
     if let Some(answer) = gateway_nodes_access(&caller).await? {
         return Ok(answer);
     }
-    let writer = engine::WRITER.lock().await;
+    let writer = bus::WRITER.lock().await;
     let mut tx = gateway_db()?.begin().await?;
     tx.query("update database_connections set id=id where 0")
         .statement()
@@ -177,7 +178,8 @@ async fn admit(
         };
         // The private listener installs the fingerprint made by PHP from the
         // original request. A TCP caller cannot supply this trusted value.
-        let Some(fingerprint) = ingress.and_then(|Extension(ingress)| ingress.fingerprint) else {
+        let Some(fingerprint) = ingress.and_then(|AxumExtension(ingress)| ingress.fingerprint)
+        else {
             return Ok(validation(
                 "Idempotency-Key",
                 "A keyed request requires PHP Gateway ingress.",
@@ -243,23 +245,22 @@ async fn admit(
         user
     };
     if credential(&ciphertext).is_none() {
-        return Ok(executor_unavailable("credentials_unavailable"));
+        return Ok(candidate_unavailable("credentials_unavailable"));
     }
-    let report = tokio::time::timeout(std::time::Duration::from_secs(3), engine::node_report(node))
+    let report = tokio::time::timeout(std::time::Duration::from_secs(3), bus::node_report(node))
         .await
         .ok()
         .and_then(Result::ok)
         .and_then(|report| serde_json::from_value::<NodeCapabilities>(report).ok());
     let action = candidate.definition.steps[1].action;
     if !advertises(report.as_ref(), action.name()) {
-        return Ok(executor_unavailable("missing_capability"));
+        return Ok(candidate_unavailable("missing_capability"));
     }
     if super::credentials::recipient_in(&mut tx, node)
         .await?
         .is_none()
-        || (action == Action::PostgresCatalogRead && catalog_keys().is_none())
     {
-        return Ok(executor_unavailable("recipient_unavailable"));
+        return Ok(candidate_unavailable("recipient_unavailable"));
     }
     let fence = format!("database_connection:{}", connection.id);
     if tx
@@ -282,7 +283,7 @@ async fn admit(
             json!({}),
         ));
     }
-    let now = engine::now();
+    let now = bus::now();
     if let Some(assignment) = intent
         .as_object_mut()
         .and_then(|input| input.remove("assignment"))
@@ -326,7 +327,7 @@ async fn admit(
     let data = operation_data(&mut tx, id, false).await?;
     tx.commit().await?;
     drop(writer);
-    if engine::publish_start(id).await.is_err() {
+    if bus::publish_start(id).await.is_err() {
         tracing::error!(
             operation = id,
             "Database connection start publish was not confirmed"
@@ -357,7 +358,7 @@ fn advertises(report: Option<&NodeCapabilities>, action: &str) -> bool {
     })
 }
 
-fn executor_unavailable(reason: &str) -> Answer {
+fn candidate_unavailable(reason: &str) -> Answer {
     error(
         StatusCode::CONFLICT,
         "database.executor_unavailable",
@@ -391,116 +392,10 @@ pub(super) fn outside_scope() -> Answer {
     )
 }
 
-#[cfg(test)]
-#[expect(
-    clippy::items_after_test_module,
-    reason = "Keep the migration module layout until the formatting follow-up"
-)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn executor_report_requires_both_actions_and_first_answer_replay() {
-        let mut report: NodeCapabilities = serde_json::from_value(json!({
-            "actions": ["docker.container.read"],
-            "node_targets": [],
-            "features": ["docker.container.read_replay", "docker.container.read_membership"],
-            "version": "test",
-            "clock_synchronized": true
-        }))
-        .unwrap();
-        assert!(!advertises(None, ENGINE.steps[1].action.name()));
-        assert!(!advertises(Some(&report), ENGINE.steps[1].action.name()));
-        report
-            .actions
-            .push(ENGINE.steps[1].action.name().to_owned());
-        assert!(advertises(Some(&report), ENGINE.steps[1].action.name()));
-        report.features.clear();
-        assert!(!advertises(Some(&report), ENGINE.steps[1].action.name()));
-    }
-
-    #[test]
-    fn keys_follow_the_gateway_header_alphabet_and_limit() {
-        assert!(valid_key("db:tables_1.2-a"));
-        for key in ["", "a,b", "a b", "á"] {
-            assert!(!valid_key(key));
-        }
-        assert!(!valid_key(&"a".repeat(129)));
-    }
-}
-
-pub(super) fn intent_invalid() -> laravel::Error {
-    laravel::abort_with(500, "database.connection_intent_invalid")
-}
-
-fn credential(ciphertext: &str) -> Option<String> {
-    laravel::crypt::decrypt_string(ciphertext)
-        .ok()
-        .filter(|value| !value.is_empty() && value.len() <= 1024 && !value.contains('\0'))
-}
-
-fn catalog_keys() -> Option<(String, [u8; 32])> {
-    let public = std::env::var("SPIKE_DATABASE_CATALOG_PUBLIC").ok()?;
-    let path = std::env::var_os("SPIKE_DATABASE_CATALOG_KEY_FILE")?;
-    let private = std::fs::read_to_string(path).ok()?;
-    let private = STANDARD.decode(private.trim()).ok()?.try_into().ok()?;
-    seal::contributory(&public).then_some((public, private))
-}
-
-pub(super) async fn order_secret(
-    action: Action,
-    intent: &Value,
-) -> laravel::Result<Option<(String, Value)>> {
-    if !matches!(
-        action,
-        Action::PostgresCatalogRead | Action::PostgresRowUpdate | Action::ValkeyConfigRead
-    ) {
-        return Ok(None);
-    }
-    let id = intent["connection_id"]
-        .as_i64()
-        .ok_or_else(intent_invalid)?;
-    let server = intent["server_id"].as_i64().ok_or_else(intent_invalid)?;
-    let node = intent["node_id"].as_i64().ok_or_else(intent_invalid)?;
-    let recipient = super::credentials::recipient(node)
-        .await?
-        .ok_or_else(intent_invalid)?;
-    let db = gateway_db()?;
-    let ciphertext = db
-        .query(
-            "select case when c.driver='redis' then s.root_password else c.password end
-         from database_connections c join database_servers s on s.id=c.database_server_id
-         where c.id=? and s.id=? and s.node_id=? and s.process_id=?",
-        )
-        .bind(id)
-        .bind(server)
-        .bind(node)
-        .bind(intent["process_id"].as_i64().ok_or_else(intent_invalid)?)
-        .scalar::<String>()
-        .await?
-        .ok_or_else(intent_invalid)?;
-    let password = credential(&ciphertext).ok_or_else(intent_invalid)?;
-    let mut secret = json!({"password":password});
-    if action == Action::PostgresRowUpdate {
-        let encrypted = db
-            .query(
-                "select payload from database_execution_intents
-            where id=? and target_type='database_connection' and target_id=? and node_id=?",
-            )
-            .bind(intent["intent_id"].as_i64().ok_or_else(intent_invalid)?)
-            .bind(id)
-            .bind(node)
-            .scalar::<String>()
-            .await?
-            .ok_or_else(intent_invalid)?;
-        let decrypted = laravel::crypt::decrypt_string(&encrypted).map_err(|_| intent_invalid())?;
-        let assignment: Value = serde_json::from_str(&decrypted).map_err(|_| intent_invalid())?;
-        for key in ["key", "value"] {
-            secret[key] = json!(assignment[key].as_i64().ok_or_else(intent_invalid)?);
-        }
-    }
-    Ok(Some((recipient, secret)))
-}
+/// PHP's limits on what a read answers (DatabaseRead): rows and columns, the rows' JSON, the whole result's JSON.
+const ROW_LIMIT: usize = 500;
+const ROWS_JSON_LIMIT: usize = 11_000;
+const RESULT_JSON_LIMIT: usize = 15_000;
 
 pub(super) const INSPECT: worker::StepDefinition = worker::StepDefinition {
     name: "inspect-container",
@@ -540,52 +435,552 @@ pub(super) fn same_run(previous: Option<&Value>, output: &Value) -> Option<()> {
     (proof["id"] == output["id"] && proof["started_at"] == output["started_at"]).then_some(())
 }
 
-pub(super) fn project_result<'a>(
-    _: &'a mut AnyTransaction<'_>,
-    _: &'a Value,
-    proof: &'a Value,
-) -> worker::Projection<'a> {
-    Box::pin(async move { Ok(proof.clone()) })
-}
-
 pub(super) static ENGINE: worker::Definition = worker::Definition {
-    kind: "database.read",
-    fence,
+    kind: KIND,
+    fence: read_fence,
     steps: &[
         INSPECT,
         worker::StepDefinition {
-            name: "read-tables",
-            action: Action::PostgresCatalogRead,
+            name: READ_STEP,
+            action: Action::DatabaseSqlRead,
             budget_ms: 60_000,
             resend_ms: 35_000,
             order_input: |intent, previous| {
-                let (public, _) = catalog_keys().ok_or_else(intent_invalid)?;
-                Ok(
-                    json!({"run":run(intent, previous, 5432)?,"database":intent["database"],
-                "selector":"tables_current_schema","seal_to":public}),
-                )
-            },
-            evidence: |intent, previous, outcome| {
-                let output = output(outcome)?;
-                same_run(previous, &output)?;
-                if output["database"] != intent["database"] {
-                    return None;
+                let mut order = json!({
+                    "driver": intent["driver"], "database": intent["database"],
+                    "mode": intent["mode"], "table": intent["table"],
+                });
+                if sqlite(intent) {
+                    order["file"] = intent["file"].clone();
+                } else if external(intent) {
+                    order["external"] = json!({"host":intent["host"], "port":intent["port"], "user":intent["user"]});
+                } else {
+                    let run = previous.ok_or_else(intent_invalid)?;
+                    order["run"] = json!({"id":run["id"], "started_at":run["started_at"],
+                        "container_port":intent["container_port"], "host":intent["host"],
+                        "port":intent["port"], "user":intent["user"]});
                 }
-                let (_, private) = catalog_keys()?;
-                let clear = seal::unseal(private, output["sealed"].as_str()?).ok()?;
-                let catalog: Value = serde_json::from_slice(&clear).ok()?;
-                let tables = catalog["tables"].as_array()?;
-                if catalog["truncated"] != false
-                    || tables.len() > 500
-                    || !tables.iter().all(Value::is_string)
-                {
-                    return None;
-                }
-                Some(json!({"tables":tables}))
+                Ok(order)
             },
+            // The extension reads every receipt of this kind.
+            evidence: |_, _, _| None,
             failure_code: |_| "database.query_failed",
         },
     ],
     project: project_result,
-    project_failure: Some(|_, _, _, _, _| Box::pin(async { Ok("Run the read") })),
+    project_failure: Some(|_, _, _, _, _| Box::pin(async { Ok(FAILED_STEP) })),
 };
+
+/// How the engine reads this kind's receipts: the inspect proves the exact run, the read answers rows that become the
+/// result, or a failure with PHP's code.
+pub(super) static EXTENSION: Extension = Extension {
+    // No step of a read is polled.
+    poll_step: "",
+    poll_ms: 0,
+    verdict,
+    step_record,
+    failure_result: |_| json!({"error_code": "database.query_failed"}),
+};
+
+/// What a read keeps in its step row: the inspect's run proof, and for the read only its counts. The rows exist only in
+/// the in-flight receipt and the Operation's result, as they did on the Swamp path.
+fn step_record(step: &str, proof: &Value) -> Value {
+    if step != READ_STEP {
+        return proof.clone();
+    }
+    let count = |key: &str| proof[key].as_array().map_or(0, Vec::len);
+    let rows = proof["row_count"]
+        .as_u64()
+        .unwrap_or_else(|| count("tables").max(count("columns")) as u64);
+    json!({"row_count": rows, "truncated": proof["truncated"] == true, "columns": count("columns")})
+}
+
+/// Whether a read is of a registered external server: it runs on the Gateway Node's executor with no container to inspect.
+pub(super) fn external(intent: &Value) -> bool {
+    intent["external"] == true
+}
+
+/// Whether a read is of a SQLite file: it runs on the file's Node, in the executor's helper, as the file's owner.
+pub(super) fn sqlite(intent: &Value) -> bool {
+    intent["driver"] == "sqlite"
+}
+
+/// The steps of one read: an external read has no container, so it skips the inspect.
+pub(super) fn steps(intent: &Value) -> &'static [worker::StepDefinition] {
+    if external(intent) || sqlite(intent) {
+        &ENGINE.steps[1..]
+    } else {
+        ENGINE.steps
+    }
+}
+
+/// One fence per read: reads of one connection never wait on each other.
+fn read_fence(intent: &Value) -> Option<String> {
+    intent["read"]
+        .as_str()
+        .filter(|read| read.len() == 32 && read.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(|read| format!("database_read:{read}"))
+}
+
+fn failed(code: &'static str) -> Verdict {
+    Verdict::Failed {
+        code,
+        result: json!({"error_code": code}),
+    }
+}
+
+fn verdict(step: &str, intent: &Value, previous: Option<&Value>, outcome: Outcome) -> Verdict {
+    if step == INSPECT_STEP {
+        if matches!(outcome, Outcome::Failed { .. }) {
+            return failed("database.query_failed");
+        }
+        return (INSPECT.evidence)(intent, previous, outcome)
+            .map_or_else(|| failed("database.query_failed"), Verdict::Proof);
+    }
+    let Some(output) = output(outcome) else {
+        return failed("database.query_failed");
+    };
+    let ran_here = if sqlite(intent) {
+        output["file"] == true
+    } else if external(intent) {
+        output["external"] == true
+    } else {
+        same_run(previous, &output).is_some()
+    };
+    if !ran_here || output["database"] != intent["database"] {
+        return failed("database.query_failed");
+    }
+    match shape(
+        intent["mode"].as_str().unwrap_or_default(),
+        intent["table"].as_str().unwrap_or_default(),
+        &output,
+    ) {
+        Ok(result) => Verdict::Proof(result),
+        Err(code) => failed(code),
+    }
+}
+
+/// The executor's rows as PHP's result: rows for a query, names for tables, columns for describe and schema.
+fn shape(mode: &str, table: &str, output: &Value) -> Result<Value, &'static str> {
+    let columns: Vec<String> = output["columns"]
+        .as_array()
+        .ok_or("database.query_failed")?
+        .iter()
+        .map(|name| {
+            name.as_str()
+                .map(str::to_owned)
+                .ok_or("database.query_failed")
+        })
+        .collect::<Result<_, _>>()?;
+    let mut records = Vec::new();
+    for row in output["rows"].as_array().ok_or("database.query_failed")? {
+        let values = row
+            .as_array()
+            .filter(|values| values.len() == columns.len())
+            .ok_or("database.query_failed")?;
+        let mut record = Map::new();
+        for (name, value) in columns.iter().zip(values) {
+            if !(value.is_null() || value.is_string()) {
+                return Err("database.query_failed");
+            }
+            // As PHP's array_combine: a repeated column name keeps its last value.
+            record.insert(name.clone(), value.clone());
+        }
+        records.push(record);
+    }
+    let truncated = output["truncated"]
+        .as_bool()
+        .ok_or("database.query_failed")?;
+    let result = match mode {
+        "query" => rows(&columns, records, truncated)?,
+        "tables" => {
+            json!({"tables": records.iter().map(|record| text(record, "name")).collect::<Vec<_>>()})
+        }
+        "describe" if records.is_empty() => return Err("database.table_missing"),
+        "describe" => {
+            json!({"table": table, "columns": records.iter().map(column).collect::<Vec<_>>()})
+        }
+        "schema" => json!({"tables": schema(&records)}),
+        _ => return Err("database.query_failed"),
+    };
+    if php_json_len(&result) > RESULT_JSON_LIMIT {
+        return Err("database.query_failed");
+    }
+    Ok(result)
+}
+
+/// A query's rows, within PHP's row count and rows-JSON limits; beyond them the result says `truncated`.
+fn rows(
+    columns: &[String],
+    records: Vec<Map<String, Value>>,
+    mut truncated: bool,
+) -> Result<Value, &'static str> {
+    if columns.len() > ROW_LIMIT {
+        return Err("database.query_failed");
+    }
+    let mut kept: Vec<Value> = Vec::new();
+    for record in records {
+        let record = Value::Object(record);
+        if kept.len() >= ROW_LIMIT
+            || php_json_len(&json!([columns, kept, record])) > ROWS_JSON_LIMIT
+        {
+            truncated = true;
+            break;
+        }
+        kept.push(record);
+    }
+    Ok(json!({"columns": columns, "row_count": kept.len(), "rows": kept, "truncated": truncated}))
+}
+
+fn text(record: &Map<String, Value>, name: &str) -> String {
+    record
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// One catalog row as PHP's column: PostgreSQL answers `t`, MySQL `1`, for true.
+fn column(record: &Map<String, Value>) -> Value {
+    let truth = |name: &str| {
+        matches!(
+            record.get(name).and_then(Value::as_str),
+            Some("1" | "t" | "true")
+        )
+    };
+    json!({"name": text(record, "name"), "type": text(record, "type"), "nullable": truth("nullable"),
+        "default": record.get("default_value").cloned().unwrap_or(Value::Null), "primary": truth("is_primary")})
+}
+
+/// Every table's columns, in the order the catalog answered them.
+fn schema(records: &[Map<String, Value>]) -> Vec<Value> {
+    let mut tables: Vec<(String, Vec<Value>)> = Vec::new();
+    for record in records {
+        let name = text(record, "table_name");
+        match tables.iter_mut().find(|(table, _)| *table == name) {
+            Some((_, columns)) => columns.push(column(record)),
+            None => tables.push((name, vec![column(record)])),
+        }
+    }
+    tables
+        .into_iter()
+        .map(|(name, columns)| json!({"name": name, "columns": columns}))
+        .collect()
+}
+
+/// The length of PHP's `json_encode` of the value: serde's JSON, plus PHP's escaped slashes and its `\uXXXX` for every
+/// non-ASCII character.
+fn php_json_len(value: &Value) -> usize {
+    let encoded = value.to_string();
+    let extra: usize = encoded
+        .chars()
+        .map(|c| match c {
+            '/' => 1,
+            c if !c.is_ascii() => 6 * c.len_utf16() - c.len_utf8(),
+            _ => 0,
+        })
+        .sum();
+    encoded.len() + extra
+}
+
+/// Redacts a result as PHP did: the connection's password, then the sanitizer's secret patterns, in every key and string.
+fn redact(value: Value, password: &str) -> Value {
+    let text = |text: &str| {
+        let text = if password.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(password, "[REDACTED]")
+        };
+        crate::sanitizer::redact_text(&text)
+    };
+    match value {
+        Value::String(value) => Value::String(text(&value)),
+        Value::Array(values) => Value::Array(
+            values
+                .into_iter()
+                .map(|value| redact(value, password))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (text(&key), redact(value, password)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// The read's result with the password redacted; other kinds' runs answer their proof as it is.
+pub(super) fn project_result<'a>(
+    _: &'a mut AnyTransaction<'_>,
+    intent: &'a Value,
+    proof: &'a Value,
+) -> worker::Projection<'a> {
+    Box::pin(async move {
+        if intent["read"].is_null() {
+            return Ok(proof.clone());
+        }
+        Ok(redact(proof.clone(), &connection_password(intent).await?))
+    })
+}
+
+async fn connection_password(intent: &Value) -> laravel::Result<String> {
+    let ciphertext = gateway_db()?
+        .query("select password from database_connections where id=?")
+        .bind(
+            intent["connection_id"]
+                .as_i64()
+                .ok_or_else(intent_invalid)?,
+        )
+        .scalar::<Option<String>>()
+        .await?
+        .ok_or_else(intent_invalid)?;
+    stored_password(ciphertext.as_deref())
+}
+
+/// The stored password to redact, or none: a SQLite connection has no password (its column is NULL), so its result gets
+/// only the general credential redaction. A stored value that does not decrypt is refused.
+fn stored_password(ciphertext: Option<&str>) -> laravel::Result<String> {
+    match ciphertext.filter(|ciphertext| !ciphertext.is_empty()) {
+        None => Ok(String::new()),
+        Some(ciphertext) => credential(ciphertext).ok_or_else(intent_invalid),
+    }
+}
+
+async fn intent_payload(
+    db: &laravel::db::AnyConnection,
+    intent_id: i64,
+    connection: i64,
+    node: i64,
+) -> laravel::Result<Value> {
+    let encrypted = db
+        .query(
+            "select payload from database_execution_intents
+        where id=? and target_type='database_connection' and target_id=? and node_id=?",
+        )
+        .bind(intent_id)
+        .bind(connection)
+        .bind(node)
+        .scalar::<String>()
+        .await?
+        .ok_or_else(intent_invalid)?;
+    let decrypted = laravel::crypt::decrypt_string(&encrypted).map_err(|_| intent_invalid())?;
+    serde_json::from_str(&decrypted).map_err(|_| intent_invalid())
+}
+
+/// The refusal while a read cannot run on its server's executor, with nothing recorded.
+pub(super) fn executor_unavailable(reason: &'static str) -> Answer {
+    let (status, mut body, header) = reject(
+        StatusCode::CONFLICT,
+        "database.executor_unavailable",
+        "The Node cannot run this database read on its executor.",
+    );
+    body["error"]["details"] = json!({"reason": reason});
+    (status, body, header)
+}
+
+/// What the read needs from its server's Node before anything is recorded: the server's running Docker Process, the
+/// Node's recorded recipient key and its report of the read actions. Answers the recipient key.
+pub(super) async fn executor_ready(
+    tx: &mut AnyTransaction<'_>,
+    server: i64,
+    node: i64,
+) -> laravel::Result<Option<String>> {
+    let ready = tx
+        .query(
+            r"select 1 from database_servers s join processes p on p.id=s.process_id
+            and p.owner_id=s.node_id and p.owner_type='App\Models\Node'
+            where s.id=? and p.runtime='docker' and p.status='active' and p.desired_state='running'",
+        )
+        .bind(server)
+        .scalar::<i64>()
+        .await?
+        .is_some();
+    let Some(recipient) = super::credentials::recipient_in(tx, node)
+        .await?
+        .filter(|_| ready)
+    else {
+        return Ok(None);
+    };
+    let report = tokio::time::timeout(std::time::Duration::from_secs(2), bus::node_report(node))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|report| serde_json::from_value::<NodeCapabilities>(report).ok());
+    let featured = report.as_ref().is_some_and(|report| {
+        FEATURES
+            .iter()
+            .all(|feature| report.features.iter().any(|entry| entry == feature))
+    });
+    Ok(
+        (featured && super::create::reports_actions(report.as_ref(), REQUIRED))
+            .then_some(recipient),
+    )
+}
+
+/// What an external or SQLite read needs from the Node that runs it before anything is recorded: its recorded recipient key and its report
+/// of the read action. Answers the recipient key.
+pub(super) async fn node_ready(
+    tx: &mut AnyTransaction<'_>,
+    node: i64,
+) -> laravel::Result<Option<String>> {
+    let Some(recipient) = super::credentials::recipient_in(tx, node).await? else {
+        return Ok(None);
+    };
+    let report = tokio::time::timeout(std::time::Duration::from_secs(2), bus::node_report(node))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|report| serde_json::from_value::<NodeCapabilities>(report).ok());
+    Ok(
+        super::create::reports_actions(report.as_ref(), &[Action::DatabaseSqlRead])
+            .then_some(recipient),
+    )
+}
+
+/// Records the engine-run Operation under its own read fence and admits its first step. The caller commits, then
+/// publishes the start with [`publish`].
+pub(super) async fn record(
+    tx: &mut AnyTransaction<'_>,
+    request: &str,
+    replay: Option<&Replay>,
+    connection: i64,
+    node: i64,
+    input: &Value,
+) -> laravel::Result<(Value, i64)> {
+    let fence = read_fence(input).ok_or_else(intent_invalid)?;
+    let now = bus::now();
+    let operation = tx
+        .query(
+            "insert into operations
+        (operation_version,kind,target_type,target_id,node_id,input,state,status,sequence,attempts,
+         triggered_by,request_id,idempotency_key,idempotency_fingerprint,lock_key,created_at,updated_at)
+        values (1,?,'database_connection',?,?,?,'[]','queued',1,0,'operator',?,?,?,?,?,?) returning id",
+        )
+        .bind(KIND)
+        .bind(connection)
+        .bind(node)
+        .bind(input.to_string())
+        .bind(request)
+        .bind(replay.map(|value| value.key.as_str()))
+        .bind(replay.map(|value| value.fingerprint.as_str()))
+        .bind(&fence)
+        .bind(&now)
+        .bind(&now)
+        .insert_returning_id()
+        .await?
+        .ok_or_else(|| std::io::Error::other("no database read Operation"))?;
+    worker::record_start(tx, operation, &ENGINE).await?;
+    crate::firewall_notices::operation(tx, operation, true, true).await?;
+    let data = crate::firewall::operation_data(tx, operation, false).await?;
+    Ok((data, operation))
+}
+
+pub(super) async fn publish(id: i64) {
+    if bus::publish_start(id).await.is_err() {
+        tracing::error!(
+            operation = id,
+            "Database read start publish was not confirmed"
+        );
+    }
+}
+
+/// The sealed secret of an external or SQLite read, for the Node that runs it: the connection's own password (an external
+/// server's; a SQLite file has none) and a query's SQL.
+async fn local_secret(intent: &Value, id: i64) -> laravel::Result<(String, Value)> {
+    let node = intent["node_id"].as_i64().ok_or_else(intent_invalid)?;
+    let recipient = super::credentials::recipient(node)
+        .await?
+        .ok_or_else(intent_invalid)?;
+    let db = gateway_db()?;
+    let mut secret = json!({});
+    if !sqlite(intent) {
+        let ciphertext = db
+            .query("select password from database_connections where id=? and database_server_id is null")
+            .bind(id)
+            .scalar::<String>()
+            .await?
+            .ok_or_else(intent_invalid)?;
+        secret["password"] = json!(credential(&ciphertext).ok_or_else(intent_invalid)?);
+    }
+    if let Some(intent_id) = intent["intent_id"].as_i64() {
+        let payload = intent_payload(&db, intent_id, id, node).await?;
+        secret["sql"] = payload["sql"]
+            .as_str()
+            .map(Value::from)
+            .ok_or_else(intent_invalid)?;
+    }
+    Ok((recipient, secret))
+}
+
+pub(super) fn intent_invalid() -> laravel::Error {
+    laravel::abort_with(500, "database.connection_intent_invalid")
+}
+
+fn credential(ciphertext: &str) -> Option<String> {
+    laravel::crypt::decrypt_string(ciphertext)
+        .ok()
+        .filter(|value| !value.is_empty() && value.len() <= 1024 && !value.contains('\0'))
+}
+
+pub(super) async fn order_secret(
+    action: Action,
+    intent: &Value,
+) -> laravel::Result<Option<(String, Value)>> {
+    if !matches!(
+        action,
+        Action::DatabaseSqlRead | Action::PostgresRowUpdate | Action::ValkeyConfigRead
+    ) {
+        return Ok(None);
+    }
+    let id = intent["connection_id"]
+        .as_i64()
+        .ok_or_else(intent_invalid)?;
+    if action == Action::DatabaseSqlRead && (external(intent) || sqlite(intent)) {
+        return local_secret(intent, id).await.map(Some);
+    }
+    let server = intent["server_id"].as_i64().ok_or_else(intent_invalid)?;
+    let node = intent["node_id"].as_i64().ok_or_else(intent_invalid)?;
+    let recipient = super::credentials::recipient(node)
+        .await?
+        .ok_or_else(intent_invalid)?;
+    let db = gateway_db()?;
+    let ciphertext = db
+        .query(
+            "select case when c.driver='redis' then s.root_password else c.password end
+         from database_connections c join database_servers s on s.id=c.database_server_id
+         where c.id=? and s.id=? and s.node_id=? and s.process_id=?",
+        )
+        .bind(id)
+        .bind(server)
+        .bind(node)
+        .bind(intent["process_id"].as_i64().ok_or_else(intent_invalid)?)
+        .scalar::<String>()
+        .await?
+        .ok_or_else(intent_invalid)?;
+    let password = credential(&ciphertext).ok_or_else(intent_invalid)?;
+    let mut secret = json!({"password":password});
+    if action == Action::DatabaseSqlRead {
+        // A query's SQL is a protected input: it waits encrypted in the execution intent and reaches only the sealed secret.
+        if let Some(intent_id) = intent["intent_id"].as_i64() {
+            let payload = intent_payload(&db, intent_id, id, node).await?;
+            secret["sql"] = payload["sql"]
+                .as_str()
+                .map(Value::from)
+                .ok_or_else(intent_invalid)?;
+        }
+        return Ok(Some((recipient, secret)));
+    }
+    if action == Action::PostgresRowUpdate {
+        let intent_id = intent["intent_id"].as_i64().ok_or_else(intent_invalid)?;
+        let assignment = intent_payload(&db, intent_id, id, node).await?;
+        for key in ["key", "value"] {
+            secret[key] = json!(assignment[key].as_i64().ok_or_else(intent_invalid)?);
+        }
+    }
+    Ok(Some((recipient, secret)))
+}
+
+#[cfg(test)]
+#[path = "read_tests.rs"]
+mod tests;

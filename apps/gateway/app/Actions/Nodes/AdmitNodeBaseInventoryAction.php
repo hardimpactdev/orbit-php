@@ -26,7 +26,8 @@ use Illuminate\Support\Facades\DB;
 /**
  * Admits node.base_inventory to the Rust engine (docs/reference/rollout-base-inventory.md). The profile follows the Node's
  * active roles, in this order: a database, websocket or analytics role makes it `services`, a router role `router`, a
- * swamp role `swamp`. Only `services` runs on the executor so far; the other profiles answer node.executor_unavailable.
+ * swamp role `swamp`. `services` and `router` run on the executor; `swamp` retires with Swamp and answers
+ * node.executor_unavailable.
  */
 final readonly class AdmitNodeBaseInventoryAction
 {
@@ -79,7 +80,7 @@ final readonly class AdmitNodeBaseInventoryAction
         if (! is_int($port) || $port < 0 || $port > 65535) {
             throw new ResourceOperationException('node.base_inventory_unavailable', 'The recorded WebSocket port is unavailable.', 503);
         }
-        if ($profile !== 'services' || ! $this->rust->inventoryAvailable($node->id)) {
+        if (! $this->rust->inventoryAvailable($node->id, $profile)) {
             throw new ResourceOperationException('node.executor_unavailable',
                 'The Node executor cannot read this base inventory profile. Run orbit node:converge <node> --base.', 409);
         }

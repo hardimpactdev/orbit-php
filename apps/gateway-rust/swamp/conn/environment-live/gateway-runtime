@@ -72,7 +72,7 @@ for owner in "${owners[@]}"; do
         cd "$base"
         if [[ $owner == rust ]]; then
             export ORBIT_RUST_ENGINE_SOCKET="$base/private/engine.sock"
-            export ORBIT_ENGINE_KINDS=conn.environment_renew,conn.environment_restart
+            export ORBIT_ENGINE_KINDS=conn.environment_renew
             if [[ $proof == launch ]]; then
                 export ORBIT_ENGINE_KINDS=conn.launch_inspect,conn.launch_dispatch
                 export ORBIT_RUST_CONN_OPERATIONS_SOCKET="$base/private/conn.sock"
@@ -99,24 +99,6 @@ for owner in "${owners[@]}"; do
         ready gateway curl -sf "http://$gateway_ip:18431/up"
         cd "$bundle/apps/gateway"
         if ! "${php[@]}" "$bundle/scenario.php" observe "$base" "$owner" "http://$gateway_ip:18431" "$proof" "$launch_case" >"$bundle/$owner.json"; then
-            if [[ $owner == stock ]]; then
-                local_run=$(python3 - "$DB_DATABASE" <<'PYTHON'
-import re
-import sqlite3
-import sys
-row = sqlite3.connect(sys.argv[1]).execute(
-    "SELECT json_extract(state, '$.swamp_run_id') FROM operations WHERE kind = 'conn.environment_restart'"
-).fetchone()
-if row and isinstance(row[0], str) and re.fullmatch(r"[a-f0-9-]{36}", row[0]):
-    print(row[0])
-PYTHON
-                )
-                if [[ -n $local_run ]]; then
-                    timeout 5 swamp workflow history outputs "$local_run" --repo-dir "$bundle/serve" --json 2>/dev/null |
-                        grep -oE 'UNREACHABLE|unreachable=[1-9]|Host key verification failed|Permission denied|Connection refused|Could not match supplied host pattern|Cannot execute|ERROR!|No such file or directory|not found|[A-Za-z]+Exception|unhandled exception' |
-                        sort -u >&2 || true
-                fi
-            fi
             exit 1
         fi
     )
@@ -129,7 +111,7 @@ import sys
 
 bundle = Path(sys.argv[1])
 stock, rust = [json.loads((bundle / f"{owner}.json").read_text()) for owner in ("stock", "rust")]
-for operation in ("renewal", "restart", "launch"):
+for operation in ("renewal", "launch"):
     assert stock.get(operation) == rust.get(operation)
 PYTHON
 if [[ $proof == launch ]]; then printf 'conn_launch_live=passed\n'; else printf 'conn_environment_live=passed\n'; fi

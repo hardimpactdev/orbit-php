@@ -4,6 +4,7 @@ description: "Collect fixed, read-only evidence before and after a bounded Node 
 covers:
   - apps/gateway/app/{Actions,Domain}/Nodes/*BaseInventory*
   - apps/gateway-rust/src/families/node_tool/{inventory,inventory_receipt}.rs
+  - apps/agent/crates/firewall/src/netread.rs
   - apps/gateway/app/Http/Controllers/Api/NodeBaseInventoryController.php
   - swamp/workflows/workflow-operation-node-base-inventory.yaml
   - swamp/extensions/behaviors/operations/node-base-inventory/**
@@ -23,7 +24,13 @@ The Node's active roles choose the profile, in this order:
 
 A Node with none of these roles returns `422 node.base_inventory_unsupported`. In the production fleet the order keeps Node 4 as router, Node 17 as services and Node 209 as swamp.
 
-Only the services profile runs, on the Node's executor. The router profile follows with its native network reads, and the swamp profile retires with Swamp. Until then both return `409 node.executor_unavailable`.
+The services and router profiles run on the Node's executor. The swamp profile retires with Swamp and returns `409 node.executor_unavailable`.
+
+The router profile reads the common files and units, plus Caddy, the Node worker, Docker, Incus, dnsmasq, systemd-resolved and the Cluster DNS unit. It lists the active PHP-FPM pools, Process units, Incus units, and Orbit's DNS and ingress units. Instead of the services profile's WebSocket and container fields, it answers three digests:
+
+- `wireguard`: the `orbit` device's public key, port and peers, and the link's MTU, state, addresses and routes;
+- `firewall`: the whole `nf_tables` ruleset;
+- `publication`: the Caddyfile, when its first line says Orbit's Node Caddy build wrote it.
 
 ## Refusals
 
@@ -33,7 +40,7 @@ The Gateway refuses a capture it cannot run before it records an Operation:
 | --- | --- |
 | `422 node.base_inventory_unsupported` | The Node has none of the profile roles, or it is not an active, managed Linux Node. |
 | `503 node.base_inventory_unavailable` | The Node has no recorded agent verifier, or the Gateway has no WebSocket port. |
-| `409 node.executor_unavailable` | The profile is router or swamp, or the Node's executor lacks one of the reads below. Run `orbit node:converge <node> --base`. |
+| `409 node.executor_unavailable` | The profile is swamp, or the Node's executor lacks one of its profile's reads below. Run `orbit node:converge <node> --base`. |
 
 Nothing is recorded for a refusal.
 
@@ -54,6 +61,9 @@ The Gateway freezes the expected base file digests, the WebSocket port and the b
 | Containers: run, process, restart count and start | `docker.container.read` with `runtime`, and `file.read` of `/proc/<pid>/stat` |
 | The WebSocket listener | `http.probe` with `status: "any"` |
 | The agent key | `file.private.match`: only a boolean leaves the Node |
+| Router: the WireGuard device and link | `wireguard.device.read` and `network.link.read`, over netlink; never a private key |
+| Router: the firewall | `nft.ruleset.read`, one digest over netlink ([Router network reads](/reference/executor#router-network-reads)) |
+| Router: the Caddy publication | `file.read` of the Caddyfile's first line and its digest |
 
 The agent key matches when the file holds the recorded verifier or, while a rekey is unsettled, its [pending key](/reference/node-agent#the-pending-secret). The verifiers travel encrypted in the Operation's private input and leave it when the capture ends. A missing file, unit or container is reported as `missing`, and a failed read as `read_error`.
 
@@ -63,6 +73,9 @@ The receipt keeps the stock shape, and these observations changed:
 - A package's `state` is `installed` for any installed package.
 - A file digest needs a root-owned plain file; the read does not check the file's link count.
 - The agent key match also requires the file to be owned by root with mode `0600`, because `file.private.match` checks owner and mode with the digest.
+- The router's `wireguard` and `firewall` digests hash the netlink reads, not the `ip`, `wg` and `nft --json` output.
+- A router digest that the Python collector took does not compare with a new one.
+- The `firewall` digest leaves out the elements of timeout and dynamic sets, and every counter, so traffic alone never changes it.
 
 Take one capture before admission and one after settlement. Then compare public file digests, kernel policy, service starts, and network or publication digests.
 

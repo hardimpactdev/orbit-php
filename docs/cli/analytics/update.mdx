@@ -41,7 +41,7 @@ Human output names the Node, the version, and the previous version. JSON returns
 | `analytics.version_unknown` | The registry has no image for that version (422). |
 | `analytics.registry_unavailable` | The Gateway could not reach the registry, or it answered with a rate limit or an error; try again (503). |
 | `analytics.migration_running` | An earlier update's `createdb` or `migrate` still runs on the analytics Node; nothing is recorded (409). Try again once it has ended. |
-| `analytics.executor_unavailable` | The analytics Node has no enrolled executor recipient or does not report the docker actions the update needs; nothing is recorded (409). Converge it with `orbit node:converge <node> --base`. |
+| `analytics.executor_unavailable` | The analytics Node has no enrolled executor recipient or does not report the docker actions the update needs; nothing is recorded (409). If the Node lacks executor support, converge it with `orbit node:converge <node> --base`. If the Gateway does not route the `analytics` family to Rust, include `analytics` in `ORBIT_RUST_FAMILIES`. |
 | `operation.target_busy` | Another Operation holds the `plausible` Process or the analytics role (409). |
 
 When the Operation fails, its result has `error_code` and `rolled_back`, and after the container was moved aside also `restored_healthy`:

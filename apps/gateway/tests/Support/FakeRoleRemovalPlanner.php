@@ -20,7 +20,7 @@ final class FakeRoleRemovalPlanner implements NodeRoleRemovalPlanner
         return $this->available;
     }
 
-    public function plan(Node $node, array $intent, bool $purge, bool $offline = false): array
+    public function plan(Node $node, array $intent, bool $purge, bool $offline = false, bool $confirm = true): array
     {
         $this->planned[] = ['intent' => $intent, 'purge' => $purge];
 

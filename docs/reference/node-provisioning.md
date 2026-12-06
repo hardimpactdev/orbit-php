@@ -3,10 +3,10 @@ title: "Node provisioning"
 description: "How node:add enrolls or converges a Node, how roles share and lock a Node, how the Orbit CLI and footprint reach it, and how node:remove hands it back."
 covers:
   - swamp/{ansible/**,extensions/behaviors/operations/ansible-input/**,manifest.yaml,extensions/behaviors/operations/{fleet/{cli_converge_local,cli_install,release,release_local}.ts,node-enrollment-plan/**,node-removal-command/**},workflows/workflow-{operation-node-add,operation-node-remove,operation-node-role-relocate,node-role-remove,node-caddy-package,node-private-dns,node-cli-install,fleet-release-node}.yaml}
-  - apps/gateway/app/{Domain/Nodes/{NodeNetworkReservation,NodeRemovalInput,NativeNodeRoleRemovalInput,NativeNodeRoleRelocateInput,NodeRoleRelocateInput,NodeRoleRelocateProjection,RustNodeRoleRelocateAdmission,NativeNodeEnrollmentInput,NativeNodeEnrollmentProjection,NodeEnrollmentPolicy,NodeRemovalResources,NodeRemovalProjection,NodeRoleRemovalProjection,RustNodeRoleRemoval,NodeRoleRemovalPlanner,direct-operations}.php,Actions/{Gateway/BootstrapGatewayAction.php,Nodes/{ProvisionNodeAction,EnrollMacOsNodeAction,RemoveNodeAction,AddNodeRoleAction,AssignRoleAction,AdmitNodeRoleOperationAction,AdmitNodeEnrollmentOperationAction}.php}}
+  - apps/gateway/app/{Domain/Nodes/{NodeNetworkReservation,NodeRemovalInput,NativeNodeRoleRemovalInput,NativeNodeRoleRelocateInput,NodeRoleRelocateInput,NodeRoleRelocateProjection,RustNodeRoleRelocateAdmission,NativeNodeEnrollmentInput,NativeNodeEnrollmentProjection,NodeEnrollmentPolicy,NodeRemovalResources,NodeRemovalProjection,NodeRoleRemovalProjection,RustNodeRoleRemoval,NodeRoleRemovalPlanner,NodeConvergeDeferral,NodeConvergeProjection,direct-operations}.php,Actions/{Gateway/BootstrapGatewayAction.php,Nodes/{ProvisionNodeAction,EnrollMacOsNodeAction,RemoveNodeAction,AddNodeRoleAction,AssignRoleAction,AdmitNodeRoleOperationAction,AdmitNodeEnrollmentOperationAction}.php}}
   - apps/gateway/app/Infrastructure/{WireGuard/NativeGatewayPeerProjectionManager.php,Nodes/{Roles/{CiRunnerRoleBaseline,NativeNodeRoleFirewallManager},CiRunnerHostProgram,NativeNodeConverger,MacOsNodeConverger,NodeSshJump,NodeBootstrapCommandFactory,NodeBootstrapPackageCatalog,RemotePhpPackageManager,NodeLocks,NodeLock}.php}
   - apps/gateway/app/{Console/Commands/{ProvisionNodeCommand,BootstrapPlanCommand,BootstrapControlPlanCommand,RoleAddCommand,NodeAddCommand,NodeConvergeCommand},Domain/Gateway/{GatewayBootstrapPlan,GatewayControlPlan}}.php
-  - apps/gateway/{database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2027_02_08_000000_add_node_untouched_to_node_roles_table,2027_03_01_000000_add_ci_hold_digest_to_nodes,2027_03_01_000001_add_ci_nested_hosting_to_nodes,2027_03_04_000000_add_converge_digests_to_nodes,2027_03_11_000000_add_converge_digests_full_to_nodes}.php,app/{Infrastructure/MachineSoftware/NodeRecipe*.php,Domain/Nodes/RoleRegistry.php,Models/NodeRole.php}}
+  - apps/gateway/{database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2027_02_08_000000_add_node_untouched_to_node_roles_table,2027_03_01_000000_add_ci_hold_digest_to_nodes,2027_03_01_000001_add_ci_nested_hosting_to_nodes,2027_03_04_000000_add_converge_digests_to_nodes,2027_03_11_000000_add_converge_digests_full_to_nodes,2027_04_08_000000_add_converge_deferral_to_nodes}.php,app/{Infrastructure/MachineSoftware/NodeRecipe*.php,Domain/Nodes/RoleRegistry.php,Models/NodeRole.php,Models/Node.php}}
   - apps/gateway/app/Infrastructure/{Swamp/SwampSshExecutionInput,Firewall/NodeFirewallRuleCatalog,Ssh/NativeSshExecutor,Ssh/SshConnection,Ssh/SshHostKeyScanner,Ssh/HostKeyScanner}.php
   - apps/gateway/app/{Infrastructure/Nodes/*Cli*.php,Domain/Fleet/NodeFootprint*.php,Domain/Fleet/CliConverge*.php,Infrastructure/Fleet/Footprint/**,Http/Controllers/Api/NodeFootprintsController.php}
   - apps/{agent/src/commands/{ci_runner.rs,recipe.rs,recipe/**,php_build.rs,php_build/**},gateway-rust/src/families/node_tool/role_remove.rs}
@@ -203,6 +203,8 @@ Phases run in full whenever the digest changes, no record exists (first run, aft
 A T3 restart is deferred while the container's server has an open run of any thread. The one exception is a run that an ended copy turn recorded. A task copy's `t3_files` entry names such runs in `abandoned` ([Idle task copies](/reference/development-containers#idle-task-copies)), and the restart ignores an open run whose thread and run ID match. A cancelled, timed-out or parked turn's recorded run then holds no converge.
 
 Every other open run still defers the restart as before. That covers an interactive turn, a resend of the same text, a side chat, a child, a new run on the reused thread, and the run of a turn that recorded none. The summary has a `stale` list, naming the threads whose runs a restart ignored, only when it ignored one.
+
+The Node stores the time of the first deferral in `nodes.converge_deferral`, beside its phase digests. The fleet pass starts another converge after each retry while any container is still listed. One hour after the first deferral, the pass stops and marks the Node failed with `node.converge_deferred`. Doctor reports the same code and names each container whose open Conn Server run is holding the restart. A converge that restarts every deferred container clears the record.
 
 ### Check many files in one read
 
@@ -423,11 +425,36 @@ The `vpn` Node holds the WireGuard hub configuration (`ORBIT_HOME/generated/wire
 
 ## Remove a Node
 
-`orbit node:remove <node> [--offline] [--force]` admits one `node.remove` Operation on the Swamp Node. Remove all Instances, Database servers, Schedules, Routes, and user firewall rules first. The caller, `gateway`, `vpn`, and `swamp` Nodes are protected from removal.
+`orbit node:remove <node> [--offline] [--force]` admits one `node.remove` Operation, which the Gateway's Rust engine runs ([chart](/cli/node/remove)). Remove all Instances, Database servers, Schedules, Routes, and user firewall rules first. The caller, `gateway`, `vpn`, and `swamp` Nodes are protected from removal.
 
 While a [Gateway engine run](/reference/gateway-engine#processstart-and-processstop) holds a Process the Node owns, `node:remove` refuses `operation.target_busy`, and so does removing the `analytics` role while one holds its Plausible Process.
 
-Pass `--force` to shed mutable roles; pass `--offline --force` to remove an unreachable Node's Gateway records and hub peer while leaving the machine untouched (listing retained artifacts in `retained_on_node`). Online removal sheds roles via `node-role-remove`, restores public SSH, removes `orbit-agent` and management SSH keys, withdraws the WireGuard hub peer, and deletes the Gateway record only after native completion confirms `removed: true`.
+Pass `--force` to shed roles. Admission reads every Node the removal touches through signed executor reads, then records one ordered plan:
+
+1. Publish the Metrics membership without the Node, and remove each role ([remove a role](#remove-a-role)).
+2. On the departing Node: keep public SSH and withdraw the task host rules.
+3. Stop and remove `orbit-agent` and the exporter footprint.
+4. Revoke Orbit's management SSH keys, last of the departing steps, then check the removed paths are absent.
+5. Remove the Node's peer from the WireGuard Hub. This is the point of no return: Orbit reaches the departing Node over the bus through the Hub, so no later step reaches it.
+6. On other Nodes only: withdraw the Router ingress rules, refresh peer DNS, and publish the private DNS records without the Node.
+
+The Gateway deletes the Node record when the plan succeeds. An online result says `offline: false` and lists in `retained_on_node` only what stays on purpose: host-side WireGuard configuration, accounts, packages, data, and the Orbit executor.
+
+### Unreachable and offline Nodes
+
+An online removal reads the Node's executor first. A Node that does not answer is refused with `409 node.unreachable` and nothing is recorded. A macOS Node runs no executor, so it is refused with `node.executor_unavailable`.
+
+`--offline --force` plans no step on the departing Node: it removes the Hub peer, the DNS records and the other Nodes' state, and deletes the record. Its `retained_on_node` lists the departing artifacts no earlier run of this removal removed.
+
+### Retry a failed removal
+
+A failed removal leaves the Node `failed` and its record in place. Every step reads live state at admission, so a rerun plans only what is left.
+
+- A failure before the Hub cut leaves the Node reachable: rerun `orbit node:remove <node> --force`.
+- A failure at or after the Hub cut leaves the Node unreachable: rerun with `--offline --force`.
+- A retry after the DNS publication does not query the departing name again. The Hub has withdrawn it, and the records and catalog digests prove that.
+
+While a removal runs or after it failed, the bus still admits the departing Node's executor on its own subjects, until the record is deleted. So a token expiry or a reconnect never fails the run.
 
 A network converge holds its peer configuration through settlement. Node removal also holds the peers whose split DNS policy it updates. See [Repair one peer](/reference/private-dns#repair-one-peer).
 

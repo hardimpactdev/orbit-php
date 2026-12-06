@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 use App\Actions\Operations\CancelOperationAction;
 use App\Actions\Operations\ExpireOperationAction;
-use App\Actions\Operations\FailUnreadableResultAction;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Tasks\TaskGroupStatus;
@@ -285,14 +284,14 @@ it('moves the records of a family that leaves its in-progress state at a timeout
 
 // No cancel starts a run since the task VM release left (docs/reference/old-paths.md). An old cancel run still settles; its input
 // keeps `task_vm_id: null`.
-it('settles an old cancel run without a readable result', function (): void {
+it('settles an old cancel or maintenance finish run without a readable result', function (string $kind): void {
     $operation = unreadablePublish(startedMinutesAgo: 2);
-    $operation->update(['kind' => 'tasks.cancel', 'input' => ['group_id' => $operation->target_id, 'task_vm_id' => null]]);
+    $operation->update(['kind' => $kind, 'input' => ['group_id' => $operation->target_id, 'task_vm_id' => null]]);
+    unreadableSocket($operation, 'succeeded', 'skipped', completedMinutesAgo: 1, workflow: 'operation-task-cancel', job: 'check', step: 'Check the end');
 
-    app(FailUnreadableResultAction::class)->execute($operation, UNREADABLE_RUN, ['status' => 'succeeded', 'completedAt' => now()->toIso8601ZuluString()],
-        'Check the end', 'skipped');
+    unreadablePass();
 
     expect($operation->refresh()->status)->toBe(OperationStatus::Failed)
         ->and($operation->error_code)->toBe('operation.result_unreadable')
         ->and($operation->lock_key)->toBeNull();
-});
+})->with(['tasks.cancel', 'tasks.maintenance_finish']);

@@ -27,6 +27,9 @@ return [
         'projection' => AnalyticsUpdateProjection::class,
         'workflow_inputs' => true,
         'terminal_result' => ['job' => 'update', 'step' => 'result'],
-        'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^process-create-operation-[1-9][0-9]*$']],
+        'execution_copies' => [
+            ['vault' => 'orbit-control-inputs', 'key_pattern' => '^process-create-operation-[1-9][0-9]*$'],
+            ['vault' => 'orbit-control-inputs', 'key_pattern' => '^analytics-legacy-spec-operation-[1-9][0-9]*$'],
+        ],
     ],
 ];

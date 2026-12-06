@@ -48,7 +48,9 @@ final readonly class NodeRemovalProjection implements DirectOperationProjection,
                 ? ['schema_version' => 1, 'node_id' => $intent['node_id'], 'name' => $intent['name'], 'removed' => true,
                     'offline' => $offline, 'roles_shed' => array_column(RouteExecutionProof::objects($intent['roles']), 'role'),
                     'retained_on_node' => [...ValidatedData::stringList($intent['preserved_on_node']), ...($offline ? ValidatedData::stringList($intent['retained_on_node']) : [])],
-                    'follow_up' => $offline ? 'Discard the Node or clear the reported retained artifacts when it is reachable.' : null]
+                    'follow_up' => $offline ? 'Discard the Node or clear the reported retained artifacts when it is reachable.' : null,
+                    ...(is_array($intent['peer_dns_pending'] ?? null) && $intent['peer_dns_pending'] !== []
+                        ? ['peer_dns_pending' => $intent['peer_dns_pending']] : [])]
                 : array_intersect_key($raw, array_flip(['error_code']));
             $projected = app(DirectOperation::class)->project($operation, $data, $result);
             if ($terminal) {
@@ -84,7 +86,7 @@ final readonly class NodeRemovalProjection implements DirectOperationProjection,
             'status' => $status,
             'error_code' => $code,
             'result' => $code === null ? [] : ['error_code' => $code],
-        ], confirmed: $status === 'succeeded', offline: true);
+        ], confirmed: $status === 'succeeded', offline: (data_get($operation->input, 'intent.offline') ?? data_get($operation->input, 'offline')) === true);
     }
 
     public function timedOut(Operation $operation): void

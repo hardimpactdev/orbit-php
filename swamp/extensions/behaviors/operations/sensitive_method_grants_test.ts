@@ -46,7 +46,6 @@ Deno.test("each workflow step that writes a method-named sensitive field names a
     for (const type of ["@nckrtl/instance-t3", "@nckrtl/conn-session", "@nckrtl/conn-pairing", "@nckrtl/vault-sync-plan", "@nckrtl/process-command-assets"]) {
         assert(types.has(type), `${type} not found among ${[...types].join(" ")}`);
     }
-    assertEquals(types.has("@nckrtl/instance-env-import"), false, "its one sensitive field has a static vaultKey");
     const grants = JSON.parse(await Deno.readTextFile(new URL("../../../config/gateway-workflow-grants.json", import.meta.url))) as
         { vaults: { key_pattern: string; actions: string[] }[] };
     const writes = grants.vaults.filter((grant) => grant.actions.includes("write")).map((grant) => grant.key_pattern);

@@ -41,7 +41,6 @@ final class OperationBudgetTable
         'instance.seed_copy' => 'run_budget_seconds',
         // The 240 s restart phase (a 100 s try-restart and about 84 s of label reads), a 30 s queue wait, input, result and cleanup,
         // rounded up to five minutes. No live sample yet.
-        'conn.environment_restart' => 300,
         // The 13620 s rollout phase (at most four Nodes of up to 3380 s each, each download, checks, canary probe, swap and rollback with
         // their task timeouts, swamp/ansible/conn-server-rollout.yml), a 30 s queue wait, input, result and cleanup, rounded up to
         // five minutes. No live sample yet.

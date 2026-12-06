@@ -49,7 +49,7 @@ Caddy serves metrics on WireGuard port `9103` (restricted by source IP in Caddy)
 
 ## Lifecycle
 
-Enabling or disabling Metrics or a Node's exporter converges Caddy scrape sites, Cbox configuration, pool status lines, firewall rules, and Prometheus targets automatically. Removing Metrics or disabling an exporter removes the listeners, exporter unit and binary, pool status lines, and firewall rules while keeping application runtimes, `local.conf`, and `/etc/orbit/service-metrics` intact. Failed Operations preserve step history for recovery without rolling back unrelated Nodes; [Doctor](/cli/doctor/doctor#what-each-family-checks) checks role-service liveness.
+Metrics and exporter changes reconcile Caddy scrape sites, Cbox configuration, PHP pool status lines, firewall rules and Prometheus targets. Exporter disable confirms the member's targets are absent before it stops its owned service metrics units. It then removes owned files and exact tagged firewall rules, restores PHP pools with their matching Orbit runtime identity, and withdraws Caddy's metrics publication while retaining unrelated sites. Application runtimes, `local.conf` and the shared `/etc/orbit/service-metrics` directory remain in place. The result lists any operator-managed or inconclusive resources the disable preserved. [Exporter ownership and retries](/reference/metrics#exporter-selection)
 
 ## Why it works this way
 

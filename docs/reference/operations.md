@@ -20,9 +20,10 @@ Operations execute on one of these backends depending on kind and configuration:
 
 - **Swamp workflows:** The default backend for most fleet, Instance, Route, and task Operations ([Swamp execution](#swamp-execution)).
 - **Gateway engine:** Runs firewall allow, deny and remove over NATS JetStream. Other opt-in kinds use `ORBIT_ENGINE_KINDS` ([Gateway engine](/reference/gateway-engine)).
+- **Database reads:** The Rust Gateway runs `database.read` on an executor; it has no Swamp workflow ([Database reads](/reference/executor#database-reads)).
 - **Node role removal:** The Rust Gateway runs `node.role_remove` as a receipt plan of typed executor orders on each Node it names ([Gateway engine](/reference/gateway-engine#node-role-removal)).
 - **Metrics reset:** The Rust Gateway runs `metrics.credentials_reset` as one `grafana.admin_password.rotate` order on the Metrics Node.
-- **Metrics exporter enable:** The Rust Gateway runs `metrics.exporter_enable` as one receipt plan across the member and the Metrics Node. Without a Metrics Node, it records only the preference.
+- **Metrics exporters:** The Rust Gateway runs `metrics.exporter_enable` and `metrics.exporter_disable` as receipt plans across the member and the Metrics Node. Without a Metrics Node, they settle the preference without executor orders.
 - **Signed executor:** Direct WebSocket signed orders for container `instance.sleep` and `instance.wake` ([Executor](/reference/executor#signed-power-delivery)).
 - **Gateway-local:** Coordinators and diagnostics that the Gateway settles directly (`websocket.*`, `proof.run`, `executor.proof`, and record-only `instance.node_service_detach`).
 
@@ -226,7 +227,7 @@ Cancelling a parent Operation cascades to all non-terminal children in the same 
 
 ## How an operation runs
 
-Node publication leases keep conflicting Fleet and Node requests from writing to the same Node. A timed-out Operation keeps its lease while a native run or a signed write may still be active.
+Node publication leases keep conflicting Fleet and Node requests from writing to the same Node. A finished Operation releases its lease, including a converge that ends without an engine receipt, so the next publication on that Node is admitted. A timed-out Operation keeps its lease while a native run or a signed write may still be active.
 
 After commit, the Gateway pushes any required execution copies to Swamp's vault and queues a start job on `operation-starts`. When the root run finishes, the event observer queues immediate projection on `operations-prompt` (retried on HTTP 429 after `Retry-After`), while the minute `ReconcileSwampOperations` job on `operations` acts as a safety net. If a run succeeds while its declared end-check step was skipped or failed, the projector fails the Operation immediately with `operation.result_unreadable`. The projector records missing steps from the verified root history before it publishes the terminal status, including when reconciliation reaches the end before the live progress subscriber does.
 

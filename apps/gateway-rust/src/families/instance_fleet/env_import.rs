@@ -32,10 +32,10 @@ struct Checkout {
 
 /// The serving production release an import reads inside: its container, commit and Instance.
 #[derive(Debug, PartialEq, Eq)]
-struct Release {
-    instance: i64,
-    name: String,
-    commit: String,
+pub(super) struct Release {
+    pub(super) instance: i64,
+    pub(super) name: String,
+    pub(super) commit: String,
 }
 
 /// Where an admitted import reads: on the Node, or inside the serving release container.
@@ -45,9 +45,9 @@ enum Placement {
 }
 
 /// The folder inside a release container that holds the application, as the release layout places it.
-const RELEASE_ROOT: &str = "/srv/workspace/current";
+pub(super) const RELEASE_ROOT: &str = "/srv/workspace/current";
 
-fn path_ok(base: &str) -> bool {
+pub(super) fn path_ok(base: &str) -> bool {
     base.len() <= 4096
         && base.starts_with('/')
         && base != "/"
@@ -254,7 +254,7 @@ async fn read(
 /// What decides which release serves: the `live` link's target digest, the inventory's live commit, and whether a switch
 /// holds the release's operation record (one that is neither retired nor cleaned).
 #[derive(Debug, PartialEq, Eq)]
-struct Selection {
+pub(super) struct Selection {
     link_sha256: String,
     /// The whole inventory and operation record: a switch that ran and switched back still changes them.
     inventory: Value,
@@ -262,7 +262,7 @@ struct Selection {
     switching: bool,
 }
 
-fn file_json(answer: &Value) -> Option<Value> {
+pub(super) fn file_json(answer: &Value) -> Option<Value> {
     if answer["state"] == "absent" {
         return Some(Value::Null);
     }
@@ -286,7 +286,7 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn selection(link: &Value, inventory: &Value, operation: &Value) -> Option<Selection> {
+pub(super) fn selection(link: &Value, inventory: &Value, operation: &Value) -> Option<Selection> {
     if link["type"] != "symlink" {
         return None;
     }
@@ -306,14 +306,14 @@ fn selection(link: &Value, inventory: &Value, operation: &Value) -> Option<Selec
 
 /// Whether `selection` serves `release`: the `live` link names its container, the inventory's live commit is its commit,
 /// and no switch is under way.
-fn serves(selection: &Selection, release: &Release) -> bool {
+pub(super) fn serves(selection: &Selection, release: &Release) -> bool {
     selection.link_sha256 == hex::encode(Sha256::digest(release.name.as_bytes()))
         && selection.inventory["live"] == release.commit.as_str()
         && !selection.switching
 }
 
 /// Whether the container is the release's own: present, running, and labelled with its Instance and commit.
-fn release_identity(read: &Value, release: &Release) -> bool {
+pub(super) fn release_identity(read: &Value, release: &Release) -> bool {
     let config = &read["config"];
     read["state"] == "present"
         && read["status"] == "Running"
@@ -322,7 +322,7 @@ fn release_identity(read: &Value, release: &Release) -> bool {
 }
 
 /// Every folder from `/srv` down to `base`: each must be a folder, not a link, so the read stays in the release layout.
-fn ancestors(base: &str) -> Vec<String> {
+pub(super) fn ancestors(base: &str) -> Vec<String> {
     let mut path = String::new();
     base.split('/')
         .skip(1)

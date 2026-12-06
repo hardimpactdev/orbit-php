@@ -5,7 +5,6 @@ here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 proof=${NODE_NESTED_PROOF:-worker_known_hosts}
 case "$proof" in
     worker_known_hosts) scenario=worker-known-hosts-first-pin-stable-worker ;;
-    remove) scenario=node-remove-offline-roleless-peer ;;
     add) scenario=node-add-synthetic-darwin ;;
     update) scenario=node-update-explicit-apps-root ;;
     base_inventory) scenario=base-inventory-services-bounded-observation ;;
@@ -69,11 +68,6 @@ if [[ $proof == base_inventory || $proof == ssh_access_converge ]]; then
     cp "$here/../../ssh-operation-fixture/"{observe.py,setup.sh} "$stage/"
     git archive "$base_commit" swamp/extensions swamp/ansible swamp/scripts swamp/proof swamp/manifest.yaml | tar -xf - -C "$stage"
 fi
-if [[ $proof == remove ]]; then
-    cp "$proof_dir/nested/"{observe.py,hub.sh,hub.php} "$stage/"
-    cp "$here/../../agent_rekey/nested/target.sh" "$stage/"
-    git archive "$base_commit" swamp/extensions swamp/workflows swamp/manifest.yaml | tar -xf - -C "$stage"
-fi
 if [[ $proof == add ]]; then
     cp "$proof_dir/nested/"{observe.py,setup.sh} "$stage/"
     git archive "$base_commit" swamp/extensions swamp/ansible swamp/scripts swamp/proof swamp/manifest.yaml swamp/workflows | tar -xf - -C "$stage"
@@ -86,7 +80,7 @@ if [[ $proof == agent_rekey || $proof == converge ]]; then
     cp "$proof_dir/nested/observe.py" "$stage/"
     cp "$here/../../agent_rekey/nested/target.sh" "$stage/"
 fi
-if [[ $proof == remove || $proof == update || $proof == agent_rekey || $proof == converge ]]; then
+if [[ $proof == update || $proof == agent_rekey || $proof == converge ]]; then
     python3 - "$stage/delivery.php" <<'PYTHON'
 import sys
 from pathlib import Path

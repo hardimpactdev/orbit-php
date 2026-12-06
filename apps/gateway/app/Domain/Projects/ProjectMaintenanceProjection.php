@@ -27,10 +27,8 @@ use App\Infrastructure\GitHub\HttpGitHubApi;
 use App\Infrastructure\Swamp\SwampCommandStep;
 use App\Models\Operation;
 use App\Models\Project;
-use App\Models\ProjectInspection;
 use App\Models\Task;
 use App\Support\ValidatedData;
-use Carbon\CarbonImmutable;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 
@@ -42,21 +40,6 @@ final readonly class ProjectMaintenanceProjection implements DirectOperationProj
 
     public function input(Operation $operation): array
     {
-        if ($operation->kind === 'project.detect') {
-            // The run gets the last inspection, so it reads again only what changed; the Operation keeps none of it.
-            $inspection = ProjectInspection::query()->where('project_id', $operation->target_id)->first();
-            $checked = $inspection?->registry_checked_at;
-
-            $repository = GitHubRepository::fromOrigin(ValidatedData::string(ValidatedData::object($operation->input['project'])['repository'] ?? null))
-                ?? throw new ResourceOperationException('project.maintenance_unavailable', 'The admitted repository is unavailable.', 422);
-
-            return ['intent' => ['project' => $operation->input['project'], 'repository' => $repository->owner.'/'.$repository->name,
-                'previous' => ['manifests' => (object) ($inspection->manifests ?? []), 'sources' => $inspection->sources ?? []],
-                'check_due' => ($operation->input['open'] ?? false) === true || $checked === null || $checked->addDay()->isPast()],
-                // The copy is the whole request header, so curl reads it from stdin and no command line names a token.
-                'execution_secrets' => ['github_authorization' => app(SwampCommandStep::class)->executionCopy('orbit-control-inputs', 'project-dependency-read-'.$operation->id,
-                    'Authorization: Bearer '.$this->token($operation, ['contents' => 'read'])->reveal())]];
-        }
         $copies = [];
         if ($operation->kind === 'project.observe' && ($operation->input['pr_urls'] ?? []) !== []) {
             $copies['github_token'] = app(SwampCommandStep::class)->executionCopy('orbit-control-inputs', 'project-dependency-read-'.$operation->id,
@@ -90,17 +73,6 @@ final readonly class ProjectMaintenanceProjection implements DirectOperationProj
                 return $operation;
             }
             $result = ValidatedData::object($data['result'] ?? []);
-            if ($operation->kind === 'project.detect') {
-                if (($operation->state[ProjectRustSettlement::Provider] ?? false) === true && $data['status'] === 'succeeded') {
-                    app(DirectOperation::class)->assertRun($operation, ValidatedData::string($data['run_id']));
-                    if ($this->handoffUnchangedInspection($operation, $data, $result)) {
-                        return $operation;
-                    }
-                }
-                $result = $data['status'] === 'succeeded' ? $this->inspected($operation, $result) : ['error_code' => $data['error_code'] ?? 'project.scan_failed'];
-
-                return app(DirectOperation::class)->project($operation, $data, $this->admit($operation, $result, $data['status'] === 'succeeded'));
-            }
             if (in_array($operation->kind, ['project.observe', 'project.routine'], true)) {
                 $result = ValidatedData::object($result['maintenance'] ?? []);
             }
@@ -121,69 +93,6 @@ final readonly class ProjectMaintenanceProjection implements DirectOperationProj
 
             return app(DirectOperation::class)->project($operation, $data, $result);
         });
-    }
-
-    /**
-     * @param  array<string, mixed>  $data
-     * @param  array<string, mixed>  $result
-     */
-    private function handoffUnchangedInspection(Operation $operation, array $data, array $result): bool
-    {
-        $read = $result['manifests'] ?? null;
-        if (array_intersect(['sources', 'registries', 'updates'], array_keys($result)) !== [] || ! is_array($read)
-            || ($read['changed'] ?? null) !== [] || ($read['fetch'] ?? null) !== ''
-            || ! is_string($read['commit'] ?? null) || preg_match('/\A[0-9a-f]{40}\z/D', $read['commit']) !== 1
-            || ! is_array($read['manifests'] ?? null) || $operation->cancel_requested_at !== null
-            || ! ProjectInspection::query()->where('project_id', $operation->target_id)->exists()) {
-            return false;
-        }
-        foreach ($read['manifests'] as $files) {
-            if (! is_array($files) || $files === [] || ! array_all($files,
-                static fn (mixed $sha): bool => is_string($sha) && preg_match('/\A[0-9a-f]{40,64}\z/D', $sha) === 1)) {
-                return false;
-            }
-        }
-
-        return app(ProjectRustSettlement::class)->completed($operation, $data, 'project_detect', [
-            'project' => $operation->input['project'],
-            'prefix' => [
-                'open' => false, 'check_due' => false, 'commit' => $read['commit'],
-                'manifests' => (object) $read['manifests'], 'changed' => [], 'fetch' => '',
-            ],
-        ]);
-    }
-
-    /**
-     * Stores what the inspection read and found. A source, registry check or update step that did not run
-     * leaves its stored part as it was. The Operation keeps a summary; only `--open` or the Schedule asks for a group.
-     *
-     * @param  array<string,mixed>  $result
-     * @return array<string,mixed>
-     */
-    private function inspected(Operation $operation, array $result): array
-    {
-        $read = ValidatedData::object($result['manifests'] ?? null);
-        $commit = ValidatedData::string($read['commit'] ?? null);
-        $inspection = ProjectInspection::query()->firstOrNew(['project_id' => $operation->target_id]);
-        $inspection->fill(['source_commit' => $commit, 'manifests' => ValidatedData::object($read['manifests'] ?? null), 'inspected_at' => now()]);
-        if (array_key_exists('sources', $result)) {
-            $inspection->sources = array_values(Arr::array($result, 'sources'));
-        }
-        if (array_key_exists('registries', $result)) {
-            $inspection->registry_checked_at = CarbonImmutable::parse(ValidatedData::string($result['registries']));
-        }
-        $updates = array_key_exists('updates', $result) ? ValidatedData::object($result['updates']) : null;
-        if ($updates !== null) {
-            $inspection->fill(['targets' => array_values(Arr::array($updates, 'targets')), 'blocked' => array_values(Arr::array($updates, 'blocked'))]);
-        }
-        $inspection->sources ??= [];
-        $inspection->targets ??= [];
-        $inspection->blocked ??= [];
-        $inspection->save();
-
-        return ['project_id' => $operation->target_id, 'source_commit' => $commit, 'changed_sources' => count(Arr::array($read, 'changed', [])),
-            'targets' => count($inspection->targets), 'blocked' => count($inspection->blocked),
-            'requests' => ($operation->input['open'] ?? false) === true && $updates !== null ? Arr::array($updates, 'requests', []) : []];
     }
 
     /** @param array<string,mixed> $result */

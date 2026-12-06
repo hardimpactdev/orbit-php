@@ -7,6 +7,7 @@ namespace App\Actions\Operations;
 use App\Domain\Engine\Engine;
 use App\Domain\Engine\RustLocalOperation;
 use App\Domain\Firewall\FirewallEngineFlow;
+use App\Domain\Instances\Environment\NativeInstanceEnvironmentImportProjection;
 use App\Domain\Instances\Power\ExecutorFence;
 use App\Domain\Instances\RustInstanceAdmission;
 use App\Domain\Nodes\PeerConfigurationFence;
@@ -31,7 +32,9 @@ final readonly class ExpireOperationAction
             return $operation;
         }
         $deadline = OperationRunBudgets::deadline($operation);
-        if ($operation->status->terminal() || $deadline === null || $deadline->isFuture() || (! DirectOperation::owns($operation) && ! FirewallEngineFlow::owns($operation)) || Engine::requiresReceipt($operation)) {
+        if ($operation->status->terminal() || $deadline === null || $deadline->isFuture() || Engine::requiresReceipt($operation)
+            || (! DirectOperation::owns($operation) && ! FirewallEngineFlow::owns($operation)
+                && ! NativeInstanceEnvironmentImportProjection::owns($operation))) {
             return $operation;
         }
 

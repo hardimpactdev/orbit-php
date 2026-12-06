@@ -40,6 +40,7 @@ use App\Support\ValidatedData;
 use Closure;
 use Illuminate\Container\Attributes\Tag;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Carbon;
@@ -56,10 +57,9 @@ use Throwable;
 use UnexpectedValueException;
 
 /**
- * Records one Activity per authorized command. Every request that can change something and every
- * failed request is kept. A successful read is kept once per command, caller, and target path in
- * each READ_SAMPLE_SECONDS. Schedule operations (ADR 0013) and credential reads are always kept
- * (ADR 0152).
+ * Records one Activity per authorized command. Successful reads are sampled by command, caller,
+ * and target path. Failed reads, schedule operations, and credential reads bypass sampling.
+ * A read retains its response if its Activity insert fails.
  */
 final readonly class RecordCommandActivity
 {
@@ -230,7 +230,8 @@ final readonly class RecordCommandActivity
         $startedAt = microtime(true);
         $attributes = $this->attributes($request, includeInput: false);
         if (! $requireActivePeer || $attributes['caller_node_id'] !== null) {
-            Activity::query()->create([...$attributes, 'status' => 'failed', 'error_code' => $code, 'duration_ms' => $this->duration($startedAt)]);
+            $activity = new Activity([...$attributes, 'status' => 'failed', 'error_code' => $code, 'duration_ms' => $this->duration($startedAt)]);
+            $this->saveActivity($activity, $request);
         }
     }
 
@@ -286,7 +287,24 @@ final readonly class RecordCommandActivity
             return;
         }
 
-        $activity->save();
+        $this->saveActivity($activity, $request);
+    }
+
+    private function saveActivity(Activity $activity, Request $request): void
+    {
+        try {
+            $activity->save();
+        } catch (QueryException $exception) {
+            if ($activity->exists || ! $this->isRead($request)) {
+                throw $exception;
+            }
+
+            Log::warning('Read Activity could not be saved.', [
+                'request_id' => $activity->request_id,
+                'route' => $activity->command,
+                'error_class' => $exception::class,
+            ]);
+        }
     }
 
     /**
@@ -736,7 +754,14 @@ final readonly class RecordCommandActivity
         }
 
         if ($command !== 'node:role:add') {
-            return $this->inputSanitizer->sanitizeProperties($request->collect()->all());
+            $input = $request->collect()->all();
+            if (in_array($command, ['process:create', 'process:update'], true)
+                && array_key_exists('environment', $input) && ! is_array($input['environment'])) {
+                // A failed request can carry a scalar secret where the environment map belongs.
+                $input['environment'] = CommandActivityInputSanitizer::REDACTED;
+            }
+
+            return $this->inputSanitizer->sanitizeProperties($input);
         }
 
         try {

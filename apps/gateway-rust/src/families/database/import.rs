@@ -86,6 +86,7 @@ pub(super) static EXTENSION: Extension = Extension {
     poll_step: POLL,
     poll_ms: 2_000,
     verdict,
+    step_record: |_, proof| proof.clone(),
     failure_result,
 };
 

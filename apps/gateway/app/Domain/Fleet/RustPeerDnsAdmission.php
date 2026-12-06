@@ -18,14 +18,25 @@ final readonly class RustPeerDnsAdmission
 
     public function __construct(private RustReceiptPlan $worker) {}
 
-    /** @param array<string, mixed> $intent
+    /** The actions one peer's DNS refresh needs.
+     * @var list<string>
+     */
+    public const array Actions = ['wireguard.link.read', 'file.read', 'wireguard.dns_hook.ensure', 'file.ensure', 'resolved.link.ensure', 'resolved.query.read'];
+
+    /** @var list<string> */
+    public const array Features = ['wireguard.dns_hook.insert'];
+
+    /**
+     * `$kind` and `$owned` let an Operation that owns its plan, such as node.remove, compose these steps.
+     *
+     * @param  array<string, mixed>  $intent
      * @return array<string,array<string,mixed>>|null
      */
-    public function plan(int $node, array $intent): ?array
+    public function plan(int $node, array $intent, string $kind = 'fleet.peer_dns', bool $owned = false): ?array
     {
-        if (! $this->worker->available('fleet.peer_dns', $node, [
+        if (! $this->worker->available($kind, $node, [
             'wireguard.link.read', 'file.read', 'wireguard.dns_hook.ensure', 'file.ensure', 'resolved.link.ensure', 'resolved.query.read',
-        ], ['wireguard.dns_hook.insert'])) {
+        ], ['wireguard.dns_hook.insert'], owned: $owned)) {
             return null;
         }
         $key = ValidatedData::string($intent['public_key']);

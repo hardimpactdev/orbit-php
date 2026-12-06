@@ -134,6 +134,7 @@ describe("the runner stats", () => {
             ],
             repositories: [],
             github_error_code: null,
+            github_observed_at: "2026-10-28T12:00:00Z",
             jobs: [],
         } satisfies CiRunners;
 

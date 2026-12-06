@@ -123,6 +123,24 @@ pub enum Read {
         /// Absolute path with each symlink component resolved.
         resolved_path: String,
     },
+    /// With `dotenv_keys`: one verified plain guest file's owner and mode as the instance sees them, and the names its
+    /// dotenv assignments set, sorted and without repeats. No value leaves the Node.
+    #[serde(rename = "present")]
+    DotenvKeys {
+        /// Always `file`.
+        #[serde(rename = "type")]
+        kind: &'static str,
+        /// Numeric owner in the guest.
+        uid: u32,
+        /// Numeric group in the guest.
+        gid: u32,
+        /// Octal permission bits.
+        mode: String,
+        /// The SHA-256 of the file's bytes, so a later write can require this exact file (`from_revision`).
+        sha256: String,
+        /// The names the file's dotenv assignments set, sorted, without repeats.
+        keys: Vec<String>,
+    },
     /// One verified guest text file was inspected without exposing its contents.
     LinePrefix {
         /// A line starts with the requested prefix.
@@ -263,6 +281,20 @@ pub fn file_read(system: &impl System, input: &serde_json::Value) -> Result<Read
         }
         return Ok(Read::Resolved { resolved_path });
     }
+    if input.get("dotenv_keys").is_some() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Keys {
+            path: String,
+            dotenv_keys: bool,
+        }
+        let Keys { path, dotenv_keys } = parse(&input)?;
+        let at = at.as_ref().ok_or_else(|| invalid("dotenv_keys: a local guest"))?;
+        if !dotenv_keys || !crate::bounded(&path) {
+            return Err(invalid("dotenv_keys: true, with a bounded path"));
+        }
+        return guest_dotenv_keys(system, at, &path);
+    }
     if input.get("line_prefix").is_some() {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -396,6 +428,59 @@ pub fn file_read(system: &impl System, input: &serde_json::Value) -> Result<Read
         None => read_node(system, &input.path, range.as_ref(), guard.as_ref(), false).map_err(sealed_failure("the Node read"))?,
     };
     seal(read, &key).map_err(sealed_failure("the seal"))
+}
+
+/// `bytes` from its first byte that is neither a space nor a tab.
+fn skip(bytes: &[u8]) -> &[u8] {
+    bytes.iter().position(|byte| *byte != b' ' && *byte != b'\t').map_or(&[][..], |start| &bytes[start..])
+}
+
+/// The names a dotenv file assigns, as the production environment sync reads them: a line of optional blanks, an optional
+/// `export` and blanks, then a name and `=`. Sorted, without repeats.
+pub(crate) fn dotenv_names(bytes: &[u8]) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for line in bytes.split(|byte| *byte == b'\n') {
+        let blank = |byte: &u8| *byte == b' ' || *byte == b'\t';
+        let mut rest = skip(line);
+        if let Some(after) = rest.strip_prefix(b"export").filter(|after| after.first().is_some_and(blank)) {
+            rest = skip(after);
+        }
+        let end = rest.iter().position(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_')).unwrap_or(rest.len());
+        let (name, tail) = rest.split_at(end);
+        let starts = name.first().is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_');
+        let assigns = tail.iter().find(|byte| !blank(byte)) == Some(&b'=');
+        if starts && assigns {
+            names.insert(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    names.into_iter().collect()
+}
+
+/// `file.read` with `dotenv_keys` and `at`: the verified plain file's names only, read through the same verified parent as
+/// a sealed guest read. Its bytes never leave this function.
+fn guest_dotenv_keys(system: &impl System, at: &At, shown: &str) -> Result<Read, Failure> {
+    let failed = |detail: String| Failure::new("file.read_failed", format!("{shown}: {detail}"));
+    let (parent, leaf) = crate::guest::split(shown).ok_or_else(|| failed("not a file".to_owned()))?;
+    let guest = at.guest(system).map_err(failed)?;
+    let found = match guest.folder(parent).map_err(failed)? {
+        None => crate::guest::Found::Absent,
+        Some(folder) => crate::guest::read_plain(&folder, leaf, SEALED_BOUND).map_err(failed)?,
+    };
+    at.still(system, &guest).map_err(failed)?;
+    let plain = match found {
+        crate::guest::Found::Absent => return Ok(Read::Absent),
+        crate::guest::Found::Other(kind) => return Err(failed(format!("names of a {kind}"))),
+        crate::guest::Found::Plain(plain) => plain,
+    };
+    let (uid, gid) = guest.guest_ids(plain.uid, plain.gid).map_err(failed)?;
+    Ok(Read::DotenvKeys {
+        kind: "file",
+        uid,
+        gid,
+        mode: format!("{:04o}", plain.mode),
+        sha256: crate::sha256(&plain.bytes),
+        keys: dotenv_names(&plain.bytes),
+    })
 }
 
 fn guest_line_prefix(system: &impl System, at: &At, path: &str, prefix: &str) -> Result<Read, Failure> {

@@ -63,7 +63,7 @@ enum DnsStatus {
     MissingName,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct DnsObservation {
     rcode: DnsStatus,
@@ -147,14 +147,19 @@ fn verify_hub(
     Ok(())
 }
 
-/// A NOERROR answer without records is NODATA and cannot prove name removal.
-fn verify_dns(neighbor: &DnsObservation, departing: &DnsObservation) -> Result<(), Refusal> {
+/// The neighbour must answer authoritatively. The departing name, read before the Hub cut, must answer as the admitted
+/// records said (`expected`): its answer while the before records name it, NXDOMAIN when they do not. A Node without a
+/// private name has no departing read (`None` for both).
+fn verify_dns(
+    neighbor: &DnsObservation,
+    departing: Option<&DnsObservation>,
+    expected: Option<&DnsObservation>,
+) -> Result<(), Refusal> {
     if neighbor.authoritative
         && neighbor.rcode == DnsStatus::Answer
         && neighbor.matches
-        && departing.authoritative
-        && departing.rcode == DnsStatus::MissingName
-        && !departing.matches
+        && departing == expected
+        && departing.is_none_or(|read| read.authoritative)
     {
         Ok(())
     } else {
@@ -323,8 +328,18 @@ pub(in crate::families) fn guard_input(
             )
             .ok()?;
             let neighbor = serde_json::from_value(output("read-neighbor-dns")?).ok()?;
-            let departing = serde_json::from_value(output("read-departing-dns")?).ok()?;
-            verify_dns(&neighbor, &departing).ok()?;
+            let planned = !plan["steps"]["read-departing-dns"].is_null();
+            let departing: Option<DnsObservation> = if planned {
+                Some(serde_json::from_value(output("read-departing-dns")?).ok()?)
+            } else {
+                None
+            };
+            let admitted: Option<DnsObservation> = if planned {
+                Some(serde_json::from_value(expected("read-departing-dns").clone()).ok()?)
+            } else {
+                None
+            };
+            verify_dns(&neighbor, departing.as_ref(), admitted.as_ref()).ok()?;
             Some(input.clone())
         }
         _ => Some(input.clone()),
@@ -482,12 +497,38 @@ mod tests {
         };
         let neighbor = read("NOERROR", true, true);
         let departing = read("NXDOMAIN", true, false);
-        assert_eq!(verify_dns(&neighbor, &departing), Ok(()));
+        let missing = read("NXDOMAIN", true, false);
+        assert_eq!(
+            verify_dns(&neighbor, Some(&departing), Some(&missing)),
+            Ok(())
+        );
+        // A departing Node the before records named still answers before the cut.
+        let named = read("NOERROR", true, true);
+        assert_eq!(
+            verify_dns(&neighbor, Some(&read("NOERROR", true, true)), Some(&named)),
+            Ok(())
+        );
+        assert_eq!(
+            verify_dns(&neighbor, Some(&departing), Some(&named)),
+            Err(Refusal::DnsMismatch)
+        );
+        // A Node without a private name has no departing read.
+        assert_eq!(verify_dns(&neighbor, None, None), Ok(()));
+        assert_eq!(
+            verify_dns(&neighbor, None, Some(&named)),
+            Err(Refusal::DnsMismatch)
+        );
         for invalid in [read("NOERROR", true, false), read("NXDOMAIN", false, false)] {
-            assert_eq!(verify_dns(&neighbor, &invalid), Err(Refusal::DnsMismatch));
+            assert_eq!(
+                verify_dns(&neighbor, Some(&invalid), Some(&missing)),
+                Err(Refusal::DnsMismatch)
+            );
         }
         for invalid in [read("NOERROR", true, false), read("NOERROR", false, true)] {
-            assert_eq!(verify_dns(&invalid, &departing), Err(Refusal::DnsMismatch));
+            assert_eq!(
+                verify_dns(&invalid, Some(&departing), Some(&missing)),
+                Err(Refusal::DnsMismatch)
+            );
         }
     }
 

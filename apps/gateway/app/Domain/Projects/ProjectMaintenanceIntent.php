@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Domain\Projects;
 
 use App\Actions\Operations\StartOperationAction;
+use App\Domain\Forges\ForgeUrls;
 use App\Domain\GitHub\GitHubRepository;
+use App\Domain\Nodes\NodeAccessAuthorizer;
 use App\Domain\Nodes\SwampNode;
 use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Shared\ResourceOperationException;
@@ -14,13 +16,14 @@ use App\Models\Operation;
 use App\Models\Project;
 use App\Models\Task;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 
 /** Captures Gateway state. Native workflows own scanning and schedule selection. */
 final readonly class ProjectMaintenanceIntent
 {
     public function __construct(private StartOperationAction $start, private OperationIdempotency $idempotency) {}
 
-    /** `open` asks an inspection to admit its update group; the Schedule always asks. */
+    /** `open` asks an inspection to admit its update group (refused until slice B); the Schedule never asks. */
     public function start(Project $project, string $mode, ?string $requestId = null, bool $open = false, bool $manual = false): Operation
     {
         if (! in_array($mode, ['detect', 'routine', 'observe'], true)) {
@@ -69,6 +72,9 @@ final readonly class ProjectMaintenanceIntent
                 ...($kind === 'project.detect' ? ['open' => $open] : ['groups' => $groups->toArray()]),
                 ...($kind === 'project.observe' ? ['pr_urls' => $urls] : []), 'admitted_at' => now()->toIso8601ZuluString(),
             ];
+            if ($kind === 'project.detect') {
+                return $this->detect($project->id, $input, $requestId, $open);
+            }
             $node = SwampNode::id();
             if ($kind === ProjectRustRoutine::Kind && $manual && $requestId !== null && $this->idempotency->key !== null) {
                 $routine = app(ProjectRustRoutine::class)->admit($project->id, $node, $input, $requestId);
@@ -77,8 +83,7 @@ final readonly class ProjectMaintenanceIntent
                 }
             }
 
-            $rustProvider = ($kind === 'project.detect' && ! $open
-                || $kind === 'project.observe' && $groups->every(TaskRustMaintenance::selected(...)))
+            $rustProvider = $kind === 'project.observe' && $groups->every(TaskRustMaintenance::selected(...))
                 && ProjectRustSettlement::enabled($kind);
             $operation = $this->start->execute($kind, 'project', $project->id, $node, $input, 'project-maintenance', $requestId, start: ! $rustProvider);
             if ($rustProvider) {
@@ -87,5 +92,34 @@ final readonly class ProjectMaintenanceIntent
 
             return $operation;
         });
+    }
+
+    /**
+     * An inspection runs in the Gateway's Rust plan, never on Swamp. `open` waits for slice B and is refused with nothing recorded;
+     * so is a Gateway that cannot run the plan (docs/reference/projects.md#maintenance).
+     *
+     * @param  array<string, mixed>  $input
+     */
+    private function detect(int $projectId, array $input, ?string $requestId, bool $open): Operation
+    {
+        if ($open) {
+            throw new ResourceOperationException('project.open_unavailable', 'An inspection cannot open maintenance groups yet; inspect without open.', 409);
+        }
+        try {
+            $enabled = ProjectRustSettlement::enabled('project.detect');
+            ForgeUrls::origins();
+        } catch (ResourceOperationException|RuntimeException) {
+            $enabled = false;
+        }
+        $node = app(NodeAccessAuthorizer::class)->activeGatewayId();
+        if (! $enabled || $node === null) {
+            throw new ResourceOperationException('project.executor_unavailable', 'No Gateway engine worker can run this inspection now.', 409);
+        }
+        $operation = $this->start->execute('project.detect', 'project', $projectId, $node, $input, 'project-maintenance', $requestId, start: false);
+        if ($operation->wasRecentlyCreated) {
+            app(ProjectRustSettlement::class)->bind($operation);
+        }
+
+        return $operation;
     }
 }

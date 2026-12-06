@@ -8,9 +8,11 @@ mod js;
 mod manifests;
 mod policy;
 mod registry;
+pub(super) mod run;
 mod semver;
 mod updates;
 mod versions;
+pub(super) mod write;
 
 #[cfg(test)]
 mod corpus;
