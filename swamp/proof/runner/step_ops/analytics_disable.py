@@ -6,7 +6,6 @@ import shlex
 from contextlib import ExitStack
 from pathlib import Path
 
-import api_call
 import registry
 from clone_lifecycle import wait_for
 from route_lifecycle import RouteLane
@@ -196,13 +195,21 @@ def public_cluster(run, helper):
             raise Infra('could not attach a publication participant to the Cluster')
     require_operation(call(run, 'PUT', f'clusters/{cluster}/router/{helper.node_id}', follow='data.id', seconds=330), 'Router assignment')
     require_operation(call(run, 'POST', f'nodes/{ingress}/roles', {'role': 'ingress'}, follow='data.id', seconds=330), 'Ingress assignment')
-    # Activation waits for Route cutover and the private DNS expiry before replying.
-    status, _, reply, _ = api_call.curl(f'https://{fleet_module.NESTED_GATEWAY}', fleet_module.outer_ca(),
-                                        'POST', f'/api/v1/clusters/{cluster}/activate', timeout=240)
-    code = (api_call.parse(reply) or {}).get('error', {}).get('code')
-    run.evidence_text('analytics-cluster-activation.json', json.dumps({'status': status, 'error_code': code}))
-    if status != 200:
-        raise Infra(f'Cluster activation: HTTP {status} {code}')
+    # A bounded activation timeout can leave a Route checkpoint that the same request resumes.
+    attempts = []
+    for _ in range(2):
+        answer = call(run, 'POST', f'clusters/{cluster}/activate')
+        body = answer.get('body') or {}
+        status = answer['status']
+        code = (body.get('error') or {}).get('code')
+        active = body.get('data') or {}
+        attempts.append({'status': status, 'error_code': code, 'request_id': answer.get('request_id'),
+                         'state': active.get('state')})
+        if (status, code) != (504, 'cluster.activation_timeout'):
+            break
+    run.evidence_text('analytics-cluster-activation.json', json.dumps(attempts, indent=2))
+    if status != 200 or active.get('id') != cluster or active.get('state') != 'active':
+        raise Infra(f'Cluster activation: HTTP {status} {code}, state {active.get("state")}')
     return cluster
 
 
