@@ -750,6 +750,75 @@ mod tests {
         Ok((row, inspected, count))
     }
 
+    /// The settlement transaction is deferred, but its first statement writes (`update operations set id = id`), so a PHP
+    /// writer holding the lock when settle starts makes it wait (busy timeout) rather than fail on a stale snapshot: no read
+    /// precedes the write lock, which is what `BEGIN IMMEDIATE` would add.
+    #[tokio::test]
+    async fn a_concurrent_writer_delays_settlement_without_failing_it() -> laravel::Result<()> {
+        use laravel::db::sqlx::{
+            self, Connection as _,
+            sqlite::{SqliteConnectOptions, SqliteConnection},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("gateway.sqlite");
+        let db = DatabaseManager::new(&Database::default(), directory.path()).connect(
+            ConnectionConfig::sqlite(
+                SqliteConnectOptions::new()
+                    .filename(&file)
+                    .create_if_missing(true),
+            ),
+        )?;
+        let mut setup = db.begin().await?;
+        setup
+            .query(
+                "create table operations (id integer primary key, kind text, operation_version integer, target_type text,
+                 target_id integer, lock_key text, input text, state text, status text, sequence integer, started_at text,
+                 cancel_requested_at text, note text)",
+            )
+            .statement()
+            .await?;
+        setup
+            .query(
+                "insert into operations (id, kind, operation_version, target_type, target_id, input, state, status, sequence)
+                 values (7, 'project.detect', 1, 'project', 32, '{}', '{}', 'succeeded', 1)",
+            )
+            .statement()
+            .await?;
+        setup.commit().await?;
+        // PHP holds the write lock, writes, and commits a moment later.
+        let (locked, held) = tokio::sync::oneshot::channel::<()>();
+        let php_file = file.clone();
+        let release = tokio::spawn(async move {
+            let mut php =
+                SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&php_file))
+                    .await
+                    .unwrap();
+            let mut writing = php.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("update operations set note = 'php' where id = 7")
+                .execute(&mut *writing)
+                .await
+                .unwrap();
+            let _ = locked.send(());
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            writing.commit().await.unwrap();
+        });
+        held.await.unwrap();
+        let mut tx = db.begin().await?;
+        // An ended Operation: settle takes the write lock, reads it and changes nothing.
+        settle(&mut tx, 7, false, None).await?;
+        tx.commit().await?;
+        release.await.unwrap();
+        let (note,) = db
+            .begin()
+            .await?
+            .query("select note from operations where id = 7")
+            .select_one_as::<(String,)>()
+            .await?
+            .unwrap();
+        assert_eq!(note, "php");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn an_open_inspection_admits_its_group_and_names_it() -> laravel::Result<()> {
         let (row, inspected, groups) = open_settle(&[], "composer check").await?;
