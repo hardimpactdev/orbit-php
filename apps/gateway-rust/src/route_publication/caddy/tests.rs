@@ -193,6 +193,7 @@ async fn certificate_capture_and_caddy_bytes_match_php_for_all_callers() -> lara
                 routes.retain(|route| route.scope != "route-58-router");
                 let router = TrackingRouter {
                     node: case.node_id,
+                    cluster_router: false,
                     ingress_upstream: "10.44.0.10".to_owned(),
                 };
                 routes.extend(

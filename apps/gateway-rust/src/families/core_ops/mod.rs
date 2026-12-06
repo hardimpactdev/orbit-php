@@ -9,6 +9,7 @@ mod metrics_disable;
 mod metrics_enable;
 pub(crate) mod metrics_exporter;
 pub(crate) mod metrics_packages;
+mod process_destroy;
 mod process_lifecycle;
 mod process_restart;
 mod process_start;

@@ -31,6 +31,14 @@ Instance transfer captures the Process batch for both placements. It checks the 
 
 `process:create` and `process:list` take one owner (`--instance`, `--node`, or `--project` for a definition). Update, start, stop, restart, logs, and destroy take the Process ID.
 
+### Destroy a Node Process
+
+On an active `app-dev` Node in development placement, the executor removes the Process's owned systemd unit or Docker container and any previous runtime that a switch left behind. A marker or container label establishes ownership. The executor checks the unit and its boot link again before removal or deletes only the pinned Docker container ID. Named volumes, sibling Processes and external environment sources stay in place.
+
+Destroy removes the Process directory under `/etc/orbit/processes/<id>`. The directory may hold root-owned regular files with mode `0600` and names made of 64 lowercase hexadecimal digits and `.env`. Orbit accepts names from the current HMAC writer and older SHA-256 names. A different entry fails the Operation with `process.env_entry_invalid` and stays in place. A foreign unit or container fails with `process.unit_foreign` or `process.container_foreign`.
+
+HTTP returns 202 and an Operation while removal runs. The record stays in Removing after failure or cancellation. Retry a lost reply with the same idempotency key and retry unfinished cleanup with a fresh key. If the executor cannot run destroy, the Gateway returns `process.executor_unavailable` (409) before recording anything. [Process destroy](/cli/process/destroy)
+
 ### Node account
 
 A Node systemd Process accepts `user` (`--user` in the CLI): a letter or underscore followed by up to 31 letters, digits, underscores, or hyphens. Orbit resolves the account from the Node's live [`accounts` fact](/reference/node-agent#facts) and defaults the working directory to that account's home. Orbit does not create accounts, refuses `root` or UID 0, and returns `process.user_unavailable` (422) if the account or fact is missing.

@@ -1228,3 +1228,47 @@ pub use destroy::{database_removal_drop, database_removal_read};
 #[cfg(test)]
 #[path = "sql_create_tests.rs"]
 mod tests;
+
+/// Proves that the exact published PostgreSQL or MySQL endpoint refuses a wrong password and
+/// accepts its built-in administrator credential.
+///
+/// # Errors
+///
+/// The exact run, password requirement or administrator session could not be verified.
+pub fn database_admin_login_read(order: &VerifiedOrder, key: &Path) -> Result<Value, Failure> {
+    let input: LoginInput = database_run::input(order)?;
+    let (admin, database) = match input.driver {
+        Driver::Pgsql => ("postgres", "postgres"),
+        Driver::Mysql => ("root", "mysql"),
+    };
+    if input.run.user != admin || input.database != database {
+        return Err(invalid("the database admin login must use the built-in account"));
+    }
+    let login: Admin = database_run::secret(order, key)?;
+    let password = &login.password;
+    database_run::validate_password(password)?;
+    let probe = probe_password()?;
+    let exact = Exact::attach(&input.run, input.driver)?;
+    within(exact.deadline, async {
+        match Session::open(input.driver, exact.address, admin, &probe, database).await {
+            Ok(session) => {
+                session.close().await;
+                return Err(Failure::new("database.login_unverified", "the server accepted a wrong password"));
+            }
+            Err(error) if !auth_refused(&error) => return Err(connect_failed()),
+            Err(_) => {}
+        }
+        let session = Session::open(input.driver, exact.address, admin, password, database)
+            .await.map_err(|_| connect_failed())?;
+        let (user, current) = whoami(session).await?;
+        let found = match input.driver {
+            Driver::Pgsql => user.as_str(),
+            Driver::Mysql => user.split_once('@').map_or("", |(name, _)| name),
+        };
+        if found != admin || current != database {
+            return Err(connect_failed());
+        }
+        exact.check()?;
+        Ok(json!({"authenticated":true, "id":input.run.id, "started_at":input.run.started_at}))
+    })
+}

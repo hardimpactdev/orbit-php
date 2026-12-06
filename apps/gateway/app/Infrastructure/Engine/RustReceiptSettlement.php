@@ -12,6 +12,7 @@ use App\Domain\Instances\RustInstanceFinalize;
 use App\Domain\Nodes\NodeSettingsProjection;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\DirectOperationReceiptProjection;
+use App\Domain\Processes\RustProcessDestroy;
 use App\Domain\Proof\ProofSeeds;
 use App\Domain\Tools\AptRepositoryProjection;
 use App\Domain\Tools\ReleaseToolProjection;
@@ -67,6 +68,16 @@ final readonly class RustReceiptSettlement
         }
         if ($result === ExecutorJournalLookup::Open || $result === 'unknown') {
             return;
+        }
+        if ($operation->kind === RustProcessDestroy::Kind && $step->name === 'stop-unit'
+            && is_array($result) && ($result['code'] ?? null) === 'unit.stop_unconfirmed') {
+            $unit = data_get($plan, 'steps.stop-unit.input.unit');
+            if (! is_string($unit) || ! app(RustProcessDestroy::class)->stopSettled($step->node_id, $unit)) {
+                return;
+            }
+            // This stop's signed read shows no running service or pending systemd job. The expired or
+            // cancelled Operation can release its fence, and a fresh destroy will read the live state again.
+            $result = 'process_stop_settled';
         }
         DB::transaction(static function () use ($operation, $publication, $result, $sleep): void {
             if ($sleep) {
