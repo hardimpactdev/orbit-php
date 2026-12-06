@@ -56,6 +56,7 @@ enum Input {
         #[serde(default)]
         recursive: bool,
         from_revision: Option<FileRevision>,
+        expected_revision: Option<String>,
     },
 }
 
@@ -157,6 +158,9 @@ struct NodeFile {
 pub fn file_ensure(system: &impl System, input: &serde_json::Value) -> Result<u32, Failure> {
     if input.get("at").is_some() {
         return file_in(system, input);
+    }
+    if input.get("expected_revision").is_some_and(serde_json::Value::is_null) {
+        return Err(invalid("expected_revision"));
     }
     let input: Input = parse(input)?;
     let failed = |detail: String| Failure::new("file.ensure_failed", detail);
@@ -285,7 +289,13 @@ pub fn file_ensure(system: &impl System, input: &serde_json::Value) -> Result<u3
             }
             link(system, &dest, &target, uid, gid).map_err(failed)
         }
-        Input::Absent { path, recursive, from_revision } => {
+        Input::Absent { path, recursive, from_revision, expected_revision } => {
+            if let Some(expected) = expected_revision {
+                if recursive || from_revision.is_some() {
+                    return Err(invalid("expected_revision requires non-recursive removal"));
+                }
+                return crate::file_revision::remove(system, &path, &expected);
+            }
             if let Some(revision) = from_revision {
                 let mode = crate::mode(&revision.mode).filter(|_| !recursive).ok_or_else(|| invalid("guarded absence"))?;
                 let ids = crate::Ids { uid: revision.uid, gid: revision.gid, mode };

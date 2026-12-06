@@ -63,7 +63,8 @@ final readonly class ProcessOperationAdmission
                 EngineTargetFence::alone($operation);
                 app(RustReceiptPlan::class)->bind($operation, $steps);
             }
-            $process->update(['status' => $verb === 'destroy' ? LifecycleStatus::Removing : LifecycleStatus::Provisioning, 'failed_step' => null, 'error_code' => null]);
+            $process->update(['status' => $verb === 'destroy' ? LifecycleStatus::Removing : LifecycleStatus::Provisioning, 'failed_step' => null, 'error_code' => null,
+                ...($verb === 'destroy' && $steps !== [] ? ['desired_state' => DesiredProcessState::Stopped] : [])]);
 
             return $operation;
         });
@@ -153,12 +154,12 @@ final readonly class ProcessOperationAdmission
             } else {
                 $input['spec'] = $this->docker->specHash($process, $target);
             }
-            if ($process->retired_runtime !== null) {
-                $retired = clone $process;
-                $retired->runtime = $process->retired_runtime;
-                $input += ['retired_runtime' => $retired->runtime->value,
-                    'retired_name' => $retired->runtime === ProcessRuntime::Systemd ? $this->systemd->unitName($retired) : $this->docker->containerName($retired)];
-            }
+        }
+        if ($process->retired_runtime !== null && in_array($verb, ['create', 'update', 'destroy'], true)) {
+            $retired = clone $process;
+            $retired->runtime = $process->retired_runtime;
+            $input += ['retired_runtime' => $retired->runtime->value,
+                'retired_name' => $retired->runtime === ProcessRuntime::Systemd ? $this->systemd->unitName($retired) : $this->docker->containerName($retired)];
         }
 
         if ($hostVite && in_array($verb, ['create', 'update', 'start', 'restart'], true) && $target->instance !== null) {

@@ -1530,7 +1530,7 @@ def cleanup(run):
         lane.cleanup()
 
 
-API_EXPECT = {'status', 'code', 'json', 'operation', 'request'}
+API_EXPECT = {'status', 'code', 'json', 'operation', 'request', 'request_id'}
 # The bound of an Operation an `api` or `mcp` step follows to its end: an executor order's budget (120 s) and the start around it.
 API_OPERATION_SECONDS = 150
 EVENT_SECONDS = 20
@@ -1557,6 +1557,8 @@ def check_reply(run, label, args, answer, document):
     failures = []
     if 'status' in expect and answer['status'] != expect['status']:
         failures.append(f"{label}: HTTP {answer['status']}, expected {expect['status']}")
+    if expect.get('request_id') and not answer.get('request_id'):
+        failures.append(f'{label}: response lacks X-Orbit-Request-Id')
     if 'code' in expect:
         error = document.get('error') if isinstance(document, dict) else None
         code = error.get('code') if isinstance(error, dict) else None
@@ -1612,11 +1614,17 @@ def redacted(value):
 
 
 def api_from(run, node, request):
-    """One public HTTP request from a nested Node that holds the tested checkout (app-dev), over its WireGuard link: the Gateway sees that
-    Node as the caller. The request trusts the Node's own CA store (Orbit's managed root)."""
+    """Send from the named Node's WireGuard link and trust the proof fleet's pinned Gateway CA."""
     name = nodes_of(run, 'api as', node)[0]
-    payload = {'url': f'https://{fleet_module.NESTED_GATEWAY}', 'ca': '/etc/ssl/certs/ca-certificates.crt', **request}
-    done = run.fleet.sh(name, shlex.join(['python3', '-I', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/api_call.py']),
+    source = fleet_module.CHECKOUT / 'tools/swamp-proof-guest/api_call.py'
+    try:
+        # App-prod does not hold the candidate checkout or necessarily trust its CA system-wide.
+        helper = source.read_text()
+        ca = Path(fleet_module.outer_ca()).read_text()
+    except OSError as error:
+        raise fleet_module.FleetError(f'api as {name}: cannot read the proof helper or nested CA: {error}') from error
+    payload = {**request, 'url': f'https://{fleet_module.NESTED_GATEWAY}', 'ca_pem': ca}
+    done = run.fleet.sh(name, shlex.join(['python3', '-I', '-c', helper]),
                         timeout=API_OPERATION_SECONDS + 30, stdin_text=json.dumps(payload))
     if done.returncode:
         raise fleet_module.FleetError(f"{request['method']} {request['path']} as {name}: {(done.stderr or done.stdout).strip()[-300:]}")
@@ -1686,7 +1694,7 @@ def mcp_list(run, args):
             + [f'mcp tools/list: {name} is still listed' for name in args['none'] if name in names])
 
 
-@registry.step('events_listen', ('setup',), set(), set())
+@registry.step('events_listen', ('setup',), set(), {'follow'})
 def events_listen(run, args):
     """Join the nested fleet's Reverb as the Gateway's own Node and keep every private-orbit event from here to the case's `events` steps
     (tools/swamp-proof-guest/reverb-capture.php, in the background on the nested Gateway until the case ends)."""
@@ -1694,7 +1702,7 @@ def events_listen(run, args):
     peer = fleet_module.NESTED_GATEWAY
     command = (f'mkdir -p {CAPTURE} && chown orbit {CAPTURE} && cd {fleet_module.NODE_CHECKOUT}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
                + shlex.join(['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/reverb-capture.php', capture, f'https://{peer}', peer, peer,
-                             fleet_module.NODE_HOME + '/.orbit/ca/root.pem']))
+                             fleet_module.NODE_HOME + '/.orbit/ca/root.pem', *([args['follow']] if args.get('follow') else [])]))
     listener = run.fleet.background('gateway', command, f'pkill -f {shlex.quote(capture)}; rm -f {shlex.quote(capture)}.ready {shlex.quote(capture)}.closed')
     run.background.append(listener)
     run.event_listener = listener

@@ -23,6 +23,14 @@ orbit process:destroy queue --project=1 --yes
 
 Destroying a definition leaves every existing Instance copy in place.
 
+## A Process owned by an app-dev Node
+
+The executor removes a Node-owned systemd unit or Docker container on an active Linux app-dev Node in development placement. It also removes the previous runtime if a switch left it in place. It verifies ownership before acting and keeps named volumes and outside environment sources.
+
+The executor removes the Process's managed environment directory after removing its regular digest files. An unexpected entry, including a symlink, fails with `process.env_entry_invalid`. A foreign unit or container fails with `process.unit_foreign` or `process.container_foreign`. The Process stays in Removing after failure or cancellation. Retry a lost reply with the same key. Start a cleanup retry with a fresh key once the Operation has ended.
+
+A Node whose executor cannot run destroy returns HTTP 409 `process.executor_unavailable` before recording an Operation.
+
 ## A Process in an Instance container
 
 A container Instance takes its Processes from the Project's development definitions. A Process that a current definition owns is changed through that definition and a deployment of the default: `process:destroy` refuses it with `operation.kind_unavailable`. The message names the two commands that work: `orbit process:destroy <name> --project=<id> --yes` to remove the definition, then `orbit instance:deploy <default>`.

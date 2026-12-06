@@ -117,6 +117,11 @@ pub struct Content {
 pub enum Read {
     /// Nothing is at the path.
     Absent,
+    /// An ownership-checked path revision. An empty revision describes an absent entry.
+    OwnedRevision {
+        /// The opaque revision to pass to a guarded mutation.
+        revision: String,
+    },
     /// With `resolve: true`, the absolute canonical path of an existing host entry.
     #[serde(rename = "present")]
     Resolved {
@@ -261,6 +266,18 @@ pub enum Read {
     reason = "Keep validation, execution, and settlement of this primitive together"
 )]
 pub fn file_read(system: &impl System, input: &serde_json::Value) -> Result<Read, Failure> {
+    if input.get("owned_revision").is_some() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RevisionInput {
+            path: String,
+            owned_revision: crate::file_revision::Owner,
+        }
+        let input: RevisionInput = parse(input)?;
+        let revision = crate::file_revision::read(system, &input.path, &input.owned_revision)?.unwrap_or_default();
+        return Ok(Read::OwnedRevision { revision });
+    }
+
     let (input, at) = crate::at::take(input)?;
     if let Some(resolve) = input.get("resolve") {
         if resolve != true

@@ -8,10 +8,12 @@ sequenceDiagram
   autonumber
   %% lane CLI icon=terminal pill=caller tone=gray
   %% lane GW icon=gateway pill=intent tone=blue
+  %% lane R icon=workflow pill=executes tone=green
   %% lane SW icon=workflow pill=executes tone=green
   %% lane N icon=server pill=target tone=amber
   participant CLI as CLI / MCP<br/>orbit · MCP tools
   participant GW as Gateway<br/>Laravel API
+  participant R as Rust worker<br/>signed orders
   participant SW as Swamp<br/>serve on Node 209
   participant N as Target Node<br/>reached over ssh
   CLI->>GW: process:destroy 417
@@ -33,6 +35,31 @@ sequenceDiagram
     %%> On failure:
     %%> - process.required_by_instance_node_service names every dependent Instance before recording an Operation; the Process, runtime and attachments remain.
   else no attachment dependency
+  alt Node-owned on app-dev
+    GW->>N: Check live executor<br/>actions and features
+    alt Executor unavailable
+      GW--xCLI: 409 Executor unavailable<br/>process.executor_unavailable
+      %%> This refusal records no Operation.
+    else Executor ready
+      GW->>GW: Fence and record destroy<br/>current and previous runtimes
+      GW-->>CLI: 202 Accepted<br/>process.destroy
+      GW->>R: Start recorded plan<br/>NATS
+      R->>N: Pin owned runtime<br/>unit marker or container label
+      R->>N: Remove the pinned runtime<br/>and verify it is gone
+      %%> For systemd this includes the boot link, fragment, failed state, jobs and runtime.
+      %%> For Docker the executor checks the pinned ID and exact name and keeps named volumes.
+      R->>N: Prune environment files<br/>process.environment.prune
+      %%> Require a regular digest file with the expected owner and mode. An outside entry fails with process.env_entry_invalid.
+      alt Verified success
+        R-->>GW: Succeeded
+        GW->>GW: Delete Process<br/>emit process.deleted
+      else Failure or cancellation
+        R-->>GW: Terminal outcome
+        GW->>GW: Keep Process in Removing
+        %%> A sent order holds the fence until the outcome is known. A fresh key retries from the live Node.
+      end
+    end
+  else Other admitted placement
   Note over GW: Validate, record the task<br/>Process 417: removing · #5130
   %%> Requirements:
   %%> - your Node has an access grant to the Process's Node
@@ -112,6 +139,7 @@ sequenceDiagram
     %%> Result:
     %%> - Process 417 keeps its record, marked with the error code
     %%> - repeat `process:destroy` to converge
+  end
   end
   loop every 2 s until terminal
     CLI->>GW: operation:show #5130
