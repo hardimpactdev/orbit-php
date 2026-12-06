@@ -777,6 +777,18 @@ mod tests {
     }
 
     #[test]
+    fn removal_readback_failure_has_its_own_terminal_code() {
+        assert_eq!(
+            removal_failure(Some("docker.readback_mismatch")),
+            "database.server_remove_incomplete"
+        );
+        assert_eq!(
+            removal_failure(Some("docker.container_auto_remove")),
+            "database.server_remove_failed"
+        );
+    }
+
+    #[test]
     fn pending_server_intents_keep_distinct_stock_messages() {
         assert_eq!(
             pending_message("database_server.create"),

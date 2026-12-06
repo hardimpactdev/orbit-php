@@ -170,6 +170,64 @@ cases:
       - server_destroy_runtime: {slug: proof-dbsd-locked, process: "${process}", state: owned, same: "${owned}"}
       - events: *refusal_events
 
+  - id: busy-destroy
+    batch: fresh-fleet
+    covers: []
+    summary: A queued destroy blocks a second removal with a different key.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-pending-destroy, node_id: "${app-dev.id}", driver: mysql, port: 23409}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-pending-destroy, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-pending-destroy, process: "${process}", state: owned, save: owned}
+      - server_destroy_lock_input: {slug: proof-dbsd-pending-destroy, kind: database_server.destroy, save: held}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-pending-destroy
+          key: proof-dbsd-pending-new-key
+          expect: {status: 409, code: database.server_busy, request: none}
+    expect:
+      - api: {method: GET, path: "operations/${held}", expect: {status: 200, json: [{path: data.status, equals: queued}]}}
+      - server_destroy_records: {slug: proof-dbsd-pending-destroy, process: "${process}", expect: *kept}
+      - server_destroy_runtime: {slug: proof-dbsd-pending-destroy, process: "${process}", state: owned, same: "${owned}"}
+      - events: *refusal_events
+
+  - id: missing-server
+    batch: fresh-fleet
+    covers: []
+    summary: Removal of a missing slug returns 404 without recording any work.
+    setup:
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-never-created
+          key: proof-dbsd-missing
+          expect: {status: 404, code: http.404, request: none}
+    expect:
+      - server_destroy_records: {slug: proof-dbsd-never-created, expect: [{path: status, equals: null}, {path: activity_count, equals: 0}]}
+      - events: *refusal_events
+
+  - id: invalid-key
+    batch: fresh-fleet
+    covers: []
+    summary: An invalid idempotency header is refused before looking up the server.
+    setup:
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-invalid-key
+          key: "proof dbsd bad key"
+          expect: {status: 422, code: validation.failed, request: none}
+    expect:
+      - server_destroy_records: {slug: proof-dbsd-invalid-key, expect: [{path: status, equals: null}, {path: activity_count, equals: 0}]}
+      - events: *refusal_events
+
   - id: foreign-container
     batch: fresh-fleet
     covers: []
@@ -192,10 +250,124 @@ cases:
       - server_destroy_runtime: {slug: proof-dbsd-foreign, process: "${process}", state: foreign, original: "${owned}", same: "${foreign}"}
       - events: *refusal_events
 
+  - id: replaced-after-admission
+    batch: fresh-fleet
+    covers: []
+    timeout: 240
+    summary: A same-name foreign container created after admission survives settlement and its volume remains attached.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-late-foreign, node_id: "${app-dev.id}", driver: mysql, port: 23410}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-late-foreign, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-late-foreign, process: "${process}", state: owned, save: owned}
+      - events_listen: {operation_kind: database_server.destroy}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: pause}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-late-foreign
+          key: proof-dbsd-late-foreign
+          save: {data.id: op}
+          expect: {status: 202, json: [{path: data.status, equals: queued}]}
+      - server_destroy_reverb_ready: {operation: "${op}"}
+      # An outside process replaces the container after Orbit has attested its original ID.
+      - server_destroy_runtime: {slug: proof-dbsd-late-foreign, process: "${process}", state: foreign, fault: foreign, save: foreign}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: resume}
+      - api:
+          method: GET
+          path: "operations/${op}"
+          expect: {status: 200, operation: [{path: status, equals: failed}, {path: error_code, equals: database.server_container_not_owned}]}
+    expect:
+      - database_facts: {operation: "${op}", expect: *engine}
+      - server_destroy_records:
+          slug: proof-dbsd-late-foreign
+          process: "${process}"
+          expect: [{path: status, equals: failed}, {path: error_code, equals: database.server_container_not_owned}, {path: process_exists, equals: true}, {path: activity_count, equals: 1}]
+      - server_destroy_runtime: {slug: proof-dbsd-late-foreign, process: "${process}", state: foreign, original: "${owned}", same: "${foreign}"}
+      - events:
+          has:
+            - *created_event
+            - *created_activity
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${op}"}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            - {event: activity.updated, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:destroy"}, {path: data.data.status, equals: failed}]}
+
+  - id: incompatible-process
+    batch: fresh-fleet
+    covers: []
+    summary: A legacy non-Docker Process link refuses admission without changing the container or records.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-incompatible, node_id: "${app-dev.id}", driver: mysql, port: 23411}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-incompatible, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-incompatible, process: "${process}", state: owned, save: owned}
+      - server_destroy_non_docker_input: {slug: proof-dbsd-incompatible}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-incompatible
+          key: proof-dbsd-incompatible
+          expect: {status: 409, code: database.server_intent_invalid, request: none}
+    expect:
+      - server_destroy_records: {slug: proof-dbsd-incompatible, process: "${process}", expect: *kept}
+      - server_destroy_runtime: {slug: proof-dbsd-incompatible, process: "${process}", state: owned, same: "${owned}"}
+      - events: *refusal_events
+
+  - id: executor-rejects-removal
+    batch: fresh-fleet
+    covers: []
+    timeout: 240
+    summary: An owned legacy container configured to remove itself on stop is left in place when the executor refuses its removal.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-auto-remove, node_id: "${app-dev.id}", driver: mysql, port: 23412}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-auto-remove, save: {data.process_id: process}, expect: *active}
+      # This case input represents a legacy owned run with Docker's AutoRemove flag.
+      - server_destroy_runtime: {slug: proof-dbsd-auto-remove, process: "${process}", state: owned, fault: auto-remove, save: owned}
+      - events_listen: {operation_kind: database_server.destroy}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: pause}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-auto-remove
+          key: proof-dbsd-auto-remove
+          save: {data.id: op}
+          expect: {status: 202, json: [{path: data.status, equals: queued}]}
+      - server_destroy_reverb_ready: {operation: "${op}"}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: resume}
+      - api:
+          method: GET
+          path: "operations/${op}"
+          expect: {status: 200, operation: [{path: status, equals: failed}, {path: error_code, equals: database.server_remove_failed}]}
+    expect:
+      - database_facts: {operation: "${op}", expect: *engine}
+      - server_destroy_records:
+          slug: proof-dbsd-auto-remove
+          process: "${process}"
+          expect: [{path: status, equals: failed}, {path: error_code, equals: database.server_remove_failed}, {path: process_exists, equals: true}, {path: activity_count, equals: 1}]
+      - server_destroy_runtime: {slug: proof-dbsd-auto-remove, process: "${process}", state: owned, same: "${owned}"}
+      - events:
+          has:
+            - *created_event
+            - *created_activity
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${op}"}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            - {event: activity.updated, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:destroy"}, {path: data.data.status, equals: failed}]}
+
   - id: executor-unavailable
     batch: fresh-fleet
     covers: []
-    summary: HTTP and MCP refuse with no Operation or Activity when the actual executor omits Docker.
+    summary: HTTP, the CLI request, and MCP refuse with no Operation or Activity when the executor omits Docker.
     setup:
       - api:
           method: POST
@@ -209,6 +381,7 @@ cases:
       - events_listen: {}
     act:
       - api: {method: DELETE, path: database-servers/proof-dbsd-noexec, expect: {status: 409, code: database.executor_unavailable, request: none}}
+      - api: {method: DELETE, path: database-servers/proof-dbsd-noexec, client: cli, expect: {status: 409, code: database.executor_unavailable, request: none}}
       - mcp:
           tool: database-server-destroy
           arguments: {database_server: proof-dbsd-noexec}

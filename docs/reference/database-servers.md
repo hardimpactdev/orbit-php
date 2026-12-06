@@ -291,6 +291,7 @@ Database server commands return these error codes:
 | `database.server_busy` | 409 | Another server Operation is already in progress. |
 | `database.executor_unavailable` | 409 | Creation requires the executor actions and a database recipient key. Removal requires the executor actions. An unavailable executor or unselected Rust route leaves no record. |
 | `database.server_container_not_owned` | 409 | A container at the server's name could not be tied to its Process. If a replacement appears after admission, the Operation fails with the same code. |
+| `database.server_intent_invalid` | 409 | The recorded Process is incompatible with the server or its Node. |
 | `operation.target_busy` | 409 | An Operation holds the server or its Process. |
 | `database.server_in_use` | 409 | A connection still points to the server, another removal or ACL change is running, or closing would lock out a client. |
 | `database.server_inactive` | 409 | The server is not active yet. Repeat `database:server:create` to finish it. |
@@ -312,8 +313,8 @@ Database server commands return these error codes:
 | `database.server_login_failed` | 502 | The admin login failed after the container became healthy. |
 | `database.server_scrub_failed` | 502 | Docker could not recreate the container without its first-start password. |
 | `database.server_inspect_failed` | 502 | Docker could not list the server's containers. |
-| `database.server_remove_failed` | 502 | Docker could not stop or remove a server container. |
-| `database.server_remove_incomplete` | 502 | A container of the server's Process still exists after removal. |
+| `database.server_remove_failed` | — | The removal Operation failed because the executor could not read or remove the server container. |
+| `database.server_remove_incomplete` | — | The removal Operation failed because the executor could not confirm Docker had removed the container. |
 | `database.owner_login_failed` | 502 | The new owner could not log in after creation. |
 | `database.user_login_failed` | 502 | The user could not log in or did not match the requested attributes and grants. |
 | `database.create_outcome_unknown` | 502 | Creation ended without a readable result; retry the command. |

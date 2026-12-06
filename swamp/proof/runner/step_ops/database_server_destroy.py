@@ -55,7 +55,7 @@ def container_facts(run, name, process):
 
 
 @registry.step(
-    "server_destroy_runtime", ("setup", "expect"), {"slug", "process", "state"},
+    "server_destroy_runtime", ("setup", "act", "expect"), {"slug", "process", "state"},
     {"fault", "save", "original", "same"}, lock="global",
     binds=lambda args: [args["save"]] if "save" in args else [],
 )
@@ -84,6 +84,13 @@ def runtime(run, args):
                           "--pull=never", "--entrypoint", "/bin/sleep", current["image"], "600")
             if made.returncode:
                 raise Infra(f"foreign fixture start: exit {made.returncode}, {made.stderr.strip()}")
+        elif args["fault"] == "auto-remove":
+            made = docker(run, "run", "--detach", "--rm", "--name", name,
+                          "--label", "orbit.managed=true", "--label", "orbit.container.kind=process",
+                          "--label", f"orbit.process.id={process}", "--label", "proof.outside=true",
+                          "--pull=never", "--entrypoint", "/bin/sleep", current["image"], "600")
+            if made.returncode:
+                raise Infra(f"legacy auto-remove fixture start: exit {made.returncode}, {made.stderr.strip()}")
         current = container_facts(run, name, process)
     wanted = args["state"]
     matches = not current["present"] if wanted == "absent" else current.get(wanted)
@@ -137,12 +144,26 @@ echo $held->id;
     return []
 
 
+@registry.step("server_destroy_non_docker_input", ("setup",), {"slug"}, set(), lock="global")
+def non_docker_input(run, args):
+    gateway_php(run, r"""
+$server = App\Models\DatabaseServer::query()->where('slug', $argv[1])->first();
+if (!$server || !str_starts_with($server->slug, 'proof-dbsd-') || $server->process?->runtime->value !== 'docker') {
+    fwrite(STDERR, "Fixture: expected a product-created proof-dbsd Docker Process\n");
+    exit(4);
+}
+Illuminate\Support\Facades\DB::table('processes')->where('id', $server->process_id)->update(['runtime' => 'systemd']);
+""", args["slug"])
+    return []
+
+
 @registry.step("server_destroy_records", ("expect",), {"slug", "expect"}, {"process"}, lock="read")
 def records(run, args):
     facts = json.loads(gateway_php(run, r"""
 $server = App\Models\DatabaseServer::query()->where('slug', $argv[1])->first();
 echo json_encode([
     'status' => $server?->status->value,
+    'error_code' => $server?->error_code,
     'linked_process' => $server?->process_id,
     'process_exists' => $argv[2] !== '' && App\Models\Process::query()->whereKey($argv[2])->exists(),
     'activity_count' => App\Models\Activity::query()->where('command', 'database:server:destroy')
