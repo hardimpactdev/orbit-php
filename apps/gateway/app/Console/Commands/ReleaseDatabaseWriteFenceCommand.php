@@ -20,7 +20,7 @@ final class ReleaseDatabaseWriteFenceCommand extends Command
     public function handle(OperationStore $store): int
     {
         $argument = $this->argument('operation');
-        if (! is_string($argument) || ! ctype_digit($argument) || ! $this->option('confirm-stopped')) {
+        if (! ctype_digit($argument) || ! $this->option('confirm-stopped')) {
             $this->error('Provide the Operation ID and --confirm-stopped after checking the original MySQL session.');
 
             return self::FAILURE;
@@ -31,14 +31,14 @@ final class ReleaseDatabaseWriteFenceCommand extends Command
                 DB::table('operations')->whereRaw('0')->update(['id' => DB::raw('id')]);
             }
             $operation = Operation::query()->lockForUpdate()->whereKey($argument)->first();
-            $state = $operation?->state ?? [];
+            $state = $operation->state ?? [];
+            $engine = $state['engine'] ?? null;
             if ($operation === null || $operation->kind !== 'database.write' || $operation->lock_key === null
                 || $operation->status !== OperationStatus::Failed || $operation->error_code !== 'database.write_outcome_unknown'
-                || ($operation->input['driver'] ?? null) !== 'mysql' || ($state['engine']['hold_resource'] ?? false) !== true) {
+                || ($operation->input['driver'] ?? null) !== 'mysql' || ! is_array($engine) || ($engine['hold_resource'] ?? false) !== true) {
                 return false;
             }
-            $state['engine']['hold_resource'] = false;
-            $state['engine']['write_fence_released_at'] = now()->toISOString();
+            $state['engine'] = [...$engine, 'hold_resource' => false, 'write_fence_released_at' => now()->toISOString()];
             $store->change($operation, ['lock_key' => null, 'state' => $state]);
 
             return true;
