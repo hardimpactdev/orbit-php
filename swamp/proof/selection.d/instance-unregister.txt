@@ -10,5 +10,3 @@ apps/gateway/app/Domain/Instances/InstanceReceiptProjections.php instance:unregi
 apps/gateway/app/Domain/Instances/InstanceUnregisterFirewall.php instance:unregister
 apps/gateway/app/Domain/Instances/InstanceUnregisterRoutes.php instance:unregister
 swamp/proof/runner/step_ops/instance_unregister_u2.py instance:unregister
-swamp/workflows/workflow-operation-instance-unregister.yaml instance:unregister
-swamp/tests/instance_unregister_test.ts instance:unregister
