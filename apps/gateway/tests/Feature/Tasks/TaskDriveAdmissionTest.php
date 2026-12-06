@@ -32,7 +32,6 @@ use App\Models\InstanceRuntime;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Project;
-use App\Models\ProofWarmCopy;
 use App\Models\Task;
 use App\Models\TaskDriveClaim;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
@@ -514,25 +513,7 @@ it('scans remaining eligible Nodes when the first Node is full', function (): vo
     expect(Task::topLevel()->findOrFail($waitingOnFull['id'])->capacity_wait_reason)->toContain('at capacity');
 });
 
-it('rejects switching proof tasks to automatic, clears stale capacity_wait_reason, and enforces ceiling on settling->running', function (): void {
-    $group = Task::topLevel()->create([
-        'project_id' => $this->project->id,
-        'title' => 'Proof warm copy',
-        'brief' => driveBrief(),
-        'status' => TaskGroupStatus::Todo,
-        'mode' => TaskMode::Manual,
-    ]);
-    ProofWarmCopy::query()->create([
-        'task_id' => $group->id,
-        'node_id' => $this->gateway->id,
-        'seed_commit' => str_repeat('a', 40),
-        'seed_taken_at' => now(),
-    ]);
-
-    $this->patchJson("/api/v1/tasks/{$group->id}", ['mode' => 'automatic'])
-        ->assertStatus(409)
-        ->assertJsonPath('error.code', 'tasks.proof_mode_locked');
-
+it('clears stale capacity_wait_reason, and enforces ceiling on settling->running', function (): void {
     // Stale capacity_wait_reason clears when moving to manual or backlog.
     $waiting = createTaskViaApi($this, $this->project->id, ['title' => 'Waiting']);
     Task::topLevel()->whereKey($waiting['id'])->update(['capacity_wait_reason' => 'Node full']);

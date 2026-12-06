@@ -1,0 +1,7 @@
+{
+  "name": "orbit-bw",
+  "private": true,
+  "dependencies": {
+    "@bitwarden/cli": "2026.6.0"
+  }
+}

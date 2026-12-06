@@ -89,7 +89,6 @@ export ORBIT_SWAMP_CA_PATH="$bundle/ca.pem" ORBIT_SWAMP_SSH_PUBLIC_KEY="$(<"$bun
 export ORBIT_EXECUTOR_SIGNING_KEY="$(<"$bundle/signing.key")"
 export NO_PROXY=127.0.0.1,10.45.0.1,swamp.orbit no_proxy=127.0.0.1,10.45.0.1,swamp.orbit
 export SWAMP_CA_CERT="$bundle/ca.pem" GH_PROMPT_DISABLED=1 GIT_SSL_CAINFO="$bundle/ca.pem"
-export ORBIT_RUST_TASK_PUBLISH_RECIPIENTS="$(cat "$bundle/executor.recipient.json")"
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 
 cd "$base/repo"

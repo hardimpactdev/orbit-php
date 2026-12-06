@@ -1,0 +1,2 @@
+swamp/proof/vault/setup.cases.yaml                       vault:setup
+swamp/ansible/files/gateway-web/orbit-bw/**              vault:setup

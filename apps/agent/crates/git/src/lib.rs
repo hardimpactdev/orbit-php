@@ -2587,6 +2587,8 @@ pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
         // Every Git call of the family reads a repository whose configuration sets a key that a fixed setting overrides on
         // every call (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `core.askPass`) instead of refusing it.
         (8, "git.worktree.read", &["git.at_overridden_keys"]),
+        // `git.worktree.read` takes `tracked`: whether the index holds each of up to 16 named paths, and nothing else.
+        (8, "git.worktree.read", &["git.worktree.tracked"]),
     ]
 }
 

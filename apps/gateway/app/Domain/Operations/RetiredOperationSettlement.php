@@ -19,6 +19,8 @@ final readonly class RetiredOperationSettlement
         'fleet.recipe_pr', 'task_vm.image_refresh', 'task_vm.hub_converge', 'task_vm.resume', 'task_vm.slot_release',
         'tasks.prep', 'tasks.prep_fix', 'tasks.build', 'tasks.review_round', 'tasks.maintenance', 'tasks.package',
         'tasks.script', 'tasks.idle_save', 'tasks.turn',
+        // The Gateway's proof Operations (ADR 0277). A proof is the standalone `runner.py job`; a row left open settles here.
+        'proof.run', 'proof.command', 'proof.verify',
     ];
 
     public function __construct(private OperationStore $store) {}

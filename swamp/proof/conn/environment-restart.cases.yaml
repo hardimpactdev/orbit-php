@@ -1,35 +1,176 @@
-# Format: docs/reference/verification-cases.
-# The proof fleet has no container Instance with a T3 server yet. Gateway Pest tests cover every answer and the walk; real-Ansible
-# fixtures (swamp/tests/workflow_conn_environment_restart_test.ts) cover the restart phase. The cases below the refusal need a fixture
-# clone on app-dev whose T3 still shows `instance-<id>`, as after a release that wrote the name into a running container.
+# One fixture from the same public Project, default and clone admission as conn:environment:renew.
+# The historical row is a labelled case input. No restart is run to create it.
 command: conn:environment-restart
-chart: conn/environment-restart
+chart: reference/old-paths
 target: app-dev
 sources: [gateway]
-baseline: [operations]
-uncovered:
-  main: "Need a running fixture clone on app-dev whose T3 label is still instance-<id> while /etc/machine-info holds the name and no thread works or waits. The case runs the command and expects answer restarted; then the descriptor read from the Gateway shows label <instance>.<project slug> with the same environmentId, and the Operation result records read_at, restart_at and window_ms. Its window_ms is the measured window the docs quote."
-  restarted: "The same fixture as main."
-  not-back: "Need a fixture clone whose t3.service fails to start after the restart, to prove failed with conn.t3_unready and one try-restart only."
-  busy: "Need the same fixture clone with a running turn (a thread status running). The case expects answer busy with t3_working, no conn.environment_restart Operation, and the same ActiveEnterTimestamp of t3.service before and after (systemctl show -p ActiveEnterTimestamp t3.service)."
-  processes: "Need the same fixture clone with an open T3 terminal running sleep 300. The case expects answer busy with processes (1 terminal, 1 command), the sleep still running, and the same ActiveEnterTimestamp of t3.service."
-  frozen: "Need the same fixture clone put to sleep with instance:sleep (frozen). The case expects answer skipped with frozen, no Operation, and the container still Frozen."
-  "conn.t3_unready": "As not-back."
-  "conn.t3_label_mismatch": "Need a fixture whose /etc/machine-info changes between the Gateway read and the restart; the real-Ansible fixture covers it."
-  "conn.t3_restart_failed": "A run that fails without its own code; Pest covers the projection."
-  "conn.restart_admission_failed": "An unexpected Gateway failure for one Instance; Pest covers it."
-  "instance.lifecycle_not_active": "Need a clone whose create runs; Pest covers the refusal."
-  "operation.target_busy": "Need a clone with an open lifecycle Operation; Pest covers the refusal."
-  "extension.disabled": "The proof fleet keeps Conn on; the route middleware is shared with every Conn route."
+parallel: 1
+
 cases:
-  - id: invalid-id
+  - id: restart-retired
     batch: fresh-fleet
-    covers: []
-    summary: Reject a nonnumeric Instance locally.
-    act:
-      - cli:
-          run: [conn:environment-restart, invalid]
-          forms: [json, human]
-          expect: {exit: 1, code: instance.id_invalid, request: none}
-    expect:
-      - unchanged: {since: act, what: [operations]}
+    covers: [instance-route, node-route, mcp, no-effects, historical-read, renewal]
+    summary: The old routes and tools start no work. The server and its session still work, the historical Operation is readable, and renewal runs on Rust.
+    timeout: 1500
+    setup:
+      - renew_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main, sibling: true}
+      - conn_restart_history: {}
+      - conn_restart_facts:
+          save: {invocations: started_invocations}
+          expect:
+            - {path: "invocations[1]", present: true}
+            - {path: "invocations[2]", absent: true}
+            - {path: restart_operations, equals: 1}
+            - {path: pending, equals: 0}
+            - {path: orders, equals: 0}
+      - renew_facts:
+          save: {expires_at: original_expiry}
+          expect:
+            - {path: session.accepted, equals: true}
+            - {path: serves_environment, equals: true}
+            - {path: cleanup_version, equals: 1}
+      - events_listen: {}
+    stages:
+      - act:
+          - api:
+              method: POST
+              path: "conn/instances/${instance}/t3-restart"
+              expect: {status: 404, code: http.404, request: none}
+        expect:
+          - conn_restart_facts:
+              expect:
+                - {path: invocations, equals: "${started_invocations}"}
+                - {path: restart_operations, equals: 1}
+                - {path: orders, equals: 0}
+      - act:
+          - api:
+              method: POST
+              path: "conn/nodes/${app-dev.id}/t3-restart"
+              expect: {status: 404, code: http.404, request: none}
+        expect:
+          - conn_restart_facts:
+              expect:
+                - {path: invocations, equals: "${started_invocations}"}
+                - {path: restart_operations, equals: 1}
+                - {path: orders, equals: 0}
+      - act:
+          - mcp_list:
+              has: [conn-environment-renew, operation-show]
+              none: [conn-environment-restart, conn-node-environments-restart]
+          - mcp:
+              tool: conn-environment-restart
+              arguments: {instance: "${instance}"}
+              expect: {status: 400, request: none}
+              rpc_error:
+                - {path: code, equals: -32602}
+                - path: message
+                  equals: "Tool [conn-environment-restart] not found. The Gateway's tool list may have changed since this client listed it: list the tools again, or reconnect the MCP server."
+          - mcp:
+              tool: conn-node-environments-restart
+              arguments: {node: "${app-dev.id}"}
+              expect: {status: 400, request: none}
+              rpc_error:
+                - {path: code, equals: -32602}
+                - path: message
+                  equals: "Tool [conn-node-environments-restart] not found. The Gateway's tool list may have changed since this client listed it: list the tools again, or reconnect the MCP server."
+        expect:
+          - renew_facts:
+              expect:
+                - {path: expires_at, equals: "${original_expiry}"}
+                - {path: cleanup_version, equals: 1}
+                - {path: session.accepted, equals: true}
+                - {path: serves_environment, equals: true}
+                - {path: server_sessions.gateway, equals: 1}
+          - events:
+              has: []
+              none:
+                - {event: instance.updated, where: [{path: data.id, equals: "${instance}"}]}
+                - {event: instance.updated, where: [{path: data.id, equals: "${sibling_instance}"}]}
+                - {event: node.updated, where: [{path: data.id, equals: "${app-dev.id}"}]}
+      - act:
+          - api:
+              method: GET
+              path: "operations/${historical_restart}"
+              expect:
+                status: 200
+                json:
+                  - {path: data.id, equals: "${historical_restart}"}
+                  - {path: data.kind, equals: conn.environment_restart}
+                  - {path: data.status, equals: succeeded}
+                  - {path: data.target_id, equals: "${instance}"}
+                  - {path: data.result, equals: {answer: restarted, window_ms: 250}}
+      - act:
+          - api:
+              method: POST
+              path: "conn/environments/${env}/renew"
+              key: retirement-neighbour-api
+              save: {data.id: renew_http}
+              expect:
+                status: 202
+                json:
+                  - {path: data.kind, equals: conn.environment_renew}
+                operation:
+                  - {path: status, equals: succeeded}
+                  - {path: result.environment_id, equals: "${env}"}
+        expect:
+          - database_facts:
+              operation: "${renew_http}"
+              expect:
+                - {path: engine_owner, equals: rust}
+                - {path: swamp_run, equals: false}
+                - {path: "actions[0]", equals: conn.guest_session.issue}
+          - renew_facts:
+              after: "${original_expiry}"
+              cleanup_seconds: 120
+              expect:
+                - {path: cleaned, equals: true}
+                - {path: ends_later, equals: true}
+                - {path: serves_environment, equals: true}
+                - {path: session.accepted, equals: true}
+      - act:
+          - mcp:
+              tool: conn-environment-renew
+              arguments: {environment: "${env}", Idempotency-Key: retirement-neighbour-mcp}
+              save: {operation.id: renew_mcp}
+              is_error: false
+              expect:
+                json:
+                  - {path: operation.kind, equals: conn.environment_renew}
+                operation:
+                  - {path: status, equals: succeeded}
+                  - {path: result.environment_id, equals: "${env}"}
+        expect:
+          - database_facts:
+              operation: "${renew_mcp}"
+              expect:
+                - {path: engine_owner, equals: rust}
+                - {path: swamp_run, equals: false}
+                - {path: "actions[0]", equals: conn.guest_session.issue}
+          - renew_facts:
+              cleanup_seconds: 120
+              expect:
+                - {path: cleanup_version, equals: 3}
+                - {path: cleaned, equals: true}
+                - {path: serves_environment, equals: true}
+                - {path: session.accepted, equals: true}
+                - {path: server_sessions.gateway, equals: 1}
+          - conn_restart_facts:
+              expect:
+                - {path: invocations, equals: "${started_invocations}"}
+                - {path: restart_operations, equals: 1}
+                - {path: pending, equals: 0}
+                - {path: orders, equals: 0}
+          - events:
+              has:
+                - {event: operation.created, where: [{path: data.id, equals: "${renew_http}"}]}
+                - {event: operation.updated, where: [{path: data.id, equals: "${renew_http}"}, {path: data.data.status, equals: succeeded}]}
+                - {event: operation.created, where: [{path: data.id, equals: "${renew_mcp}"}]}
+                - {event: operation.updated, where: [{path: data.id, equals: "${renew_mcp}"}, {path: data.data.status, equals: succeeded}]}
+                - {event: activity.updated, where: [{path: data.data.command, equals: "conn:environment:renew"}, {path: data.data.status, equals: succeeded}]}
+              none:
+                - {event: operation.created, where: [{path: data.data.kind, equals: conn.environment_restart}]}
+                - {event: operation.updated, where: [{path: data.data.kind, equals: conn.environment_restart}]}
+                - {event: activity.created, where: [{path: data.data.command, equals: "conn:environment:restart"}]}
+                - {event: activity.updated, where: [{path: data.data.command, equals: "conn:environment:restart"}]}
+                - {event: activity.created, where: [{path: data.data.command, equals: "conn:node:environments:restart"}]}
+                - {event: activity.updated, where: [{path: data.data.command, equals: "conn:node:environments:restart"}]}

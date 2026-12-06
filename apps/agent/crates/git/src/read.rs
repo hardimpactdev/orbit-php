@@ -71,6 +71,10 @@ struct ReadInput {
     /// A page of all untracked paths, including ignored entries, with directory markers and original bytes.
     #[serde(default, deserialize_with = "crate::given")]
     others_page: Option<OthersPage>,
+    /// Paths relative to the work tree whose index entry the read answers, 1 to 16 (feature `git.worktree.tracked`): only
+    /// whether Git tracks each, with no other read.
+    #[serde(default, deserialize_with = "crate::given")]
+    tracked: Option<Vec<String>>,
     /// The file of ignore patterns every call reads as `core.excludesFile`, an absolute path (feature
     /// `git.worktree.excludes_file`).
     #[serde(default, deserialize_with = "crate::given")]
@@ -201,6 +205,9 @@ pub struct Bounded<T> {
 pub enum Worktree {
     /// Nothing is at the path.
     Absent,
+    /// With `tracked`: whether the index holds each named path.
+    #[serde(rename = "present")]
+    Tracked { tracked: BTreeMap<String, bool> },
     /// One page of the untracked entries as named by Git.
     Others {
         entries_hex: Vec<String>,
@@ -306,6 +313,13 @@ pub fn worktree_read(system: &NodeSystem, input: &Value) -> Result<Worktree, Fai
         .as_deref()
         .map(|file| crate::path(file, "excludes_file"))
         .transpose()?;
+    if let Some(paths) = input.tracked.as_ref() {
+        if !(1..=16).contains(&paths.len()) || !paths.iter().all(|path| relative_name(path)) || input.against.is_some()
+            || input.counts_only || input.renames || input.optioned() || input.others_page.is_some() || input.excludes_file.is_some()
+        {
+            return Err(crate::invalid("tracked: 1 to 16 relative paths, and no other read options"));
+        }
+    }
     if let Some(page) = input.others_page.as_ref() {
         if !(1..=128).contains(&page.limit) || input.account.is_none() || input.budget_ms.is_none()
             || input.against.is_some() || input.counts_only || input.renames || input.optioned()
@@ -335,6 +349,9 @@ pub fn worktree_read(system: &NodeSystem, input: &Value) -> Result<Worktree, Fai
             "git.repository_refused",
             "the work tree uses a split index",
         ));
+    }
+    if let Some(paths) = &input.tracked {
+        return tracked(system, &tree, paths);
     }
     if let Some(page) = input.others_page {
         let system = system.capped(crate::tree::MAX_CAPTURE);
@@ -1037,3 +1054,22 @@ fn counts(
         _ => Err(Failure::new(CODE, "rev-list answered no counts")),
     }
 }
+
+/// A path below the work tree: relative, no empty, `.` or `..` part, no control character, at most 4096 bytes.
+fn relative_name(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 4096
+        && !path.starts_with('/')
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Whether the index holds each path: `git ls-files -z --full-name` with the paths as literal pathspecs.
+fn tracked(system: &NodeSystem, tree: &std::path::Path, paths: &[String]) -> Result<Worktree, Failure> {
+    let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--full-name", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let listed = system.bytes(CODE, tree, &args)?;
+    let held: BTreeSet<&[u8]> = listed.split(|byte| *byte == 0).filter(|name| !name.is_empty()).collect();
+    Ok(Worktree::Tracked { tracked: paths.iter().map(|path| (path.clone(), held.contains(path.as_bytes()))).collect() })
+}
+

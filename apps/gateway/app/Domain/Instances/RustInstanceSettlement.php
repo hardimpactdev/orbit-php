@@ -26,7 +26,7 @@ final readonly class RustInstanceSettlement
     public function apply(int $id, string $kind): void
     {
         if ($kind === 'instance.env_import') {
-            app()->call(NativeInstanceEnvironmentImportProjection::class.'@applyEngine', ['id' => $id]);
+            app(NativeInstanceEnvironmentImportProjection::class)->settleEngine($id);
 
             return;
         }
@@ -44,6 +44,9 @@ final readonly class RustInstanceSettlement
                 return;
             }
             $engine = ValidatedData::object($operation->state['engine'] ?? []);
+            if ($kind === 'instance.unregister' && isset($engine['receipt_plan'])) {
+                return;
+            }
             $started = $engine['started_ms'] ?? null;
             $finished = $engine['finished_ms'] ?? null;
             if ($finished === null) {

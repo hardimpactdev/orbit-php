@@ -10,14 +10,6 @@ batches:
     summary: The healthy nested fleet from the ready copies. Only Orbit's own rules and the proof-network allowance exist.
     # The instance:destroy cases took 32 minutes; x 1.5 plus the reset and setup bounds, rounded up to five minutes.
     budget_seconds: 4200
-  real-copy-shapes:
-    summary: >-
-      As fresh-fleet. The cases whose clones take the shapes of real copies (a foreign-owned `.git`, Vite+ hooks, the legacy
-      task-VM deny rule, an owned database), apart from fresh-fleet so each run keeps within its budget.
-    # The instance:destroy cases took 19 minutes; x 1.5 plus the reset and setup bounds, rounded up to five minutes.
-    budget_seconds: 3000
-  fleet-deferred:
-    summary: Declared cases whose step is not built yet (instance:fleet's clone_fleet). No run selects them until the step is built.
   dual-stack:
     summary: As fresh-fleet, and every Node also has an IPv6 address on the proof bridge.
     setup:
@@ -32,103 +24,7 @@ batches:
     summary: As fresh-fleet, and app-prod has no access grant to app-dev.
     setup:
       - node_access_remove: {consumer: app-prod, serving: app-dev}
-  process-create:
-    summary: >-
-      As fresh-fleet. process:create's cases each make a Node systemd Process on app-dev through the public API or MCP, and one runs
-      app-dev's executor without its host family, so they keep apart from the clone cases.
-    budget_seconds: 1800
-  process-create-docker:
-    summary: >-
-      As fresh-fleet. process:create's Docker cases each make a Process container on app-dev through the public API (pulling
-      busybox:1.36), and the last turns ai-router on to create its collector with a managed environment, so they keep apart from the
-      systemd batch.
-    budget_seconds: 1800
-  conn-renew:
-    summary: >-
-      As fresh-fleet. conn:environment:renew's cases each make a disposable Project, its seeded default and one clone on app-dev, and
-      one runs app-dev's executor without its host family, so they keep apart from fresh-fleet's clone cases.
-    # Two fixtures of about 8 minutes each and their removal, x 1.5 plus the reset and setup bounds, rounded up to five minutes.
-    budget_seconds: 3600
   database:
     summary: >-
       As fresh-fleet, with the managed database fixture the base preparation makes: the database family on the Rust Gateway, app-dev's
       executor enrolled as the database recipient, and the servers proof-pgsql and proof-mysql on app-dev.
-  base-inventory:
-    summary: >-
-      As fresh-fleet. The nested Gateway Node holds the websocket role, so its base inventory runs the services profile on its
-      executor; the cases only read.
-  base-inventory-refusal:
-    summary: As base-inventory. A case restarts the Gateway Node's executor without its host family, so no other case may share it.
-  base-inventory-pending:
-    summary: As base-inventory. A case stops the Gateway Node's agent and plants a pending agent key on its record, so no other case may share it.
-  role-remove:
-    summary: >-
-      As fresh-fleet. A case removes the websocket role from the nested Gateway Node through its executor, so the role is gone for
-      every later case of the batch.
-  role-remove-retry:
-    summary: As role-remove. A case makes `caddy validate` fail on the Gateway Node until it clears the fault, so no other case may share it.
-  role-remove-refusal:
-    summary: As role-remove. A case restarts the Gateway Node's executor without its host family, so no other case may share it.
-  metrics:
-    summary: >-
-      As fresh-fleet, with the Metrics fixture made through Orbit's own paths: the metrics family on the nested Rust Gateway, app-prod's
-      executor enrolled as the recipient by a base converge, the Metrics role enabled on app-prod through POST /api/v1/metrics,
-      and a base converge of app-prod after it, which installs the docker family the role enables.
-    setup:
-      - metrics_fixture: {on: app-prod}
-  metrics-exporters:
-    summary: >-
-      As metrics: Metrics on app-prod through POST /api/v1/metrics with its base converges, then base converges of app-dev and the
-      gateway Node through node:converge --base, so both members' executors run the host family.
-    setup:
-      - metrics_fixture: {on: app-prod, converge: [app-dev, gateway]}
-  metrics-family:
-    summary: As fresh-fleet, with the metrics family on the nested Rust Gateway and app-prod's recipient enrolled, but no Metrics role.
-    setup:
-      - metrics_fixture: {on: app-prod, enabled: false}
-  analytics:
-    summary: >-
-      As database. The cases' own setup (analytics_fixture) assigns the analytics role on app-dev through the product API: the database
-      role, a plausible-db connection on proof-pgsql, a ClickHouse Process, then the role, which runs Plausible at the default pin. The
-      cases run in file order on that one role.
-    # The role's first convergence pulls Plausible and ClickHouse and took about 4 minutes on Beast; each update pulls one more image.
-    budget_seconds: 6000
-  agent-rekey:
-    summary: >-
-      As database: app-dev's executor is enrolled as the database recipient, the key a rekey seals the new agent key to. The cases of
-      node:agent-rekey that leave app-dev's agent healthy run here, one after another.
-  agent-rekey-broken:
-    summary: As agent-rekey. A case breaks app-dev's agent unit until a converge writes it again, so no other case may share it.
-  agent-rekey-crashloop:
-    summary: As agent-rekey. A case makes systemd restart app-dev's agent every few seconds until a converge writes the unit again, so
-      no other case may share it.
-  agent-rekey-foreign:
-    summary: As agent-rekey. A case puts someone else's key in app-dev's agent key file, so no other case may share it.
-  env-import:
-    summary: >-
-      As fresh-fleet. The cases' own setup plants labelled host checkouts on app-dev and clones app-dev's default onto app-prod through
-      instance:clone, so the cases run one after another.
-    # The production clone took 71 s in a migration clone; x 1.5 plus the reset and setup bounds, rounded up.
-    budget_seconds: 3000
-  env-import-release:
-    summary: >-
-      As fresh-fleet, apart from env-import: a production Instance on app-prod that serves a release (production_release), and an
-      env-import batch holds a production Instance of the same Project on app-prod with no release.
-    # The production clone and deploy took about 2 minutes; x 1.5 plus the reset and setup bounds, rounded up.
-    budget_seconds: 2400
-  database-foreign-owner:
-    summary: >-
-      As database, apart so that no case of the same run records an owner for the Instance on proof-pgsql first: a case plants
-      someone else's role under the Instance's owner name.
-  vault:
-    summary: >-
-      As fresh-fleet, with the Vault fixture: the vault family on the Rust Gateway, the extension enabled through the API, and as a
-      case input someone else's Vaultwarden on app-dev with its disposable account, reached through the private Route
-      vault-proof.orbit that POST /api/v1/routes makes.
-    # Each setup logs in with the pinned CLI (about 18 runs of 0.4 s) and the batch makes a Route and pulls one image; 30 minutes.
-    budget_seconds: 1800
-    setup:
-      - vault_fixture: {}
-      # The minute-scheduled vault:sync starts once a setup is configured and takes the family lock between cases; vault.sync has its
-      # own proof. Stopping the scheduler keeps the cases' setups from racing it. The next batch's reset starts it again.
-      - service: {on: gateway, name: orbit-gateway-schedule.service, state: stop}

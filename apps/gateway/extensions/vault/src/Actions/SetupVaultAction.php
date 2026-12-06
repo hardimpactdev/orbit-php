@@ -11,7 +11,7 @@ use Orbit\Extensions\Vault\Data\SetupVaultData;
 use Orbit\Extensions\Vault\Domain\VaultSettings;
 use Orbit\Extensions\Vault\Models\VaultItem;
 
-/** Account verification runs in Swamp before completion stores the configured collection. */
+/** Account verification runs on the Gateway's Rust worker before completion stores the configured collection. */
 final readonly class SetupVaultAction
 {
     public function __construct(private VaultSettings $settings, private StartVaultOperationAction $operations) {}

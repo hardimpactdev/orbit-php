@@ -26,39 +26,48 @@ final readonly class NodeExecutorInput
     public const int RestoreThreads = 32;
 
     /**
-     * The families each role adds to the baseline. The sleep/wake/discard `power` family ships on app-dev; `clone` joins with its slice
-     * (`app-prod` gets `power` when ADR 0265 brings sleep to production). A VPN Node places the private DNS records (`dns`). `process`
-     * (Process start and stop, Node-timer enable) is on app-dev only; app-prod joins in a later rollout. `host` holds the host-resource
-     * primitives (files, dotenv and JSON keys, access lists, trust, units, configuration sets, HTTP probes, the host name) that the Route flows compose
-     * (ADR 0271, Actions that predate the rule), so it goes where Route steps run, app-dev and vpn, and to app-prod for the production `.env` reads. `incus` holds the Incus primitives (instances, network
-     * ACLs, instance devices, storage volumes) and goes where Incus holds the instances: app-dev, and app-prod's release containers.
-     * `git` holds the Git primitives (one ref fetched, one work tree's branch, one ref compared and set, one work tree read, one bundle written, one commit graph read) that
-     * replace the Instance checkout and task sync actions, which run on app-dev only. `docker` holds the Docker primitives (one container) and goes where Processes run as host
-     * Docker containers: app-dev.
+     * The families each role adds to the baseline, one line a family with its reason, so changes to different families never edit one
+     * line. The sleep/wake/discard `power` family ships on app-dev; `clone` joins with its slice, and `app-prod` gets `power` when
+     * ADR 0265 brings sleep to production.
      *
      * @var array<string, list<string>>
      */
     public const array RoleFamilies = [
         RoleName::AppDev->value => [
+            // The Docker primitives (one container): Processes run as host Docker containers here.
             'docker',
+            // The Git primitives (one ref fetched, one work tree's branch, one ref compared and set, one work tree read, one bundle
+            // written, one commit graph read) that replace the Instance checkout and task sync actions, which run on app-dev only.
             'git',
+            // The host-resource primitives (files, dotenv and JSON keys, access lists, trust, units, configuration sets, HTTP probes,
+            // the host name) that the Route flows compose (ADR 0271, Actions that predate the rule): Route steps run here.
             'host',
+            // The Incus primitives (instances, network ACLs, instance devices, storage volumes): Incus holds the instances here.
             'incus',
             'instance',
             'power',
+            // Process start and stop and the Node-timer enable; app-prod joins in a later rollout.
             'process',
             'route',
         ],
         RoleName::Vpn->value => [
+            // The private DNS records a VPN Node places.
             'dns',
+            // The host-resource primitives the Route flows compose: Route steps run here too.
             'host',
         ],
-        // An app-prod Node holds production homes and, in Incus, the serving release containers: `env:import` reads an
-        // Instance's `.env` there through owner-guarded sealed file reads (`host`) and checks the release container's identity
-        // (`incus`, incus.instance.read).
+        // An app-prod Node holds production homes and, in Incus, the serving release containers.
         RoleName::AppProd->value => [
+            // A production clone's checkout; `env:sync` asks Git whether the serving release tracks `.env.testing`
+            // (git.worktree.read).
+            'git',
+            // `env:import` reads an Instance's `.env` there through owner-guarded sealed file reads; a production clone writes its
+            // account's files there.
             'host',
+            // `env:import` checks the release container's identity (incus.instance.read).
             'incus',
+            // A production clone's preview Route key and request.
+            'route',
         ],
         // A services Node (a database, websocket or analytics role) answers the base inventory's typed reads: files, units and
         // probes (`host`) and its Docker containers (`docker`).
@@ -74,29 +83,34 @@ final readonly class NodeExecutorInput
             'docker',
             'host',
         ],
-        // The Metrics Node runs Prometheus and Grafana in Docker and validates their configuration with promtool. Its host actions
-        // (the Grafana credential reset, the in-place prometheus.yml write) come from the Linux baseline.
+        // Its host actions (the Grafana credential reset, the in-place prometheus.yml write) come from the Linux baseline.
         RoleName::Metrics->value => [
+            // Prometheus and Grafana run in Docker, and promtool validates their configuration.
             'docker',
         ],
-        // A CI runner's removal reads its Incus project and, with purge_data, removes it with its network and ACL; its host actions
-        // come from the Linux baseline.
+        // Its host actions come from the Linux baseline.
         RoleName::CiRunner->value => [
+            // A CI runner's removal reads its Incus project and, with purge_data, removes it with its network and ACL.
             'incus',
         ],
     ];
 
     /**
-     * The families every managed Linux Node enables, whatever its roles. `firewall` holds the ufw primitives (`ufw.ensure_rule`,
-     * `ufw.rule.list`): `node:add` installs and enables ufw on every Linux Node (`NodeBootstrapPackageCatalog::forNode`), and a
-     * firewall rule can name any Node, so the family does not depend on a role. `proof` lets every managed Node run signed proof orders.
-     * `host` holds the host-resource primitives: every eligible managed Linux Node can be a Metrics exporter member (its package,
-     * units, files and pools), and the Metrics Node itself runs the Grafana credential reset, whatever their roles. node.role_remove
-     * reads and withdraws a role's units, files and publications with them, on the departing Node and on every exporter member.
+     * The families every managed Linux Node enables, whatever its roles, one line a family with its reason.
      *
      * @var list<string>
      */
-    public const array LinuxFamilies = ['firewall', 'host', 'proof'];
+    public const array LinuxFamilies = [
+        // The ufw primitives (`ufw.ensure_rule`, `ufw.rule.list`): `node:add` installs and enables ufw on every Linux Node
+        // (`NodeBootstrapPackageCatalog::forNode`), and a firewall rule can name any Node, so the family does not depend on a role.
+        'firewall',
+        // The host-resource primitives: every eligible managed Linux Node can be a Metrics exporter member (its package, units, files
+        // and pools), and the Metrics Node itself runs the Grafana credential reset, whatever their roles. node.role_remove reads and
+        // withdraws a role's units, files and publications with them, on the departing Node and on every exporter member.
+        'host',
+        // Every managed Node runs signed proof orders.
+        'proof',
+    ];
 
     /**
      * The first agent delivery whose executor knows each newer family. An older executor refuses to start on an unknown family,

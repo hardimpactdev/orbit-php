@@ -38,12 +38,27 @@ final readonly class FleetPublicationLease
         }
     }
 
-    /** Keep native leases while the run may still be writing after a timeout. */
+    /**
+     * Release the lease once the Operation has ended and no native run can still write.
+     * A receipt outcome means the worker finished. Otherwise the native-end rule decides:
+     * a timed-out run with no recorded end, and an uncertain start, may still be writing.
+     */
     public function settle(Operation $operation): void
     {
-        if (self::tracks($operation->kind) && $operation->status->terminal()
-            && (isset(ValidatedData::object($operation->state['engine'] ?? [])['receipt_outcome']) || app(NativeRunCancellation::class)->settled($operation))) {
-            DB::table('fleet_publication_leases')->where('operation_id', $operation->id)->delete();
+        if (! self::tracks($operation->kind) || ! $operation->status->terminal() || $this->mayStillWrite($operation)) {
+            return;
         }
+
+        DB::table('fleet_publication_leases')->where('operation_id', $operation->id)->delete();
+    }
+
+    private function mayStillWrite(Operation $operation): bool
+    {
+        $engine = $operation->state['engine'] ?? null;
+        if (is_array($engine) && isset($engine['receipt_outcome'])) {
+            return false;
+        }
+
+        return ! app(NativeRunCancellation::class)->settled($operation);
     }
 }

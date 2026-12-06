@@ -72,13 +72,17 @@ pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
     &[
         (7, "docker.promtool.validate", &["docker.promtool.validate_rules"]),
         // `docker.container.ensure` takes `parity` and its `image`: the container branch of `process.ensure_state`.
-        (7, "docker.container.ensure", &["docker.container.parity"]),
+        (
+            7,
+            "docker.container.ensure",
+            &["docker.container.parity", "docker.container.parity_expected_id"],
+        ),
         // `docker.container.restart` takes `parity` and its `image`, `expect` and `restart_seconds`: the container branch of
         // `process.restart`.
         (
             7,
             "docker.container.restart",
-            &["docker.container.restart_parity"],
+            &["docker.container.restart_parity", "docker.container.restart_by_id"],
         ),
         // `docker.container.read` takes `replay: "first"`, as `systemd.unit.read` does.
         (7, "docker.container.read", &["docker.container.read_replay"]),

@@ -34,31 +34,32 @@ final readonly class RustInstanceClone
      */
     public function capture(Instance $candidate, Instance $target, array $input): ?array
     {
+        // Shapes the plan does not cover yet stay on their current path: a container candidate, a SQLite snapshot, Process or
+        // Schedule members, a completed retry and a non-HTTPS repository.
         if (! RustInstanceAdmission::selected('instance:clone')
             || ! in_array(self::Kind, config()->array('orbit.rust_receipt_plans'), true)
             || ! $this->worker->supportsLocalPlan(self::Kind.'.r1')
-            || ! $candidate->placedOnAppDev()
-            || $candidate->source_is_laravel !== false
-            || $candidate->selected_php_version !== null
-            || $input['branch'] !== $candidate->branch
+            || ! ($candidate->placedOnAppDev() || $candidate->placedOnAppProd())
             || isset(ValidatedData::object($input['candidate'])['container'])
             || $input['sqlite'] !== null || $input['initial_completed']
             || $input['members'] !== [] || $input['schedule_members'] !== []
-            || ($input['route_execution_secrets'] ?? null) !== []
-            || ! isset($input['route_create'])
+            || ($input['route_execution_secrets'] ?? []) !== []
             || ! is_string($input['repository'])
             || ! str_starts_with($input['repository'], 'https://')) {
             return null;
         }
         $candidateApplication = ApplicationDirectory::resolve($candidate->checkout_path, $candidate->root ?? $candidate->project->root);
         $checks = [];
-        $provisioning = ValidatedData::object($input['direct_provisioning']);
-        foreach (['composer.json', 'package.json', 'pnpm-lock.yaml', 'package-lock.json', '.node-version', '.nvmrc',
-            ValidatedData::string($provisioning['entry_point'])] as $index => $path) {
+        // composer.json (index 0) and the framework entry point are the Composer profile, which the run reads again on the target.
+        // The Node.js and Vite+ manifests (1 to 5) need a Vite+ preparation this plan does not run yet.
+        foreach (['composer.json', 'package.json', 'pnpm-lock.yaml', 'package-lock.json', '.node-version', '.nvmrc'] as $index => $path) {
             $checks['profile-'.$index] = ['file.read', ['path' => $candidateApplication.'/'.$path]];
         }
         $observations = $this->receipts->read($candidate->node_id, $checks);
-        if ($observations === null || collect($observations)->contains(fn (array $seen): bool => ($seen['state'] ?? null) !== 'absent')) {
+        if ($observations === null) {
+            throw self::executorUnavailable('The candidate Node did not answer the source profile read.');
+        }
+        if (collect($observations)->except('profile-0')->contains(fn (array $seen): bool => ($seen['state'] ?? null) !== 'absent')) {
             return null;
         }
         $context = $this->contexts->resolveForClone($target, true);
@@ -67,28 +68,32 @@ final readonly class RustInstanceClone
         }
         $values = $this->environments->values($target);
 
+        // A production candidate's checkout belongs to its production account; a development one to its Node's user.
+        $candidateUser = $candidate->placedOnAppProd() ? $candidate->production_user : $candidate->node->user;
+
         return ['repository' => $input['repository'], 'candidate_application' => $candidateApplication,
-            'candidate_user' => $candidate->node->user, 'environment_keys' => array_keys($values)];
+            'candidate_user' => ValidatedData::string($candidateUser), 'environment_keys' => array_keys($values)];
     }
 
     /** @param array<string,mixed> $input
-     * @return array<string,array<string,mixed>>|null
+     * @return array<string,array<string,mixed>>
      */
-    public function steps(array $input): ?array
+    public function steps(array $input): array
     {
         try {
             $reply = Http::withoutRedirecting()->connectTimeout(1)->timeout(5)
                 ->withOptions(['proxy' => '', 'curl' => [CURLOPT_UNIX_SOCKET_PATH => config()->string('orbit.rust_engine_socket')]])
                 ->acceptJson()->post('http://127.0.0.1/engine/instance-clone-plan', [
                     'instance_id' => $input['instance_id'], 'candidate' => $input['candidate'], 'branch' => $input['branch'],
-                    'route_id' => $input['route_id'], 'route_create' => $input['route_create'],
+                    'route_id' => $input['route_id'] ?? null, 'route_create' => $input['route_create'] ?? null,
                     'direct_provisioning' => $input['direct_provisioning'], 'rust_clone' => $input['rust_clone'],
                 ]);
         } catch (ConnectionException) {
             throw self::unavailable();
         }
+        // A Node that lacks an action or input the plan needs refuses the clone; the admission transaction then records nothing.
         if ($reply->status() === 412) {
-            return null;
+            throw self::executorUnavailable('A Node of the clone cannot run its plan.');
         }
         $rows = $reply->json('steps');
         if (! $reply->ok() || ! is_array($rows) || $rows === []) {
@@ -138,9 +143,14 @@ final readonly class RustInstanceClone
             if ($current->status !== OperationStatus::Queued || isset($current->state['swamp_run_id'])) {
                 return;
             }
-            $steps = $this->steps($current->input) ?? throw self::unavailable();
+            $steps = $this->steps($current->input);
             $this->bind($current, $steps, promoted: true);
         });
+    }
+
+    private static function executorUnavailable(string $message): ResourceOperationException
+    {
+        return new ResourceOperationException('instance.executor_unavailable', $message, 409);
     }
 
     private static function unavailable(): ResourceOperationException

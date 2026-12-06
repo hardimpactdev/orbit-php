@@ -1034,14 +1034,16 @@ pub async fn operation_data(
         .ok_or_else(|| laravel::abort_with(500, "operation vanished"))?;
     let mut data = crate::operation_show::summary(&row);
     if let Value::Object(map) = &mut data {
-        map.insert(
-            "input".into(),
-            serde_json::from_str(&row.input).unwrap_or(Value::Null),
-        );
+        map.insert("input".into(), crate::operation_show::public_input(&row));
         map.remove("steps");
     }
     Ok(data)
 }
+
+// Rust broadcasts the Activity of these commands (firewall_notices::activity_hooks).
+crate::firewall_notices::activity_command!("firewall:allow");
+crate::firewall_notices::activity_command!("firewall:deny");
+crate::firewall_notices::activity_command!("firewall:remove");
 
 #[cfg(test)]
 mod tests {

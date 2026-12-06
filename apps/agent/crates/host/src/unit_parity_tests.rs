@@ -73,6 +73,25 @@ impl Script {
     }
 }
 
+#[test]
+fn effective_read_reports_the_loaded_timer_identity() {
+    let timer = "orbit-zfs-pools.timer";
+    let properties = [
+        "LoadState=loaded", "ActiveState=active", "SubState=waiting", "UnitFileState=enabled",
+        "InvocationID=", "Job=", "Result=success", "FragmentPath=/etc/systemd/system/orbit-zfs-pools.timer", "DropInPaths=",
+    ];
+    let mut system = Script::new(vec![(
+        &["show", "--property=LoadState,ActiveState,SubState,UnitFileState,InvocationID,Job,Result,FragmentPath,DropInPaths,Listen"],
+        Answer::Out(properties.join("\n")),
+    )]);
+    system.unit = timer;
+    let answer: Value = serde_json::from_str(&unit_read(&system, &json!({"unit": timer, "budget_ms": 2000, "effective": true})).unwrap()).unwrap();
+    assert_eq!(answer["load_state"], "loaded");
+    assert_eq!(answer["fragment_path"], "/etc/systemd/system/orbit-zfs-pools.timer");
+    assert_eq!(answer["drop_in_paths"], "");
+    assert_eq!(answer["listen"], "");
+}
+
 impl System for Script {
     fn unit_bus(&self) -> std::boxed::Box<dyn crate::UnitBus + '_> {
         crate::test_units::SystemctlAs::boxed(self, crate::test_units::Via::RunFor)
@@ -210,6 +229,32 @@ fn read_pins_the_run_with_two_shows_each_under_its_budget() {
         json!({"load_state": "loaded", "active_state": "active", "unit_file_state": "enabled", "invocation_id": A})
     );
     assert_eq!(script.done(), read_log(1));
+}
+
+#[test]
+fn effective_unit_read_distinguishes_type_wide_and_unit_specific_drop_ins() {
+    let type_wide = "/run/systemd/system/service.d/zzz-lxc-service.conf";
+    let unit_specific = "/etc/systemd/system/orbit-process-7-web.service.d/override.conf";
+    let prefix = "/etc/systemd/system/orbit-process-.service.d/override.conf";
+    let show = &[
+        "show",
+        "--property=LoadState,ActiveState,SubState,UnitFileState,InvocationID,Job,Result,FragmentPath,DropInPaths,Listen",
+    ];
+    for (drop_ins, expected) in [
+        (type_wide.to_owned(), String::new()),
+        (format!("{type_wide} {unit_specific} {prefix}"), format!("{unit_specific} {prefix}")),
+    ] {
+        let output = format!(
+            "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nInvocationID={A}\nJob=\nResult=success\nFragmentPath=/etc/systemd/system/{UNIT}\nDropInPaths={drop_ins}\n",
+        );
+        let script = Script::new(vec![(show, Answer::Out(output))]);
+        let answer: Value = serde_json::from_str(
+            &unit_read(&script, &json!({"unit": UNIT, "budget_ms": 2000, "effective": true})).expect("read"),
+        )
+        .expect("JSON");
+        assert_eq!(answer["drop_in_paths"], drop_ins);
+        assert_eq!(answer["unit_drop_in_paths"], expected);
+    }
 }
 
 #[test]

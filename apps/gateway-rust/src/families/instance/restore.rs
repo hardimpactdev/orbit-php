@@ -316,6 +316,9 @@ pub(crate) async fn local_step(
     route_engine::local_step("route.create", &input["route_create"], step, outputs).await
 }
 
+crate::families::engine_handler!(HANDLER);
+crate::families::local_plan!(PLAN);
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

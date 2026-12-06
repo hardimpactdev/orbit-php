@@ -1,0 +1,2 @@
+swamp/proof/node/role-remove.cases.yaml                  node:role:remove
+apps/gateway-rust/src/families/node_tool/role_remove.rs  node:role:remove

@@ -499,3 +499,7 @@ async fn journal(
     )
     .await
 }
+
+crate::families::engine_handler!(HANDLER);
+
+crate::families::local_plan!(PLAN);

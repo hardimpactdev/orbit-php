@@ -1,4 +1,5 @@
 //! PHP is the machine bus subscriber. These routes exist only on the private worker socket.
+use std::io::Write as _;
 use std::os::unix::fs::MetadataExt;
 
 use laravel::axum::{
@@ -62,6 +63,33 @@ fn settled(result: laravel::Result<()>) -> StatusCode {
     }
 }
 
+pub(crate) fn report_projection_failure(
+    operation: i64,
+    step: &str,
+    code: &str,
+    error: &laravel::Error,
+    failure_error: Option<&laravel::Error>,
+) {
+    let diagnostic = |error: &laravel::Error| {
+        serde_json::json!({
+            "type": error.type_name(),
+            "origin": error.location().map(ToString::to_string),
+            "chain": error.chain().map(crate::public_http::diagnostic_cause).collect::<Vec<_>>(),
+        })
+    };
+    let record = serde_json::json!({
+        "message": "engine receipt projection failed",
+        "level": "error",
+        "operation": operation,
+        "step": step,
+        "code": code,
+        "error": diagnostic(error),
+        "failure_projection_error": failure_error.map(diagnostic),
+    });
+    // The private listener writes to the journal via stderr. Error messages may contain receipt values.
+    let _ = writeln!(std::io::stderr().lock(), "<3>{record}");
+}
+
 /// Qualify the key-holding worker against this listener's Gateway file.
 pub(crate) async fn supports_local_plan(plan: &str) -> bool {
     let Some(socket) = std::env::var_os("ORBIT_RUST_ENGINE_SOCKET").filter(|path| !path.is_empty())
@@ -107,49 +135,24 @@ pub async fn local_plans() -> Result<Json<serde_json::Value>, StatusCode> {
     let store = std::fs::metadata(super::var("DB_DATABASE", "gateway.sqlite"))
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let plans = [
-        "process.systemd-control",
         "schedule.first-timer-enable",
         "schedule.container.r1",
         crate::families::core_ops::schedule_install::PLAN,
         crate::families::core_ops::schedule_run::PLAN,
-        crate::families::core_ops::metrics_exporter::METRICS_EXPORTER,
-        crate::families::core_ops::metrics_exporter::RECEIPT_PLAN,
         "metrics.credentials_reset",
         "metrics.enable.r1",
         "metrics.disable.r1",
         "vault.setup.r1",
         "vault.sync.r1",
+        "vault.teardown.r1",
         "analytics.update.r1",
         "analytics.enable.r1",
         "ai_router.task_guard.r1",
         "ai_router.model_forwarder.r1",
-        crate::families::instance_fleet::complete::PLAN,
-        crate::families::instance_fleet::complete::SERVICES_PLAN,
-        crate::families::instance_fleet::instance_destroy::PLAN,
-        crate::families::instance_fleet::instance_fleet_worker::PLAN,
-        crate::families::instance_fleet::instance_php_index::PLAN,
-        crate::families::instance_fleet::instance_sync_environment::PLAN,
-        crate::families::instance_fleet::instance_finalize::PLAN,
-        crate::families::instance_fleet::peer_dns::PLAN,
         crate::families::fleet::rollout::PLAN,
         crate::families::gateway::release::PLAN,
         crate::families::fleet::cli_converge::PLAN,
         crate::families::fleet::conn_server_rollout::PLAN,
-        crate::families::instance_fleet::reboot::PLAN,
-        crate::families::instance::restore::PLAN,
-        crate::families::instance::clone::PLAN,
-        crate::families::instance::create::PLAN,
-        crate::families::instance::migrate::PLAN,
-        crate::families::instance::transfer::PLAN,
-        crate::families::instance::seed_copy::PLAN,
-        crate::families::node_tool::worker_known_hosts::PLAN,
-        crate::families::node_tool::update::PLAN,
-        crate::families::node_tool::agent_rekey::PLAN,
-        crate::families::node_tool::role_remove::PLAN,
-        crate::families::node_tool::inventory::PLAN,
-        crate::families::node_tool::converge::PLAN,
-        crate::families::node_tool::remove::PLAN,
-        crate::families::node_tool::role_relocate::worker::PLAN,
         "tool.apt_repository_add.r1",
         "tool.apt_repository_remove.r1",
         "tool.release.r1",
@@ -158,18 +161,10 @@ pub async fn local_plans() -> Result<Json<serde_json::Value>, StatusCode> {
         "tool.update.r1",
         "tool.converge.r1",
         "cluster.router_set.r2",
-        "conn.launch_inspect.r1",
-        "conn.launch_dispatch.r1",
-        "conn.environment_renew.r1",
-        "conn.environment_restart.r1",
-        crate::families::conn_tasks::tasks_check::PLAN,
-        crate::families::conn_tasks::tasks_check::HANDOFF_PLAN,
-        crate::families::conn_tasks::tasks_copy_turn::PLAN,
-        crate::families::conn_tasks::tasks_publish::PLAN,
     ]
     .into_iter()
     .chain(crate::families::node_tool::ssh_operations::plans())
-    .chain(crate::families::instance::LOCAL_PLANS.iter().copied())
+    .chain(crate::families::registered_local_plans())
     .chain(
         crate::families::conn_tasks::project::LOCAL_PLANS
             .iter()

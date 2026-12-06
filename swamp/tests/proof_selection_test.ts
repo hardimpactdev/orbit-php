@@ -4,7 +4,6 @@ import { fromFileUrl, join } from "jsr:@std/path@1";
 import { parse as parseYaml } from "jsr:@std/yaml@1.0.12";
 
 const ROOT = fromFileUrl(new URL("../../", import.meta.url));
-const SELECTION_PATH = join(ROOT, "swamp/proof/selection.txt");
 /** A repository-shaped root whose only cases file, `database/import.cases.yaml`, declares no cases. */
 const EMPTY_CASES_ROOT = join(ROOT, "swamp/tests/fixtures/proof-selection-empty-cases/");
 const GLOB_PATTERN = /^[^\s\\\[\]{}!/][^\s\\\[\]{}!]*$/;
@@ -18,9 +17,7 @@ const UNCOVERED_COMMANDS = new Set<string>([
     "node:access:add",
     "node:access:remove",
     "node:add",
-    "node:remove",
     "node:role:relocate",
-    "node:role:remove",
     "node:wireguard-key",
 ]);
 
@@ -51,6 +48,34 @@ function selectionRegex(glob: string): RegExp {
         }
     }
     return new RegExp(`${pattern}$`);
+}
+
+/**
+ * The complete list as the CI planner reads it (`bin/ci-build-plan`, `selection_with_fragments`): selection.txt with each
+ * operation's file of `swamp/proof/selection.d/` spliced in after its one `# @include selection.d/*.txt` line, in file name order.
+ */
+function readSelection(root: string = ROOT): string {
+    const text = Deno.readTextFileSync(join(root, "swamp/proof/selection.txt"));
+    const directory = join(root, "swamp/proof/selection.d");
+    const names = [...Deno.readDirSync(directory)].filter((entry) => entry.isFile).map((entry) => entry.name).sort();
+    const lines = text.split("\n");
+    const marks = lines.flatMap((line, index) => line.trim() === "# @include selection.d/*.txt" ? [index] : []);
+    assertEquals(marks.length, 1, "selection.txt needs exactly one `# @include selection.d/*.txt` line");
+    // A glob lives in one place (bin/ci-build-plan, selection_with_fragments): a fragment line repeating another file's glob would
+    // win by sort order and drop that line's commands.
+    const globs = (body: string) => body.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#")).map((line) => line.split(/\s+/)[0]);
+    const owner = new Map(globs(text).map((glob) => [glob, "swamp/proof/selection.txt"]));
+    for (const name of names) {
+        for (const glob of globs(Deno.readTextFileSync(join(directory, name)))) {
+            assert(!owner.has(glob), `swamp/proof/selection.d/${name} repeats the glob ${glob} of ${owner.get(glob)}; edit that line where it lives`);
+            owner.set(glob, `swamp/proof/selection.d/${name}`);
+        }
+    }
+    const body = names.flatMap((name) => {
+        assert(/^[a-z0-9][a-z0-9_-]*\.txt$/.test(name), `swamp/proof/selection.d/${name} is not a lower-case <name>.txt file`);
+        return [`# swamp/proof/selection.d/${name}`, ...Deno.readTextFileSync(join(directory, name)).replace(/\n$/, "").split("\n")];
+    });
+    return [...lines.slice(0, marks[0] + 1), ...body, ...lines.slice(marks[0] + 1)].join("\n");
 }
 
 function parseSelection(text: string): ParsedRule[] {
@@ -171,7 +196,7 @@ function listFiles(dir: string, prefix = ""): string[] {
 }
 
 Deno.test("every rule in swamp/proof/selection.txt parses and every listed command resolves to its cases file", () => {
-    const rules = validateSelection(Deno.readTextFileSync(SELECTION_PATH));
+    const rules = validateSelection(readSelection());
     for (const command of UNCOVERED_COMMANDS) {
         assert(readCasesSpec(command) === null, `allowlisted uncovered command [${command}] now has a cases file`);
     }
@@ -180,7 +205,7 @@ Deno.test("every rule in swamp/proof/selection.txt parses and every listed comma
 });
 
 Deno.test("every Rust Gateway proof mapping in swamp/proof/selection.txt matches real sources and resolves every listed command", () => {
-    const rules = validateSelection(Deno.readTextFileSync(SELECTION_PATH));
+    const rules = validateSelection(readSelection());
     const rustCommandRules = rules.filter((rule): rule is Extract<ParsedRule, { kind: "commands" }> =>
         rule.kind === "commands" && rule.glob.startsWith("apps/gateway-rust/")
     );

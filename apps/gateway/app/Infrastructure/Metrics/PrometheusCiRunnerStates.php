@@ -4,24 +4,18 @@ declare(strict_types=1);
 
 namespace App\Infrastructure\Metrics;
 
-use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 /**
  * Reads the runner state that each CI Node's `orbit-ci-runner-state` timer writes as a node exporter textfile
  * (docs/reference/node-provisioning.md#runner-state-for-the-runner-view), from the Metrics role's Prometheus, in one query for the
- * whole fleet. The answer serves every caller for {@see self::CacheSeconds}; the scrapes it reads are no fresher. A failed query is not
- * kept, so the next caller asks again.
+ * whole fleet. The scheduled collector stores the result for the CI runner view.
  *
  * @phpstan-type CiRunnerState array{state: string, service: string, version: ?string, busy: bool}
  * @phpstan-type CiNodeRunnerStates array{observed_at: ?int, read_ok: bool, runners: array<string, CiRunnerState>}
  */
 final readonly class PrometheusCiRunnerStates
 {
-    public const int CacheSeconds = 10;
-
-    private const string CacheKey = 'orbit:ci-runners:states';
-
     private const string Query = '{job="orbit-node-exporter",__name__=~"orbit_ci_runner_info|orbit_ci_runner_busy'
         .'|orbit_ci_runners_observed_timestamp_seconds|orbit_ci_runners_read_ok"}';
 
@@ -34,24 +28,14 @@ final readonly class PrometheusCiRunnerStates
      */
     public function states(): ?array
     {
-        $series = Cache::get(self::CacheKey);
-
-        if (! is_array($series)) {
-            try {
-                $data = $this->prometheus->query(self::Query)['data'] ?? null;
-                $series = is_array($data) ? ($data['result'] ?? null) : null;
-            } catch (Throwable) {
-                return null;
-            }
-
-            if (! is_array($series)) {
-                return null;
-            }
-
-            Cache::put(self::CacheKey, $series, self::CacheSeconds);
+        try {
+            $data = $this->prometheus->query(self::Query)['data'] ?? null;
+            $series = is_array($data) ? ($data['result'] ?? null) : null;
+        } catch (Throwable) {
+            return null;
         }
 
-        return self::parse($series);
+        return is_array($series) ? self::parse($series) : null;
     }
 
     /**

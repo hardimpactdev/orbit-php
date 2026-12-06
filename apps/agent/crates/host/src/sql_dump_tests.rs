@@ -1,4 +1,6 @@
-use std::io::{Cursor, Write as _};
+use std::io::{BufRead, Cursor, Read, Write as _};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use super::*;
 
@@ -374,4 +376,146 @@ fn a_statement_over_the_cap_refuses() {
         splitter.next_item().expect_err("too long").kind,
         "statement too long"
     );
+}
+
+/// Counts bytes the splitter consumes. `fill_buf` exposes the unread tail, and only `consume` advances the count, so a
+/// bounded `read_until` cannot hide a full-line read.
+struct Budget {
+    data: Vec<u8>,
+    pos: Arc<AtomicUsize>,
+}
+
+impl Read for Budget {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let pos = self.pos.load(Ordering::Relaxed);
+        let n = (self.data.len() - pos).min(buf.len());
+        buf[..n].copy_from_slice(&self.data[pos..pos + n]);
+        self.pos.store(pos + n, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+impl BufRead for Budget {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        let pos = self.pos.load(Ordering::Relaxed);
+        Ok(&self.data[pos..])
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.pos.fetch_add(amt, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_line_exactly_at_the_cap_passes() {
+    let cap = 64;
+    let mut splitter = Splitter::new(
+        Cursor::new(vec![b'a'; cap]),
+        Dialect::Pg,
+        cap,
+        "shop",
+        Source::Plain,
+    );
+    assert_eq!(
+        sql(&splitter.next_item().expect("eof").expect("statement")),
+        "a".repeat(cap)
+    );
+    assert_eq!(splitter.next_item(), Ok(None));
+
+    let mut line = vec![b'b'; cap];
+    line.extend_from_slice(b";\n");
+    let mut splitter = Splitter::new(Cursor::new(line), Dialect::Pg, cap, "shop", Source::Plain);
+    assert_eq!(
+        sql(&splitter.next_item().expect("semicolon").expect("statement")),
+        "b".repeat(cap)
+    );
+    assert_eq!(splitter.next_item(), Ok(None));
+
+    // The longest client delimiter is 16 bytes and is not part of the statement.
+    let delimiter = b"0123456789abcdef";
+    let mut dump = b"DELIMITER ".to_vec();
+    dump.extend_from_slice(delimiter);
+    dump.push(b'\n');
+    dump.extend(std::iter::repeat_n(b'c', cap));
+    dump.extend_from_slice(delimiter);
+    dump.push(b'\n');
+    let mut splitter = Splitter::new(Cursor::new(dump), Dialect::My, cap, "shop", Source::Plain);
+    assert_eq!(
+        sql(&splitter.next_item().expect("delimiter").expect("statement")),
+        "c".repeat(cap)
+    );
+    assert_eq!(splitter.next_item(), Ok(None));
+}
+
+#[test]
+fn a_line_one_byte_over_the_cap_refuses_without_buffering_the_rest() {
+    let cap = 32;
+    let mut data = vec![b'a'; cap + 1];
+    let tail = 64 * 1024;
+    data.extend(vec![b'b'; tail]);
+    let total = data.len();
+    let pos = Arc::new(AtomicUsize::new(0));
+    let mut splitter = Splitter::new(
+        Budget {
+            data,
+            pos: Arc::clone(&pos),
+        },
+        Dialect::Pg,
+        cap,
+        "shop",
+        Source::Plain,
+    );
+    let refusal = splitter.next_item().expect_err("too long");
+    assert_eq!((refusal.kind, refusal.line), ("statement too long", 1));
+    let read = pos.load(Ordering::Relaxed);
+    assert_eq!(read, super::line_limit(cap));
+    assert!(read < total, "read {read} of {total}");
+}
+
+#[test]
+fn a_statement_split_across_lines_assembles() {
+    let cap = 64;
+    let mut splitter = Splitter::new(
+        Cursor::new(b"SELECT 'hel\nlo',\n  1;\n".to_vec()),
+        Dialect::Pg,
+        cap,
+        "shop",
+        Source::Plain,
+    );
+    assert_eq!(
+        sql(&splitter.next_item().expect("split").expect("statement")),
+        "SELECT 'hel\nlo',\n  1"
+    );
+    assert_eq!(splitter.next_item(), Ok(None));
+
+    // Each line is under the line bound. The assembled statement still hits the cap.
+    let mut over = b"SELECT ".to_vec();
+    over.extend(std::iter::repeat_n(b'z', 40));
+    over.push(b'\n');
+    over.extend(std::iter::repeat_n(b'y', 40));
+    over.extend_from_slice(b";\n");
+    let mut splitter = Splitter::new(Cursor::new(over), Dialect::Pg, 50, "shop", Source::Plain);
+    assert_eq!(
+        splitter.next_item().expect_err("assembled").kind,
+        "statement too long"
+    );
+}
+
+#[test]
+fn a_copy_row_longer_than_the_statement_cap_is_kept() {
+    let cap = 64;
+    let mut dump = b"COPY t FROM stdin;\n".to_vec();
+    let row = vec![b'x'; super::line_limit(cap) + 40];
+    dump.extend_from_slice(&row);
+    dump.extend_from_slice(b"\n\\.\n");
+    let mut splitter = Splitter::new(Cursor::new(dump), Dialect::Pg, cap, "shop", Source::Plain);
+    assert_eq!(
+        sql(&splitter.next_item().expect("copy").expect("item")),
+        "COPY t FROM stdin"
+    );
+    let mut data = Vec::new();
+    while let Some(chunk) = splitter.copy_data().expect("row") {
+        data.extend_from_slice(&chunk);
+    }
+    assert!(data.windows(row.len()).any(|window| window == row));
 }

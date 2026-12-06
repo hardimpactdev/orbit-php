@@ -1404,6 +1404,32 @@ fn parity_reads_back_the_image_after_the_change_and_fails_another_one_image_mism
 }
 
 #[test]
+fn parity_start_and_stop_with_an_expected_id_refuse_a_replacement() {
+    let fake = Fake::new();
+    let id = "a".repeat(64);
+    fake.with("web-1", &id, "exited");
+    let order = |state| {
+        json!({"socket": fake.socket, "name": "web-1", "state": state,
+        "expected_id": id, "timeout_seconds": 20, "parity": true})
+    };
+
+    assert_eq!(parity_code(&order("running")), Ok(1));
+    assert_eq!(parity_code(&order("stopped")), Ok(1));
+    fake.change("web-1", |container| container.id = "b".repeat(64));
+    assert_eq!(
+        parity_code(&order("running")),
+        Err("docker.container_id_mismatch")
+    );
+    assert_eq!(
+        fake.changing(),
+        [
+            format!("POST /containers/{id}/start"),
+            format!("POST /containers/{id}/stop")
+        ]
+    );
+}
+
+#[test]
 fn parity_changes_a_created_paused_or_restarting_container_as_the_base_did() {
     let fake = Fake::new();
     let from = |status: &str, state: &str| {
@@ -2253,6 +2279,31 @@ fn parity_counts_any_other_id_as_a_new_run() {
         swapped.map(|restart| json!(restart)),
         Ok(json!({"restarted": "now", "id": "def456", "started_at": RUN}))
     );
+}
+
+#[test]
+fn parity_restart_without_an_image_uses_the_full_expected_id() {
+    let fake = Fake::new();
+    let id = "a".repeat(64);
+    fake.with("web-1", &id, "running");
+    fake.change("web-1", |container| {
+        container.image = format!("redis@sha256:{}", "c".repeat(64));
+    });
+    let mut order = fake.restart_parity(&id, RUN);
+    order.as_object_mut().expect("an object").remove("image");
+
+    let journal = Journal::default();
+    let outcome = restarted(&journal, &order).expect("restart of the pinned container");
+    assert_eq!(outcome["restarted"], "now");
+    assert_eq!(outcome["id"], id);
+    assert_eq!(fake.changing(), [format!("POST /containers/{id}/restart")]);
+
+    fake.change("web-1", |container| container.id = "b".repeat(64));
+    assert_eq!(
+        Journal::default().restart(&order).map(|_| ()),
+        Err("docker.container_id_mismatch")
+    );
+    assert_eq!(fake.changing(), [format!("POST /containers/{id}/restart")]);
 }
 
 #[test]

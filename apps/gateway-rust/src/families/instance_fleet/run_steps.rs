@@ -181,6 +181,8 @@ async fn advance(id: i64, deadline_event: bool) -> laravel::Result<()> {
     tx.commit().await
 }
 
+crate::families::engine_handler!(HANDLER);
+
 #[cfg(test)]
 mod tests {
     use super::*;

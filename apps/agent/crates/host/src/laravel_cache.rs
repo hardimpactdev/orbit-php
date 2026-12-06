@@ -43,10 +43,12 @@ pub fn laravel_config_cache(system: &impl System, raw: &Value) -> Result<u32, Fa
 )]
 fn config_cache(system: &impl System, raw: &Value, refresh: bool) -> Result<u32, Failure> {
     let (body, at) = at::take(raw)?;
-    let at = at.ok_or_else(|| invalid("a guest is required"))?;
+    let Some(at) = at else {
+        return if refresh { node_config_cache(system, &body) } else { Err(invalid("a guest is required")) };
+    };
     let input: Input = parse(&body)?;
     if !bounded(&input.application) || !bounded(&input.php) || !NAME.is_match(&input.user)
-        || !(1..=30).contains(&input.timeout_seconds)
+        || !(1..=120).contains(&input.timeout_seconds)
         || Path::new(&input.php).file_name().is_none_or(|name| name != "php")
     {
         return Err(invalid("application, php, user and timeout_seconds"));
@@ -87,3 +89,125 @@ fn config_cache(system: &impl System, raw: &Value, refresh: bool) -> Result<u32,
     let _ = run(&[&input.php, "artisan", "config:clear"]);
     Ok(0)
 }
+
+/// The PHP executable of a host release runtime: `/usr/bin/php` or `/usr/bin/php<major>.<minor>`.
+fn host_php(path: &str) -> bool {
+    path.strip_prefix("/usr/bin/php").is_some_and(|version| {
+        version.is_empty()
+            || version.split_once('.').is_some_and(|(major, minor)| {
+                [major, minor].iter().all(|part| (1..=3).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit()))
+            })
+    })
+}
+
+/// Exit status of the Node refresh when the application has no configuration cache, or no folder: nothing changes.
+const NO_CACHE: i32 = 3;
+
+/// Without `at` (feature `laravel.config.cache_node`): refreshes one existing configuration cache of a host release on the
+/// Node, as its non-root account, in the application folder, with that release's PHP. A missing folder or cache returns
+/// zero changes, as the production environment sync did over SSH.
+fn node_config_cache(system: &impl System, body: &Value) -> Result<u32, Failure> {
+    let input: Input = parse(body)?;
+    if !bounded(&input.application) || !host_php(&input.php) || !NAME.is_match(&input.user) || !(1..=120).contains(&input.timeout_seconds) {
+        return Err(invalid("application, php, user and timeout_seconds"));
+    }
+    let code = "laravel.config_cache_failed";
+    let uid = system.user(&input.user).map_err(|_| Failure::new(code, "the application account is unavailable"))?;
+    if uid == 0 {
+        return Err(invalid("user: a non-root account"));
+    }
+    let script = format!(
+        "cd -- \"$1\" 2>/dev/null || exit {NO_CACHE}; [ -f bootstrap/cache/config.php ] || exit {NO_CACHE}; exec \"$2\" artisan config:cache --no-interaction"
+    );
+    let argv = strings(&["/usr/sbin/runuser", "-u", &input.user, "--", "/bin/sh", "-c", &script, "sh", &input.application, &input.php]);
+    let done = system.exec_bounded(input.timeout_seconds, &argv, 8192)
+        .map_err(|_| Failure::new(code, "the configuration cache could not be refreshed"))?;
+    match done.code {
+        Some(0) => Ok(1),
+        Some(NO_CACHE) => Ok(0),
+        _ => Err(Failure::new(code, "the configuration cache could not be refreshed")),
+    }
+}
+
+#[cfg(test)]
+mod node_tests {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use crate::{Exit, System};
+
+    struct Node {
+        root: tempfile::TempDir,
+        code: Option<i32>,
+        uid: u32,
+        ran: RefCell<Vec<Vec<String>>>,
+    }
+
+    impl Node {
+        fn new(code: Option<i32>, uid: u32) -> Self {
+            Self { root: tempfile::tempdir().expect("a root"), code, uid, ran: RefCell::new(Vec::new()) }
+        }
+    }
+
+    impl System for Node {
+        fn root(&self) -> &Path {
+            self.root.path()
+        }
+        fn run(&self, _seconds: u32, _argv: &[String]) -> Result<String, String> {
+            Err("unused".to_owned())
+        }
+        fn status(&self, _seconds: u32, _argv: &[String]) -> Result<(Option<i32>, Vec<u8>), String> {
+            Err("unused".to_owned())
+        }
+        fn change(&self, _seconds: u32, _argv: &[String]) -> Result<String, String> {
+            Err("unused".to_owned())
+        }
+        fn run_clean(&self, _limit: std::time::Duration, _argv: &[String]) -> Result<String, String> {
+            Err("unused".to_owned())
+        }
+        fn blob(&self, _sha256: &str) -> Result<Vec<u8>, String> {
+            Err("unused".to_owned())
+        }
+        fn user(&self, _name: &str) -> Result<u32, String> {
+            Ok(self.uid)
+        }
+        fn exec(&self, _seconds: u32, argv: &[String], _stdin: Option<&[u8]>) -> Result<Exit, String> {
+            self.ran.borrow_mut().push(argv.to_vec());
+            Ok(Exit { code: self.code, stdout: Vec::new(), stderr: Vec::new() })
+        }
+    }
+
+    fn order() -> serde_json::Value {
+        json!({"application": "/home/orbit-app-16/current", "php": "/usr/bin/php8.4", "user": "orbit-app-16", "timeout_seconds": 120})
+    }
+
+    #[test]
+    fn refreshes_a_host_release_cache_as_its_account_and_skips_a_missing_one() {
+        let node = Node::new(Some(0), 1016);
+        assert_eq!(crate::laravel_config_cache(&node, &order()), Ok(1));
+        let argv = node.ran.borrow()[0].clone();
+        assert_eq!(argv[..6], ["/usr/sbin/runuser", "-u", "orbit-app-16", "--", "/bin/sh", "-c"]);
+        assert_eq!(argv[7..], ["sh", "/home/orbit-app-16/current", "/usr/bin/php8.4"]);
+        assert!(argv[6].contains("artisan config:cache --no-interaction") && argv[6].contains("bootstrap/cache/config.php"));
+        assert_eq!(crate::laravel_config_cache(&Node::new(Some(super::NO_CACHE), 1016), &order()), Ok(0));
+        let failed = crate::laravel_config_cache(&Node::new(Some(1), 1016), &order()).unwrap_err();
+        assert_eq!(failed.code, "laravel.config_cache_failed");
+    }
+
+    #[test]
+    fn refuses_root_a_foreign_php_and_a_clear_without_a_guest() {
+        assert_eq!(crate::laravel_config_cache(&Node::new(Some(0), 0), &order()).unwrap_err().code, "host.input_invalid");
+        for php in ["/tmp/php", "/usr/bin/php8", "/usr/bin/php8.4x", "/usr/bin/python3"] {
+            let mut input = order();
+            input["php"] = json!(php);
+            assert_eq!(crate::laravel_config_cache(&Node::new(Some(0), 1016), &input).unwrap_err().code, "host.input_invalid", "{php}");
+        }
+        let mut long = order();
+        long["timeout_seconds"] = json!(121);
+        assert_eq!(crate::laravel_config_cache(&Node::new(Some(0), 1016), &long).unwrap_err().code, "host.input_invalid");
+        assert_eq!(crate::laravel_config_clear(&Node::new(Some(0), 1016), &order()).unwrap_err().code, "host.input_invalid");
+    }
+}
+

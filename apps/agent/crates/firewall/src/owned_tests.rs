@@ -273,10 +273,19 @@ fn the_list_answers_tuples_and_marks_every_other_shape_unaddressable_without_fai
 }
 
 #[test]
+fn the_empty_prefix_only_lists_untagged_rules() {
+    let owned = with("### tuple ### allow tcp 9102 0.0.0.0/0 any 10.44.0.7 in", "orbit:metrics-cadvisor");
+    let records = Records::new(&["### tuple ### allow tcp 9100 0.0.0.0/0 any 10.44.0.7 in", &owned], &[]);
+    let listed = serde_json::to_value(rule_list(&records, &json!({"comment_prefix": ""})).expect("list")).expect("json");
+    assert_eq!(listed, json!({"rules": [{
+        "route": false, "action": "allow", "source": "10.44.0.7", "destination": "any", "port": "9100", "protocol": "tcp", "comment": ""
+    }]}));
+}
+
+#[test]
 fn the_list_refuses_a_bad_prefix_and_too_many_rules() {
     let ufw = Records::new(&[], &[]);
     for input in [
-        json!({"comment_prefix": ""}),
         json!({"comment_prefix": "acme:x'"}),
         json!({"comment_prefix": "acme:x\n"}),
         json!({"comment_prefix": "acme#"}),

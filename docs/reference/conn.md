@@ -179,11 +179,7 @@ The executor issues the session in the container and seals it to the Gateway. Th
 
 The server can report that it already issued a session for this revision (`conn.session_issued`). The Gateway keeps the previous credential while it lacks a verified replacement.
 
-### Restart for the machine name
-
-When a container Instance's presented machine name changes, `POST /api/v1/conn/instances/{instance}/t3-restart` and `POST /api/v1/conn/nodes/{node}/t3-restart` restart T3 cleanly once no active turn is running so the new machine label takes effect.
-
-A restart Operation holds the Instance lock while it checks that the container is running, the machine name is written and the service has no busy processes. On the signed executor path, Orbit binds the process check to that service invocation and requires a different active invocation before it checks the server's environment identity and label.
+Requests to the former T3 machine-name restart routes return HTTP 404. [Completed restart Operations](/reference/old-paths#t3-machine-name-restarts) remain readable.
 
 ## Pairing and revocation
 
@@ -402,7 +398,7 @@ All Conn endpoints live under `/api/v1/conn` and are summarized below:
 | `GET/POST /environments/{env}/threads/{thread}/usage` | [Thread usage](#thread-usage) snapshots and family totals |
 | `POST /environments/{env}/attention`, `POST /managed/attention` | Native and managed Conn Server attention event ingestion (behind `ORBIT_CONN_PUSH`) |
 | `GET /projects`, `GET /projects/{project}/branches`, `GET /projects/{project}/instances/check`, `POST /projects/{project}/instances` | Project discovery, branch listing, and clone creation |
-| `GET /instances/{instance}/work`, `POST /instances/{instance}/{complete,destroy,t3-restart}`, `POST /nodes/{node}/t3-restart` | Clone workspace inspection, completion, removal, and T3 restarts |
+| `GET /instances/{instance}/work`, `POST /instances/{instance}/{complete,destroy}` | Clone workspace inspection, completion, and removal |
 | `GET /operations/{operation}`, `POST /operations/{operation}/cancel` | Conn Operation reads and cancellation |
 | `GET/POST /launches`, `GET /launches/{launch}`, `POST /launches/{launch}/{cancel,retry}` | Durable launch lifecycle |
 | `GET /tasks`, `GET /tasks/{task}` | Tasks panel reads |

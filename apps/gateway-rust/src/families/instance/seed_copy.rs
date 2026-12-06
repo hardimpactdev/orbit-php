@@ -281,6 +281,9 @@ fn safe_output(action: &str, spec: &Value, value: &Value) -> Option<Value> {
     Some(json!({"snapshots": snapshots?}))
 }
 
+crate::families::engine_handler!(HANDLER);
+crate::families::local_plan!(PLAN);
+
 #[cfg(test)]
 mod tests {
     use super::*;

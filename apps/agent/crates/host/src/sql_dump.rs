@@ -17,7 +17,7 @@
 //! Text goes to sqlx as UTF-8. A MySQL `_binary '…'` literal with bytes that are not UTF-8 is rewritten as
 //! `_binary X'…'`, the same bytes in hex; any other text that is not UTF-8 refuses the dump. Copy data is sent as bytes.
 
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 
 /// Which client's rules split the dump.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +142,15 @@ pub(crate) struct Splitter<R> {
 
 const COPY_CHUNK: usize = 1024 * 1024;
 
+/// Bytes a statement line may hold past `cap`: a client delimiter is at most 16 bytes, then CR LF. Those bytes are not
+/// part of the statement, so a statement of exactly `cap` bytes still loads. Anything longer is refused before the rest
+/// of the line is read.
+const LINE_ENDING: usize = 16 + 2;
+
+const fn line_limit(cap: usize) -> usize {
+    cap.saturating_add(LINE_ENDING)
+}
+
 const MYSQL_COMMANDS: &[&str] = &[
     "?",
     "charset",
@@ -231,6 +240,10 @@ impl<R: BufRead> Splitter<R> {
     }
 
     /// Reads the next line; `false` at the end of the stream.
+    ///
+    /// A statement line is read with `take` at `line_limit`. A line that is still going at that bound cannot fit a
+    /// statement under the cap, so it is "statement too long" and the rest stays unread. Copy data is not a statement,
+    /// so those lines are read whole.
     fn fill(&mut self) -> Result<bool, Refusal> {
         self.line.clear();
         self.pos = 0;
@@ -239,21 +252,34 @@ impl<R: BufRead> Splitter<R> {
         }
         let source = self.source;
         let number = self.number;
-        let read = self
-            .reader
-            .read_until(b'\n', &mut self.line)
-            .map_err(|_| Refusal {
-                kind: match source {
-                    Source::Gzip => "gzip failed",
-                    Source::Plain => "read failed",
-                },
-                line: number,
-            })?;
+        let limit = line_limit(self.cap);
+        let failed = |_| Refusal {
+            kind: match source {
+                Source::Gzip => "gzip failed",
+                Source::Plain => "read failed",
+            },
+            line: number,
+        };
+        let read = if self.copying {
+            self.reader
+                .read_until(b'\n', &mut self.line)
+                .map_err(failed)?
+        } else {
+            let bounded = u64::try_from(limit).unwrap_or(u64::MAX);
+            self.reader
+                .by_ref()
+                .take(bounded)
+                .read_until(b'\n', &mut self.line)
+                .map_err(failed)?
+        };
         if read == 0 {
             self.eof = true;
             return Ok(false);
         }
         self.number += 1;
+        if !self.copying && read == limit && !self.line.ends_with(b"\n") {
+            return Err(self.refuse("statement too long"));
+        }
         Ok(true)
     }
 

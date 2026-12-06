@@ -348,6 +348,8 @@ fn finished(row: &OpRow, graph: &[StepRow]) -> bool {
             && (!graph.iter().any(published) || rescued))
 }
 
+crate::families::engine_handler!(ENGINE_HANDLER);
+
 #[cfg(test)]
 mod tests {
     use laravel::config::database::{ConnectionConfig, Database};

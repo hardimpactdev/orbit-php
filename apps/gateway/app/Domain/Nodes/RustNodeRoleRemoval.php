@@ -38,14 +38,15 @@ final readonly class RustNodeRoleRemoval implements NodeRoleRemovalPlanner
 
     /**
      * The ordered steps across the Nodes the capture names, or a refusal before anything is recorded. `$offline` skips
-     * every order for the departing Node (a node.remove child whose Node is gone); the other Nodes still withdraw.
+     * every order for the departing Node (a node.remove child whose Node is gone); the other Nodes still withdraw. `$confirm`
+     * false leaves out the one firewall read an otherwise empty plan sends: node.remove composes the plan with its own steps.
      *
      * @param  array<string,mixed>  $intent  NativeNodeRoleRemovalInput::capture
      * @return array{steps: array<string,array<string,mixed>>, participants: list<int>}
      *
      * @throws ResourceOperationException node.executor_unavailable, node_role.ci_busy
      */
-    public function plan(Node $node, array $intent, bool $purge, bool $offline = false): array
+    public function plan(Node $node, array $intent, bool $purge, bool $offline = false, bool $confirm = true): array
     {
         $role = RoleName::from(ValidatedData::string($intent['role']));
         $departing = $node->id;
@@ -73,6 +74,10 @@ final readonly class RustNodeRoleRemoval implements NodeRoleRemovalPlanner
         }
 
         foreach (RouteExecutionProof::objects($intent['publications']) as $publication) {
+            // An offline departing Node's own publication goes with the Node: nothing reaches it.
+            if ($offline && ValidatedData::integer($publication['node_id']) === $departing) {
+                continue;
+            }
             $this->publication($publication, $add);
         }
 
@@ -151,7 +156,7 @@ final readonly class RustNodeRoleRemoval implements NodeRoleRemovalPlanner
             };
         }
 
-        if ($steps === []) {
+        if ($steps === [] && $confirm) {
             // Nothing on any Node: the role's host work is already gone. One read every managed Linux Node answers (`firewall`)
             // confirms the Node, so a record-only role needs no role family.
             $steps['confirm-node'] = ['node' => $departing, 'action' => 'ufw.rule.list', 'input' => ['comment_prefix' => 'orbit-role-remove']];

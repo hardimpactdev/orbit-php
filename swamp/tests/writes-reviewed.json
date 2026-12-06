@@ -1,5 +1,5 @@
 {
- "maxUnreviewed": 139,
+ "maxUnreviewed": 135,
  "nativeDataMethods": {
   "@nckrtl/ansible-input#baseInventorySource": "Validates admitted public metadata and reads the fixed bundled collector.",
   "@nckrtl/analytics-runtime#observe": "Compares supplied container observations and writes only Swamp metadata.",
@@ -49,8 +49,6 @@
   "@nckrtl/project-maintenance-input#evidence": "Combines supplied GitHub observations and Swamp indexes into Swamp evidence.",
   "@nckrtl/project-maintenance-input#routine": "Selects a routine request from supplied groups and writes only Swamp metadata.",
   "@nckrtl/project-maintenance-input#schedule": "Reads source-owned project configuration and writes only the Swamp schedule result.",
-  "@nckrtl/project-maintenance-inspect#registries": "Reads registry releases and advisory queries, including the read-only npm bulk POST, into Swamp facts.",
-  "@nckrtl/project-maintenance-inspect#updates": "Selects updates from Swamp facts and writes only Swamp request metadata.",
   "@nckrtl/route-mutation-command#dns": "Merges supplied DNS text into Swamp data without writing configuration files.",
   "@nckrtl/route-mutation-command#lanApplied": "Checks supplied firewall outcomes and writes only Swamp readiness.",
   "@nckrtl/route-mutation-command#lanChanges": "Selects firewall rule names from supplied observations as Swamp data.",
@@ -247,10 +245,6 @@
   "operation-database-destroy": {
    "Check they are gone": "unreviewed"
   },
-  "operation-database-read": {
-   "Run the read": "unreviewed",
-   "Run the read on 209": "read-only"
-  },
   "operation-database-server-close": {
    "Check default access": "unreviewed",
    "List default clients": "unreviewed"
@@ -371,9 +365,6 @@
   "operation-metrics-disable": {
    "Check it is gone": "read-only"
   },
-  "operation-metrics-exporter-enable": {
-   "Check the endpoints": "read-only"
-  },
   "operation-node-add": {
    "Check the Node state": "read-only",
    "Inspect the Mac tunnel": "read-only",
@@ -382,10 +373,6 @@
    "Read the host key": "idempotent",
    "Read the platform": "read-only",
    "Verify managed access": "read-only"
-  },
-  "operation-node-agent-rekey": {
-   "Check the Node agent": "read-only",
-   "Check the new key": "read-only"
   },
   "operation-node-remove": {
    "Check removed directories": "idempotent",
@@ -407,10 +394,6 @@
   "operation-process-upgrade": {
    "Read the installed release": "read-only",
    "Verify it runs": "read-only",
-   "result": "read-only",
-   "cleanup": "idempotent"
-  },
-  "operation-conn-environment-restart": {
    "result": "read-only",
    "cleanup": "idempotent"
   },
@@ -502,12 +485,6 @@
    "environment": "idempotent",
    "suspend": "unreviewed"
   },
-  "operation-proof-run-copy": {
-   "Read the steps to skip": "read-only",
-   "Read the workspace commit": "read-only",
-   "Remove the run folder": "idempotent",
-   "Report": "read-only"
-  },
   "operation-route-caddy": {
    "Check the Caddyfile": "idempotent",
    "Check the connection": "read-only"
@@ -596,34 +573,6 @@
   },
   "project-dependency-evidence": {
    "pr-${{ self._index }}": "read-only"
-  },
-  "project-maintenance-inspect": {
-   "Read the changed files": "unreviewed",
-   "Read the manifest SHAs": "unreviewed"
-  },
-  "proof-copy-fleet-reset": {
-   "result": "read-only",
-   "cleanup": "idempotent"
-  },
-  "proof-fleet-restore": {
-   "Read the container state": "read-only",
-   "Wait for cloud-init": "read-only",
-   "Wait for systemd boot": "read-only"
-  },
-  "proof-fleet-verify": {
-   "Check the main verdicts": "read-only",
-   "budgets": "read-only",
-   "Name replay cases": "read-only",
-   "Read runner capabilities": "read-only",
-   "Read the nested checkout": "read-only",
-   "Read the runner plan": "read-only",
-   "Select replay cases": "read-only",
-   "plan": "unreviewed",
-   "runner seconds": "read-only",
-   "report": "read-only"
-  },
-  "proof-fleet-verify-batch": {
-   "report": "read-only"
   },
   "route-certificate-publish": {
    "Read the account": "read-only",

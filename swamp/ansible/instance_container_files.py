@@ -30,8 +30,9 @@ Gateway names, so the roles digest leaves the name list out (converge_input.ts c
 `t3` mode, its own step before the shared folders: each container with a T3 gets the root-owned drop-ins of its unit
 (InstanceContainer::t3DropIns) through the file API, uid 0, gid 0, only where the text differs, running, stopped or frozen. A running
 container with a new drop-in runs `systemctl daemon-reload` and joins the Node's restart list, `state`; `reload` names the whole list.
-The agent folder's step then restarts each running T3 there once, with the folder's own restart if one is due, and removes only
-completed entries (`t3_restart` mode, from instance-folder.yml). Right before each restart it reads that server's open runs, of every
+The agent folder's step then restarts each running server there once, with the folder's own restart if one is due, and removes only
+completed entries (`t3_restart` mode, from instance-folder.yml). The restart uses `conn-server.service` when that unit is active,
+and otherwise the image's `t3.service`. It does not stop, disable or replace `t3.service`. Right before each restart it reads that server's open runs, of every
 thread, subagents and side chats included: a T3 with an open run, or whose runs cannot be read while its unit is active, does not
 restart and stays on the list until a converge finds it idle. A frozen or stopped container stays on the list; a vanished container leaves it. A run
 that fails between the reload and the restart leaves outstanding entries, so a later converge restarts them.
@@ -355,6 +356,21 @@ def names(projects, machine_names, code):
     return 0
 
 
+# The container image installs and enables t3.service. Node hosts do not run that unit.
+# Converge restarts conn-server.service only when the container already has it active.
+CONN_SERVER_UNIT = "conn-server.service"
+INSTALLED_SERVER_UNIT = "t3.service"
+
+
+def server_unit(project, name):
+    """The server unit this container is running. An active conn-server.service is that unit.
+    Otherwise the installed t3.service is read and restarted. Nothing here stops, disables or installs a unit."""
+    shown = incus("exec", "--project", project, name, "--", "systemctl", "is-active", CONN_SERVER_UNIT, ok=(0, 3, 4), timeout=30)
+    if shown.returncode == 0 and shown.stdout.strip() == "active":
+        return CONN_SERVER_UNIT
+    return INSTALLED_SERVER_UNIT
+
+
 def t3_entry(entry, project, name, label, status, pending, state_file, summary):
     """One container's drop-ins in `status`. A container listed as running that Incus confirms has stopped or frozen since gets the
     work of that state; a confirmed-gone one is skipped."""
@@ -371,7 +387,7 @@ def t3_entry(entry, project, name, label, status, pending, state_file, summary):
         # run that failed between the write and the reload. It gets the reload and the restart now.
         if not changed and status == "Running":
             changed = incus("exec", "--project", project, name, "--", "systemctl", "show", "-p", "NeedDaemonReload", "--value",
-                            "t3.service").stdout.strip() == "yes"
+                            server_unit(project, name)).stdout.strip() == "yes"
         if changed and status == "Running":
             incus("exec", "--project", project, name, "--", "systemctl", "daemon-reload")
             if {"project": project, "name": name} not in pending:
@@ -466,19 +482,20 @@ def t3_busy(project, name, program, abandoned=()):
     thread, or a read that failed while its unit is active. Only a run of exactly an identity in `abandoned`, which an ended copy turn
     left and no Orbit turn owns, holds nothing; an interactive turn, a side chat, a child or a new run on a reused thread still defers."""
     try:
-        if incus("exec", "--project", project, name, "--", "systemctl", "is-active", "t3.service", ok=(0, 3, 4),
-                 timeout=30).stdout.strip() != "active":
-            return None, []
+        unit = server_unit(project, name)
+        if unit != CONN_SERVER_UNIT and incus("exec", "--project", project, name, "--", "systemctl", "is-active", unit, ok=(0, 3, 4),
+                                              timeout=30).stdout.strip() != "active":
+            return None, [], unit
         listed = incus("exec", "--project", project, name, "--cwd", "/home/agent", "--", "/usr/sbin/runuser", "-u", "agent", "--",
                        "/usr/bin/env", "-i", "HOME=/home/agent", "PATH=/opt/orbit-runtime/current/bin:/usr/local/bin:/usr/bin:/bin",
                        "/usr/bin/timeout", "60", "node", "-", json.dumps(T3_OPEN), program, stdin=T3_OPEN_RUNS, timeout=90)
         runs = json.loads(listed.stdout)
     except (IncusFailure, subprocess.TimeoutExpired, ValueError) as failure:
-        return f"{T3_UNREAD}: {str(failure)[:200]}", []
+        return f"{T3_UNREAD}: {str(failure)[:200]}", [], INSTALLED_SERVER_UNIT
     opened = [run for run in runs if run.get("status") in T3_OPEN]
     stale = [run for run in opened if abandoned_run(run, abandoned)]
     open_turns = sorted({run.get("threadId", "?") for run in opened if run not in stale})
-    return f"open turn in {', '.join(open_turns)}" if open_turns else None, sorted({run.get("threadId", "?") for run in stale})
+    return f"open turn in {', '.join(open_turns)}" if open_turns else None, sorted({run.get("threadId", "?") for run in stale}), unit
 
 
 def t3_restart(targets, t3_files, state):
@@ -494,10 +511,15 @@ def t3_restart(targets, t3_files, state):
         entry = {"project": project, "name": name}
         # A container the Gateway names no T3 for has none: nothing to ask.
         server = servers.get((project, name))
-        reason, stale = t3_busy(project, name, server["program"], server.get("abandoned", [])) if server is not None else (None, [])
+        if server is not None:
+            reason, stale, unit = t3_busy(project, name, server["program"], server.get("abandoned", []))
+        else:
+            reason, stale, unit = None, [], INSTALLED_SERVER_UNIT
         if reason is None:
             try:
-                incus("exec", "--project", project, name, "--", "systemctl", "try-restart", "t3.service")
+                if server is None:
+                    unit = server_unit(project, name)
+                incus("exec", "--project", project, name, "--", "systemctl", "try-restart", unit)
                 summary["restarted"].append(entry)
                 if stale:
                     summary.setdefault("stale", []).append({**entry, "threads": stale})

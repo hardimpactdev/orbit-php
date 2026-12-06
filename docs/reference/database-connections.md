@@ -2,7 +2,7 @@
 title: "Database connections"
 description: "The Gateway-owned registry of mysql, pgsql, sqlite, and redis connections, the databases that Instances own, their test databases, and how an operator attaches a connection to an Instance."
 covers:
-  - {swamp/workflows/workflow-operation-database-{read,write}.yaml,apps/gateway-rust/{swamp/database/**,src/families/database/**}}
+  - "{swamp/workflows/workflow-operation-database-write.yaml,apps/gateway-rust/{swamp/database/**,src/families/database/**}}"
   - apps/gateway/app/Actions/DatabaseConnections/**
   - apps/gateway/app/Domain/DatabaseConnections/**
   - apps/gateway/app/Infrastructure/DatabaseConnections/**
@@ -62,7 +62,7 @@ When registration or update fails field validation, HTTP 422 returns the fields 
 | `GET` | `/api/v1/database-connections/{slug}/schema` | List the columns of every table (202). |
 | `GET` | `/api/v1/database-connections/{slug}/describe/{table}` | List the columns of one table (202). |
 
-Writes that change a Node return an [Operation](/reference/operations) with HTTP 202. The CLI follows the Operation automatically; pass `--idempotency-key` to retry safely after a lost start response. Server-targeted actions that still run on Swamp refuse a Node without a stored SSH host key (`swamp.ssh_target_unavailable`) before recording anything. Managed create and removal run on the server Node's executor instead and refuse a Node that cannot run them with `database.executor_unavailable` (409). Create and user creation refuse while removal targets the same server, and removal refuses while creation is unfinished.
+Writes that change a Node return an [Operation](/reference/operations) with HTTP 202. The CLI follows the Operation automatically; pass `--idempotency-key` to retry safely after a lost start response. Server-targeted actions that still run on Swamp refuse a Node without a stored SSH host key (`swamp.ssh_target_unavailable`) before recording anything. Managed create, removal and import use the server Node's executor. If the Gateway does not route one of those actions to Rust or the Node cannot run it, Orbit returns `database.executor_unavailable` (409) before recording an Operation or database intent. Create and user creation refuse while removal targets the same server, and removal refuses while creation is unfinished.
 
 User creation takes `username`, `password`, optional `read_only`, and optional `replication` (strict booleans, default `false`). List responses include `replication` without passwords. [Add a user](/reference/database-servers#add-a-user) and [Logical replication users](/reference/database-servers#logical-replication-users) describe the SQL grants and WAL requirements.
 
@@ -100,26 +100,28 @@ A managed connection's driver, Node, host, port, database name, username, and pa
 
 Query, tables, schema, and describe accept only a registered slug. The caller never supplies a host, path, user, or password. Every inspection returns HTTP 202 with a `database.read` Operation. The CLI follows the Operation and prints its result; `--json` returns the terminal Operation with the inspection under `result`.
 
-A query takes `sql` (at most 16,384 characters) and optional `write`. Stacked statements return `database.sql_multiple_statements`. Without `write: true`, write statements return `database.write_required`. MySQL and PostgreSQL reads run inside a `READ ONLY` transaction. SQLite runs `sqlite3 -readonly -safe`, which refuses writes, attachments, file functions, and shell commands, and cannot create a missing file.
+A query takes `sql` (at most 16,384 characters) and optional `write`. Stacked statements return `database.sql_multiple_statements`. Without `write: true`, write statements return `database.write_required`. MySQL and PostgreSQL reads run inside a `READ ONLY` transaction. A SQLite read opens the file read only as its owner and refuses writes, attachments, extensions and file functions. It cannot create a missing file.
 
 MySQL and PostgreSQL reads accept one `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, or `DESCRIBE` statement and a fixed set of pure functions. Comments, backslash escapes, dollar quoting, file export clauses, transaction controls, and other function calls return `database.query_refused` (422) before anything runs. MySQL DDL commits a read-only transaction on its own, so this check guards against it. Pass `write: true` for statements outside this read subset.
 
-Read queries return `columns`, up to 500 `rows`, `row_count`, and `truncated` when rows or bytes hit the 64 KiB output bound. Values are text, and SQL NULL is `null`. A MySQL query with no rows returns no `columns`. Each query has a 30-second timeout, and the Gateway strips the stored password and credential-shaped text before saving the result.
+Read queries return `columns`, up to 500 `rows`, `row_count`, and `truncated` when rows or bytes hit the 64 KiB output bound. Values are the server's text, and SQL NULL is `null`. A MySQL value that is not UTF-8 (a `BINARY` or `BLOB` column) comes back with each invalid byte sequence replaced by U+FFFD. A MySQL query with no rows returns no `columns`. A PostgreSQL read runs with the session time zone UTC, as Orbit's PostgreSQL images default to. A MySQL read keeps the server's time zone and `sql_mode`, so `||` keeps MySQL's meaning. Each query has a 30-second timeout.
+
+The Gateway strips the stored password and credential-shaped text before saving the result.
 
 | Connection | Where it runs |
 | --- | --- |
-| `mysql`, `pgsql` on a [Database server](/reference/database-servers) | `docker exec -i` into the server's container on its Node, logged in as the connection's user. |
-| `mysql`, `pgsql` registered without a server | The `mysql` or `psql` client on the executor host. |
-| `sqlite` | `sqlite3` on the linked Node as the file's owner. |
+| `mysql`, `pgsql` on a [Database server](/reference/database-servers) | The server Node's executor (`database.sql.read`, [contract](/reference/executor#database-reads)), logged in as the connection's user at the server's published port. |
+| `mysql`, `pgsql` registered without a server | The Gateway Node's executor, logged in with the stored host, port, user and password, TLS preferred. |
+| `sqlite` | The linked Node's executor, in a helper that runs as the file's owner and opens the file read only ([contract](/reference/executor#database-reads)). |
 | `redis` | Not supported. Returns `database.driver_unsupported` (422). |
 
 For SQLite, the linked Node must be active and have a WireGuard address; a record without a Node returns `database.sqlite_node_required`. Production reads run as the owning production Instance user (or the user whose home holds the path), and development reads run as the Node user.
 
-Unknown tables fail the Operation with `database.table_missing`. Other execution errors, timeouts, or unreadable SQLite files fail with `database.query_failed`. Failure results omit SQL, credentials, and raw client diagnostics.
+A read that its Node cannot run on the executor answers `database.executor_unavailable` (409) with a `reason`, and nothing is recorded. A read always runs on the executor: a Gateway without the Rust `database` family answers `database.executor_unavailable` too. Each read takes its own fence, so reads of one connection run side by side. Unknown tables fail the Operation with `database.table_missing`. Other execution errors, timeouts, or unreadable SQLite files fail with `database.query_failed`. Failure results omit SQL, credentials, and raw client diagnostics.
 
 ### Direct SQL writes
 
-`database:query --write` starts a `database.write` Operation in the same location and client as a read. Writes are limited to 16,384 bytes and one statement. SQLite runs `sqlite3 -safe`, so `ATTACH`, `VACUUM`, file functions, and shell commands fail with `database.query_failed` and leave the file unchanged.
+`database:query --write` starts a `database.write` Operation. A write still runs the database client: `docker exec -i` into the server's container, the `mysql` or `psql` client on the executor host for a registered external database, or `sqlite3` on the linked Node. Writes are limited to 16,384 bytes and one statement. SQLite runs `sqlite3 -safe`, so `ATTACH`, `VACUUM`, file functions, and shell commands fail with `database.query_failed` and leave the file unchanged.
 
 The result holds the affected `row_count` (`ROW_COUNT()` on MySQL, the command tag on PostgreSQL, `changes()` on SQLite) and `truncated`, without result rows. A failed or timed-out statement returns `database.query_failed`; unreadable client output returns `database.write_outcome_unknown`.
 
@@ -131,7 +133,7 @@ No client program runs. Orbit splits the dump by the client's rules and refuses 
 
 ### Client commands
 
-The `psql` and `mysql` clients have meta-commands of their own, such as `psql`'s `\c`, `\!`, and `:VAR` expansion, or `mysql`'s `system` and `source`. Because the PostgreSQL container trusts loopback connections for every user, a `\c` or shell command inside caller SQL would escalate privileges or run shell commands on the host.
+Reads run no client program. Writes still do. The `psql` and `mysql` clients have meta-commands of their own, such as `psql`'s `\c`, `\!`, and `:VAR` expansion, or `mysql`'s `system` and `source`. Because the PostgreSQL container trusts loopback connections for every user, a `\c` or shell command inside caller SQL would escalate privileges or run shell commands on the host.
 
 Orbit prevents the client from interpreting caller SQL:
 

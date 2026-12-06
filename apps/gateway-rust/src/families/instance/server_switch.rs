@@ -302,6 +302,9 @@ fn step(name: &str, action: &str, input: Value, mut spec: Value) -> Next {
     }
 }
 
+crate::families::engine_handler!(handler!("instance.server_switch", self));
+crate::families::local_plan!("instance.server_switch.r1");
+
 #[cfg(test)]
 mod tests {
     use super::*;

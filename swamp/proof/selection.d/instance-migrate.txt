@@ -1,0 +1,31 @@
+# instance:migrate, until the last checkout Instance has moved. Its cases are the refusals of the CLI and of the admission; its
+# Swamp code stays uncovered until a proof Node has the Instance pool.
+apps/gateway-rust/src/families/instance/migrate.rs       instance:migrate
+swamp/proof/instance/migrate.cases.yaml                  instance:migrate
+apps/cli/app/Commands/Instances/MigrateInstanceCommand.php instance:migrate
+apps/gateway/app/Actions/Instances/StartInstanceMigrateAction.php instance:migrate
+apps/gateway/app/Http/Controllers/Api/InstanceMigrationsController.php instance:migrate
+packages/php-sdk/src/Requests/Instances/MigrateInstanceRequest.php instance:migrate
+swamp/ansible/instance-mail-update.yml                   instance:migrate
+swamp/ansible/instance-migrate.yml                       instance:migrate
+swamp/ansible/instance_mail_line.py                      instance:migrate
+swamp/ansible/instance_migrate_*.py                      instance:migrate
+swamp/ansible/instance_migrate_files.py                  instance:migrate
+swamp/ansible/instance_migrate_links.py                  instance:migrate
+swamp/ansible/tasks/instance-mail-line.yml               instance:migrate
+swamp/ansible/tasks/instance-migrate-discard.yml         instance:migrate
+swamp/ansible/tasks/instance-migrate-env-check.yml       instance:migrate
+swamp/ansible/tasks/instance-migrate-link-result.yml     instance:migrate
+swamp/ansible/tasks/instance-migrate-phase.yml           instance:migrate
+swamp/ansible/tasks/instance-migrate-retire.yml          instance:migrate
+swamp/ansible/tasks/instance-migrate-retirement-check.yml instance:migrate
+swamp/workflows/workflow-operation-instance-migrate.yaml instance:migrate
+swamp/workflows/workflow-operation-route-caddy-delta.yaml instance:migrate
+swamp/workflows/workflow-operation-route-php-delta.yaml  instance:migrate
+swamp/workflows/workflow-route-certificate-publish.yaml  instance:migrate
+swamp/workflows/workflow-route-certificate-remove.yaml   instance:migrate
+swamp/workflows/workflow-route-dns-grace.yaml            instance:migrate
+swamp/workflows/workflow-route-dns-publish.yaml          instance:migrate
+swamp/workflows/workflow-route-environment-write.yaml    instance:migrate
+swamp/workflows/workflow-route-mutation-forward.yaml     instance:migrate
+swamp/workflows/workflow-route-mutation-restore.yaml     instance:migrate

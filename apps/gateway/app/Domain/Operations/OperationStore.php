@@ -14,7 +14,6 @@ use App\Domain\Instances\Power\ExecutorFence;
 use App\Domain\Nodes\NodeConvergePhaseDigest;
 use App\Domain\Nodes\RustWorkerKnownHosts;
 use App\Domain\Proof\ProofSeeds;
-use App\Domain\Proof\RustProofEvaluator;
 use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Tasks\TaskCheckBase;
 use App\Domain\Tasks\TaskEnd;
@@ -75,8 +74,9 @@ final readonly class OperationStore
                 $operation = Operation::query()->create([
                     'operation_version' => $version, 'child_versions' => $children, 'parent_operation_id' => $parent?->id,
                     'kind' => $kind, 'idempotency_key' => $this->idempotency->key, 'idempotency_fingerprint' => $this->idempotency->fingerprint,
+                    'idempotency_secret_verifier' => $this->idempotency->secretVerifier,
                     'target_type' => $targetType, 'target_id' => $targetId, 'node_id' => $nodeId, 'lock_key' => $lockKey,
-                    'input' => $input, 'state' => [...$initialState, ...($beside === [] ? [] : ['admitted_beside' => $beside]), ...RustProofEvaluator::reportBinding($kind, $version, $parent)], 'status' => OperationStatus::Queued, 'sequence' => 1, 'attempts' => 0,
+                    'input' => $input, 'state' => [...$initialState, ...($beside === [] ? [] : ['admitted_beside' => $beside])], 'status' => OperationStatus::Queued, 'sequence' => 1, 'attempts' => 0,
                     'triggered_by' => $triggeredBy, 'request_id' => $requestId,
                 ]);
                 if (! $workerPublication) {
@@ -133,7 +133,6 @@ final readonly class OperationStore
         $applicationRetry = $record->kind === OperationKinds::ConnLaunch && $record->status === OperationStatus::Succeeded && $kind === 'instance.complete'
             && is_string($retry) && $this->idempotency->key === 'conn-launch:'.$record->id.':complete:'.$retry;
         if (($record->status->terminal() && ! $applicationRetry) || ! isset($children[$kind])
-            || ($kind === 'proof.command' && ($input['proof_operation_id'] ?? null) !== $record->id)
             || (in_array($kind, [OperationKinds::ConnLaunchInspect, OperationKinds::ConnLaunchDispatch], true) && ($input['launch_operation_id'] ?? null) !== $record->id)) {
             throw new ResourceOperationException('operation.child_unadmitted', 'The open parent has no admission for this child Operation.', 409);
         }

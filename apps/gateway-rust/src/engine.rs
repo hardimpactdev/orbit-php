@@ -32,7 +32,7 @@ use orbit_nats::subjects;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::families::core_ops::{host_control, process_control, schedule_enable};
+use crate::families::core_ops::{analytics_disable, host_control, schedule_enable};
 use crate::families::core_ops::{route_caddy, route_target_set};
 use crate::route_engine::{self, Outputs, Step, StepOutput};
 
@@ -585,7 +585,11 @@ async fn reserve_ready_steps(
             });
         let overdue =
             deadline && step.status == "sent" && now >= step.resend_at_ms.unwrap_or(i64::MAX);
-        if !ready && !overdue {
+        if (!ready && !overdue)
+            || (row.kind == analytics_disable::KIND
+                && row.cancel_requested_at.is_some()
+                && !overdue)
+        {
             continue;
         }
         if host_control(&row.kind)
@@ -596,6 +600,21 @@ async fn reserve_ready_steps(
                 ))
         {
             continue;
+        }
+        if row.kind == analytics_disable::KIND
+            && ready
+            && analytics_disable::mutating(step)
+            && let Some(plan) = plan
+            && !analytics_disable::current(tx, row, plan).await?
+        {
+            step_update(
+                tx,
+                step.id,
+                "status='failed', done_ms=?, error_code='analytics.tracking_changed'",
+                vec![json!(now)],
+            )
+            .await?;
+            return Ok(Vec::new());
         }
         let route_input = if let Some(plan) = plan.filter(|_| step.node_id > 0) {
             match route_engine::host_input(&row.kind, plan, &spec, &outputs) {
@@ -781,6 +800,7 @@ pub(crate) async fn advance_core(id: i64, deadline: bool) -> laravel::Result<()>
         }
         for step in steps(&mut tx, id).await? {
             if !host_control(&row.kind)
+                && !(row.kind == analytics_disable::KIND && analytics_disable::mutating(&step))
                 && step.status == "sent"
                 && step
                     .first_sent_ms
@@ -799,7 +819,11 @@ pub(crate) async fn advance_core(id: i64, deadline: bool) -> laravel::Result<()>
             .await?
             .iter()
             .any(|s| s.status == "failed");
-        if !failed && (row.cancel_requested_at.is_none() || host_control(&row.kind)) {
+        let withdraw_in_flight = row.kind == analytics_disable::KIND
+            && !analytics_disable::steps_safe_to_end(&steps(&mut tx, id).await?);
+        if !failed
+            && (row.cancel_requested_at.is_none() || host_control(&row.kind) || withdraw_in_flight)
+        {
             sends = reserve_ready_steps(&mut tx, &row, deadline, now).await?;
         }
         let all = steps(&mut tx, id).await?;
@@ -808,6 +832,7 @@ pub(crate) async fn advance_core(id: i64, deadline: bool) -> laravel::Result<()>
         } else if all.iter().all(|s| s.status == "done") {
             Some("succeeded")
         } else if row.cancel_requested_at.is_some()
+            && !withdraw_in_flight
             && !(host_control(&row.kind)
                 && all
                     .iter()
@@ -860,7 +885,7 @@ async fn send(id: i64, sends: Vec<Dispatch>) -> laravel::Result<bool> {
         let row = operation(&mut tx, id)
             .await?
             .ok_or_else(|| fail("engine.operation_missing"))?;
-        let outputs = if route_engine::for_kind(&row.kind) || row.kind == process_control::RESTART {
+        let outputs = if route_engine::for_kind(&row.kind) {
             completed_outputs(&steps(&mut tx, id).await?)
         } else {
             Default::default()
@@ -878,19 +903,14 @@ async fn send(id: i64, sends: Vec<Dispatch>) -> laravel::Result<bool> {
         let step = &step;
         if host_control(&kind) {
             let order = match kind.as_str() {
-                process_control::RESTART => {
-                    let read = outputs
-                        .get(process_control::READ_STEP)
-                        .and_then(|step| step.output.as_deref());
-                    process_control::restart_input(&step.name, &input, read)
-                }
                 schedule_enable::KIND
                     if schedule_enable::future_at(&input, now_ms() + EXPIRES_AFTER_MS as i64) =>
                 {
                     schedule_enable::order_input(&step.spec()?, &input)
                 }
                 schedule_enable::KIND => Err(fail("schedule.calendar_elapsed")),
-                _ => process_control::order_input(&kind, &input),
+                // Process controls run as receipt plans (process_lifecycle); no other kind is a host control.
+                _ => Err(fail("engine.plan_step_invalid")),
             };
             invalid |= match order {
                 Ok(order) => {
@@ -1048,7 +1068,17 @@ async fn settle_route_step(
         Ok(output) => ("done", output, None),
         Err(error) => {
             tracing::warn!(step = %step.name, %error, "Route Gateway step refused");
-            ("failed", None, Some("route.gateway_step_failed"))
+            let code = if step.action == "analytics.verify_preimages" {
+                "owned_revision_conflict"
+            } else if error
+                .chain()
+                .any(|cause| cause.is::<analytics_disable::ResolverUnavailable>())
+            {
+                analytics_disable::RESOLVER_UNAVAILABLE
+            } else {
+                "route.gateway_step_failed"
+            };
+            ("failed", None, Some(code))
         }
     };
     let _writer = WRITER.lock().await;
@@ -1205,26 +1235,36 @@ pub(crate) fn sign_order_with(
     input: Value,
     prepare: impl FnOnce(&mut OrderPayload) -> laravel::Result<()>,
 ) -> laravel::Result<(String, String, u64)> {
-    let mut nonce = [0_u8; 16];
-    getrandom::fill(&mut nonce).map_err(fail)?;
-    let nonce = hex::encode(nonce);
-    let expires_ms = u64::try_from(now_ms()).map_err(fail)? + EXPIRES_AFTER_MS;
-    let mut payload = OrderPayload {
-        action: action.to_owned(),
-        node: node_id(node)?,
-        target: target.parse().map_err(fail)?,
-        operation: format!("{id}:{step}").parse().map_err(fail)?,
-        nonce: nonce.parse().map_err(fail)?,
-        expires_ms,
-        power_check: PowerCheck::Default,
-        input,
-    };
+    let mut payload = order_payload(id, step, node, action, target, input)?;
+    let expires_ms = payload.expires_ms;
     prepare(&mut payload)?;
     let wire = OrderSigner::from_seed(signing_key()?.as_bytes())
         .sign(&payload)
         .map_err(fail)?
         .0;
     Ok((wire, payload.nonce.to_string(), expires_ms))
+}
+
+pub(crate) fn order_payload(
+    id: i64,
+    step: &str,
+    node: i64,
+    action: &str,
+    target: &str,
+    input: Value,
+) -> laravel::Result<OrderPayload> {
+    let mut nonce = [0_u8; 16];
+    getrandom::fill(&mut nonce).map_err(fail)?;
+    Ok(OrderPayload {
+        action: action.to_owned(),
+        node: node_id(node)?,
+        target: target.parse().map_err(fail)?,
+        operation: format!("{id}:{step}").parse().map_err(fail)?,
+        nonce: hex::encode(nonce).parse().map_err(fail)?,
+        expires_ms: u64::try_from(now_ms()).map_err(fail)? + EXPIRES_AFTER_MS,
+        power_check: PowerCheck::Default,
+        input,
+    })
 }
 
 /// Signed point read on the Node's authenticated core NATS read subject, separate from ORDERS.
@@ -1343,29 +1383,26 @@ pub(crate) async fn on_receipt_core(node: i64, line: Value) -> laravel::Result<(
             &line
         };
         if host_control(&row.kind) {
-            let read = all
-                .iter()
-                .find(|s| s.name == process_control::READ_STEP && s.status == "done")
-                .and_then(|s| s.output.as_deref());
-            let success =
-                if step.action == "systemd.unit.ensure" && process_control::for_kind(&row.kind) {
-                    "applied"
-                } else {
-                    "output"
-                };
-            let evidence = |output: &str| {
-                if row.kind == schedule_enable::KIND {
-                    schedule_enable::evidence(output)
-                } else {
-                    process_control::evidence(&step.action, output, read)
-                }
-            };
+            let success = "output";
+            let evidence = |output: &str| schedule_enable::evidence(output);
             let Some(receipt) =
                 receipt_bound::result(step, &line, &format!("{id}:{name}"), success, evidence)
             else {
                 return Ok(());
             };
             receipt_bound::record(&mut tx, step, receipt).await?;
+        } else if row.kind == analytics_disable::KIND && step.status == "sent" {
+            if !analytics_disable::confirm_write(&mut tx, &row, step, reply).await? {
+                step_update(
+                    &mut tx,
+                    step.id,
+                    "status='failed', done_ms=?, error_code='config.verify_failed'",
+                    vec![json!(now_ms())],
+                )
+                .await?;
+            } else {
+                record(&mut tx, step, &line).await?;
+            }
         } else if row.kind == route_caddy::KIND
             && name == route_caddy::POST_CHECK
             && step.status == "sent"
@@ -1502,6 +1539,8 @@ async fn finish(id: i64) -> laravel::Result<()> {
                     .as_str()
                     .ok_or_else(|| fail("route.failure_missing"))?,
             )
+        } else if row.kind == analytics_disable::KIND {
+            analytics_disable::failure(failed)
         } else if row.kind == "route.destroy" {
             crate::route_destroy::failure(&failed.spec()?)
         } else if row.kind == route_target_set::KIND {
@@ -1518,7 +1557,11 @@ async fn finish(id: i64) -> laravel::Result<()> {
             "failed",
             Some(code),
             Some(step),
-            &json!({"error_code":code,"failed_step":step}),
+            &if row.kind == analytics_disable::KIND {
+                json!({"ready":false,"error_code":code,"failed_step":step})
+            } else {
+                json!({"error_code":code,"failed_step":step})
+            },
             Some(times),
         )
         .await?;
@@ -1533,6 +1576,27 @@ async fn finish(id: i64) -> laravel::Result<()> {
             Some(times),
         )
         .await?;
+    } else if row.kind == analytics_disable::KIND {
+        let input: Value = serde_json::from_str(&row.input).map_err(fail)?;
+        let plan = &input["analytics_disable"];
+        if analytics_disable::current(&mut tx, &row, plan).await?
+            && let Some(result) = analytics_disable::project_success(&mut tx, plan).await?
+        {
+            terminal(&mut tx, &row, "succeeded", None, None, &result, Some(times)).await?;
+        } else {
+            let code = "analytics.tracking_changed";
+            let step = "Check the hosts are gone";
+            terminal(
+                &mut tx,
+                &row,
+                "failed",
+                Some(code),
+                Some(step),
+                &json!({"ready":false,"error_code":code,"failed_step":step}),
+                Some(times),
+            )
+            .await?;
+        }
     } else if route_engine::for_kind(&row.kind) {
         let input: Value = serde_json::from_str(&row.input).map_err(fail)?;
         let result = match row.kind.as_str() {
@@ -1592,6 +1656,13 @@ async fn terminal(
         return Ok(());
     }
     let input: Value = serde_json::from_str(&row.input).unwrap_or(Value::Null);
+    if row.kind == analytics_disable::KIND {
+        tx.query("delete from route_publication_holds where operation_id=?")
+            .bind(row.id)
+            .statement()
+            .await?;
+        return Ok(());
+    }
     if route_engine::for_kind(&row.kind) {
         let route = input["route_id"]
             .as_i64()
@@ -1825,19 +1896,28 @@ async fn reconcile_graph_runs() -> laravel::Result<()> {
     let runs = gateway_db()?.query(
         "select id,status,updated_at,kind from operations where status in ('queued','running')
          and json_extract(state,'$.engine.owner')='rust' and json_extract(state,'$.swamp_run_id')='engine-'||id
-         and (kind in ('route.create','route.update','route.destroy',?,?)
-              or json_extract(state,'$.engine.plan') in ('process.systemd-control','schedule.first-timer-enable')
+         and (kind in ('route.create','route.update','route.destroy',?,?,?)
+              or json_extract(state,'$.engine.plan') in ('schedule.first-timer-enable')
               or (kind = 'analytics.update' and json_extract(state,'$.engine.receipt_plan.kind') = kind)
-              or (kind = 'metrics.credentials_reset' and json_extract(state,'$.engine.local_plan') = kind))
+              or (kind in ('metrics.credentials_reset','project.detect') and json_extract(state,'$.engine.local_plan') = kind))
          and updated_at <= datetime('now','-5 seconds')",
-    ).bind(route_caddy::KIND).bind(route_target_set::KIND).select_as::<Run>().await?;
+    ).bind(route_caddy::KIND).bind(route_target_set::KIND).bind(analytics_disable::KIND).select_as::<Run>().await?;
     for run in runs {
-        if run.kind == "metrics.credentials_reset" {
+        if matches!(
+            run.kind.as_str(),
+            "metrics.credentials_reset" | "project.detect"
+        ) {
+            // A local plan's start again: a worker restart lost its run, or a run still going ignores it.
             let id = run.id;
             let tick = now_ms().div_euclid(5_000);
+            let plan = if run.kind == "project.detect" {
+                "project-detect"
+            } else {
+                "metrics-reset"
+            };
             publish(
                 subjects::ENGINE_START.into(),
-                headers(&[("Nats-Msg-Id", format!("nudge-metrics-reset-{id}-{tick}"))]),
+                headers(&[("Nats-Msg-Id", format!("nudge-{plan}-{id}-{tick}"))]),
                 json!({"operation":id}).to_string().into_bytes(),
             )
             .await?;

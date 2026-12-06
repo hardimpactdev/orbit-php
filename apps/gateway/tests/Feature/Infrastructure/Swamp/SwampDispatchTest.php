@@ -3,8 +3,11 @@
 declare(strict_types=1);
 
 use App\Actions\Operations\CancelOperationAction;
+use App\Domain\Operations\DirectOperation;
+use App\Domain\Operations\DirectOperationContribution;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Shared\ResourceOperationException;
+use App\Domain\Tools\ToolConvergeProjection;
 use App\Infrastructure\AgentView\WebSocketClient;
 use App\Infrastructure\Swamp\StartSwampRun;
 use App\Infrastructure\Swamp\SwampCommandStep;
@@ -23,6 +26,21 @@ use Tests\Support\SwampNodeFixture;
 uses(LazilyRefreshDatabase::class);
 
 require_once __DIR__.'/../../Domain/Instances/ContainerInstanceHelpers.php';
+
+/** A plain Swamp kind that that needs no target lookup: the start path alone. */
+function swampDispatchFixtureKind(): string
+{
+    $provider = new class implements DirectOperationContribution
+    {
+        public function definitions(): array
+        {
+            return ['fixture.phase' => ['workflow' => 'fixture-phase', 'projection' => ToolConvergeProjection::class, 'workflow_inputs' => true]];
+        }
+    };
+    app()->instance(DirectOperation::class, new DirectOperation([$provider]));
+
+    return 'fixture.phase';
+}
 
 it('answers create admission with 202 before attempting the native start and replays the queued Operation', function (): void {
     Queue::fake([StartAdmittedSwampRun::class]);
@@ -258,49 +276,13 @@ it('keeps the target held when cancellation arrives while native start confirmat
         ->and($operation->lock_key)->toBe('instance:'.$operation->target_id);
 });
 
-it('queues every proof child at once after all copies while unrelated Operations start immediately', function (): void {
-    $this->freezeSecond();
-    Queue::fake([StartAdmittedSwampRun::class]);
-    $node = SwampNodeFixture::ensure();
-    $proof = Operation::query()->create(['kind' => 'proof.run', 'target_type' => 'node', 'target_id' => $node->id,
-        'node_id' => $node->id, 'input' => ['runs' => []], 'status' => OperationStatus::Running]);
-    $children = collect([42, 43, 44])->map(fn (int $id): Operation => Operation::query()->create([
-        'kind' => 'proof.command', 'target_type' => 'task_group', 'target_id' => $id, 'node_id' => $node->id,
-        'input' => ['proof_operation_id' => $proof->id], 'status' => OperationStatus::Queued,
-        'state' => ['swamp_start' => ['key' => 'operation:'.$id, 'workflow' => 'operation-proof-run-copy']],
-    ]));
-    $other = Operation::query()->create(['kind' => 'proof.verify', 'target_type' => 'task_group', 'target_id' => 45,
-        'node_id' => $node->id, 'input' => ['proof_operation_id' => $proof->id], 'status' => OperationStatus::Queued]);
-    $copied = [];
-    DB::transaction(function () use ($children, $other, &$copied): void {
-        $dispatch = app(SwampDispatch::class);
-        foreach ($children as $child) {
-            $dispatch->copy(function () use ($child, &$copied): void {
-                Queue::assertNothingPushed();
-                $copied[] = $child->id;
-            });
-            $dispatch->start($child);
-        }
-        $dispatch->start($other);
-    });
-
-    expect($copied)->toBe($children->pluck('id')->all());
-    // No start waits for the answer of another: a gap between starts adds to the wall time of the proof.
-    Queue::assertPushed(StartAdmittedSwampRun::class, 4);
-    foreach ([...$children, $other] as $operation) {
-        Queue::assertPushed(StartAdmittedSwampRun::class, fn ($job): bool => $job->operationId === $operation->id && $job->delay === null);
-    }
-    expect($children->last()->refresh()->state['proof_child_start'])->toBe([
-        'not_before' => now()->toISOString(), 'released_at' => null,
-    ])->and($children->last()->state)->toHaveKey('swamp_start');
-});
-
 it('logs only start phase numbers while preserving the socket sequence', function (): void {
     $node = SwampNodeFixture::ensure();
+    $kind = swampDispatchFixtureKind();
     config(['swamp.run_token' => 'phase-log-private-token', 'swamp.address' => 'swamp.test', 'swamp.ca_path' => '/test/ca.pem']);
     $marker = 'private-payload-marker/☃';
     $operation = Operation::query()->create([
-        'kind' => 'proof.verify', 'target_type' => 'task', 'target_id' => 42, 'node_id' => $node->id,
+        'kind' => $kind, 'target_type' => 'task', 'target_id' => 42, 'node_id' => $node->id,
         'input' => ['command' => 'fixture:phase', 'marker' => $marker], 'status' => OperationStatus::Queued,
     ]);
     $operation->forceFill(['created_at' => now()->subSeconds(30)])->save();
@@ -322,7 +304,7 @@ it('logs only start phase numbers while preserving the socket sequence', functio
     });
     $socket->shouldReceive('receive')->twice()->andReturnUsing(function () use (&$reads, &$calls, &$frames, $run): array {
         $calls[] = 'receive';
-        $event = ['kind' => 'started', 'workflowName' => 'proof-fleet-verify', 'runId' => $run];
+        $event = ['kind' => 'started', 'workflowName' => 'fixture-phase', 'runId' => $run];
         if (++$reads === 1) {
             return [
                 ['type' => 'event', 'id' => 'unrelated', 'event' => $event],
@@ -344,9 +326,8 @@ it('logs only start phase numbers while preserving the socket sequence', functio
     expect($calls)->toBe(['connect', 'send:workflow.run', 'isConnected', 'receive', 'isConnected', 'receive', 'close']);
     expect(array_column($frames, 'type'))->toBe(['workflow.run']);
     expect($frames[0]['payload'])->toEqual([
-        'workflowIdOrName' => 'proof-fleet-verify',
-        'inputs' => ['intent' => ['command' => 'fixture:phase', 'marker' => $marker], 'execution_secrets' => (object) [],
-            'operation_id' => $operation->id, 'kind' => 'proof.verify', 'node_id' => $node->id],
+        'workflowIdOrName' => 'fixture-phase',
+        'inputs' => app(DirectOperation::class)->workflowInputs($operation),
         'runtimeTags' => ['orbit_start_key' => 'operation:'.$operation->id],
     ]);
     expect($operation->fresh()->state['swamp_run_id'])->toBe($run);
@@ -354,7 +335,7 @@ it('logs only start phase numbers while preserving the socket sequence', functio
         $phases = ['inputs_ms', 'connect_ms', 'send_ms', 'first_event_ms', 'bind_ms', 'broadcast_ms'];
         expect(array_keys($context))->toBe(['operation_id', 'outcome', 'duration_ms', 'kind', ...$phases, 'queue_wait_ms']);
         expect($context['operation_id'])->toBe($operation->id)
-            ->and($context['kind'])->toBe('proof.verify')
+            ->and($context['kind'])->toBe('fixture.phase')
             ->and($context['outcome'])->toBe('started');
         foreach (['duration_ms', ...$phases, 'queue_wait_ms'] as $key) {
             expect($context[$key])->toBeInt()->toBeGreaterThanOrEqual(0);
@@ -371,7 +352,7 @@ it('logs only start phase numbers while preserving the socket sequence', functio
 it('keeps failed start and receive failure diagnostics unchanged', function (): void {
     $node = SwampNodeFixture::ensure();
     config(['swamp.run_token' => 'phase-log-private-token', 'swamp.address' => 'swamp.test', 'swamp.ca_path' => '/test/ca.pem']);
-    $operation = Operation::query()->create(['kind' => 'proof.verify', 'target_type' => 'task', 'target_id' => 42,
+    $operation = Operation::query()->create(['kind' => 'tool.apt_repository_add', 'target_type' => 'task', 'target_id' => 42,
         'node_id' => $node->id, 'input' => [], 'status' => OperationStatus::Queued]);
     $calls = [];
     $socket = Mockery::mock(WebSocketClient::class);
@@ -403,7 +384,7 @@ it('keeps failed start and receive failure diagnostics unchanged', function (): 
     Log::shouldHaveReceived('warning')->once()->with('Swamp direct start response unavailable', Mockery::on(function (array $context) use ($operation): bool {
         expect(array_keys($context))->toBe(['operation_id', 'workflow', 'request_id', 'stage', 'elapsed_ms', 'confirmation_seconds', 'exception_type']);
         expect($context['operation_id'])->toBe($operation->id)
-            ->and($context['workflow'])->toBe('proof-fleet-verify')
+            ->and($context['workflow'])->toBe('operation-tool-converge')
             ->and($context['stage'])->toBe('receive')
             ->and($context['elapsed_ms'])->toBeInt()->toBeGreaterThanOrEqual(0)
             ->and($context['confirmation_seconds'])->toBe(120)
@@ -417,7 +398,7 @@ it('keeps failed start and receive failure diagnostics unchanged', function (): 
 it('keeps the queued job successful and bound when success logging throws, with monotonic phase times', function (): void {
     $node = SwampNodeFixture::ensure();
     config(['swamp.run_token' => 'test-token', 'swamp.address' => 'swamp.test', 'swamp.ca_path' => '/test/ca.pem']);
-    $operation = Operation::query()->create(['kind' => 'proof.verify', 'target_type' => 'task', 'target_id' => 42,
+    $operation = Operation::query()->create(['kind' => 'tool.apt_repository_add', 'target_type' => 'task', 'target_id' => 42,
         'node_id' => $node->id, 'input' => [], 'status' => OperationStatus::Queued]);
     $frames = $context = [];
     $run = '0198e15c-bf97-7c23-8f1f-61b8fe67a844';
@@ -431,7 +412,7 @@ it('keeps the queued job successful and bound when success logging throws, with 
         $this->travel(-1)->hours();
 
         return [['type' => 'event', 'id' => $frames[0]['id'], 'event' => ['kind' => 'started',
-            'workflowName' => 'proof-fleet-verify', 'runId' => $run]]];
+            'workflowName' => 'operation-tool-converge', 'runId' => $run]]];
     });
     $tick = 0.0;
     app()->instance(StartSwampRun::class, new StartSwampRun($socket, static function () use (&$tick): float {

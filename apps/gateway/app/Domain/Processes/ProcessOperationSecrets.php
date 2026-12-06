@@ -69,6 +69,7 @@ final readonly class ProcessOperationSecrets implements OperationSecretSource
             throw new ResourceOperationException('operation.execution_forbidden', 'The installation does not match its admitted Process and Node.', 422);
         }
 
+        $legacy = ($input['keyed_runtime_digest'] ?? false) !== true;
         if ($process->runtime === ProcessRuntime::Systemd) {
             if (isset($input['account_user'])) {
                 if ($input['account_user'] !== $target->user || $account !== null || $target->certificateScope === null || $process->isVpDev()) {
@@ -76,14 +77,17 @@ final readonly class ProcessOperationSecrets implements OperationSecretSource
                 }
                 $account = new ManagedUserAccount($target->user, '__orbit_process_account_group__', ProcessOperationAdmission::AccountHomeToken);
             }
-            $value = $this->systemd->render($process, $target, $account);
+            $value = $this->systemd->render($process, $target, $account, legacyEnvironmentPath: $legacy);
             if (! hash_equals(ValidatedData::string($input['content_hash']), hash('sha256', $value))) {
                 throw new ResourceOperationException('operation.execution_forbidden', 'The Process unit changed after admission.', 422);
             }
 
-            return new OperationSecretValue(['runtime' => 'systemd', 'content' => $value, 'environment' => $this->systemd->environmentContent($process, $target)], new OperationSecretValue($process->runtime_config)->strings());
+            return new OperationSecretValue(['runtime' => 'systemd', 'content' => $value,
+                'environment' => $this->systemd->environmentContent($process, $target),
+                'environment_path' => $this->systemd->environmentPath($process, $target, $legacy)], new OperationSecretValue($process->runtime_config)->strings());
         }
-        if (! hash_equals(ValidatedData::string($input['spec']), $this->docker->specHash($process, $target))) {
+        $spec = $legacy ? $this->docker->legacySpecHash($process, $target) : $this->docker->specHash($process, $target);
+        if (! hash_equals(ValidatedData::string($input['spec']), $spec)) {
             throw new ResourceOperationException('operation.execution_forbidden', 'The Process definition changed after admission.', 422);
         }
 

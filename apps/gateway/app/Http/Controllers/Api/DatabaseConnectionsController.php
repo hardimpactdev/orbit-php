@@ -6,7 +6,6 @@ namespace App\Http\Controllers\Api;
 
 use App\Actions\DatabaseConnections\CreateDatabaseConnectionAction;
 use App\Actions\DatabaseConnections\CreateDatabaseUserAction;
-use App\Actions\DatabaseConnections\CreateServerDatabaseAction;
 use App\Actions\DatabaseConnections\DescribeDatabaseTableAction;
 use App\Actions\DatabaseConnections\DestroyDatabaseConnectionAction;
 use App\Actions\DatabaseConnections\ImportDatabaseConnectionAction;
@@ -19,6 +18,7 @@ use App\Actions\DatabaseConnections\UpdateDatabaseConnectionAction;
 use App\Data\DatabaseConnections\DatabaseConnectionData;
 use App\Data\DatabaseConnections\DatabaseUserData;
 use App\Data\Operations\OperationData;
+use App\Domain\Shared\ResourceOperationException;
 use App\Http\Authorization\CallerName;
 use App\Http\Authorization\RequiresNodeAccess;
 use App\Http\Authorization\ServingNode;
@@ -32,7 +32,6 @@ use App\Http\Requests\DatabaseConnections\UpdateDatabaseConnectionRequest;
 use App\Http\Requests\Operations\StartsOperation;
 use App\Models\DatabaseConnection;
 use App\Models\DatabaseUser;
-use App\Models\Operation;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -56,14 +55,11 @@ final class DatabaseConnectionsController extends Controller
     public function store(
         StoreDatabaseConnectionRequest $request,
         CreateDatabaseConnectionAction $register,
-        CreateServerDatabaseAction $create,
     ): JsonResponse {
-        $connection = DB::transaction(fn () => $request->createsOnServer()
-            ? $create->execute($request->serverPayload(), CallerName::fromRequest($request))
-            : $register->execute($request->payload()));
-        if ($connection instanceof Operation) {
-            return response()->json(['data' => OperationData::fromModel($connection)->toArray(), 'meta' => $this->meta($request)], 202);
+        if ($request->createsOnServer()) {
+            throw new ResourceOperationException('database.executor_unavailable', 'The Gateway executor cannot create a managed database.', 409);
         }
+        $connection = DB::transaction(fn () => $register->execute($request->payload()));
 
         return response()->json([
             'data' => DatabaseConnectionData::fromModel($connection)->toArray(),
@@ -130,10 +126,7 @@ final class DatabaseConnectionsController extends Controller
     ): JsonResponse {
         $connection = DatabaseConnection::query()->where('slug', $databaseConnection)->firstOrFail();
         $data = DatabaseConnectionData::fromModel($connection)->toArray();
-        $operation = $action->execute($connection);
-        if ($operation !== null) {
-            return response()->json(['data' => OperationData::fromModel($operation)->toArray(), 'meta' => $this->meta($request)], 202);
-        }
+        $action->execute($connection);
 
         return response()->json([
             'data' => $data,
@@ -156,7 +149,7 @@ final class DatabaseConnectionsController extends Controller
         DatabaseConnection $databaseConnection,
         ImportDatabaseConnectionAction $action,
     ): JsonResponse {
-        return response()->json(['data' => OperationData::fromModel($action->execute($databaseConnection, $request->dumpFile()))->toArray(), 'meta' => $this->meta($request)], 202);
+        $action->execute($databaseConnection, $request->dumpFile());
     }
 
     #[StartsOperation('database.read')]

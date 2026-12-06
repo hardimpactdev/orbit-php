@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import registry
 import yaml
 
 NODES = ('gateway', 'app-dev', 'app-prod')
@@ -18,160 +19,13 @@ NODE_VALUE = re.compile(r'(%s)\.(id|src|src6|wg)$' % '|'.join(NODES))
 # Step keys whose value is a Node name, or a list of them.
 NODE_KEYS = {'on', 'from', 'to', 'node', 'nodes', 'consumer', 'serving', 'choose'}
 NODE_PLACEHOLDER = re.compile(r'\$\{(%s)\.(id|src|src6|wg)\}' % '|'.join(NODES))
-# step -> (sections it may stand in, required keys, optional keys)
-STEPS = {
-    'listener': (('setup',), {'on'}, {'proto', 'family', 'ports', 'block'}),
-    'ufw_rule': (('setup',), {'on', 'action', 'proto', 'port'}, {'as', 'from', 'above', 'below', 'family', 'comment'}),
-    'fault': (('setup', 'act'), set(), {'on', 'command', 'fail_after', 'phase', 'clear'}),
-    'busy_node': (('setup',), {'on'}, {'command', 'seconds'}),
-    'ipv6_addresses': (('setup',), {'nodes'}, set()),
-    'cli': (('setup', 'act'), {'run'}, {'forms', 'tty', 'expect', 'as', 'save'}),
-    'api': (('setup', 'act', 'expect'), {'method', 'path'}, {'body', 'key', 'expect', 'save', 'as'}),
-    'mcp': (('act',), {'tool'}, {'arguments', 'expect', 'save', 'is_error'}),
-    'events_listen': (('setup',), set(), set()),
-    'events': (('expect',), {'has'}, {'none', 'seconds'}),
-    'executor_families': (('setup',), {'on', 'without'}, set()),
-    'database_facts': (('setup', 'expect'), set(), {'slug', 'server', 'names', 'role_login', 'tables', 'operation', 'transient_recipient', 'expect'}),
-    'websocket_facts': (('setup', 'expect'), set(), {'registry', 'app', 'operation', 'serving', 'seconds', 'reverb', 'reverb_key', 'held', 'env', 'within', 'since', 'expect', 'save'}),
-    'websocket_hold': (('setup',), {'app', 'as'}, set()),
-    'dump_file': (('setup',), {'path'}, {'on', 'content', 'gzip', 'owner', 'kind', 'target', 'save'}),
-    'database_plant': (('setup',), set(), {'server', 'database', 'record', 'legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey'}),
-    'database_recipient_clear': (('setup',), {'on'}, set()),
-    'env_host_fixture': (('setup',), {'name', 'save'}, {'env', 'owner', 'laravel'}),
-    'env_prod_fixture': (('setup',), {'save'}, set()),
-    'env_values': (('expect',), {'instance'}, {'expect'}),
-    'metrics_fixture': (('setup',), {'on'}, {'enabled', 'converge'}),
-    'grafana_credential': (('setup',), {'save'}, set()),
-    'grafana_login': (('setup', 'expect'), {'on', 'password', 'expect'}, set()),
-    'grafana_down': (('setup',), {'on'}, set()),
-    'grafana_up': (('act',), {'on'}, set()),
-    'prometheus_down': (('setup', 'act'), {'on'}, set()),
-    'prometheus_up': (('act',), {'on'}, set()),
-    'metrics_scrape': (('setup', 'act', 'expect'), {'on'}, {'save', 'expect'}),
-    'analytics_fixture': (('setup',), {'on'}, set()),
-    'plausible_facts': (('setup', 'expect'), {'on'}, {'expect', 'save'}),
-    'plausible_fault': (('setup', 'act', 'expect'), {'on', 'do'}, set()),
-    'vault_fixture': (('setup',), set(), set()),
-    'vault_credentials': (('setup',), set(), set()),
-    'vault_facts': (('setup', 'expect'), set(), {'operation', 'activity', 'wrong', 'expect'}),
-    'artisan': (('setup', 'act'), {'run'}, {'expect', 'save'}),
-    'agent_key': (('setup', 'expect'), {'on'}, {'expect', 'save', 'seconds'}),
-    'agent_plant': (('setup',), {'on', 'kind'}, set()),
-    'agent_verifier_plant': (('setup',), {'on'}, set()),
-    'caddy_validate_fault': (('setup', 'act'), {'on'}, {'clear'}),
-    'file_text': (('setup', 'expect'), {'on', 'path'}, {'has', 'lacks'}),
-    'probe': (SECTIONS, {'from', 'to', 'port', 'expect'}, {'id', 'proto', 'family'}),
-    'ufw': (('expect',), {'on', 'rows'}, {'family', 'absent'}),
-    'record': (('expect',), {'list'}, {'node', 'where', 'count', 'min', 'order', 'args', 'section', 'via'}),
-    'service': (('setup', 'act', 'expect'), {'on', 'name', 'state'}, set()),
-    # A systemd unit on a Node as process:create leaves it: its loaded, active and boot state, User=, and its file with Orbit's
-    # X-Orbit-Process-ID marker; `unit_plant` is an outside change to that file (a labelled case input).
-    'unit_facts': (('setup', 'expect'), {'on', 'unit'}, {'expect', 'marker'}),
-    'unit_plant': (('setup', 'act'), {'on', 'unit', 'kind'}, set()),
-    # process:create's Process containers: `container_facts` reads one by name (labels and environment names only, never a value);
-    # `container_plant` replaces it with an unlabelled one (a labelled case input). `path_facts` reads one path's type, mode and owner.
-    'container_facts': (('setup', 'expect'), {'on', 'name'}, {'expect', 'env_name'}),
-    'container_plant': (('setup', 'act'), {'on', 'name', 'kind'}, set()),
-    'path_facts': (('setup', 'expect'), {'on', 'path'}, {'expect'}),
-    'package': (('expect',), {'on', 'any'}, set()),
-    'ansible_changes': (('expect',), {'operation', 'phases', 'changed'}, set()),
-    'doctor': (('expect',), {'node', 'drift'}, set()),
-    'unchanged': (('expect',), {'since'}, {'except', 'what', 'request'}),
-    'ufw_concurrency': (('expect',), {'on'}, set()),
-    'ufw_delete': (('setup', 'negative'), {'on', 'to'}, {'from'}),
-    'agent_report': (('setup',), {'node'}, set()),
-    'node_down': (('setup',), {'node'}, set()),
-    'node_access_remove': (('setup',), {'consumer', 'serving'}, set()),
-    'node_fixture': (('setup',), {'kind', 'as'}, {'consumer', 'serving', 'rule'}),
-    'recorded_request': (('act',), {'node', 'caller', 'expect'}, {'agent', 'age'}),
-    'executor_key': (('setup',), set(), set()),
-    'executor_order': (('act', 'expect'), {'on', 'operation', 'expect'}, {'as', 'nonce', 'save'}),
-    'executor_publish': (('act', 'expect'), {'on', 'operation', 'expect'}, {'count', 'tamper', 'replay'}),
-    'executor_round_trip': (('act', 'expect'), {'on', 'operation'}, {'count'}),
-    'executor_power': (('act', 'expect'), {'on', 'instance', 'operation'}, {'action'}),
-    'executor_lost_result': (('act', 'expect'), {'on', 'operation'}, set()),
-    'clone_fixture': (('setup',), {'repository', 'branch'}, set()),
-    # conn:environment:renew: a clone whose create registered its server (names `env`, `instance`), and the facts a renewal changes.
-    'renew_fixture': (('setup',), {'repository', 'branch'}, set()),
-    'renew_facts': (('setup', 'expect'), set(), {'expect', 'after', 'cleanup_seconds', 'save'}),
-    'clone_create': (('act',), {'name', 'via'}, set()),
-    'clone_create_failed': (('act',), {'name'}, set()),
-    'clone_destroy': (('act',), {'name', 'via', 'sibling'}, {'fault'}),
-    'clone_compare': (('expect',), {'engine', 'swamp'}, set()),
-    'clone_work': (('act',), {'name', 'quiet'}, set()),
-    'clone_work_compose': (('act',), {'name', 'sibling'}, set()),
-    'clone_shape': (('act',), {'name', 'shape'}, set()),
-    'clone_database': (('act',), {'name'}, set()),
-    'clone_work_shapes': (('act',), {'names'}, set()),
-    'clone_conn_destroy': (('act',), {'name', 'sibling'}, {'reader'}),
-    'clone_hooks_unrun': (('act', 'expect'), {'name'}, set()),
-    # instance.fleet on a clone of a nested-fleet default; not built yet: its fixture needs such a default in the proof fleet.
-    'clone_fleet': (('act',), {'name', 'sibling', 'answer'}, {'stopped', 'tunnel', 'started'}),
-    'clone_cleanup': (('expect',), set(), set()),
-    'route_fixture': (('setup',), {'repository', 'branch'}, {'project_type', 'root'}),
-    'route_create': (('act',), {'name', 'clone'}, {'web_root'}),
-    'route_swamp_merge': (('act',), {'name'}, set()),
-    'route_destroy': (('act',), {'name', 'via', 'sibling'}, {'fault'}),
-    'route_main_serves': (('act',), {'clone'}, set()),
-    'route_clone_destroy': (('act',), {'name', 'via', 'sibling', 'route'}, {'fault', 'kept'}),
-    'route_compare': (('expect',), {'engine', 'swamp'}, {'kind'}),
-    'access_fixture': (('setup',), {'repository', 'branch', 'laravel_branch'}, set()),
-    'host_route': (('act',), {'name', 'via', 'sibling'}, set()),
-    'access_compare': (('expect',), {'engine', 'swamp'}, set()),
-    'host_refused_site': (('act',), {'name', 'host', 'web_root'}, set()),
-    'host_swamp_site': (('act',), {'name', 'host', 'web_root'}, set()),
-    'update_fixture': (('setup',), {'repository', 'branch'}, set()),
-    'route_create_tld': (('act',), {'name', 'clone'}, set()),
-    'route_update': (('act',), {'name', 'to', 'via', 'sibling'}, {'fault', 'dns'}),
-    'update_compare': (('expect',), {'engine', 'swamp'}, set()),
-    'sync_fixture': (('setup',), {'repository', 'branch'}, set()),
-    'sync_copy': (('act',), {'name', 'sibling'}, set()),
-    'task_sync': (('act',), {'name', 'via', 'sibling'}, {'fault', 'key', 'work'}),
-    'sync_compare': (('expect',), {'engine', 'swamp'}, set()),
-    'cancel_fixture': (('setup',), {'repository', 'branch'}, set()),
-    'cancel_copy': (('act',), {'name'}, set()),
-    'task_cancel': (('act',), {'name', 'fault'}, set()),
-    'stale_fixture': (('setup',), {'repository', 'branch'}, set()),
-    'stale_copy': (('act',), {'name'}, set()),
-    'cancelled_turn': (('act',), {'name'}, set()),
-    'stale_run': (('act',), {'name', 'run'}, set()),
-    'stale_converge': (('act',), {'name', 'expect'}, set()),
-    'process_fixture': (('setup',), set(), set()),
-    'host_instance': (('act',), {'name'}, set()),
-    'process_create': (('act',), {'name'}, {'runtime', 'start', 'instance', 'node'}),
-    'schedule_create': (('act',), {'name', 'calendar'}, {'retained', 'instance'}),
-    'process_control': (('act',), {'name', 'via'}, {'sibling', 'on_demand', 'peer'}),
-    'process_replay': (('act',), {'name'}, {'parent', 'verb'}),
-    'process_mismatch': (('act',), {'name'}, set()),
-    'process_retry': (('act',), {'name'}, set()),
-    'schedule_enable': (('act',), {'name', 'via'}, {'fault', 'peer'}),
-    'process_refused': (('act',), {'name', 'kind'}, set()),
-    'process_compare': (('expect',), set(), set()),
-    'process_cleanup': (('expect',), set(), set()),
-    'production_fixture': (('setup',), set(), set()),
-    'prod_executor': (('act',), set(), set()),
-    'prod_refused': (('act',), {'name'}, set()),
-    'production_release': (('setup', 'act'), {'as'}, {'candidate', 'name', 'preview', 'steps', 'health'}),
-    'production_route': (('act', 'expect'), {'release'}, {'health'}),
-    'restart_fixture': (('setup',), set(), set()),
-    'process_restart': (('act',), {'name', 'via'}, {'sibling', 'on_demand', 'key'}),
-    'restart_replay': (('act',), {'name'}, {'sibling'}),
-    'restart_retry': (('act',), {'name'}, set()),
-    'restart_lost_read': (('act',), {'name'}, {'sibling'}),
-    'restart_refused': (('act',), {'name'}, set()),
-}
-FILE_KEYS = {'command', 'chart', 'target', 'sources', 'baseline', 'vars', 'fixtures', 'uncovered', 'waits', 'cases', 'spread', 'parallel'}
+FILE_KEYS = {'command', 'chart', 'target', 'sources', 'baseline', 'vars', 'fixtures', 'uncovered', 'waits', 'cases', 'spread', 'parallel',
+             'batches', 'rust_families'}
 CASE_KEYS = {'id', 'batch', 'covers', 'summary', 'setup', 'act', 'expect', 'stages', 'variants', 'fails_today', 'fails_on_base', 'negative', 'timeout', 'node', 'exclusive', 'read_only', 'waits'}
 DEFAULT_PARALLEL = 4
-GLOBAL_STEPS = {'access_fixture', 'agent_report', 'analytics_fixture', 'cancel_fixture', 'clone_fixture', 'database_plant', 'database_recipient_clear', 'env_host_fixture', 'env_prod_fixture', 'executor_key', 'grafana_down', 'prometheus_down', 'ipv6_addresses', 'metrics_fixture', 'node_access_remove', 'node_down', 'node_fixture', 'plausible_fault', 'process_fixture', 'production_fixture', 'production_release', 'recorded_request', 'renew_fixture', 'restart_fixture', 'route_fixture', 'stale_fixture', 'sync_fixture', 'ufw_concurrency'}
-READ_STEPS = {'agent_key', 'database_facts', 'doctor', 'env_values', 'file_text', 'package', 'plausible_facts', 'probe', 'production_route', 'record', 'ufw', 'unchanged', 'websocket_facts'}
 # Only commands with a known write target can use a scoped no-Operation audit. A read such as firewall:list has no
 # Operation kind of its own: audit it without filters so an unexpected write is still seen.
 CLI_OPERATIONS = {'firewall:allow': ('firewall.allow', 'node_firewall'), 'firewall:deny': ('firewall.deny', 'node_firewall')}
-# Steps that name the Node they work on under `on` or `node`.
-NODE_WORK = {'listener', 'ufw_rule', 'ufw_delete', 'ufw', 'record', 'doctor', 'fault', 'busy_node', 'service', 'package', 'executor_families', 'agent_key', 'agent_plant', 'agent_verifier_plant', 'caddy_validate_fault', 'file_text'}
-# Step keys whose list value means one step per item.
-EXPAND = {'probe': ('from', 'proto', 'port', 'family'), 'ufw_rule': ('proto', 'family')}
 
 
 class SpecError(Exception):
@@ -304,9 +158,11 @@ def parse_step(raw, section, where):
     name, args = next(iter(raw.items()))
     if name == 'use':
         return name, args
-    if name not in STEPS:
+    steps_table = registry.table()
+    if name not in steps_table:
         raise SpecError(f'{where}: unknown step {name}')
-    allowed, required, optional = STEPS[name]
+    declared = steps_table[name]
+    allowed, required, optional = declared.phases, declared.required, declared.optional
     if section not in allowed:
         raise SpecError(f'{where}: step {name} is not allowed in {section}')
     if not isinstance(args, dict):
@@ -375,25 +231,38 @@ VAULT_NAMES = tuple(f'vault_{key}' for key in ('url', 'client_id', 'client_secre
 def bound_names(steps, extra):
     """Names the listener steps bind, plus the names the case brings."""
     names = set(extra)
+    definitions = registry.table()
     for step in steps:
+        definition = definitions.get(step.name)
+        if definition is not None and definition.binds is not None:
+            names.update(definition.binds(step.args))
         if step.name == 'node_fixture':
             names.update(f"{step.args['as']}.{part}" for part in ('id', 'name', 'cluster_name', 'tld'))
-        if step.name in ('cli', 'api', 'mcp', 'websocket_facts', 'artisan', 'agent_key'):
-            names.update((step.args.get('save') or {}).values())
+        saved = step.args.get('save')
+        if isinstance(saved, dict):
+            names.update(saved.values())
         if step.name in ('env_host_fixture', 'env_prod_fixture'):
             names.add(step.args['save'])
+        if step.name == 'env_host_fixture':
+            names.add(step.args['save'] + '.path')
+        if step.name == 'env_prod_fixture':
+            names.add(step.args['save'] + '.home')
         if step.name == 'renew_fixture':
-            names.update(('env', 'instance'))
-        if step.name == 'renew_facts':
-            names.update((step.args.get('save') or {}).values())
+            names.update(('env', 'instance', 'sibling_instance'))
+        if step.name == 'conn_restart_history':
+            names.add('historical_restart')
         if step.name == 'dump_file' and step.args.get('save'):
             names.add(step.args['save'])
+        if step.name == 'database_plant':
+            names.update((step.args.get('save') or {}).values())
         if step.name == 'production_release':
             names.update(f"{step.args['as']}.{part}" for part in ('instance', 'domain', 'release', 'commit', 'home'))
+        if step.name == 'detect_fixture':
+            names.add('project')
+        if step.name == 'detect_facts':
+            names.update((step.args.get('save') or {}).values())
         if step.name == 'analytics_fixture':
             names.update(('plausible', 'analytics_node', 'analytics_health'))
-        if step.name == 'plausible_facts':
-            names.update((step.args.get('save') or {}).values())
         if step.name == 'vault_credentials':
             names.update(VAULT_NAMES)
         if step.name == 'listener':
@@ -484,15 +353,15 @@ def build_case(raw, file_vars, fixtures, static, batches):
 
 def check_read_only(where, setup, stages, negative):
     """A case marked `read_only` changes nothing, so the proof runs it in a batch without a reset of its own (docs/cli/proof/run.mmd).
-    It has no setup and no negative run, each CLI call proves that it created no Operation, and every other step is a read."""
+    It has no setup and no negative run, each cli, api or mcp call proves that it created no Operation, and every other step is a read."""
     if setup or negative:
         raise SpecError(f'{where}: a read_only case has no setup and no negative')
     for step in (step for stage in stages for step in stage.act + stage.expect):
-        if step.name == 'cli' and (step.args.get('expect') or {}).get('request') == 'none':
+        if step.name in ('cli', 'api', 'mcp') and (step.args.get('expect') or {}).get('request') == 'none':
             continue
-        if step.name not in READ_STEPS:
+        if step.name not in registry.locked('read'):
             raise SpecError(f'{where}: a read_only case can change the fleet with its {step.name} step; '
-                            'each cli call expects request: none and every other step is a read')
+                            'each cli, api or mcp call expects request: none and every other step is a read')
 
 
 def case_steps(case):
@@ -521,12 +390,12 @@ def lock_of(case, target):
     steps = case_steps(case)
     names = {step.name for step in steps}
     reads_every_node = any(step.name == 'record' and 'node' not in step.args for step in steps)
-    other_node = any(step.args.get(key) not in (None, target) for step in steps if step.name in NODE_WORK for key in ('on', 'node'))
+    other_node = any(step.args.get(key) not in (None, target) for step in steps if step.name in registry.naming_node() for key in ('on', 'node'))
     cli_scopes = [cli_scope(step.args) for step in steps if step.name == 'cli']
     unscoped_cli = any(scope is None or scope[2] != target for scope in cli_scopes)
-    if case.exclusive or names & GLOBAL_STEPS or reads_every_node or other_node or unscoped_cli:
+    if case.exclusive or names & registry.locked('global') or reads_every_node or other_node or unscoped_cli:
         return 'all'
-    if all(step.name in READ_STEPS or (step.name == 'cli' and (step.args.get('expect') or {}).get('request') == 'none') for step in steps):
+    if all(step.name in registry.locked('read') or (step.name == 'cli' and (step.args.get('expect') or {}).get('request') == 'none') for step in steps):
         return 'read'
     return 'node'
 
@@ -583,18 +452,47 @@ def batch_budget(definition):
     return (definition or {}).get('budget_seconds', DEFAULT_BATCH_BUDGET)
 
 
+def check_batches(where, batches):
+    for name, definition in batches.items():
+        budget = batch_budget(definition)
+        if type(budget) is not int or budget <= BATCH_START_SECONDS:
+            raise SpecError(f'{where}: batch {name}: budget_seconds must be a whole number above {BATCH_START_SECONDS}')
+
+
+def file_batches(cases_file, data, shared):
+    """The shared batches, then the batches only this file's cases use (its `batches` key), in file order. A name of both fails."""
+    own = data.get('batches') or {}
+    if not isinstance(own, dict):
+        raise SpecError(f'{cases_file}: batches maps a batch name to its definition')
+    clash = sorted(set(own) & set(shared))
+    if clash:
+        raise SpecError(f'{cases_file}: batches {clash} are already shared batches')
+    check_batches(cases_file, own)
+    return {**shared, **own}
+
+
+def rust_families(data, cases_file='cases file'):
+    """The Rust Gateway families the file's command runs through (its `rust_families` key)."""
+    families = data.get('rust_families') or []
+    if not isinstance(families, list) or not all(isinstance(family, str) and family for family in families):
+        raise SpecError(f'{cases_file}: rust_families is a list of family names')
+    return families
+
+
 def load(cases_file, batches_file):
     batches = read_yaml(batches_file).get('batches')
     if not isinstance(batches, dict) or not batches:
         raise SpecError(f'{batches_file}: no batches')
-    for name, definition in batches.items():
-        budget = batch_budget(definition)
-        if type(budget) is not int or budget <= BATCH_START_SECONDS:
-            raise SpecError(f'{batches_file}: batch {name}: budget_seconds must be a whole number above {BATCH_START_SECONDS}')
+    check_batches(batches_file, batches)
     data = read_yaml(cases_file)
     unknown = set(data) - FILE_KEYS
     if unknown:
         raise SpecError(f'{cases_file}: unknown keys {sorted(unknown)}')
+    batches = file_batches(cases_file, data, batches)
+    rust_families(data, cases_file)
+    # Every batch setup names declared steps with valid keys, so a step whose declaration went missing fails here, not mid-run.
+    for name, definition in batches.items():
+        expand_steps((definition or {}).get('setup') or [], 'setup', f'batch {name} setup', {}, {}, {})
     for key in ('command', 'chart', 'target', 'sources', 'cases'):
         if key not in data:
             raise SpecError(f'{cases_file}: missing {key}')
@@ -640,7 +538,20 @@ def plan(spec):
 def expand_args(name, args):
     """One argument set for each combination of the list values of the step's expandable keys."""
     results = [dict(args)]
-    for key in EXPAND.get(name, ()):
+    for key in (registry.table()[name].expand if name in registry.table() else ()):
         if any(isinstance(result.get(key), list) for result in results):
             results = [{**result, key: item} for result in results for item in (result[key] if isinstance(result.get(key), list) else [result.get(key)])]
     return results
+
+
+def __getattr__(name):
+    """The old table names, read from the registry, for callers outside the runner."""
+    if name == 'STEPS':
+        return {key: (item.phases, set(item.required), set(item.optional)) for key, item in registry.table().items()}
+    if name in ('GLOBAL_STEPS', 'READ_STEPS'):
+        return registry.locked('global' if name == 'GLOBAL_STEPS' else 'read')
+    if name == 'NODE_WORK':
+        return registry.naming_node()
+    if name == 'EXPAND':
+        return {key: item.expand for key, item in registry.table().items() if item.expand}
+    raise AttributeError(name)

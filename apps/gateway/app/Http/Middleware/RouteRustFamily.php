@@ -47,43 +47,54 @@ final readonly class RouteRustFamily
 {
     public function __construct(private CommandDeadline $deadline) {}
 
+    /**
+     * The public operations a selected Rust family serves, by method: one block a family, each sorted by route name, so
+     * operations of different families never edit neighbouring lines.
+     */
     private const array PUBLIC_OPERATIONS = [
         'GET' => [
             'conn:environment:session' => ['conn', 'conn.session_hold'],
+
+            'database:tables' => ['database', 'database.read'],
+            'database:schema' => ['database', 'database.read'],
+            'database:describe' => ['database', 'database.read'],
         ],
         'POST' => [
-            'firewall:allow' => ['firewall', 'firewall.allow'],
-            'firewall:deny' => ['firewall', 'firewall.deny'],
-            'firewall:remove' => ['firewall', 'firewall.remove'],
+            'conn:environment:cleanup' => ['conn', 'conn.gateway_sessions_revoke'],
+            'conn:environment:renew' => ['conn', 'conn.environment_renew'],
+            'conn:instance:create' => ['conn', 'instance.create'],
+            'conn:instance:destroy' => ['conn', 'instance.destroy'],
+            'conn:launch:cancel' => ['conn', 'conn.launch'],
+            'conn:launch:create' => ['conn', 'conn.launch'],
+            'conn:launch:retry' => ['conn', 'conn.launch'],
+            'conn:operation:cancel' => ['conn', 'conn.operation_cancel'],
+            'conn:pairing:create' => ['conn', 'conn.pairing_create'],
+            'conn:pairing:revoke' => ['conn', 'conn.pairing_revoke'],
+
             'database:create' => ['database', 'database.create'],
+            'database:import' => ['database_import', 'database.import'],
             'database:query' => ['database', 'database.read'],
             'database:server:create' => ['database_server', 'database_server.create'],
             'database:user:create' => ['database_user', 'database_user.create'],
-            'database:import' => ['database_import', 'database.import'],
-            'vault:sync' => ['vault', 'vault.sync'],
 
-            'conn:launch:create' => ['conn', 'conn.launch'],
-            'conn:launch:cancel' => ['conn', 'conn.launch'],
-            'conn:launch:retry' => ['conn', 'conn.launch'],
-            'conn:instance:create' => ['conn', 'instance.create'],
-            'conn:instance:destroy' => ['conn', 'instance.destroy'],
-            'conn:operation:cancel' => ['conn', 'conn.operation_cancel'],
-            'conn:environment:cleanup' => ['conn', 'conn.gateway_sessions_revoke'],
-            'conn:environment:renew' => ['conn', 'conn.environment_renew'],
-            'conn:pairing:create' => ['conn', 'conn.pairing_create'],
-            'conn:pairing:revoke' => ['conn', 'conn.pairing_revoke'],
+            'firewall:allow' => ['firewall', 'firewall.allow'],
+            'firewall:deny' => ['firewall', 'firewall.deny'],
+            'firewall:remove' => ['firewall', 'firewall.remove'],
 
             'project:maintenance:inspect' => ['project', 'project.detect'],
             'project:maintenance:routine' => ['project', 'project.routine'],
             'project:pr-merge' => ['project', 'project.pr_merge'],
+
+            'vault:sync' => ['vault', 'vault.sync'],
         ],
         'PATCH' => [
-            'database:update' => ['database', 'database.update'],
             'database:server:update' => ['database_server', 'database_server.close'],
+            'database:update' => ['database', 'database.update'],
         ],
         'DELETE' => [
             'database:destroy' => ['database', 'database.destroy'],
             'database:server:destroy' => ['database_server', 'database_server.destroy'],
+
             'vault:destroy' => ['vault', 'vault.teardown'],
         ],
         'PUT' => [
@@ -94,6 +105,9 @@ final readonly class RouteRustFamily
     private const array ANALYTICS_OPERATIONS = [
         'POST' => [
             'analytics:update' => ['analytics', 'analytics.update'],
+        ],
+        'DELETE' => [
+            'instance:analytics:disable' => ['analytics', 'analytics.disable'],
         ],
     ];
 

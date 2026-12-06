@@ -36,7 +36,7 @@ pub(crate) fn report_failure(
     let _ = writeln!(std::io::stderr().lock(), "<3>{record}");
 }
 
-fn diagnostic_cause(cause: &(dyn StdError + 'static)) -> Value {
+pub(crate) fn diagnostic_cause(cause: &(dyn StdError + 'static)) -> Value {
     if let Some(error) = cause.downcast_ref::<sqlx::Error>() {
         if let Some(database) = error.as_database_error() {
             let reason = ["no such table", "no such column", "database is locked"]

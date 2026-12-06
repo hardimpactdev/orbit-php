@@ -164,6 +164,8 @@ async fn receipt(node: i64, line: Value) -> laravel::Result<()> {
     advance(id, false).await
 }
 
+crate::families::engine_handler!(HANDLER);
+
 #[cfg(test)]
 mod tests {
     use super::*;

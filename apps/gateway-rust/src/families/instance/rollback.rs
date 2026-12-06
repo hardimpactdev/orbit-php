@@ -1449,6 +1449,9 @@ fn sha(value: &Value) -> laravel::Result<&str> {
         .ok_or_else(|| fail(INVALID))
 }
 
+crate::families::engine_handler!(handler!("instance.rollback", self));
+crate::families::local_plan!("instance.rollback.r1");
+
 #[cfg(test)]
 mod tests {
     use super::*;

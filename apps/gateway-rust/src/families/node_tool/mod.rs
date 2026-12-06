@@ -37,18 +37,6 @@ pub(crate) mod worker_known_hosts;
 mod worker_known_hosts_runtime;
 
 use scope::Scope;
-pub(super) const ENGINE_HANDLERS: &[super::EngineHandler] = &[
-    add::HANDLER,
-    worker_known_hosts_runtime::HANDLER,
-    update::HANDLER,
-    ssh_operations::HANDLER,
-    inventory::HANDLER,
-    agent_rekey::HANDLER,
-    role_remove::HANDLER,
-    converge::HANDLER,
-    remove::HANDLER,
-    role_relocate::worker::HANDLER,
-];
 
 pub(crate) fn register(routing: &mut Routing) {
     routing.api(|route| {

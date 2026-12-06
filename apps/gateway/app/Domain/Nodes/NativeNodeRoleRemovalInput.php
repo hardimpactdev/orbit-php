@@ -285,7 +285,7 @@ final readonly class NativeNodeRoleRemovalInput
     /** A catalogue rule in `ufw.ensure_rule`'s exact form, without its `ensure`.
      * @return array<string,mixed>
      */
-    private static function rule(UfwManagedRule $rule): array
+    public static function rule(UfwManagedRule $rule): array
     {
         $shape = $rule->shape;
         $route = ($rule->arguments[2] ?? null) === 'route';

@@ -1,0 +1,5 @@
+apps/gateway/app/Domain/Metrics/RustMetricsExporterRemoval.php metrics:exporter:disable
+apps/gateway/app/Domain/Metrics/MetricsReceiptProjections.php metrics:exporter:disable
+swamp/proof/metrics/exporter-disable.cases.yaml metrics:exporter:disable
+swamp/proof/runner/step_ops/metrics_exporter_disable.py metrics:exporter:disable
+swamp/workflows/workflow-operation-metrics-exporter-disable.yaml metrics:exporter:disable

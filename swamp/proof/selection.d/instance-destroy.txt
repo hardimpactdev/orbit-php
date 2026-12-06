@@ -1,0 +1,14 @@
+# The workspace work read that gates instance:destroy's Remove (docs/cli/instance/container/work-read-engine.mmd): the signed
+# executor read, today's SSH reader and the Conn calls that use them. Case work-read-before-remove.
+apps/gateway-rust/src/families/instance_fleet/instance_destroy.rs instance:destroy
+swamp/proof/instance/destroy.cases.yaml                  instance:destroy
+apps/gateway/app/Infrastructure/Instances/ContainerWorkspaceRead.php instance:destroy
+apps/gateway/app/Domain/Engine/NodeReadBus.php           instance:destroy
+apps/gateway/app/Infrastructure/Engine/DeadlineRequest.php instance:destroy
+apps/gateway/extensions/conn/src/Domain/ConnInstanceWorkState.php instance:destroy
+apps/agent/crates/instance/src/work.rs                   instance:destroy
+apps/gateway/app/Domain/Instances/InstanceDestroyEngineFlow.php instance:destroy
+swamp/ansible/instance-container-destroy.yml             instance:destroy
+swamp/workflows/workflow-operation-database-destroy.yaml instance:destroy
+swamp/workflows/workflow-operation-instance-destroy.yaml instance:destroy
+swamp/ansible/instance/destroy-git.py                    instance:destroy

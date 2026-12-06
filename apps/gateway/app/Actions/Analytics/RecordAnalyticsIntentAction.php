@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Actions\Analytics;
 
 use App\Actions\Operations\StartOperationAction;
-use App\Domain\Analytics\AnalyticsDisableInput;
 use App\Domain\Analytics\AnalyticsEnableInput;
 use App\Domain\Analytics\AnalyticsHostname;
 use App\Domain\Analytics\AnalyticsPlausibleCredentials;
@@ -41,25 +40,25 @@ final readonly class RecordAnalyticsIntentAction
      * @param  list<string>  $hosts
      * @param  list<array<string,mixed>>  $goals
      */
-    public function execute(Instance $instance, bool $enabled, array $hosts = [], string $timezone = 'Europe/Amsterdam', array $goals = []): Operation
+    public function execute(Instance $instance, array $hosts = [], string $timezone = 'Europe/Amsterdam', array $goals = []): Operation
     {
         $analytics = AnalyticsTrackingUpstream::node();
-        if ($enabled && ! $analytics instanceof Node) {
+        if (! $analytics instanceof Node) {
             throw new ResourceOperationException('analytics.role_missing', 'Analytics requires an active analytics role.', 409);
         }
         $owner = $instance->unsetRelation('routes')->authoritativeRoute();
-        if ($enabled && ! $owner instanceof Route) {
+        if (! $owner instanceof Route) {
             throw new ResourceOperationException('analytics.domain_required', 'Analytics requires an authoritative Instance domain.', 422);
         }
-        $desired = $enabled ? ($hosts === [] ? [AnalyticsTrackingHosts::defaultFor($owner->domain)] : $hosts) : [];
+        $desired = $hosts === [] ? [AnalyticsTrackingHosts::defaultFor($owner->domain)] : $hosts;
         foreach ($desired as $host) {
             if (AnalyticsTrackingHosts::reason($host) !== null) {
                 throw new ResourceOperationException('analytics.host_invalid', 'The tracking hostname is invalid.', 422);
             }
         }
 
-        return DB::transaction(function () use ($instance, $enabled, $desired, $timezone, $goals, $owner, $analytics): Operation {
-            $kind = $enabled ? 'analytics.enable' : 'analytics.disable';
+        return DB::transaction(function () use ($instance, $desired, $timezone, $goals, $owner, $analytics): Operation {
+            $kind = 'analytics.enable';
             if (($replay = app(OperationIdempotency::class)->replay($kind)) !== null) {
                 return $replay;
             }
@@ -70,34 +69,21 @@ final readonly class RecordAnalyticsIntentAction
             }
             $binding = $this->settings->get(new SettingScope(SettingScopeType::Gateway), "analytics.site.{$instance->id}");
             $nodeId = $analytics->id ?? $instance->node_id;
-            $input = $this->capture($instance, $analytics, $owner, $binding, $existing, $enabled, $desired, $timezone, $goals);
+            $input = $this->capture($instance, $analytics, $owner, $binding, $existing, $desired, $timezone, $goals);
 
-            if ($enabled) {
-                $rust = app(RustAnalyticsEnable::class);
-                if (($plan = $rust->plan($owner, $analytics, $input)) !== null) {
-                    $operation = $rust->admit($instance, $nodeId, $input, $plan);
-                    if ($operation->wasRecentlyCreated) {
-                        $this->enableCredentials($input);
-                    }
-
-                    return $operation;
-                }
-            }
-
-            // R1: an Instance without tracking hosts has nothing to withdraw, so disabling ends at once with no run.
-            if (! $enabled && $existing === []) {
-                $operation = $this->operations->record($kind, 'instance', $instance->id, $nodeId, $input,
-                    self::detachResult($input),
-                    'operator', request()->attributes->getString('orbit.request_id'));
+            $rust = app(RustAnalyticsEnable::class);
+            if (($plan = $rust->plan($owner, $analytics, $input)) !== null) {
+                $operation = $rust->admit($instance, $nodeId, $input, $plan);
                 if ($operation->wasRecentlyCreated) {
-                    $this->tracking->complete($operation);
+                    $this->enableCredentials($input);
                 }
 
                 return $operation;
             }
+
             $operation = $this->operations->execute($kind, 'instance', $instance->id, $nodeId, $input,
                 'operator', request()->attributes->getString('orbit.request_id'));
-            if ($enabled && $operation->wasRecentlyCreated) {
+            if ($operation->wasRecentlyCreated) {
                 app(AnalyticsPublicationHold::class)->acquire($operation);
                 $reference = ValidatedData::object(ValidatedData::object($operation->input['execution_secrets'])['plausible_credentials']);
                 app(SwampCommandStep::class)->executionCopy(ValidatedData::string($reference['vault']), ValidatedData::string($reference['key']),
@@ -120,77 +106,36 @@ final readonly class RecordAnalyticsIntentAction
     }
 
     /**
-     * Capture the record-only shape while the private Rust listener holds the SQLite writer.
-     *
-     * @return array{node_id:int,input:array<string,mixed>}|null
-     */
-    public function captureRecordOnlyDisable(Instance $instance, string $binding): ?array
-    {
-        $site = json_decode($binding, true);
-        if (! is_array($site) || array_filter(array_keys($site), is_int(...)) !== []) {
-            return null;
-        }
-        $existing = $this->tracking->snapshot($instance);
-        if ($existing !== []) {
-            return null;
-        }
-        $analytics = AnalyticsTrackingUpstream::node();
-        $owner = $instance->unsetRelation('routes')->authoritativeRoute();
-
-        return [
-            'node_id' => $analytics->id ?? $instance->node_id,
-            'input' => $this->capture($instance, $analytics, $owner, $binding, $existing, false, [], '', []),
-        ];
-    }
-
-    /**
      * @param  list<array<string,mixed>>  $existing
      * @param  list<string>  $desired
      * @param  list<array<string,mixed>>  $goals
      * @return array<string,mixed>
      */
-    private function capture(Instance $instance, ?Node $analytics, ?Route $owner, ?string $binding, array $existing, bool $enabled, array $desired, string $timezone, array $goals): array
+    private function capture(Instance $instance, ?Node $analytics, ?Route $owner, ?string $binding, array $existing, array $desired, string $timezone, array $goals): array
     {
         $previous = $binding === null ? null : json_decode($binding, true, flags: JSON_THROW_ON_ERROR);
         $nodeId = $analytics->id ?? $instance->node_id;
         $assignment = $analytics?->roles()->where('role', 'analytics')->where('status', 'active')->first();
 
         $input = [
-            'instance_id' => $instance->id, 'instance_node_id' => $instance->node_id, 'enabled' => $enabled,
+            'instance_id' => $instance->id, 'instance_node_id' => $instance->node_id, 'enabled' => true,
             'assignment_id' => $assignment?->id, 'base_url' => $analytics === null ? null : 'https://'.AnalyticsHostname::Value,
-            'site' => $enabled ? ['domain' => $owner?->domain, 'previous_domain' => is_array($previous) ? ($previous['domain'] ?? null) : null, 'timezone' => $timezone, 'goals' => $goals] : $previous,
+            'site' => ['domain' => $owner?->domain, 'previous_domain' => is_array($previous) ? ($previous['domain'] ?? null) : null, 'timezone' => $timezone, 'goals' => $goals],
             'previous_binding' => $binding, 'owner' => $owner === null ? null : $this->tracking->identity($owner),
             'hosts' => $desired, 'tracking_snapshot' => $existing,
             'dns_node_ids' => PrivateDnsPublicationNodes::query()->pluck('id')->all(),
         ];
-        $intent = new Operation(['kind' => $enabled ? 'analytics.enable' : 'analytics.disable', 'target_type' => 'instance',
+        $intent = new Operation(['kind' => 'analytics.enable', 'target_type' => 'instance',
             'target_id' => $instance->id, 'node_id' => $nodeId, 'input' => $input]);
         $beforeSites = app(DevelopmentSiteRepository::class)->all();
         $plan = $this->tracking->materialize($intent);
         $input['tracking'] = $plan;
         $input['certificates'] = $plan['certificates'];
         $input['participant_node_ids'] = array_values(array_unique([$nodeId, ...$plan['caddy_node_ids'], ...$plan['dns_node_ids']]));
-        if ($enabled) {
-            $input['native_enable'] = app(AnalyticsEnableInput::class)->capture($plan, $beforeSites,
-                ValidatedData::object($input['site']), ValidatedData::string($input['base_url']));
-            $input['execution_secrets'] = ['plausible_credentials' => ['vault' => 'orbit-control-inputs', 'key' => 'analytics-plausible-'.Str::uuid()]];
-        } else {
-            $input['native_disable'] = app(AnalyticsDisableInput::class)->capture($plan, $beforeSites,
-                is_array($previous) ? ValidatedData::object($previous) : null);
-        }
+        $input['native_enable'] = app(AnalyticsEnableInput::class)->capture($plan, $beforeSites,
+            ValidatedData::object($input['site']), ValidatedData::string($input['base_url']));
+        $input['execution_secrets'] = ['plausible_credentials' => ['vault' => 'orbit-control-inputs', 'key' => 'analytics-plausible-'.Str::uuid()]];
 
         return $input;
-    }
-
-    /**
-     * @param  array<string,mixed>  $input
-     * @return array<string,mixed>
-     */
-    public static function detachResult(array $input): array
-    {
-        $site = is_array($input['site']) ? $input['site'] : [];
-
-        return ['ready' => true, 'enabled' => false, 'detached' => true,
-            'domain' => $site['domain'] ?? null, 'timezone' => $site['timezone'] ?? null];
     }
 }

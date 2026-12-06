@@ -839,6 +839,9 @@ fn conn_target(container: &Value, outputs: &Outputs) -> laravel::Result<Value> {
     )
 }
 
+crate::families::engine_handler!(HANDLER);
+crate::families::local_plan!(PLAN);
+
 #[cfg(test)]
 #[expect(
     clippy::items_after_test_module,

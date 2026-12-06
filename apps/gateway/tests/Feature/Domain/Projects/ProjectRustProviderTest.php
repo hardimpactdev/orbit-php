@@ -75,7 +75,6 @@ it('pins the authenticated native result before waking the Project worker', func
         'watched_pr_url' => $kind === 'project.observe' ? $pr : null, 'watched_pr_state' => 'open',
     ]);
     $capture = match ($kind) {
-        'project.detect' => ['manifests' => ['commit' => $head, 'manifests' => [], 'changed' => [], 'fetch' => '']],
         'project.observe' => ['maintenance' => [
             'project_id' => 32, 'requests' => [], 'resume_group_ids' => [],
             'findings_refresh' => ['status' => 'refreshed', 'revision' => '73a1e6af-1db2-49e5-ae67-d5de086832ba'],
@@ -107,9 +106,7 @@ it('pins the authenticated native result before waking the Project worker', func
             return Operation::query()->where('kind', $kind)->latest('id')->firstOrFail();
         }
         $url = '/api/v1/projects/'.$project->id;
-        $response = $kind === 'project.detect'
-            ? $this->postJson($url.'/maintenance/inspect')
-            : $this->postJson($url.'/pr-merge', ['pull_request' => 42, 'head_sha' => $head], ['Idempotency-Key' => $worker ? 'merge-worker' : 'merge-stock']);
+        $response = $this->postJson($url.'/pr-merge', ['pull_request' => 42, 'head_sha' => $head], ['Idempotency-Key' => $worker ? 'merge-worker' : 'merge-stock']);
 
         return Operation::query()->findOrFail($response->assertAccepted()->json('data.id'));
     };
@@ -176,9 +173,6 @@ it('pins the authenticated native result before waking the Project worker', func
         ->and($operation->error_code)->toBeNull()
         ->and($operation->result)->toEqual($stock->result)
         ->and($operation->lock_key)->toBeNull();
-    if ($kind === 'project.detect') {
-        expect($inspection->fresh()->source_commit)->toBe($head);
-    }
     if ($kind === 'project.observe') {
         expect($group->fresh()->watched_pr_state)->toBe('closed')
             ->and($group->fresh()->watched_pr_number)->toBe(42);
@@ -186,12 +180,9 @@ it('pins the authenticated native result before waking the Project worker', func
     $sequence = $operation->sequence;
     $proof->deliverStart($operation);
     expect($operation->refresh()->sequence)->toBe($sequence);
-    if ($kind !== 'project.detect') {
-        expect($admit(true)->id)->toBe($operation->id);
-    }
+    expect($admit(true)->id)->toBe($operation->id);
     expect(Operation::query()->where('kind', $kind)->count())->toBe(2);
 })->with([
-    'unchanged Detect' => ['project.detect'],
     'Observe without a findings index' => ['project.observe'],
     'PR merge refusal' => ['project.pr_merge', false, true],
     'PR merge receipt' => ['project.pr_merge'],

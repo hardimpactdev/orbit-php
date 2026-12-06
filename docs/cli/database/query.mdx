@@ -18,7 +18,7 @@ orbit database:query <slug> <sql> [--write] [--idempotency-key=KEY] [--json]
 | --- | --- |
 | `--write` | Allow a write statement. Omission returns `database.write_required` for write SQL. |
 
-A stacked statement returns `database.sql_multiple_statements`. SQLite runs on the linked Node and returns `database.sqlite_node_required` without one. Read queries return at most 500 rows and set `truncated` when more exist. With `--write`, the command follows an Operation and returns its affected row count; it does not return result rows. `--write` is permission, not proof that rows changed.
+A stacked statement returns `database.sql_multiple_statements`. A read runs on an executor as the connection's user: the Database server's Node, the Gateway Node for a registered external database, or the file's Node, as its owner, for SQLite. Read queries return at most 500 rows and set `truncated` when more exist. With `--write`, the command follows an Operation and returns its affected row count; it does not return result rows. `--write` is permission, not proof that rows changed.
 
 Human output shows the write permission, the reported row count, and a truncation warning after the rows. It shows SQL null as `NULL` and an empty string as `""`. JSON keeps `write`, `row_count`, `truncated`, and the exact cell values.
 

@@ -826,3 +826,6 @@ pub(crate) async fn seal_owned_destroy(
         "sqlite": snapshot["sqlite"],
     }))
 }
+
+// Rust broadcasts the Activity of these commands (firewall_notices::activity_hooks).
+crate::firewall_notices::activity_command!("database:destroy");

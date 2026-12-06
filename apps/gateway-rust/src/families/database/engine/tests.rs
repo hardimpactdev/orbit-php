@@ -226,7 +226,7 @@ async fn cancellation_after_read_prevents_the_next_order() {
 }
 
 #[tokio::test]
-async fn bound_terminal_receipt_waits_for_atomic_projection_and_can_be_replayed() {
+async fn bound_terminal_receipt_qualifies_and_accepts_replay() {
     let file = tempfile::NamedTempFile::new().unwrap();
     setup(&file).scope(async || {
         admit().await;
@@ -251,18 +251,53 @@ async fn bound_terminal_receipt_waits_for_atomic_projection_and_can_be_replayed(
         assert_eq!(current().await.previous, Some(json!("observed")));
         let replay = json!({"status":"refused","reason":"replayed_nonce","operation":"1:ensure","first":result});
         db.query("update operations set cancel_requested_at='requested'").statement().await.unwrap();
-        db.query("create trigger reject_projection before delete on resource
-                  begin select raise(abort,'fixture projection'); end").statement().await.unwrap();
-        assert!(on_receipt(&DEFINITION, 9, replay.clone()).await.is_err());
-        let unfinished = current().await;
-        assert_eq!(unfinished.step.status, "sent");
-        assert_eq!(unfinished.op.lock_key.as_deref(), Some("process:1"));
-        db.query("drop trigger reject_projection").statement().await.unwrap();
         on_receipt(&DEFINITION, 9, replay.clone()).await.unwrap();
         on_receipt(&DEFINITION, 9, replay).await.unwrap();
         assert_eq!(db.query("select count(*) from resource").scalar::<i64>().await.unwrap(), Some(0));
         assert_eq!(db.query("select result from operations where status='succeeded' and lock_key is null and sequence=1")
             .scalar::<String>().await.unwrap(), Some(json!({"backend":"absent"}).to_string()));
+    }).await;
+}
+
+#[tokio::test]
+async fn projection_error_settles_after_one_receipt() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    setup(&file).scope(async || {
+        admit().await;
+        let db = gateway_db().unwrap();
+        db.query("update operation_engine_steps set status='done',output=?,done_ms=? where name='inspect'")
+            .bind(json!("observed").to_string()).bind(bus::now_ms()).statement().await.unwrap();
+        published("ensure").await;
+        db.query("update operation_engine_steps set resend_at_ms=0 where name='ensure'")
+            .statement().await.unwrap();
+        assert_eq!(next(&current().await, bus::now_ms(), true), Next::Send);
+
+        let definition = Definition {
+            project: |tx, _, proof| Box::pin(async move {
+                tx.query("delete from resource where id=1").statement().await?;
+                Err(bus::fail(format!("fixture projection rejected {proof}")))
+            }),
+            ..DEFINITION
+        };
+        let code = "engine.projection_failed";
+        let receipt = json!({
+            "status":"applied","operation":"1:ensure","target":"9","action":"docker.container.ensure","changes":1
+        });
+        on_receipt(&definition, 9, receipt.clone()).await.unwrap();
+
+        let settled = db.query("select result from operations where status='failed' and error_code=?
+                             and failed_step='Remove fixture' and lock_key is null and sequence=1")
+            .bind(code).scalar::<String>().await.unwrap();
+        assert_eq!(settled, Some(json!({"error_code":code}).to_string()));
+        assert_eq!(db.query("select error_code from resource where id=1")
+            .scalar::<String>().await.unwrap().as_deref(), Some(code));
+
+        advance(&definition, 1, true).await.unwrap();
+        on_receipt(&definition, 9, receipt).await.unwrap();
+        assert_eq!(db.query("select sends from operation_engine_steps where name='ensure' and status='failed'
+                            and error_code=? and resend_at_ms is null and output is null and done_ms is not null")
+            .bind(code).scalar::<i64>().await.unwrap(), Some(1));
+        assert_eq!(db.query("select sequence from operations").scalar::<i64>().await.unwrap(), Some(1));
     }).await;
 }
 
@@ -479,6 +514,40 @@ fn only_the_imports_poll_is_an_order_outside_the_journal() {
     assert!(
         fleet_broadcast(import.kind)
             && fleet_broadcast(super::super::create::worker::KIND)
+            && fleet_broadcast(super::super::read::KIND)
             && !fleet_broadcast("database.test")
     );
+}
+
+#[test]
+fn the_read_step_may_run_outside_the_journal_only_for_reads() {
+    let read = &super::super::read::ENGINE;
+    let step = &read.steps[1];
+    assert_eq!(step.name, super::super::read::READ_STEP);
+    assert!(step.action.read_only());
+    let intent = json!({"container_port":5432,"host":"10.45.0.2","port":15432,"user":"shop","driver":"pgsql",
+        "database":"shop","mode":"tables","table":null});
+    let inspected = json!({"id":"c","started_at":"2026-12-06T00:00:00Z"});
+    assert!(order_input(read.kind, &read.steps[0], &intent, None).is_ok());
+    assert!(order_input(read.kind, step, &intent, Some(&inspected)).is_ok());
+    assert!(order_input("database.test", step, &intent, Some(&inspected)).is_err());
+}
+
+#[test]
+fn an_external_read_runs_only_its_read_step() {
+    let read = &super::super::read::ENGINE;
+    let intent = json!({"external":true,"host":"db.example.com","port":5432,"user":"shop","driver":"pgsql",
+        "database":"shop","mode":"query","table":null});
+    let steps = steps_for(read, &intent);
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].name, super::super::read::READ_STEP);
+    let order = order_input(read.kind, &steps[0], &intent, None).unwrap();
+    assert_eq!(
+        order["external"],
+        json!({"host":"db.example.com","port":5432,"user":"shop"})
+    );
+    assert!(order.get("run").is_none());
+    let managed = json!({"container_port":5432,"host":"10.45.0.2","port":15432,"user":"shop","driver":"pgsql",
+        "database":"shop","mode":"tables","table":null});
+    assert_eq!(steps_for(read, &managed).len(), 2);
 }

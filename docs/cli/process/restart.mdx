@@ -16,6 +16,12 @@ On a container Instance, a Process whose definition the Project removed answers 
 
 ### Executor path
 
-On the Gateway engine, a restart of a host systemd unit or a host Docker container, of a Node Process or an app-dev Instance Process on a non-production Node, is two signed orders on the Process's Node. `systemd.unit.read` or `docker.container.read` reads the run in place: the unit's `InvocationID` or the container's ID and start time. The parity `systemd.unit.restart` or `docker.container.restart` carries that run, applies the boot policy (disabled for an on-demand Process), and restarts only while the Process still runs it. It records its attempt before it calls the runtime, so a lost receipt or a resend never restarts twice. Its read-back requires the Process active or running on a new run. A dev-server Process (`vp-dev`, `vite`), a Process of an Instance outside app-dev, a unit in an Instance container, a Gateway release-container Process, a Node's host Horizon unit, any Process on an app-prod Node or a Node the Gateway's roles do not place in development, and a Node whose agent does not report both actions stay on Swamp. A failure records `operation.native_failed` as the Swamp flow does. The run holds the Process lock until its terminal receipt, and another Operation on the Process is refused `operation.target_busy` meanwhile. The nested-fleet proof is `swamp/proof/process/restart.cases.yaml`. When the Gateway engine does not admit the whole Operation, it runs the Swamp flow above.
+A plain Node-owned systemd unit or Docker container uses the Rust executor to restart. The first signed order captures the unit invocation or the container ID and start time. The second restarts that run. Receipt replay preserves the same run fence. A Node Service or custom proxy keeps its existing endpoint.
+
+Orbit returns `409 process.executor_unavailable` before recording an Operation when the executor cannot run the plan. An open control holds the Process until its terminal receipt. A competing Operation returns `operation.target_busy`.
+
+Instance-owned Processes, dev servers, production Nodes and release targets, and host Horizon units keep their existing control paths.
+
+The standalone fleet proof runs with `python3 swamp/proof/runner/runner.py job process:restart`.
 
 <div className="flow-at" data-chart="process/engine/restart"></div>

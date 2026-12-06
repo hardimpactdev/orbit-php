@@ -1,0 +1,5 @@
+apps/gateway-rust/src/families/database/public_destroy.rs database:destroy
+apps/gateway-rust/src/families/database/destroy.rs       database:destroy
+apps/gateway-rust/src/families/database/destroy/**       database:destroy
+swamp/proof/database/destroy.cases.yaml                  database:destroy
+apps/agent/crates/host/src/sql_destroy*.rs               database:destroy

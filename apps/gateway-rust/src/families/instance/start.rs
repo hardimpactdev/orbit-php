@@ -1244,6 +1244,8 @@ fn online(probe: &Value, roles: &[&str]) -> bool {
         && operator_key
 }
 
+crate::families::engine_handler!(handler!("instance.start", self));
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1368,6 +1370,49 @@ mod tests {
             on_failure: 0,
             success: Some("output".into()),
         }
+    }
+
+    #[test]
+    fn preboot_accepts_a_native_btrfs_inner_volume() {
+        let devices = json!({
+            "root": {"type": "disk", "path": "/", "pool": "outer"},
+            "eth0": {"type": "nic", "network": "instances", "security.acls": "shared", "security.acls.default.egress.action": "reject"},
+            "inner-pool": {"type": "disk", "pool": "outer", "path": "/srv/inner-pool", "source": "inner-42"},
+        });
+        let mut input = json!({
+            "container": {"project": "nested", "name": "instance-42", "root_disk_pool": "outer", "network": "instances",
+                "allowed_devices": devices, "config": {},
+                "inner_volume": {"name": "inner-42", "size": "0GiB", "config": {"security.shifted": "true"}}},
+            "rust_start": {"target": "7"},
+        });
+        input["container"]["allowed_devices"]["root"]["size"] = json!("40GiB");
+        let steps = [
+            receipt(
+                "outer",
+                "incus.instance.read",
+                json!({"status": "Stopped", "config": {}, "expanded_config": {}, "expanded_devices": devices}),
+            ),
+            receipt("pool", "incus.pool.read", json!({"driver": "btrfs"})),
+            receipt(
+                "root-volume",
+                "incus.volume.read",
+                json!({"state": "present", "config": {}}),
+            ),
+            receipt(
+                "inner-volume",
+                "incus.volume.read",
+                json!({"state": "present", "config": {"security.shifted": "true", "size": "0GiB"}}),
+            ),
+        ];
+        assert!(
+            matches!(next(&input, &steps).unwrap(), Next::Step { name, .. } if name == "discard")
+        );
+
+        input["container"]["inner_volume"]["config"]["zfs.block_mode"] = json!("true");
+        assert!(matches!(
+            next(&input, &steps).unwrap(),
+            Next::Fail(NETWORK_UNSAFE)
+        ));
     }
 
     #[test]

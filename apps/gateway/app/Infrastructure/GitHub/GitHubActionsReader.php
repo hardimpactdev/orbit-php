@@ -37,7 +37,16 @@ final readonly class GitHubActionsReader
     /** Runs and jobs per page, GitHub's largest page. */
     private const int PerPage = 100;
 
-    public function __construct(private GitHubAppStore $apps, private CommandDeadline $deadline) {}
+    public function __construct(
+        private GitHubAppStore $apps,
+        private CommandDeadline $deadline,
+        private ?GitHubActionsRateLimit $rateLimit = null,
+    ) {}
+
+    public function withCollectorRateLimit(): self
+    {
+        return new self($this->apps, $this->deadline, new GitHubActionsRateLimit);
+    }
 
     /** The API path of a repository, `/repos/<owner>/<name>`. */
     public static function repositoryPath(GitHubRepository $repository): string
@@ -340,9 +349,10 @@ final readonly class GitHubActionsReader
 
     private function failure(Response $response): GitHubActionsUnavailable
     {
-        $limited = $response->status() === 403
+        $limited = $response->status() === 429 || ($response->status() === 403
             && ($response->header('x-ratelimit-remaining') === '0'
-                || str_contains(strtolower($response->toPsrResponse()->getBody()->read(4096)), 'secondary rate limit'));
+                || $response->header('retry-after') !== ''
+                || str_contains(strtolower($response->toPsrResponse()->getBody()->read(4096)), 'secondary rate limit')));
 
         return new GitHubActionsUnavailable($response->status(), rateLimited: $limited);
     }
@@ -358,6 +368,7 @@ final readonly class GitHubActionsReader
         ?array $payload,
         float $timeout,
     ): Generator {
+        $this->rateLimit?->check();
         $stream = null;
 
         try {
@@ -372,9 +383,12 @@ final readonly class GitHubActionsReader
             $stream = $response->toPsrResponse()->getBody();
 
             if (! $response->successful()) {
-                throw $this->failure($response);
+                $failure = $this->failure($response);
+                $this->rateLimit?->observe($response, $failure->rateLimited);
+                throw $failure;
             }
 
+            $this->rateLimit?->observe($response, false);
             $read = 0;
 
             while (! $stream->eof()) {

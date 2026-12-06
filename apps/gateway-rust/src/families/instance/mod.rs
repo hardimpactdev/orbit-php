@@ -1,52 +1,18 @@
-pub(crate) mod admission;
-pub(crate) mod alias_intents;
-pub(crate) mod clone;
-mod completion;
-pub(crate) mod create;
-mod default_readiness;
-pub(crate) mod environment;
-pub(crate) mod migrate;
-pub(crate) mod native_destroy;
-pub(crate) mod registration_route;
-mod removal_inventory;
-pub(crate) mod restore;
-pub(crate) mod seed_copy;
-pub(crate) mod transfer;
-
-mod connection_environment;
-mod deploy;
-mod mail_update;
-mod node_service_detach;
-mod rollback;
-mod server_switch;
-mod stability;
-mod start;
-
-use super::{EngineHandler, receipt_plan};
-use receipt_plan::Next;
-
-pub(crate) const LOCAL_PLANS: &[&str] = &[
-    "instance.connection_environment.r1",
-    "instance.deploy.r1",
-    "instance.mail_update.r1",
-    "instance.node_service_detach.r1",
-    "instance.rollback.r1",
-    "instance.server_switch.r1",
-];
-
+/// The engine handler of a receipt-plan operation of this family: its `next` step drives the shared receipt plan.
+/// Each operation declares it in its own module: `engine_handler!(handler!("instance.deploy", self))`.
 macro_rules! handler {
     ($kind:literal, $operation:ident) => {
-        EngineHandler {
+        $crate::families::EngineHandler {
             supports: |kind| kind == $kind,
             advance: |id, deadline| {
-                Box::pin(receipt_plan::advance_plan(
+                Box::pin($crate::families::receipt_plan::advance_plan(
                     id,
                     deadline,
                     Some($operation::next),
                 ))
             },
             on_receipt: |node, line| {
-                Box::pin(receipt_plan::on_receipt_plan(
+                Box::pin($crate::families::receipt_plan::on_receipt_plan(
                     node,
                     line,
                     Some($operation::next),
@@ -56,18 +22,28 @@ macro_rules! handler {
     };
 }
 
-pub(super) const ENGINE_HANDLERS: &[EngineHandler] = &[
-    handler!("instance.connection_environment", connection_environment),
-    handler!("instance.deploy", deploy),
-    handler!("instance.mail_update", mail_update),
-    handler!("instance.node_service_detach", node_service_detach),
-    handler!("instance.rollback", rollback),
-    handler!("instance.server_switch", server_switch),
-    handler!("instance.start", start),
-    seed_copy::HANDLER,
-    clone::HANDLER,
-    create::HANDLER,
-    migrate::HANDLER,
-    restore::HANDLER,
-    transfer::HANDLER,
-];
+pub(crate) mod admission;
+pub(crate) mod alias_intents;
+pub(crate) mod clone;
+mod completion;
+mod connection_environment;
+pub(crate) mod create;
+mod default_readiness;
+mod deploy;
+pub(crate) mod environment;
+mod mail_update;
+pub(crate) mod migrate;
+pub(crate) mod native_destroy;
+mod node_service_detach;
+pub(crate) mod registration_route;
+mod removal_inventory;
+pub(crate) mod restore;
+mod rollback;
+pub(crate) mod seed_copy;
+mod server_switch;
+mod stability;
+mod start;
+pub(crate) mod transfer;
+
+use super::receipt_plan;
+use receipt_plan::Next;

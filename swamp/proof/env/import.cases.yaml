@@ -24,6 +24,21 @@ uncovered:
   "case:rewritten-mid-read": "Needs a .env rewritten between two 32 KiB range reads. Every range must name the first range's size and digest (instance_fleet/env_import.rs `File::matches`), or the import fails env.import_unconfirmed."
   "case:root-placement": "A placement whose execution user is root needs a Node whose SSH user is root. The Rust read guards uid 0 as any other owner; host_placement's unit test covers the admitted root placement."
 
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  env-import:
+    summary: >-
+      As fresh-fleet. The cases' own setup plants labelled host checkouts on app-dev and clones app-dev's default onto app-prod through
+      instance:clone, so the cases run one after another.
+    # The production clone took 71 s in a migration clone; x 1.5 plus the reset and setup bounds, rounded up.
+    budget_seconds: 3000
+  env-import-release:
+    summary: >-
+      As fresh-fleet, apart from env-import: a production Instance on app-prod that serves a release (production_release), and an
+      env-import batch holds a production Instance of the same Project on app-prod with no release.
+    # The production clone and deploy took about 2 minutes; x 1.5 plus the reset and setup bounds, rounded up.
+    budget_seconds: 2400
+
 cases:
 
   - id: host-checkout-imports

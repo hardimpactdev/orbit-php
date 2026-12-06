@@ -1,0 +1,12 @@
+apps/cli/app/Commands/Nodes/AddNodeRoleCommand.php       node:role:add
+apps/cli/app/Commands/Nodes/FollowsNodeRoleOperations.php node:role:add
+apps/gateway/app/Actions/Nodes/AdmitNodeRoleOperationAction.php node:role:add
+apps/gateway/app/Http/Requests/Nodes/AddNodeRoleRequest.php node:role:add
+apps/gateway/app/Domain/Nodes/NativeNodeRoleAddInput.php node:role:add
+apps/gateway/app/Domain/Nodes/NativeNodeRoleRuntimeInput.php node:role:add
+apps/gateway/app/Domain/Nodes/NodeRoleDirectProjection.php node:role:add
+packages/php-sdk/src/Requests/Nodes/AddNodeRoleRequest.php node:role:add
+swamp/workflows/workflow-operation-node-role-add.yaml    node:role:add
+swamp/ansible/operation-node-role-add.yml                node:role:add
+swamp/ansible/tasks/role-*.yml                           node:role:add
+swamp/proof/node/role-add.cases.yaml                     node:role:add

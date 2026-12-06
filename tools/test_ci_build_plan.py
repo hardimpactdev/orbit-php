@@ -428,7 +428,7 @@ class BuildPlanTest(unittest.TestCase):
                 self.assertFalse(self.proof_run([path], selection))
 
     def test_the_moved_rust_gateway_selects_its_fleet_command_cases(self):
-        selection = (plan.ROOT / 'swamp/proof/selection.txt').read_text()
+        selection = plan.selection_of_checkout()
         for path in ('apps/gateway-rust/src/firewall_list.rs', 'apps/gateway-rust/swamp/service-packaging/probe'):
             with self.subTest(path=path):
                 self.assertTrue(self.proof_run([path], selection))
@@ -457,6 +457,30 @@ class BuildPlanTest(unittest.TestCase):
         self.assertFalse(plan.select(['apps/gateway/app/Domain/Operations/OperationIntent.php'])['proof_run'])
         self.assertNotIn('proof_run', plan.select(['swamp/proof/selection.txt'])['jobs'])
         self.assertNotIn('proof-run', plan.JOBS)
+
+
+class SelectionFragmentsTest(unittest.TestCase):
+    BASE = '** skip\n# @include selection.d/*.txt\n**/*.md skip\n'
+
+    def test_fragments_follow_the_include_line_in_name_order_before_the_docs_skips(self):
+        text = plan.selection_with_fragments(self.BASE, [('b-two.txt', 'b.py b:two\n'), ('a-one.txt', 'a.py a:one')])
+        self.assertEqual([line for line in text.splitlines() if not line.startswith('#')], ['** skip', 'a.py a:one', 'b.py b:two', '**/*.md skip'])
+        self.assertTrue(plan.proof_run(['a.py'], text))
+        self.assertFalse(plan.proof_run(['a.md'], text))
+
+    def test_an_older_list_without_the_include_line_takes_no_fragments(self):
+        self.assertEqual(plan.selection_with_fragments('** skip\n', []), '** skip\n')
+        with self.assertRaisesRegex(ValueError, 'proof.selection_invalid'):
+            plan.selection_with_fragments('** skip\n', [('a-one.txt', 'a.py a:one\n')])
+
+    def test_a_glob_lives_in_one_place(self):
+        for fragments in ([('a-one.txt', 'x.py a:one\n'), ('b-two.txt', 'x.py b:two\n')], [('a-one.txt', '** a:one\n')]):
+            with self.subTest(fragments=fragments), self.assertRaisesRegex(ValueError, 'repeats the glob'):
+                plan.selection_with_fragments(self.BASE, fragments)
+
+    def test_a_fragment_name_is_lower_case_txt(self):
+        with self.assertRaisesRegex(ValueError, 'lower-case'):
+            plan.selection_with_fragments(self.BASE, [('A.TXT', 'a.py a:one\n')])
 
 
 class RegistryFastSelectionTest(unittest.TestCase):

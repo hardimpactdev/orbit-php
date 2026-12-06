@@ -26,6 +26,7 @@ cases = [
   "the Gateway role and bootstrap create /run/orbit from the tmpfiles rule before the scheduler starts",
   "node.add and node.converge apply the same update policy from the intent",
   "node.add and node.converge reconcile the system bus before the agent starts",
+  "the agent phase clears the agent's start limit before it starts the agent, and fails only on a real reset failure",
   "the system bus check passes on a socket and names the unreachable bus otherwise",
   "the update policy creates the missing folders and writes each file with its mode once, and sets the daily timers from the intent",
   "the Tool helper runs with the pinned Deno of the Swamp Node, not with the binary that prepares the input",
@@ -45,7 +46,7 @@ cases = [
   "a hand converge selects the recorded CLI release",
 ]
 file = "swamp/tests/node_converge_ansible_test.ts"
-cost = 141 # ESTIMATE: 6s for the system bus cases (about 3s locally x 2.1), previous 135s: 3s for the Homebrew prefix rule case (about 1s locally x 2.1), previous 132s: previous 106s plus 17s for the privileged refresh case and the added literal round-trip and eligibility cases (about 8s locally x 2.1), plus 9s for the binary-key verification case (about 4s locally x 2.1).
+cost = 147 # ESTIMATE: 6s for the start-limit reset case (three local plays, about 3s locally x 2.1), previous 141s: 6s for the system bus cases (about 3s locally x 2.1), previous 135s: 3s for the Homebrew prefix rule case (about 1s locally x 2.1), previous 132s: previous 106s plus 17s for the privileged refresh case and the added literal round-trip and eligibility cases (about 8s locally x 2.1), plus 9s for the binary-key verification case (about 4s locally x 2.1).
 inputs = [
   "apps/gateway/resources/machine-software/core.yaml",
   "bin/swamp-shape-gate",

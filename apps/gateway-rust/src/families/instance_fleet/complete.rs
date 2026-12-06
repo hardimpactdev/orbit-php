@@ -198,6 +198,9 @@ pub(super) async fn advance(id: i64, deadline: bool) -> laravel::Result<()> {
     Ok(())
 }
 
+crate::families::local_plan!(PLAN);
+crate::families::local_plan!(SERVICES_PLAN);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,3 +245,9 @@ mod tests {
         }
     }
 }
+
+crate::families::engine_handler!(crate::families::EngineHandler {
+    supports: |kind| kind == KIND,
+    advance: |id, deadline| Box::pin(advance(id, deadline)),
+    on_receipt: |node, line| Box::pin(receipt(node, line)),
+});

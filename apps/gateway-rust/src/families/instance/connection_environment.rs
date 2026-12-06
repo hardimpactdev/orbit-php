@@ -331,3 +331,6 @@ pub(super) fn refresh_units(
     }
     Ok(None)
 }
+
+crate::families::engine_handler!(handler!("instance.connection_environment", self));
+crate::families::local_plan!("instance.connection_environment.r1");

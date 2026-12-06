@@ -32,35 +32,13 @@ apps/gateway-rust/src/firewall*.rs                firewall:allow firewall:deny f
 apps/gateway-rust/src/route*.rs                   route:create route:update route:destroy
 apps/gateway-rust/src/families/core_ops/route*.rs   route:create route:update route:destroy
 apps/gateway-rust/src/families/core_ops/process*.rs process:start process:restart
-apps/gateway-rust/src/families/core_ops/schedule_enable.rs process:start
-apps/gateway-rust/src/families/instance/create.rs   instance:create
-apps/gateway-rust/src/families/instance/clone.rs    instance:clone
-apps/gateway-rust/src/families/instance/migrate.rs  instance:migrate
-apps/gateway-rust/src/families/instance_fleet/complete.rs instance:complete
-apps/gateway-rust/src/families/instance_fleet/instance_destroy.rs instance:destroy
-apps/gateway-rust/src/families/instance_fleet/instance_fleet_worker.rs instance:fleet
 apps/gateway-rust/src/families/instance_fleet/power.rs instance:sleep instance:wake
-apps/gateway-rust/src/families/instance_fleet/register.rs instance:register
-apps/gateway-rust/src/families/instance_fleet/unregister.rs instance:unregister
-apps/gateway-rust/src/families/instance_fleet/wake.rs instance:wake
 apps/gateway-rust/src/families/core_ops/websocket_admission.rs  websocket:app:create websocket:app:destroy websocket:app:rotate websocket:sync
-apps/gateway-rust/src/families/core_ops/websocket_admission/rotation.rs  websocket:app:rotate
 apps/gateway-rust/src/families/database/import.rs  none: database:import has no runnable fleet cases yet (swamp/proof/database/import.cases.yaml has cases: [])
 apps/gateway-rust/src/families/database/public_create.rs  database:create database:destroy
-apps/gateway-rust/src/families/instance_fleet/env_import.rs  env:import
-apps/gateway/app/Actions/Instances/StartInstanceEnvironmentImportAction.php  env:import
+apps/gateway-rust/src/families/database/public_sql.rs  database:query database:import
 apps/gateway-rust/src/families/core_ops/analytics_update.rs  analytics:update
 apps/agent/crates/docker/src/process*.rs                      analytics:update
-apps/gateway-rust/src/families/database/create.rs  database:create
-apps/gateway-rust/src/families/database/create/**  database:create
-apps/gateway-rust/src/families/database/public_destroy.rs  database:destroy
-apps/gateway-rust/src/families/database/destroy.rs  database:destroy
-apps/gateway-rust/src/families/database/destroy/**  database:destroy
-apps/gateway-rust/src/families/core_ops/vault_public.rs  vault:setup
-apps/gateway-rust/src/families/core_ops/vault_worker.rs  vault:setup
-apps/gateway-rust/src/families/core_ops/vault_session.rs  vault:setup
-apps/gateway-rust/src/families/core_ops/vault_result.rs  vault:setup
-apps/gateway-rust/swamp/service-packaging/**       gateway:release:deploy
 apps/gateway-rust/swamp/release/**                 skip
 
 # Swamp code that no case covers yet is listed as uncovered and does not fail the run.
@@ -69,46 +47,22 @@ swamp/**                                         none: no case yet
 # The firewall commands. Shared code lists every command that uses it.
 swamp/extensions/behaviors/operations/firewall/**          firewall:allow firewall:deny firewall:remove
 swamp/ansible/tasks/firewall*.yml                          firewall:allow firewall:deny firewall:remove
-swamp/proof/firewall/allow.cases.yaml                      firewall:allow
-swamp/proof/firewall/deny.cases.yaml                       firewall:deny
-swamp/proof/firewall/list.cases.yaml                       firewall:list
-swamp/proof/firewall/remove.cases.yaml                     firewall:remove
-swamp/proof/database/create.cases.yaml                     database:create
-swamp/proof/env/import.cases.yaml                          env:import
-swamp/proof/analytics/update.cases.yaml                    analytics:update
-swamp/proof/database/destroy.cases.yaml                    database:destroy
-swamp/proof/vault/setup.cases.yaml                         vault:setup
-tools/swamp-proof-guest/vault-facts.php                    vault:setup
+tools/swamp-proof-guest/vault-facts.php                    vault:setup vault:sync vault:destroy
 tools/swamp-proof-guest/vault-seed.mjs                     vault:setup
-swamp/ansible/files/gateway-web/orbit-bw-install           vault:setup
-swamp/ansible/files/gateway-web/orbit-bw/**                vault:setup
-swamp/proof/websocket/app-create.cases.yaml                websocket:app:create
-swamp/proof/websocket/app-destroy.cases.yaml               websocket:app:destroy
-swamp/proof/websocket/app-rotate.cases.yaml                websocket:app:rotate
-swamp/proof/websocket/sync.cases.yaml                      websocket:sync
-# process:create of a Node-owned systemd Process on the executor (slice A1): its admission, plan and settlement.
-swamp/proof/process/create.cases.yaml                      process:create
-apps/gateway/app/Domain/Processes/RustProcessLifecycle.php  process:create
-apps/agent/crates/host/src/file.rs                         process:create
+# The Vault engine worker and the pinned CLI serve vault:setup, vault:sync and vault:destroy; each command's own lines are in selection.d/.
+apps/gateway-rust/src/families/core_ops/vault_public.rs  vault:setup vault:sync vault:destroy
+apps/gateway-rust/src/families/core_ops/vault_worker.rs  vault:setup vault:sync vault:destroy
+apps/gateway-rust/src/families/core_ops/vault_session.rs vault:setup vault:sync vault:destroy
+apps/gateway-rust/src/families/core_ops/vault_result.rs  vault:setup vault:sync
+swamp/ansible/files/gateway-web/orbit-bw-install         vault:setup vault:sync vault:destroy
+# The case steps and checker of vault:sync that the vault:destroy cases also use.
+swamp/proof/runner/step_ops/vault_sync.py                vault:sync vault:destroy
+tools/swamp-proof-guest/vault-items.py                   vault:sync vault:destroy
 # process:create of a Node Docker Process and a managed systemd environment (slice A2): the tag pull, and the sealed environment
 # the analytics replacement container shares.
-apps/agent/crates/docker/src/pull.rs                       process:create
 apps/agent/crates/docker/src/process*.rs                   analytics:update process:create
 apps/gateway-rust/src/families/core_ops/analytics_update.rs  analytics:update process:create
-# The retired proof routes answer 410 proof.retired (ADR 0277).
-apps/gateway/app/Http/Controllers/Api/RetiredProofController.php  proof:retired
-swamp/proof/proof/retired.cases.yaml                       proof:retired
 
-# conn:environment:renew on the signed executor (docs/cli/conn/environment-renew.mmd): its admission, plan, settlement and the guest
-# session primitive with the native Incus calls it uses.
-swamp/proof/conn/environment-renew.cases.yaml              conn:environment:renew
-apps/gateway-rust/src/families/conn_tasks/conn/public/renew.rs  conn:environment:renew
-apps/gateway-rust/src/families/conn_tasks/environment_renew.rs  conn:environment:renew
-apps/gateway/extensions/conn/src/Actions/AdmitConnRenewalAction.php  conn:environment:renew
-apps/gateway/extensions/conn/src/Domain/ConnRenewalPlan.php  conn:environment:renew
-apps/gateway/extensions/conn/src/Domain/ConnRenewalProjection.php  conn:environment:renew
-apps/agent/crates/host/src/guest_conn.rs                   conn:environment:renew
-apps/agent/crates/incus/src/local.rs                       conn:environment:renew
 # The Gateway and CLI code of the firewall commands. The cases of the other commands read firewall:list (`record`).
 apps/cli/app/Commands/Firewall/**                          firewall:allow firewall:deny firewall:list firewall:remove
 apps/cli/app/Support/CommandVocabulary/firewall.php        firewall:allow firewall:deny firewall:list firewall:remove
@@ -127,49 +81,14 @@ apps/gateway/routes/api/firewall.php                       firewall:allow firewa
 packages/php-sdk/src/Requests/Firewall/**                  firewall:allow firewall:deny firewall:list firewall:remove
 packages/php-sdk/src/Responses/Firewall/**                 firewall:allow firewall:deny firewall:list firewall:remove
 
-# The workspace work read that gates instance:destroy's Remove (docs/cli/instance/container/work-read-engine.mmd): the signed
-# executor read, today's SSH reader and the Conn calls that use them. Case work-read-before-remove.
-swamp/proof/instance/destroy.cases.yaml                             instance:destroy
-apps/gateway/app/Infrastructure/Instances/ContainerWorkspaceRead.php  instance:destroy
-apps/gateway/app/Domain/Engine/NodeReadBus.php                      instance:destroy
-apps/gateway/app/Infrastructure/Engine/DeadlineRequest.php          instance:destroy
-apps/gateway/extensions/conn/src/Domain/ConnInstanceWorkState.php   instance:destroy
-apps/agent/crates/instance/src/work.rs                              instance:destroy
-
-# instance:migrate, until the last checkout Instance has moved. Its cases are the refusals of the CLI and of the admission; its
-# Swamp code stays uncovered until a proof Node has the Instance pool.
-swamp/proof/instance/migrate.cases.yaml                             instance:migrate
-
-# instance:deploy of a production Instance that the production_release fixture clones, gives its deploy steps and deploys.
-swamp/proof/instance/deploy.cases.yaml                              instance:deploy
-
 # route:destroy on the signed executor, and the Route withdrawal of a clone's destroy. The Swamp withdrawal keeps its own lines below.
-swamp/proof/route/destroy.cases.yaml                                route:destroy
-swamp/proof/route/update.cases.yaml                                 route:update
-swamp/proof/instance/destroy.cases.yaml                             instance:destroy
 apps/gateway/app/Domain/Routes/RouteDestroyEngineFlow.php           route:destroy instance:destroy
-apps/gateway/app/Domain/Routes/RouteUpdateEngineFlow.php            route:update
-apps/gateway/app/Domain/Instances/InstanceDestroyEngineFlow.php     instance:destroy
 apps/agent/crates/route/**                                          route:destroy instance:destroy route:update
 apps/agent/crates/dns/**                                            route:destroy instance:destroy
 apps/agent/crates/host/src/sql_create*.rs                           database:create database:destroy
-apps/agent/crates/host/src/sql_destroy*.rs                          database:destroy
-apps/cli/app/Commands/Instances/MigrateInstanceCommand.php         instance:migrate
-apps/gateway/app/Actions/Instances/StartInstanceMigrateAction.php  instance:migrate
-apps/gateway/app/Http/Controllers/Api/InstanceMigrationsController.php  instance:migrate
-packages/php-sdk/src/Requests/Instances/MigrateInstanceRequest.php  instance:migrate
 
 # The Node family. List and show proofs cover shared paths; the remaining commands are reported as uncovered.
-swamp/ansible/tasks/node-ufw.yml                          node:converge
-swamp/ansible/files/node-ufw.py                           node:converge
-swamp/proof/node/converge.cases.yaml                      node:converge
-swamp/proof/node/agent-rekey.cases.yaml                   node:agent-rekey
-swamp/proof/node/base-inventory.cases.yaml                node:base-inventory
-swamp/proof/node/role-remove.cases.yaml                   node:role:remove
-apps/gateway-rust/src/families/node_tool/role_remove.rs  node:role:remove
-apps/gateway-rust/src/families/node_tool/inventory.rs  node:base-inventory
 apps/gateway/app/Actions/Nodes/AdmitNodeBaseInventoryAction.php  node:base-inventory
-swamp/proof/node/list.cases.yaml                          node:list
 apps/cli/app/Commands/Nodes/**                               node:access:add node:access:remove node:add node:converge node:list node:metrics node:remove node:role:add node:role:list node:role:relocate node:role:remove node:show node:update node:wireguard-key
 apps/cli/app/Support/CommandVocabulary/node.php              node:access:add node:access:remove node:add node:converge node:list node:metrics node:remove node:role:add node:role:list node:role:relocate node:role:remove node:show node:update node:wireguard-key
 apps/gateway/app/Actions/Nodes/**                            node:access:add node:access:remove node:add node:converge node:list node:metrics node:remove node:role:add node:role:list node:role:relocate node:role:remove node:show node:update node:wireguard-key
@@ -186,19 +105,7 @@ packages/php-sdk/src/Requests/Nodes/**                       node:access:add nod
 packages/php-sdk/src/Responses/Nodes/**                      node:access:add node:access:remove node:add node:converge node:list node:metrics node:remove node:role:add node:role:list node:role:relocate node:role:remove node:show node:update node:wireguard-key
 
 # Role addition and explicit role convergence share one native workflow and cases file.
-apps/cli/app/Commands/Nodes/AddNodeRoleCommand.php          node:role:add
-apps/cli/app/Commands/Nodes/FollowsNodeRoleOperations.php   node:role:add
-apps/gateway/app/Actions/Nodes/AdmitNodeRoleOperationAction.php  node:role:add
-apps/gateway/app/Http/Requests/Nodes/AddNodeRoleRequest.php  node:role:add
-apps/gateway/app/Domain/Nodes/NativeNodeRoleAddInput.php     node:role:add
-apps/gateway/app/Domain/Nodes/NativeNodeRoleRuntimeInput.php  node:role:add
-apps/gateway/app/Domain/Nodes/NodeRoleDirectProjection.php   node:role:add
-packages/php-sdk/src/Requests/Nodes/AddNodeRoleRequest.php  node:role:add
-swamp/workflows/workflow-operation-node-role-add.yaml       node:role:add
-swamp/ansible/operation-node-role-add.yml                   node:role:add
-swamp/ansible/tasks/role-*.yml                             node:role:add
 swamp/extensions/behaviors/operations/node-bootstrap/tool_setup_plan.ts  node:role:add
-swamp/proof/node/role-add.cases.yaml                        node:role:add
 
 # Shared recorded-read dependencies outside the Node-family directories.
 apps/gateway/app/Models/NodeAccess.php                     node:list node:show
@@ -207,8 +114,6 @@ apps/gateway/app/Domain/NodeFacts/NodeAgentLiveness.php     node:list node:show
 apps/gateway/app/Domain/NodeFacts/NodeAgentState.php        node:list node:show
 apps/gateway/app/Domain/AgentView/**                       node:list node:show
 apps/gateway/app/Infrastructure/AgentView/**               node:list node:show
-swamp/proof/node/show.cases.yaml                          node:show
-swamp/proof/node/update.cases.yaml                        node:update
 
 # Code that every command runs through: the Operation machinery of the Gateway, the CLI base classes and the SDK core. A proof runs only when a
 # command's own code or cases change (Nick, 2026-11-08), so shared code selects nothing; the next command change proves it.
@@ -298,168 +203,84 @@ packages/php-sdk/src/Responses/Operations/**               none: shared code; a 
 
 # Node execution of the four Instance lifecycle commands, including their child workflows and shipped assets.
 # CI warns while a command has no real success case; once it has one, missing real-case selection fails.
-swamp/ansible/instance-container-destroy.yml  instance:destroy
 swamp/ansible/instance-container.yml  instance:create instance:migrate
-swamp/ansible/instance-mail-update.yml  instance:migrate
-swamp/ansible/instance-migrate.yml  instance:migrate
 swamp/ansible/instance_bridge.py  instance:create instance:migrate
 swamp/ansible/instance_mail.py  instance:create instance:migrate
-swamp/ansible/instance_mail_line.py  instance:migrate
-swamp/ansible/instance_migrate_*.py  instance:migrate
-swamp/ansible/instance_migrate_files.py  instance:migrate
-swamp/ansible/instance_migrate_links.py  instance:migrate
 swamp/ansible/instance_network.py  instance:create instance:migrate
 swamp/ansible/instance-nic-filters.json  instance:create instance:migrate
 swamp/ansible/instance_node_runtime.py  instance:create instance:migrate
 swamp/ansible/instance_node_services.py  instance:create instance:migrate
-swamp/ansible/operation-instance-create.yml  instance:create
 swamp/ansible/route-create-site.yml  instance:clone instance:create
 swamp/ansible/route-withdraw.yml  instance:create instance:destroy
-swamp/ansible/schedule-logs.yml  instance:create
 swamp/ansible/tasks/address-node.yml  instance:clone instance:create instance:destroy instance:migrate
 swamp/ansible/tasks/caddy-publish.yml  instance:create instance:destroy
 swamp/ansible/tasks/instance-bridge-rules.yml  instance:create instance:migrate
 swamp/ansible/tasks/instance-container-handlers.yml  instance:create instance:migrate
 swamp/ansible/tasks/instance-container-phase.yml  instance:create instance:migrate
 swamp/ansible/tasks/instance-container-process.yml  instance:create instance:migrate
-swamp/ansible/tasks/instance-create-setup-step.yml  instance:create
-swamp/ansible/tasks/instance-mail-line.yml  instance:migrate
 swamp/ansible/tasks/instance-mail.yml  instance:create instance:migrate
 swamp/ansible/tasks/instance-migrate-*.yml  instance:migrate
-swamp/ansible/tasks/instance-migrate-discard.yml  instance:migrate
-swamp/ansible/tasks/instance-migrate-env-check.yml  instance:migrate
-swamp/ansible/tasks/instance-migrate-link-result.yml  instance:migrate
-swamp/ansible/tasks/instance-migrate-phase.yml  instance:migrate
 swamp/ansible/tasks/instance-migrate-process-ready.yml  instance:create instance:migrate
-swamp/ansible/tasks/instance-migrate-retire.yml  instance:migrate
-swamp/ansible/tasks/instance-migrate-retirement-check.yml  instance:migrate
 swamp/ansible/tasks/instance-migrate-schedule-check.yml  instance:create instance:migrate
 swamp/ansible/tasks/instance-migrate-schedules.yml  instance:create instance:migrate
 swamp/ansible/tasks/instance-network-nic-check.yml  instance:create instance:migrate
 swamp/ansible/tasks/instance-node-runtime.yml  instance:create instance:migrate
 swamp/ansible/tasks/route-access.yml  instance:clone instance:create
 swamp/ansible/templates/instance-migrate-schedule.j2  instance:create instance:migrate
-swamp/ansible/transport-exit-codes.json  instance:clone
 swamp/extensions/behaviors/operations/ansible-input/write.ts  instance:clone instance:create instance:destroy instance:migrate
 swamp/extensions/behaviors/operations/certificates/sign.ts  instance:clone instance:create instance:migrate
-swamp/extensions/behaviors/operations/instance-deploy/vp_requirements.ts  instance:clone
 swamp/extensions/behaviors/operations/instance-dev-command/assets.ts  instance:create instance:migrate
 swamp/extensions/behaviors/operations/instance-dev-command/complete_result.ts  instance:create instance:migrate instance:complete
 swamp/extensions/behaviors/operations/instance-dev-command/migrate_result.ts  instance:create instance:migrate
 swamp/extensions/behaviors/operations/instance-dev-command/result.ts  instance:create instance:migrate
-swamp/extensions/behaviors/operations/instance-lifecycle/source_identity.ts  instance:clone
-swamp/extensions/behaviors/operations/instance-lifecycle/source_profile.ts  instance:clone
-swamp/extensions/behaviors/operations/instance-source-command/assets.ts  instance:clone
 swamp/extensions/behaviors/operations/instance-t3/mod.ts  instance:create instance:migrate
-swamp/extensions/behaviors/operations/instance-vp-command/requirements.ts  instance:clone
-swamp/extensions/behaviors/operations/node-bootstrap/artifact_fetch_policy.ts  instance:clone
-swamp/extensions/behaviors/operations/node-bootstrap/tool_setup_assets.ts  instance:clone
-swamp/extensions/behaviors/operations/node-bootstrap/tool_setup_input.ts  instance:clone
 swamp/extensions/behaviors/operations/node-bootstrap/tool_setup_plan.ts  instance:clone node:role:add
 swamp/extensions/behaviors/operations/process-commands/assets.ts  instance:clone instance:create
 swamp/extensions/behaviors/operations/process-commands/inspection.ts  instance:clone instance:create
 swamp/extensions/behaviors/operations/process-commands/lifecycle-input.ts  instance:clone instance:create
 swamp/extensions/behaviors/operations/processes-schedules/container-input.ts  instance:clone instance:create
-swamp/extensions/behaviors/operations/processes-schedules/contract.ts  instance:clone
 swamp/extensions/behaviors/operations/processes-schedules/installation-input.ts  instance:clone instance:create
 swamp/extensions/behaviors/operations/processes-schedules/process-input.ts  instance:clone instance:create
 swamp/extensions/behaviors/operations/processes-schedules/required-mount-paths.ts  instance:clone instance:create
-swamp/extensions/behaviors/operations/processes-schedules/unit-templates.json  instance:clone
 swamp/extensions/behaviors/operations/routes/caddy-input.ts  instance:clone instance:create instance:destroy instance:migrate
 swamp/extensions/behaviors/operations/routes/mutation-command/assets.ts  instance:create instance:destroy instance:migrate
 swamp/extensions/behaviors/operations/routes/mutation-command/dns.ts  instance:create instance:destroy instance:migrate
 swamp/extensions/behaviors/operations/routes/publication-command/assets.ts  instance:create instance:destroy instance:migrate
 swamp/extensions/behaviors/operations/routes/publication-command/sections.ts  instance:create instance:destroy instance:migrate
 swamp/extensions/behaviors/operations/routes/update-command/result.ts  instance:create instance:destroy instance:migrate
-swamp/extensions/behaviors/operations/schedule-run/assets.ts  instance:clone
-swamp/extensions/behaviors/operations/tools/constraints.ts  instance:clone
-swamp/extensions/behaviors/operations/tools/contract.ts  instance:clone
-swamp/extensions/behaviors/operations/tools/homebrew.ts  instance:clone
-swamp/extensions/behaviors/operations/tools/native.ts  instance:clone
-swamp/extensions/behaviors/operations/tools/write.ts  instance:clone
-swamp/scripts/instance_clone*.py  instance:create
-swamp/scripts/instance_clone.py  instance:create
-swamp/scripts/instance_clone_guest.py  instance:create
-swamp/workflows/workflow-instance-clone-candidate.yaml  instance:clone
-swamp/workflows/workflow-instance-clone-check.yaml  instance:clone
 swamp/workflows/workflow-instance-clone-database-cleanup.yaml  instance:clone instance:create
 swamp/workflows/workflow-instance-clone-database-install.yaml  instance:clone instance:create
 swamp/workflows/workflow-instance-clone-database-snapshot.yaml  instance:clone instance:create
-swamp/workflows/workflow-instance-clone-environment.yaml  instance:clone
-swamp/workflows/workflow-instance-clone-runtime.yaml  instance:clone
-swamp/workflows/workflow-instance-clone-source.yaml  instance:clone
-swamp/workflows/workflow-node-artifact-fetch.yaml  instance:clone
-swamp/workflows/workflow-operation-database-create.yaml  instance:create
-swamp/workflows/workflow-operation-database-destroy.yaml  instance:destroy
-swamp/workflows/workflow-operation-instance-clone.yaml  instance:clone
-swamp/workflows/workflow-operation-instance-create.yaml  instance:create
-swamp/workflows/workflow-operation-instance-destroy.yaml  instance:destroy
-swamp/workflows/workflow-operation-instance-migrate.yaml  instance:migrate
-swamp/workflows/workflow-operation-process-container.yaml  instance:create
 swamp/workflows/workflow-operation-process-create.yaml  instance:clone instance:create
 swamp/workflows/workflow-operation-process-destroy.yaml  instance:clone instance:create instance:destroy
 swamp/workflows/workflow-operation-process-start.yaml  instance:create
 swamp/workflows/workflow-operation-process-vite.yaml  instance:clone instance:create
-swamp/workflows/workflow-operation-route-caddy-delta.yaml  instance:migrate
 swamp/workflows/workflow-operation-route-caddy.yaml  instance:clone instance:create
-swamp/workflows/workflow-operation-route-create.yaml  instance:create
-swamp/workflows/workflow-operation-route-php-delta.yaml  instance:migrate
-swamp/workflows/workflow-operation-schedule-create.yaml  instance:clone
-swamp/workflows/workflow-operation-tool-manager-setup.yaml  instance:clone
-swamp/workflows/workflow-route-certificate-publish.yaml  instance:migrate
-swamp/workflows/workflow-route-certificate-remove.yaml  instance:migrate
 swamp/workflows/workflow-route-create-csr.yaml  instance:clone instance:create
-swamp/workflows/workflow-route-create-dns.yaml  instance:create
-swamp/workflows/workflow-route-create-ingress.yaml  instance:create
 swamp/workflows/workflow-route-create-sign.yaml  instance:clone instance:create
 swamp/workflows/workflow-route-create-site.yaml  instance:clone instance:create
-swamp/workflows/workflow-route-dns-grace.yaml  instance:migrate
-swamp/workflows/workflow-route-dns-publish.yaml  instance:migrate
-swamp/workflows/workflow-route-environment-write.yaml  instance:migrate
 swamp/workflows/workflow-route-ingress-apply.yaml  instance:create instance:destroy instance:migrate
 swamp/workflows/workflow-route-lan-apply.yaml  instance:create instance:destroy instance:migrate
-swamp/workflows/workflow-route-mutation-forward.yaml  instance:migrate
-swamp/workflows/workflow-route-mutation-restore.yaml  instance:migrate
 swamp/workflows/workflow-route-withdraw-node.yaml  instance:create instance:destroy
 swamp/workflows/workflow-route-withdraw.yaml  instance:create instance:destroy
 
-swamp/ansible/instance/destroy-git.py  instance:destroy
-swamp/workflows/workflow-operation-task-sync-copy.yaml  task:sync
-swamp/ansible/tasks/task-instance-workspace-phase.yml  task:sync
-swamp/ansible/tasks/task-copy-base-names.yml  task:sync
-swamp/proof/task/sync.cases.yaml  task:sync
-apps/gateway/app/Domain/Tasks/TaskSyncEngineFlow.php  task:sync
-apps/agent/crates/instance/src/sync.rs  task:sync
-swamp/proof/task/cancel.cases.yaml  task:cancel
-swamp/proof/task/turn.cases.yaml  task:turn
-swamp/ansible/instance_container_files.py  task:turn
-apps/gateway/app/Domain/Tasks/TaskEnd.php  task:cancel
-apps/gateway/app/Domain/Tasks/TaskCancelIntent.php  task:cancel
 swamp/extensions/behaviors/operations/certificates/manifest.yaml  instance:clone instance:create instance:migrate
 swamp/extensions/behaviors/operations/instance-dev-command/manifest.yaml  instance:create instance:migrate
-swamp/extensions/behaviors/operations/instance-source-command/manifest.yaml  instance:clone
 swamp/extensions/behaviors/operations/instance-t3/manifest.yaml  instance:create instance:migrate
-swamp/extensions/behaviors/operations/instance-vp-command/manifest.yaml  instance:clone
 swamp/extensions/behaviors/operations/node-bootstrap/manifest.yaml  instance:clone node:role:add
 swamp/extensions/behaviors/operations/process-commands/manifest.yaml  instance:clone instance:create
 swamp/extensions/behaviors/operations/routes/mutation-command/manifest.yaml  instance:create instance:destroy instance:migrate
 swamp/extensions/behaviors/operations/routes/publication-command/manifest.yaml  instance:create instance:destroy instance:migrate
 swamp/extensions/behaviors/operations/routes/update-command/manifest.yaml  instance:create instance:destroy instance:migrate
-swamp/extensions/behaviors/operations/schedule-run/manifest.yaml  instance:clone
-swamp/extensions/behaviors/operations/tools/manifest.yaml  instance:clone
 
-# The process family on the signed executor: process:start's cases also prove process:stop and the Node-timer schedule:enable.
-swamp/proof/process/start.cases.yaml             process:start
+# The Process control workflows and their shared Gateway code.
 swamp/workflows/workflow-operation-process-start.yaml  instance:create process:start
-swamp/workflows/workflow-operation-process-stop.yaml   process:start
-apps/gateway/app/Domain/Processes/ProcessControl*.php  process:start process:restart
-apps/gateway/app/Domain/Schedules/ScheduleEnableEngineFlow.php  process:start
-# process:restart's cases prove the signed restart and its Swamp fallback.
-swamp/proof/process/restart.cases.yaml           process:restart
-swamp/workflows/workflow-operation-process-control.yaml  process:restart
+apps/gateway/app/Domain/Processes/ProcessControl*.php  process:start process:stop process:restart
+apps/gateway/app/Domain/Processes/RustProcessLifecycle.php process:create process:start process:stop process:restart
 
 # The proof tooling is shared code of every case; its own tests are not a proof.
 swamp/proof/selection.txt                        none: shared code; a proof runs only when a command's own code or cases change
+swamp/proof/selection.d/**                       none: shared code; a proof runs only when a command's own code or cases change
 swamp/proof/batches.yaml                         none: batch setup changes select their users by definition
 swamp/proof/runner/**                            none: shared code; a proof runs only when a command's own code or cases change
 swamp/proof/runner/tests/**                      skip
@@ -467,6 +288,10 @@ tools/swamp-proof-guest/**                       none: shared code; a proof runs
 
 # The firewall extension's tests prove nothing by themselves.
 swamp/extensions/behaviors/operations/firewall/*_test.ts   skip
+
+# Each operation's own lines live in swamp/proof/selection.d/<family>-<command>.txt, spliced in here in file name order, so
+# parallel operations never edit the same line. They win over every line above; the documentation skips below still win.
+# @include selection.d/*.txt
 
 # Documentation, charts and case descriptions need no proof, also inside the directories above. This block comes last so that it wins.
 **/*.md                                          skip

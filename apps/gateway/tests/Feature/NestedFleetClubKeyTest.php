@@ -25,6 +25,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
+use Tests\Support\InstancePool;
 use Tests\Support\SwampNodeFixture;
 
 uses(LazilyRefreshDatabase::class);
@@ -35,6 +36,7 @@ const FakeProofClubKey = 'fake-proof-club-key-0123456789';
 
 beforeEach(function (): void {
     Queue::fake();
+    InstancePool::answer();
     Cache::flush();
     $this->withoutMiddleware([RequireActiveWireGuardPeer::class, RequireNodeAccess::class]);
     $this->clubEnvironment = clubEnvironment();

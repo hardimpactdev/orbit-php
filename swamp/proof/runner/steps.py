@@ -2,6 +2,9 @@
 
 A step that cannot run raises `Infra`. A failure of a `setup` step makes the case `unrun`; in `act` and `expect` it fails the case.
 """
+import base64
+import errno
+import importlib
 import json
 import math
 import os
@@ -13,6 +16,7 @@ import time
 from pathlib import Path
 
 import fleet as fleet_module
+import registry
 import spec
 
 # The prompt driver and the ufw shim loop by nature, so they live with the guest programs, outside the Swamp-shape
@@ -23,7 +27,7 @@ import terminal  # noqa: E402
 LISTENER = (Path(__file__).resolve().parent / 'listener.py').read_text()
 PROBE = (Path(__file__).resolve().parent / 'probe.py').read_text()
 UFW_SHIM = (Path(__file__).resolve().parents[3] / 'tools/swamp-proof-guest/ufw-shim.sh').read_text()
-UFW_ROW = re.compile(r'^\[\s*(\d+)\]\s+(.+?)\s{2,}(ALLOW|DENY|REJECT|LIMIT)(?: IN| OUT| FWD)?\s{2,}(.+?)(?:\s+#\s*(.*))?$')
+UFW_ROW = re.compile(r'^\[\s*(\d+)\]\s+(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)(?: IN| OUT| FWD)?\s{2,}(.+?)(?:\s+#\s*(.*))?$')
 PROBE_SECONDS = 3
 SHIM_DIR = '/var/tmp/proof-ufw'
 IPV6_PREFIX = 'fd42:232:2::'   # a ULA /64 for the proof bridge; the host part is the last octet of the IPv4 address
@@ -94,6 +98,7 @@ def family_of(args, step, allowed=(4, 6)):
     return family
 
 
+@registry.step('listener', ('setup',), {'on'}, {'proto', 'family', 'ports', 'block'}, names_node=True)
 def listener(run, args):
     node, family = args['on'], family_of(args, 'listener')
     block = args.get('block')
@@ -143,6 +148,7 @@ def local_refusals(run, node, proto, family, numbers):
     return run.fleet.sh(node, f"for port in {' '.join(map(str, numbers))}; do {check} || echo $port; done").stdout.split()
 
 
+@registry.step('ufw_rule', ('setup',), {'on', 'action', 'proto', 'port'}, {'as', 'from', 'above', 'below', 'family', 'comment'}, names_node=True, expand=('proto', 'family'))
 def ufw_rule(run, args):
     family_of(args, 'ufw_rule', (4,))
     node, port, proto = args['on'], args['port'], protocols(args)[0]
@@ -210,6 +216,7 @@ def probe_result(run, source, target, args):
     return 'blocked' if result.returncode == 124 else 'refused'
 
 
+@registry.step('probe', spec.SECTIONS, {'from', 'to', 'port', 'expect'}, {'id', 'proto', 'family'}, lock='read', expand=('from', 'proto', 'port', 'family'))
 def probe(run, args):
     family = family_of(args, 'probe')
     if family == 6 and 'bridge6' not in run.fleet.nodes[args['to']]:
@@ -263,6 +270,7 @@ def skip_reasons(node):
             yield from skip_reasons(item)
 
 
+@registry.step('cli', ('setup', 'act'), {'run'}, {'forms', 'tty', 'expect', 'as', 'save'})
 def cli(run, args):
     expect = args.get('expect') or {}
     unknown = set(expect) - CLI_EXPECT
@@ -471,6 +479,7 @@ def matches(row, wanted):
                for key, value in wanted.items())
 
 
+@registry.step('ufw', ('expect',), {'on', 'rows'}, {'family', 'absent'}, lock='read', names_node=True)
 def ufw(run, args):
     node = args['on']
     text, rows = ufw_rows(run, node)
@@ -557,6 +566,7 @@ def in_order(label, rows, wanted):
     return failures
 
 
+@registry.step('record', ('expect',), {'list'}, {'node', 'where', 'count', 'min', 'order', 'args', 'section', 'via'}, lock='read', names_node=True)
 def record(run, args):
     if not {'count', 'min', 'order'} & set(args):
         raise Infra('record needs count, min or order')
@@ -571,6 +581,7 @@ def record(run, args):
     return failures + (in_order(label, found, args['order']) if 'order' in args else [])
 
 
+@registry.step('service', ('setup', 'act', 'expect'), {'on', 'name', 'state'}, set(), names_node=True)
 def service(run, args):
     """`active` or `inactive` checks a unit; `stop` and `start` change it; `pause` and `resume` freeze and thaw every process of
     the unit (SIGSTOP, SIGCONT) without restarting it. The case's cleanup starts a unit it stopped and resumes a unit it paused,
@@ -603,6 +614,7 @@ def service(run, args):
     return [] if done.stdout.strip() == args['state'] else [f'service {node} {args["name"]}: {done.stdout.strip()}, expected {args["state"]}']
 
 
+@registry.step('package', ('expect',), {'on', 'any'}, set(), lock='read', names_node=True)
 def package(run, args):
     node = nodes_of(run, 'package', args['on'])[0]
     for name in args['any']:
@@ -612,6 +624,7 @@ def package(run, args):
     return [f'package {node}: none of {args["any"]} is installed']
 
 
+@registry.step('ansible_changes', ('expect',), {'operation', 'phases', 'changed'}, set())
 def ansible_changes(run, args):
     command = ['runuser', '-u', 'orbit', '--', 'env', 'HOME=/home/orbit', 'ORBIT_HOME=/home/orbit/.orbit',
                'php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/ansible-recaps.php']
@@ -639,6 +652,7 @@ def check_ansible_changes(document, args):
     return failures
 
 
+@registry.step('doctor', ('expect',), {'node', 'drift'}, set(), lock='read', names_node=True)
 def doctor(run, args):
     node = args['node']
     run.sleep(run.acted + REPORT_SECONDS - time.time())
@@ -658,6 +672,7 @@ def nodes_of(run, step, value):
     return names
 
 
+@registry.step('agent_report', ('setup',), {'node'}, set(), lock='global')
 def agent_report(run, args):
     """Wait for one report of every agent after the change the case made. The agents report at a tick of 60 s whose phase is not
     known, so the wait is the same as the one of `doctor`; it is one call, whatever the number of Nodes."""
@@ -666,6 +681,7 @@ def agent_report(run, args):
     return []
 
 
+@registry.step('node_down', ('setup',), {'node'}, set(), lock='global')
 def node_down(run, args):
     """Stop the agent and SSH of a Node, then wait until the Gateway counts the agent as offline. The restore of `base` brings the Node back."""
     node = nodes_of(run, 'node_down', args['node'])
@@ -678,6 +694,7 @@ def node_down(run, args):
     return []
 
 
+@registry.step('node_access_remove', ('setup',), {'consumer', 'serving'}, set(), lock='global')
 def node_access_remove(run, args):
     """Remove the access of the consumer Node to the serving Node, with the CLI of the operator."""
     consumer = nodes_of(run, 'node_access_remove', args['consumer'])[0]
@@ -715,6 +732,7 @@ def executor_guest(run, payload):
         raise Infra('executor proof signer returned no JSON') from error
 
 
+@registry.step('executor_key', ('setup',), set(), set(), lock='global')
 def executor_key(run, args):
     """Make the proof-only key on the nested Gateway and pin its public half there (docs/reference/executor.md#proof-key). A new pin
     takes effect for the next Operation: the Gateway's config is cleared and Horizon restarted."""
@@ -733,13 +751,25 @@ RELAY = '/usr/local/libexec/orbit-executor'
 # How each caller reaches the executor's socket on the Node. Only `relay` is an allowed caller from a shell: the observer is the other.
 EXECUTOR_CALLERS = {
     'relay': f'sudo -n -u orbit-executor-relay {RELAY} relay',
-    'other_user': f'runuser -u nobody -- {RELAY} relay',
     'root_outside_observer': f'{RELAY} relay',
     'relay_other_program': ("runuser -u orbit-executor-relay -- python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); "
                             's.connect("/run/orbit-executor.sock"); s.sendall(sys.stdin.buffer.read() + b"\\n"); s.shutdown(socket.SHUT_WR); '
                             "sys.stdout.write(s.recv(65536).decode())'"),
 }
 
+
+# Report the kernel's connect result before the relay can wrap it as a generic I/O error.
+EXECUTOR_SOCKET_PROBE = shlex.join(['runuser', '-u', 'nobody', '--', 'python3', '-c', """
+import socket
+
+with socket.socket(socket.AF_UNIX) as connection:
+    try:
+        connection.connect('/run/orbit-executor.sock')
+    except OSError as error:
+        print(error.errno)
+    else:
+        print(0)
+"""])
 
 EXECUTOR_JOURNAL = '/var/lib/orbit/executor/journal'
 # A proof.noop finishes in milliseconds once the observer hands it over: after the last publish the step waits this long, once,
@@ -771,6 +801,7 @@ def json_line(line):
 EXECUTOR_ORDER_EXPIRY_MS = 5000
 
 
+@registry.step('executor_publish', ('act', 'expect'), {'on', 'operation', 'expect'}, {'count', 'tamper', 'replay'})
 def executor_publish(run, args):
     """Publish signed proof.noop orders as `executor-order` on the Node's channel through the nested Gateway's own signer and
     publisher, so they reach the executor only through the observer (ADR 0266 slice 2). `tamper` makes one order security test's
@@ -840,6 +871,7 @@ def executor_runs(run, node, operation):
     return [record.get('operation') for record in executor_done(run, node)].count(operation)
 
 
+@registry.step('executor_round_trip', ('act', 'expect'), {'on', 'operation'}, {'count'})
 def executor_round_trip(run, args):
     """`count` round trips on the waiting request's path (ADR 0266 slice 3), one after another, through the nested Gateway's proof
     support: each records an `executor.proof` Operation, publishes its signed order as `executor-order`, and waits for the result
@@ -875,11 +907,22 @@ def first_result(line):
     return {key: value for key, value in (line or {}).items() if key not in ('repeat', 'node_clock_ms')}
 
 
+@registry.step('executor_power', ('act', 'expect'), {'on', 'instance', 'operation'}, {'action', 'vite_port'})
 def executor_power(run, args):
     """One signed sleep/discard on a durable proof Operation, with an independent read of its on-Node receipt.
-    A real clone fixture with T3/Vite is required by the case; it is not created or reset by this step."""
+    When given a Vite port, confirm the clone's T3 service is active and Vite serves its client before sending the order."""
     node = nodes_of(run, 'executor_power', args['on'])[0]
     action = args.get('action', 'sleep')
+    if 'vite_port' in args:
+        instance, port = int(args['instance']), int(args['vite_port'])
+        command = shlex.join(['incus', '--project', 'orbit-instances', 'exec', f'instance-{instance}', '--',
+                              'sh', '-ec', 'systemctl is-active --quiet t3 && exec curl "$@"', 'sh',
+                              '--noproxy', '*', '--fail', '--silent', '--show-error', '--max-time', '2', '--retry', '5',
+                              '--retry-connrefused', '--retry-max-time', '15', '--output', '/dev/null',
+                              f'http://127.0.0.1:{port}/@vite/client'])
+        ready = run.fleet.sh(node, command, timeout=30)
+        if ready.returncode:
+            raise Infra(f'executor power: T3 or Vite is not ready in Instance {instance}: {ready.stderr.strip()[-200:]}')
     answer = executor_guest(run, {'mode': 'power', 'node': run.fleet.nodes[node]['node_id'],
                                  'instance': args['instance'], 'action': action})
     line = answer.get('line') or {}
@@ -896,7 +939,8 @@ def executor_power(run, args):
     if action == 'sleep':
         read = run.fleet.sh(node, f'cat {base}/receipt.json')
         if read.returncode:
-            raise Infra('executor power: no readable sleep receipt')
+            reason = line.get('code') or answer.get('status')
+            raise Infra(f'executor power: no readable sleep receipt for Operation {operation} ({reason})')
         receipt = json.loads(read.stdout)
         answer['receipt'] = receipt
         if receipt.get('sleep') != 'frozen' or receipt.get('plan') != 'ready' or receipt.get('residual_anon_bytes', 1 << 63) > 32 << 20:
@@ -914,6 +958,7 @@ def executor_power(run, args):
     return failures
 
 
+@registry.step('executor_lost_result', ('act', 'expect'), {'on', 'operation'}, set())
 def executor_lost_result(run, args):
     """A lost result recovered by a repeat (ADR 0266 slice 3). The proof support runs one `executor.proof` order, drops its hand-off
     from Valkey, and shows that a new waiting request then times out. It then signs a new order, with a new nonce, for the same
@@ -938,11 +983,22 @@ def executor_lost_result(run, args):
     return failures + ([] if runs == 1 else [f'executor {node}: Operation {operation} ran {runs} times, not once'])
 
 
+@registry.step('executor_order', ('act', 'expect'), {'on', 'operation', 'expect'}, {'as', 'nonce', 'save'})
 def executor_order(run, args):
     """Sign one proof.noop order for the Node and hand it to the executor as one caller. `expect` names the result line's fields, or
     `refused_caller` with the executor's logged refusal code (an empty reply), or `connect: denied` for a user the socket's mode
     refuses."""
     node = nodes_of(run, 'executor_order', args['on'])[0]
+    caller = args.get('as', 'relay')
+    expect = args['expect']
+    if caller == 'other_user' and expect == {'connect': 'denied'}:
+        done = run.fleet.sh(node, EXECUTOR_SOCKET_PROBE)
+        run.evidence_text(f'executor-{caller}-{args["operation"]}.txt', done.stdout + done.stderr)
+        if done.returncode == 0 and done.stdout.strip() == str(errno.EACCES):
+            return []
+        return [f'executor {node} {caller}: expected connect EACCES, got exit {done.returncode}, errno {done.stdout.strip()!r}']
+    if caller not in EXECUTOR_CALLERS:
+        raise Infra(f'executor_order: unknown caller or expectation for {caller}')
     node_id = run.fleet.nodes[node]['node_id']
     payload = {'mode': 'order', 'node': node_id, 'operation': args['operation']}
     if 'nonce' in args:
@@ -950,16 +1006,9 @@ def executor_order(run, args):
     signed = executor_guest(run, payload)
     if 'save' in args:
         run.names[args['save']] = signed['nonce']
-    caller = args.get('as', 'relay')
-    if caller not in EXECUTOR_CALLERS:
-        raise Infra(f'executor_order: unknown caller {caller}')
     since = run.fleet.sh(node, 'date -u +%Y-%m-%dT%H:%M:%S').stdout.strip()
     done = run.fleet.sh(node, EXECUTOR_CALLERS[caller], stdin_text=signed['order'])
     run.evidence_text(f'executor-{caller}-{args["operation"]}.txt', done.stdout + done.stderr)
-    expect = args['expect']
-    if 'connect' in expect:
-        refused = done.returncode != 0 and 'ermission denied' in done.stderr
-        return [] if refused else [f'executor {node} {caller}: connect not denied: exit {done.returncode} {done.stderr[-200:]}']
     if 'refused_caller' in expect:
         failures = [] if done.stdout.strip() == '' else [f'executor {node} {caller}: a refused caller got a reply: {done.stdout[-200:]}']
         log = run.fleet.sh(node, shlex.join(['journalctl', '-u', 'orbit-executor.service', '--since', since, '--no-pager', '-o', 'cat']))
@@ -975,6 +1024,7 @@ def executor_order(run, args):
     return failures
 
 
+@registry.step('node_fixture', ('setup',), {'kind', 'as'}, {'consumer', 'serving', 'rule'}, lock='global')
 def node_fixture(run, args):
     if args['kind'] == 'retained' and not all(key in args for key in ('consumer', 'serving')):
         raise Infra('a retained Node fixture needs consumer and serving Nodes')
@@ -989,6 +1039,7 @@ def node_fixture(run, args):
     return []
 
 
+@registry.step('recorded_request', ('act',), {'node', 'caller', 'expect'}, {'agent', 'age'}, lock='global')
 def recorded_request(run, args):
     """An audited HTTP-kernel request, with optional request-local agent view and clock for exact boundaries."""
     payload = {'mode': 'request', **{key: value for key, value in args.items() if key != 'expect'}}
@@ -1033,6 +1084,7 @@ def without_port(provider, entries, port):
     return sorted(entries)
 
 
+@registry.step('unchanged', ('expect',), {'since'}, {'except', 'what', 'request'}, lock='read')
 def unchanged(run, args):
     if args['since'] != 'act':
         raise NotBuilt('unchanged supports since: act only')
@@ -1058,16 +1110,19 @@ def take_baseline(run, steps):
                     run.baseline[provider] = snapshot(run, provider)
 
 
+@registry.step('ufw_concurrency', ('expect',), {'on'}, set(), lock='global')
 def ufw_concurrency(run, args):
     root = Path(__file__).resolve().parents[3]
     guest = root / 'tools/swamp-proof-guest/ufw_concurrency.py'
-    manifest = json.loads((root / 'apps/gateway/resources/agent/frozen-manifest.json').read_text())
+    # Converge installs the proof's candidate delivery, which may be a build of the checkout.
+    manifest, _, _ = fleet_module.candidate_delivery()
     digest = manifest['artifacts']['linux-x86_64']['sha256']
     done = run.fleet.sh(args['on'], f'python3 - {shlex.quote(digest)}', timeout=175, stdin_text=guest.read_text())
     run.evidence_text('ufw-concurrency.txt', done.stdout + done.stderr)
     return ['Concurrent routes failed the saved and live rule proof'] if done.returncode else []
 
 
+@registry.step('ufw_delete', ('setup', 'negative'), {'on', 'to'}, {'from'}, names_node=True)
 def ufw_delete(run, args):
     """Delete the rows of the target that match `to` and `from`, to break an effect on purpose."""
     node = args['on']
@@ -1082,6 +1137,7 @@ def ufw_delete(run, args):
     return []
 
 
+@registry.step('ipv6_addresses', ('setup',), {'nodes'}, set(), lock='global')
 def ipv6_addresses(run, args):
     """Give each Node an IPv6 address on the interface of its bridge address, then check that the Nodes reach each other."""
     nodes = args['nodes']
@@ -1156,6 +1212,7 @@ def role_firewall_fault(run, node, *, clear=False):
         run.role_firewall_faults.add(node)
 
 
+@registry.step('fault', ('setup', 'act'), set(), {'on', 'command', 'fail_after', 'phase', 'clear'}, names_node=True)
 def fault(run, args):
     if args.get('clear'):
         if set(args) != {'clear'}:
@@ -1184,6 +1241,7 @@ def fault(run, args):
     return []
 
 
+@registry.step('busy_node', ('setup',), {'on'}, {'command', 'seconds'}, names_node=True)
 def busy_node(run, args):
     """Hold one firewall write on the Node: the shim stalls its ufw writes behind a lock, and a real `firewall:allow` of a spare port
     starts and waits there. The Gateway holds the Node's firewall target for that Operation until `cleanup` releases the lock."""
@@ -1216,6 +1274,7 @@ def clone_fixture(run, args, lane='CloneLane', module='clone_lifecycle', anonymo
     return []
 
 
+@registry.step('route_fixture', ('setup',), {'repository', 'branch'}, {'project_type', 'root'}, lock='global')
 def route_fixture(run, args):
     from clone_lifecycle import ProofFailure
     from route_lifecycle import RouteLane
@@ -1229,6 +1288,8 @@ def route_fixture(run, args):
     return []
 
 
+# conn:environment:renew: a clone whose create registered its server (names `env`, `instance`), and the facts a renewal changes.
+@registry.step('renew_fixture', ('setup',), {'repository', 'branch'}, {'sibling'}, lock='global')
 def renew_fixture(run, args):
     """conn:environment:renew's fixture (tools/swamp-proof-guest/conn_renew.py): a clone whose create registered its container server
     with the Gateway, and the names `env` (its environment id) and `instance`."""
@@ -1237,6 +1298,7 @@ def renew_fixture(run, args):
     return conn_renew.setup(run, fleet_module, args)
 
 
+@registry.step('renew_facts', ('setup', 'expect'), set(), {'expect', 'after', 'cleanup_seconds', 'save'})
 def renew_facts(run, args):
     """What a renewal changes, with no session in it: the Gateway's row of the fixture's server, whether its stored session works at
     the server, the sessions the server lists, and the exec output files the Node's Incus keeps for the container. `after` adds
@@ -1257,6 +1319,22 @@ def renew_facts(run, args):
     return [f'renew_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
 
 
+@registry.step('conn_restart_history', ('setup',), set(), set())
+def conn_restart_history(run, args):
+    """Case input: a completed restart from before the routes were retired."""
+    run.names['historical_restart'] = run.clone_lane.plant_restart_history()
+    return []
+
+
+@registry.step('conn_restart_facts', ('setup', 'expect'), set(), {'expect', 'save'})
+def conn_restart_facts(run, args):
+    """The registered fixture server's live invocation and the restart Operations and orders on its Node."""
+    facts = run.clone_lane.restart_facts()
+    for path, name in (args.get('save') or {}).items():
+        run.names[name] = json_value(facts, path)
+    return [f'conn_restart_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
+
+
 def clone_step(method):
     def step(run, args):
         from clone_lifecycle import ProofFailure, ProofInfrastructure
@@ -1271,6 +1349,153 @@ def clone_step(method):
     return step
 
 
+# The project:maintenance:inspect proof (swamp/proof/project/maintenance-inspect.cases.yaml): a stub forge and registry inside the nested
+# Gateway, the fixture Project of the checked-in policy, and the facts an inspection leaves.
+DETECT_PROJECT = 900001
+DETECT_REPOSITORY = 'https://github.com/orbit--proof/detect-fixture.git'
+DETECT_STATE = '/run/orbit-forge-stub'
+DETECT_FACTS = 'tools/swamp-proof-guest/detect-facts.php'
+DETECT_ORIGINS = ('--github-api=http://127.0.0.1:18080', '--packagist=http://127.0.0.1:18081', '--npm-registry=http://127.0.0.1:18082')
+
+
+def detect_helper(run, request, what):
+    """One call of tools/swamp-proof-guest/detect-facts.php in the nested Gateway, as its managed user: its JSON answer."""
+    command = (f'cd {fleet_module.NODE_CHECKOUT}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
+               f'php {fleet_module.NODE_CHECKOUT}/{DETECT_FACTS}')
+    done = run.fleet.sh('gateway', command, timeout=120, stdin_text=json.dumps(request))
+    lines = done.stdout.strip().splitlines()
+    if done.returncode or not lines:
+        raise Infra(f'{what}: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-300:]}')
+    try:
+        return json.loads(lines[-1])
+    except json.JSONDecodeError:
+        raise Infra(f'{what}: not a JSON answer: {done.stdout.strip()[-300:]}') from None
+
+
+def detect_artisan(run, words, what):
+    command = (f'cd {fleet_module.NODE_CHECKOUT}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
+               + shlex.join(['php', 'artisan', '--no-ansi', '--no-interaction', *words]))
+    done = run.fleet.sh('gateway', command, timeout=120)
+    run.calls += 1
+    run.evidence_text(f'artisan-{run.calls}.txt', f'$ php artisan {shlex.join(words)}\nexit {done.returncode}\n{done.stdout}{done.stderr}')
+    if done.returncode:
+        raise Infra(f'{what}: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-300:]}')
+    return done.stdout
+
+
+def detect_stub(run, head, releases, reset_log):
+    """Start the stub forge once (case input, an outside service) and set the head and release set it serves."""
+    checkout = fleet_module.NODE_CHECKOUT
+    state = json.dumps({'head': head, 'releases': releases})
+    command = f"""set -eu
+install -d -o orbit -g orbit -m 0755 {DETECT_STATE}
+install -d -m 0755 /var/lib/orbit-proof
+install -d -o orbit -g orbit -m 0700 /var/lib/orbit-proof/detect
+printf '%s' {shlex.quote(state)} > {DETECT_STATE}/state.json
+{'rm -f ' + DETECT_STATE + '/requests.log' if reset_log else ':'}
+touch {DETECT_STATE}/requests.log
+if ! ss -ltn | grep -q '127.0.0.1:18080 '; then
+  nohup python3 {checkout}/swamp/proof/runner/forge_stub.py {checkout}/swamp/proof/project/detect {DETECT_STATE} > {DETECT_STATE}/stub.out 2>&1 &
+  for i in $(seq 1 50); do ss -ltn | grep -q '127.0.0.1:18080 ' && exit 0; sleep 0.1; done
+  echo 'the stub forge did not start'; cat {DETECT_STATE}/stub.out; exit 1
+fi"""
+    done = run.fleet.sh('gateway', command, timeout=60)
+    if done.returncode:
+        raise Infra(f'detect_fixture stub: {(done.stdout + done.stderr).strip()[-300:]}')
+
+
+@registry.step('detect_fixture', ('setup',), set(), {'head', 'releases', 'reset_log', 'credentials'}, lock='global')
+def detect_fixture(run, args):
+    """Setup for the inspection cases. Product paths: the `project` family and the project.detect engine kind on the nested Gateway
+    (base selection, as metrics_fixture selects its family), the forge origins through `php artisan gateway:forges`, and maintenance
+    turned on through POST projects/{id}/maintenance/enable. Case inputs (labelled in the cases file): the stub forge and registry
+    (`head`, `releases`), Orbit's GitHub App as the stub knows it (unless `credentials: false`), and the fixture Project row of the
+    checked-in policy (ID 900001, a repository no real Project can match). Saves `project`."""
+    changed = fleet_module.database_environment(('project',))
+    changed = fleet_module.engine_kinds_environment(('project.detect',)) or changed
+    if changed:
+        fleet_module.restart_rust_gateway('selecting the project family and project.detect')
+    detect_stub(run, args.get('head', 'a'), args.get('releases', 'p2'), args.get('reset_log', True))
+    if args.get('credentials', True):
+        detect_helper(run, {'app': {'plant': f'{DETECT_STATE}/app.pem'}}, 'detect_fixture app')
+        run.detect_app = True
+    if not getattr(run, 'detect_forges', False):
+        detect_artisan(run, ['gateway:forges', *DETECT_ORIGINS], 'detect_fixture gateway:forges')
+        run.detect_forges = True
+    detect_helper(run, {'project': {'id': DETECT_PROJECT, 'repository': DETECT_REPOSITORY, 'branch': 'main', 'check': 'composer check'}},
+                  'detect_fixture project')
+    answer = run.fleet.api({'method': 'POST', 'path': f'/api/v1/projects/{DETECT_PROJECT}/maintenance/enable', 'body': None,
+                            'headers': {}, 'follow': None, 'seconds': 30})
+    if answer.get('status') != 200:
+        raise Infra(f"detect_fixture: maintenance enable answered {answer.get('status')}")
+    run.names['project'] = DETECT_PROJECT
+    return []
+
+
+@registry.step('detect_plant', ('setup',), set(), {'age', 'app', 'project'}, lock='global')
+def detect_plant(run, args):
+    """Case inputs, labelled in the cases file: `age` makes the inspection's registry check and some cached facts that many days old
+    (historical: a day passed); `app: clear` removes the App credentials (a Gateway whose App was removed); `project` plants another
+    Project row with that ID and turns its maintenance on through the API (a Project the checked-in policy does not name)."""
+    if 'age' in args:
+        detect_helper(run, {'age': {'project': DETECT_PROJECT, **args['age']}}, 'detect_plant age')
+    if args.get('app') == 'clear':
+        detect_helper(run, {'app': {'clear': True}}, 'detect_plant app')
+        run.detect_app = True
+    if 'project' in args:
+        project_id = int(args['project'])
+        detect_helper(run, {'project': {'id': project_id, 'repository': f'https://github.com/orbit--proof/unlisted-{project_id}.git',
+                                        'branch': 'main', 'check': 'composer check'}}, 'detect_plant project')
+        answer = run.fleet.api({'method': 'POST', 'path': f'/api/v1/projects/{project_id}/maintenance/enable', 'body': None,
+                                'headers': {}, 'follow': None, 'seconds': 30})
+        if answer.get('status') != 200:
+            raise Infra(f"detect_plant: maintenance enable answered {answer.get('status')}")
+    return []
+
+
+def detect_requests(run):
+    """The stub's request log since the fixture reset it, as counts and names a case can assert."""
+    done = run.fleet.sh('gateway', f'cat {DETECT_STATE}/requests.log 2>/dev/null || :', timeout=30)
+    rows = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+    paths = [(row['service'], row['method'], row['path'].split('?')[0], row['credential']) for row in rows]
+    packagist = sorted(path[len('/p2/'):-len('.json')] for service, method, path, _ in paths if service == 'packagist' and path.startswith('/p2/'))
+    return {
+        'count': len(rows),
+        'token_mints': sum(1 for service, method, path, _ in paths if path.endswith('/access_tokens')),
+        'commit_reads': sum(1 for _, _, path, _ in paths if '/commits/' in path),
+        'tree_reads': sum(1 for _, _, path, _ in paths if '/git/trees/' in path),
+        'blob_reads': sum(1 for _, _, path, _ in paths if '/git/blobs/' in path),
+        'packagist_packages': packagist,
+        'advisory_reads': sum(1 for service, _, path, _ in paths if service == 'packagist' and path == '/api/security-advisories/'),
+        'npm_reads': sum(1 for service, _, _, _ in paths if service == 'npm'),
+        'unauthenticated_repository_reads': sum(1 for service, _, path, credential in paths
+                                                if service == 'github' and path.startswith('/repos/') and not path.endswith('/installation')
+                                                and credential != 'token'),
+    }
+
+
+@registry.step('detect_facts', ('setup', 'expect'), set(), {'project', 'expect', 'save'}, lock='read')
+def detect_facts(run, args):
+    """What an inspection left: the fixture Project's `project_inspections` row (commit, sources, targets, blocked, times), the
+    registry facts cache, and the stub's requests since the fixture reset its log. `expect` checks paths; `save` binds them."""
+    facts = detect_helper(run, {'read': {'project': args.get('project', DETECT_PROJECT)}}, 'detect_facts')
+    facts['requests'] = detect_requests(run)
+    run.calls += 1
+    run.evidence_text(f'detect-facts-{run.calls}.json', json.dumps(facts, indent=2))
+    for path, saved in (args.get('save') or {}).items():
+        run.names[saved] = json_value(facts, path)
+    return check_json(facts, args.get('expect') or [])
+
+
+def restore_detect(run):
+    if getattr(run, 'detect_forges', False):
+        detect_artisan(run, ['gateway:forges', '--reset'], 'detect cleanup gateway:forges --reset')
+        run.detect_forges = False
+    if getattr(run, 'detect_app', False):
+        detect_helper(run, {'app': {'restore': True}}, 'detect cleanup app')
+        run.detect_app = False
+
+
 def cleanup(run):
     """End what a case started on its own. The held write goes on when its lock ends, and the next case must not meet its Operation:
     wait for the CLI of the held write to end, then put the real ufw back. A failed case also gets a restore of `base`."""
@@ -1278,8 +1503,13 @@ def cleanup(run):
         role_firewall_fault(run, node, clear=True)
     for node in sorted(getattr(run, 'caddy_faults', ())):
         restore_caddy(run, node)
+    for node in sorted(getattr(run, 'dnsmasq_faults', ())):
+        restore_dnsmasq(run, node)
+    for node in sorted(getattr(run, 'dns_listener_faults', ())):
+        restore_dns_listener(run, node)
     restore_executor_families(run)
     restore_database_recipients(run)
+    restore_detect(run)
     restore_agent_verifiers(run)
     restart_grafana(run)
     restart_prometheus(run)
@@ -1300,7 +1530,7 @@ def cleanup(run):
         lane.cleanup()
 
 
-API_EXPECT = {'status', 'code', 'json', 'operation', 'request'}
+API_EXPECT = {'status', 'code', 'json', 'operation', 'request', 'request_id'}
 # The bound of an Operation an `api` or `mcp` step follows to its end: an executor order's budget (120 s) and the start around it.
 API_OPERATION_SECONDS = 150
 EVENT_SECONDS = 20
@@ -1327,6 +1557,8 @@ def check_reply(run, label, args, answer, document):
     failures = []
     if 'status' in expect and answer['status'] != expect['status']:
         failures.append(f"{label}: HTTP {answer['status']}, expected {expect['status']}")
+    if expect.get('request_id') and not answer.get('request_id'):
+        failures.append(f'{label}: the X-Orbit-Request-Id header is missing')
     if 'code' in expect:
         error = document.get('error') if isinstance(document, dict) else None
         code = error.get('code') if isinstance(error, dict) else None
@@ -1396,6 +1628,7 @@ def api_from(run, node, request):
         raise fleet_module.FleetError(f"{request['method']} {request['path']} as {name}: no JSON") from error
 
 
+@registry.step('api', ('setup', 'act', 'expect'), {'method', 'path'}, {'body', 'key', 'expect', 'save', 'as'})
 def api(run, args):
     """One public HTTP request as the operator: its status, error code and body, and with `operation` the Operation it started, followed
     to its end. `save` binds values of the body. `request: none` requires that it started no Operation."""
@@ -1412,36 +1645,61 @@ def api(run, args):
     return failures
 
 
+@registry.step('mcp', ('act',), {'tool'}, {'arguments', 'expect', 'save', 'is_error', 'rpc_error'})
 def mcp(run, args):
     """One MCP tools/call as the operator. The assertions read the document the tool answered with (an Operation start answers
-    {operation, poll}); `is_error` checks the tool's isError."""
+    {operation, poll}); `is_error` checks the tool's isError. `rpc_error` asserts a JSON-RPC error before tool execution."""
     label = f"mcp {args['tool']}"
     node = (args.get('arguments') or {}).get('node')
-    node_id = node if type(node) is int else None
+    node_id = node if type(node) is int and 'rpc_error' not in args else None
     body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': str(args['tool']), 'arguments': args.get('arguments') or {}}}
     answer, before = reply_call(run, label, args, {'method': 'POST', 'path': '/mcp', 'body': body, 'headers': {}}, node_id, 'operation.id')
     reply = answer.get('body') if isinstance(answer.get('body'), dict) else {}
     failures = []
-    if answer['status'] != 200 or 'result' not in reply:
-        failures.append(f"{label}: HTTP {answer['status']}, expected a JSON-RPC result")
-    if 'is_error' in args and bool((reply.get('result') or {}).get('isError')) != bool(args['is_error']):
-        failures.append(f"{label}: isError {(reply.get('result') or {}).get('isError')!r}, expected {args['is_error']!r}")
-    # The tool's reply carries the API's HTTP status only in its document: `status` is checked against the JSON-RPC reply's 200 above.
-    tool_args = {**args, 'expect': {key: value for key, value in (args.get('expect') or {}).items() if key != 'status'}}
-    failures += check_reply(run, label, tool_args, answer, answer.get('tool'))
+    if 'rpc_error' in args:
+        status = (args.get('expect') or {}).get('status', 400)
+        if answer['status'] != status or 'error' not in reply or 'result' in reply:
+            failures.append(f"{label}: HTTP {answer['status']}, expected a JSON-RPC error with HTTP {status}")
+        failures += [f'{label}: {failure}' for failure in check_json(reply.get('error') or {}, args['rpc_error'])]
+    else:
+        if answer['status'] != 200 or 'result' not in reply:
+            failures.append(f"{label}: HTTP {answer['status']}, expected a JSON-RPC result")
+        if 'is_error' in args and bool((reply.get('result') or {}).get('isError')) != bool(args['is_error']):
+            failures.append(f"{label}: isError {(reply.get('result') or {}).get('isError')!r}, expected {args['is_error']!r}")
+        # A tool result carries its own API status. The transport status was checked above.
+        tool_args = {**args, 'expect': {key: value for key, value in (args.get('expect') or {}).items() if key != 'status'}}
+        failures += check_reply(run, label, tool_args, answer, answer.get('tool'))
     if before is not None and newest_operation(run, node_id) > before:
         failures.append(f'{label}: started an Operation, expected no request')
     return failures
 
 
+@registry.step('mcp_list', ('act',), {'has', 'none'}, set())
+def mcp_list(run, args):
+    """List the Gateway's MCP catalogue and check present and absent tool names."""
+    body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}
+    answer, _ = reply_call(run, 'mcp tools/list', {}, {'method': 'POST', 'path': '/mcp', 'body': body, 'headers': {}})
+    result = (answer.get('body') or {}).get('result') or {}
+    tools = result.get('tools')
+    if answer['status'] != 200 or not isinstance(tools, list) or result.get('nextCursor'):
+        return ['mcp tools/list: expected the complete tool catalogue']
+    names = {tool['name'] for tool in tools}
+    return ([f'mcp tools/list: {name} is missing' for name in args['has'] if name not in names]
+            + [f'mcp tools/list: {name} is still listed' for name in args['none'] if name in names])
+
+
+@registry.step('events_listen', ('setup',), set(), {'operation_kind'})
 def events_listen(run, args):
     """Join the nested fleet's Reverb as the Gateway's own Node and keep every private-orbit event from here to the case's `events` steps
     (tools/swamp-proof-guest/reverb-capture.php, in the background on the nested Gateway until the case ends)."""
     capture = f'{CAPTURE}/{run.evidence.name}-{int(time.time() * 1000)}.jsonl'
     peer = fleet_module.NESTED_GATEWAY
+    argv = ['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/reverb-capture.php', capture, f'https://{peer}', peer, peer,
+            fleet_module.NODE_HOME + '/.orbit/ca/root.pem']
+    if kind := args.get('operation_kind'):
+        argv.append(kind)
     command = (f'mkdir -p {CAPTURE} && chown orbit {CAPTURE} && cd {fleet_module.NODE_CHECKOUT}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
-               + shlex.join(['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/reverb-capture.php', capture, f'https://{peer}', peer, peer,
-                             fleet_module.NODE_HOME + '/.orbit/ca/root.pem']))
+               + shlex.join(argv))
     listener = run.fleet.background('gateway', command, f'pkill -f {shlex.quote(capture)}; rm -f {shlex.quote(capture)}.ready {shlex.quote(capture)}.closed')
     run.background.append(listener)
     run.event_listener = listener
@@ -1491,6 +1749,7 @@ sys.exit(0 if all(any(matches(frame, item) for frame in frames) for item in json
 """
 
 
+@registry.step('events', ('expect',), {'has'}, {'none', 'seconds'})
 def events(run, args):
     """The events `events_listen` kept: each `has` entry must match at least one event (its name, and `where` on `data`), within `seconds`;
     each `none` entry must match none. Matching the case's own ids keeps cases that run at the same time apart."""
@@ -1525,9 +1784,12 @@ def capabilities_wait(run, node, has, action=None):
 
 ACTION = 'ufw.ensure_rule'
 # The action whose report a family's removal must take away, so the Gateway refuses before it records anything.
-FAMILY_ACTION = {'firewall': ACTION, 'host': 'database.owner.read', 'docker': 'docker.container.oneshot'}
+FAMILY_ACTION = {'firewall': ACTION, 'host': 'database.owner.read', 'docker': 'docker.container.oneshot', 'git': 'git.worktree.read'}
 
 
+# A systemd unit on a Node as process:create leaves it: its loaded, active and boot state, User=, and its file with Orbit's
+# X-Orbit-Process-ID marker; `unit_plant` is an outside change to that file (a labelled case input).
+@registry.step('unit_facts', ('setup', 'expect'), {'on', 'unit'}, {'expect', 'marker'})
 def unit_facts(run, args):
     """One unit on a Node: `load_state`, `active_state`, `sub_state`, `unit_file_state` and `user` as systemd reports them, and its
     file under /etc/systemd/system: `file` (present or absent), its `mode` and `owner`, and `marker`, whether it holds the line
@@ -1553,29 +1815,34 @@ def unit_facts(run, args):
     return [f'unit_facts {unit}: {failure}' for failure in check_json(facts, args.get('expect') or [])]
 
 
+@registry.step('unit_plant', ('setup', 'act'), {'on', 'unit', 'kind'}, set())
 def unit_plant(run, args):
     """An outside change to a unit's file on a Node, a case input no product path makes: `kind: strip_marker` removes Orbit's
-    X-Orbit-Process-ID line, so the file is no longer the Process's own."""
+    X-Orbit-Process-ID line, and `kind: remove` removes the file and reloads the manager."""
     node = nodes_of(run, 'unit_plant', args['on'])[0]
     unit = str(args['unit'])
-    if args['kind'] != 'strip_marker' or not re.fullmatch(r'[A-Za-z0-9@._-]{1,200}\.service', unit):
-        raise Infra('unit_plant: kind strip_marker on a service unit')
+    edits = {'strip_marker': 'sed -i "/^X-Orbit-Process-ID=/d" "$1"', 'remove': 'rm -- "$1"'}
+    edit = edits.get(args['kind'])
+    if edit is None or not re.fullmatch(r'[A-Za-z0-9@._-]{1,200}\.service', unit):
+        raise Infra('unit_plant: use kind strip_marker or remove on a service unit')
     path = '/etc/systemd/system/' + unit
-    done = run.fleet.sh(node, shlex.join(['sh', '-c', 'test -f "$1" && sed -i "/^X-Orbit-Process-ID=/d" "$1" && systemctl daemon-reload', 'sh', path]))
+    done = run.fleet.sh(node, shlex.join(['sh', '-c', f'test -f "$1" && {edit} && systemctl daemon-reload', 'sh', path]))
     return [] if done.returncode == 0 else [f'unit_plant {node} {unit}: {done.stderr.strip()[-200:]}']
 
-
-
+# process:create's Process containers: `container_facts` reads one by name (labels and environment names only, never a value);
+# `container_plant` replaces it with an unlabelled one (a labelled case input). `path_facts` reads one path's type, mode and owner.
+@registry.step('container_facts', ('setup', 'expect'), {'on', 'name'}, {'expect', 'env_name', 'spec', 'save'})
 def container_facts(run, args):
     """One Docker container on a Node, by its exact name: `container` (present or absent), and when present its `status`, the
-    `image` it was made from, `pinned` (that image is `repository@sha256:`), `restart_policy`, `restarts`, Orbit's labels under
+    `id`, `image` it was made from, `pinned` (that image is `repository@sha256:`), `restart_policy`, `restarts`, Orbit's labels under
     `labels` (`managed`, `kind`, `process_id`, `spec_set`), and `env_has`: whether its environment names `env_name`. Only names
-    are read from the environment, never a value. `expect` checks paths of those facts."""
+    are read from the environment, never a value. `spec_matches` compares the label with `spec` when given.
+    `expect` checks facts and `save` binds them."""
     node = nodes_of(run, 'container_facts', args['on'])[0]
     name = str(args['name'])
     if not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{0,200}', name):
         raise Infra(f'container_facts: not a container name: {name}')
-    template = ('Status={{.State.Status}}\nImage={{.Config.Image}}\nRestarts={{.RestartCount}}\n'
+    template = ('Id={{.Id}}\nStatus={{.State.Status}}\nImage={{.Config.Image}}\nRestarts={{.RestartCount}}\n'
                 'RestartPolicy={{.HostConfig.RestartPolicy.Name}}\nManaged={{index .Config.Labels "orbit.managed"}}\n'
                 'Kind={{index .Config.Labels "orbit.container.kind"}}\nProcessId={{index .Config.Labels "orbit.process.id"}}\n'
                 'Spec={{index .Config.Labels "orbit.process.spec"}}')
@@ -1595,17 +1862,23 @@ def container_facts(run, args):
     facts = {'container': raw.get('Container')}
     if facts['container'] == 'present':
         image = raw.get('Image') or ''
-        facts.update({'status': raw.get('Status'), 'image': image, 'pinned': re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', image) is not None,
+        facts.update({'id': raw.get('Id'), 'status': raw.get('Status'), 'image': image, 'pinned': re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', image) is not None,
                       'restart_policy': raw.get('RestartPolicy'), 'restarts': int(raw.get('Restarts') or 0),
                       # A Process id label compares as the number a saved `${pid}` is.
                       'labels': {'managed': label('Managed'), 'kind': label('Kind'),
                                  'process_id': int(label('ProcessId')) if label('ProcessId').isdigit() else label('ProcessId'),
                                  'spec_set': label('Spec') != ''},
                       'env_has': str(args.get('env_name') or '') in names})
-    run.evidence_text(f'container-{name}.json', json.dumps(facts, indent=2))
+        if 'spec' in args:
+            facts['spec_matches'] = label('Spec') == args['spec']
+    for key, binding in (args.get('save') or {}).items():
+        run.names[binding] = json_value(facts, key)
+    evidence = f'container-{name}-{len(run.log)}.json' if 'spec' in args else f'container-{name}.json'
+    run.evidence_text(evidence, json.dumps(facts, indent=2))
     return [f'container_facts {name}: {failure}' for failure in check_json(facts, args.get('expect') or [])]
 
 
+@registry.step('container_plant', ('setup', 'act'), {'on', 'name', 'kind'}, set())
 def container_plant(run, args):
     """An outside change to a Process container on a Node, a case input no product path makes: `kind: foreign` replaces it with a
     container of the same name and image that carries none of Orbit's labels, so it is no longer the Process's own."""
@@ -1619,23 +1892,69 @@ def container_plant(run, args):
     return [] if done.returncode == 0 else [f'container_plant {node} {name}: {done.stderr.strip()[-200:]}']
 
 
+@registry.step('historical_process_plant', ('setup',), {'process', 'save'}, set())
+def historical_process_plant(run, args):
+    """Historical case input: replace the proof's stopped app-dev container with its pre-HMAC definition and bind its spec."""
+    process = str(args['process'])
+    if not re.fullmatch(r'[1-9][0-9]*', process):
+        raise Infra('historical_process_plant needs the proof Process ID')
+    checkout = fleet_module.NODE_CHECKOUT
+    command = (f'cd {checkout}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
+               + shlex.join(['php', f'{checkout}/tools/swamp-proof-guest/historical-process-spec.php', process]))
+    digest = run.fleet.sh('gateway', command)
+    spec = digest.stdout.strip()
+    if digest.returncode or not re.fullmatch(r'[0-9a-f]{64}', spec):
+        raise Infra('historical_process_plant could not render the fixture label')
+
+    name = f'orbit-process-{process}-pc-docker-historical'
+    script = (
+        'set -eu; '
+        'test "$(docker container inspect -f "$4" -- "$1")" = "$2"; '
+        'test "$(docker container inspect -f "{{.State.Status}}" -- "$1")" = exited; '
+        'image=$(docker container inspect -f "{{.Config.Image}}" -- "$1"); '
+        'docker rm -- "$1" >/dev/null; '
+        'export PC_PROOF_VALUE=historical-fixture; '
+        'docker run --detach --name "$1" --restart unless-stopped --env PC_PROOF_VALUE '
+        '--label orbit.managed=true --label orbit.container.kind=process '
+        '--label "orbit.process.id=$2" --label "orbit.process.spec=$3" "$image" sleep infinity >/dev/null; '
+        'docker stop --time 1 "$1" >/dev/null'
+    )
+    owner = '{{index .Config.Labels "orbit.process.id"}}'
+    done = run.fleet.sh('app-dev', shlex.join(['sh', '-c', script, 'sh', name, process, spec, owner]))
+    if done.returncode:
+        raise Infra('historical_process_plant could not replace the stopped fixture container')
+    run.names[args['save']['spec']] = spec
+    run.evidence_text('historical-process-input.json', json.dumps({'process': int(process), 'digest': 'sha256'}))
+    return []
+
+
+@registry.step('path_facts', ('setup', 'expect'), {'on', 'path'}, {'expect', 'save'})
 def path_facts(run, args):
     """One path on a Node: `type` (file, directory or absent), and when present its octal `mode` and `owner` (user:group).
-    `expect` checks paths of those facts."""
+    For a file, `fingerprint` includes the digest, inode and modification time. `save` binds selected facts."""
     node = nodes_of(run, 'path_facts', args['on'])[0]
     path = str(args['path'])
     if not path.startswith('/') or '..' in path.split('/'):
         raise Infra(f'path_facts: not an absolute path: {path}')
+    expect = args.get('expect') or []
+    save = args.get('save') or {}
+    fingerprint = 'fingerprint' in save or any(check.get('path') == 'fingerprint' for check in expect)
     script = ('if [ -d "$1" ]; then echo Type=directory; elif [ -f "$1" ]; then echo Type=file; else echo Type=absent; exit 0; fi; '
-              'stat -c "Mode=%a" -- "$1"; stat -c "Owner=%U:%G" -- "$1"')
-    done = run.fleet.sh(node, shlex.join(['sh', '-c', script, 'sh', path]))
+              'stat -c "Mode=%a" -- "$1"; stat -c "Owner=%U:%G" -- "$1"; '
+              'if [ "$2" = yes ] && [ -f "$1" ]; then digest=$(sha256sum < "$1") && file=$(stat -Lc "%i:%y" -- "$1") '
+              '&& printf "Fingerprint=%s:%s\\n" "${digest%% *}" "$file"; fi')
+    done = run.fleet.sh(node, shlex.join(['sh', '-c', script, 'sh', path, 'yes' if fingerprint else 'no']))
     if done.returncode:
         raise Infra(f'path_facts {node} {path}: {done.stderr.strip()[-200:]}')
     raw = dict(line.split('=', 1) for line in done.stdout.splitlines() if '=' in line)
-    facts = {'type': raw.get('Type'), 'mode': raw.get('Mode'), 'owner': raw.get('Owner')}
-    run.evidence_text('path-' + re.sub(r'[^A-Za-z0-9._-]', '_', path) + '.json', json.dumps(facts, indent=2))
-    return [f'path_facts {path}: {failure}' for failure in check_json(facts, args.get('expect') or [])]
+    facts = {'type': raw.get('Type'), 'mode': raw.get('Mode'), 'owner': raw.get('Owner'), 'fingerprint': raw.get('Fingerprint')}
+    for key, name in save.items():
+        run.names[name] = json_value(facts, key)
+    run.evidence_text('path-' + re.sub(r'[^A-Za-z0-9._-]', '_', path) + f'-{run.calls}.json', json.dumps(facts, indent=2))
+    return [f'path_facts {path}: {failure}' for failure in check_json(facts, expect)]
 
+
+@registry.step('executor_families', ('setup',), {'on', 'without'}, set(), names_node=True)
 def executor_families(run, args):
     """Restart a Node's executor without some of its families, and wait until the Gateway reads its report without ufw.ensure_rule
     (`firewall`). The case's cleanup puts the families back and waits for the report with it again."""
@@ -1668,13 +1987,16 @@ def restore_executor_families(run):
     run.executor_families.clear()
 
 
+@registry.step('database_facts', ('setup', 'expect'), set(), {'slug', 'server', 'names', 'role_login', 'tables', 'operation', 'absent', 'transient_recipient', 'expect'}, lock='read')
 def database_facts(run, args):
     """What a managed database server really holds, read over its WireGuard endpoint with the credentials the Gateway stores
     (tools/swamp-proof-guest/database-facts.php on the nested Gateway): with `slug`, the connection's owner, databases, grants and
     the owner's own password login; with `server` and `names`, whether a database or owner of each name exists. `expect` checks paths
     of those facts. No credential leaves the guest."""
     if 'operation' in args:
-        request = {'operation': args['operation']}
+        request = {'operation': args['operation'], **({'absent': str(args['absent'])} if 'absent' in args else {})}
+    elif 'absent' in args:
+        raise Infra('database_facts takes absent only with operation')
     elif 'transient_recipient' in args:
         request = {'transient_recipient': nodes_of(run, 'database_facts', args['transient_recipient'])[0]}
     elif 'tables' in args:
@@ -1697,6 +2019,7 @@ def database_facts(run, args):
     return check_json(facts, args.get('expect') or [])
 
 
+@registry.step('vault_fixture', ('setup',), set(), set())
 def vault_fixture(run, args):
     """Batch setup of the `vault` batch (fleet.py `vault_fixture`): the vault family on the Rust Gateway, the extension, the planted
     Vaultwarden and its private Route, and the seeded account."""
@@ -1707,6 +2030,7 @@ def vault_fixture(run, args):
     return []
 
 
+@registry.step('vault_credentials', ('setup',), set(), set())
 def vault_credentials(run, args):
     """Binds the fixture account for the case's requests: ${vault_url}, ${vault_client_id}, ${vault_client_secret},
     ${vault_master_password}, ${vault_organization} and ${vault_collection}. The api evidence redacts the two secrets."""
@@ -1738,6 +2062,7 @@ print(json.dumps({'journal': holds(journal), 'events': scan(sys.argv[3], '*.json
 """
 
 
+@registry.step('vault_facts', ('setup', 'expect'), set(), {'operation', 'activity', 'wrong', 'expect'})
 def vault_facts(run, args):
     """What vault:setup left (tools/swamp-proof-guest/vault-facts.php on the nested Gateway): the stored configuration, the verification
     time, the last error, the sealed snapshots, with `operation` an Operation's owner and status, with `activity: latest` the newest
@@ -1778,6 +2103,7 @@ print(json.dumps({'items': database.execute('SELECT count(*) FROM ciphers WHERE 
 """
 
 
+@registry.step('websocket_facts', ('setup', 'expect'), set(), {'registry', 'app', 'operation', 'serving', 'seconds', 'reverb', 'reverb_key', 'held', 'env', 'within', 'since', 'expect', 'save'}, lock='read')
 def websocket_facts(run, args):
     """What the WebSocket registry holds and whether the nested Reverb serves an app (tools/swamp-proof-guest/websocket-facts.php on
     the nested Gateway): `registry` (the revision, the app names, the create and destroy Operations), `app` (one app's stored shape,
@@ -1805,7 +2131,8 @@ def websocket_facts(run, args):
     run.calls += 1
     run.evidence_text(f'websocket-facts-{run.calls}.json', json.dumps({'args': args, 'facts': facts}, indent=2))
     for path, name in (args.get('save') or {}).items():
-        run.names[name] = json_value(facts, path)
+        # The runner resolves step values, not keys: a source in the path is resolved here.
+        run.names[name] = json_value(facts, run.resolve(path))
     return check_json(facts, args.get('expect') or [])
 
 
@@ -1823,6 +2150,7 @@ def reverb_endpoint():
 HOLDS = '/run/orbit-proof-holds'
 
 
+@registry.step('websocket_hold', ('setup',), {'app', 'as'}, set())
 def websocket_hold(run, args):
     """Hold a Reverb socket of app `app`, subscribed to a private channel signed with its stored secret, from here to the case's end
     (websocket-facts.php `hold`, in the background on the nested Gateway; the case's cleanup ends it). `websocket_facts` with
@@ -1857,6 +2185,7 @@ def held_socket(run, name, seconds):
             'old_secret_refused': old.get('refused') if old else None}
 
 
+@registry.step('dump_file', ('setup',), {'path'}, {'on', 'content', 'gzip', 'owner', 'kind', 'target', 'save'})
 def dump_file(run, args):
     """Setup only, caller input: the dump a caller copies to the server's Node before database:import (as `scp` would), at `path` on `on`
     (default app-dev). `content` is written as the Node's SSH user (the `user` the Node record shows), compressed with `gzip: true`.
@@ -1889,13 +2218,15 @@ def dump_file(run, args):
     return []
 
 
+@registry.step('database_plant', ('setup',), set(), {'server', 'database', 'record', 'legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey', 'external', 'save'}, lock='global')
 def database_plant(run, args):
     """Setup only, case inputs Orbit did not make through its current path: someone else's database on a fixture server (`server`,
     `database`), a Database server record on app-dev with no Process (`record`: slug, driver, status), a PostgreSQL connection as the
     Swamp path recorded it (`legacy`), someone else's role (`role`, a MySQL `host` on request), an outside change to a role (`alter`),
-    a CONNECT grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`)
-    and a Valkey connection record (`valkey`), through the same guest program as database_facts."""
-    kinds = [kind for kind in ('legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey') if kind in args]
+    a CONNECT grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`),
+    a Valkey connection record (`valkey`) and someone else's database outside Orbit (`external`: server, name, password), through the
+    same guest program as database_facts. `save` binds facts of the answer, such as the external database's host and port."""
+    kinds = [kind for kind in ('legacy', 'role', 'alter', 'grant', 'revoke', 'user', 'valkey', 'external') if kind in args]
     if len(kinds) > 1:
         raise Infra(f'database_plant takes one kind, not {", ".join(kinds)}')
     if kinds:
@@ -1908,8 +2239,11 @@ def database_plant(run, args):
                + shlex.join(['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/database-facts.php']))
     done = run.fleet.sh('gateway', command, timeout=90, stdin_text=json.dumps(request))
     lines = done.stdout.strip().splitlines()
-    if done.returncode or not lines or not json_line(lines[-1]).get('planted'):
+    planted = json_line(lines[-1]) if lines else {}
+    if done.returncode or not planted.get('planted'):
         raise Infra(f'database_plant: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-300:]}')
+    for path, name in (args.get('save') or {}).items():
+        run.names[name] = json_value(planted, path)
     return []
 
 
@@ -1923,6 +2257,7 @@ def database_recipient_call(run, request, what):
     return json_line(lines[-1]).get('recipient')
 
 
+@registry.step('database_recipient_clear', ('setup',), {'on'}, set(), lock='global')
 def database_recipient_clear(run, args):
     """Setup only: the nested Gateway forgets the executor database recipient it records on a Node, as on a Node no converge enrolled
     (docs/reference/executor.md#the-database-recipient-key). The key on the Node stays. The case's cleanup puts the record back."""
@@ -1940,6 +2275,7 @@ def restore_database_recipients(run):
     run.database_recipients.clear()
 
 
+@registry.step('metrics_fixture', ('setup',), {'on'}, {'enabled', 'converge'}, lock='global')
 def metrics_fixture(run, args):
     """Batch setup only: the Metrics fixture through Orbit's own paths (fleet.metrics_fixture). `enabled: false` stops after the family
     selection and the recipient enrollment, for the cases of a Gateway without a Metrics role. `converge` lists exporter members that
@@ -1969,6 +2305,7 @@ def grafana_password(run):
     return password
 
 
+@registry.step('grafana_credential', ('setup',), {'save'}, set())
 def grafana_credential(run, args):
     """Setup: keep the active Grafana password under a name, for a later grafana_login. It stays in memory, never in the evidence."""
     name = args['save']
@@ -1978,6 +2315,7 @@ def grafana_credential(run, args):
     return []
 
 
+@registry.step('grafana_login', ('setup', 'expect'), {'on', 'password', 'expect'}, set())
 def grafana_login(run, args):
     """Log in to the Metrics Node's Grafana from the Gateway Node (the only source its firewall admits) with a kept password or the
     `current` stored one: `admin` expects HTTP 200 for the administrator, `refused` expects HTTP 401. The password reaches curl on
@@ -2019,6 +2357,7 @@ def grafana_login(run, args):
 GRAFANA_CONTAINER = 'orbit-metrics-grafana'
 
 
+@registry.step('grafana_down', ('setup',), {'on'}, set(), lock='global')
 def grafana_down(run, args):
     """Case input, an outside fault: stop the Metrics Node's Grafana container, as an outage would. The case's cleanup starts it again."""
     node = nodes_of(run, 'grafana_down', args['on'])[0]
@@ -2029,6 +2368,7 @@ def grafana_down(run, args):
     return []
 
 
+@registry.step('grafana_up', ('act',), {'on'}, set())
 def grafana_up(run, args):
     """Start the Metrics Node's Grafana container again after grafana_down, and wait until it answers its health check."""
     node = nodes_of(run, 'grafana_up', args['on'])[0]
@@ -2074,6 +2414,7 @@ sys.exit(0 if ok else 1)
 SCRAPE_WAIT = 'until python3 -c "$2" "$1" 2>/dev/null; do sleep 5; done'
 
 
+@registry.step('prometheus_down', ('setup', 'act'), {'on'}, set(), lock='global')
 def prometheus_down(run, args):
     """Case input, an outside fault: stop the Metrics Node's Prometheus container. The case's cleanup starts it again."""
     node = nodes_of(run, 'prometheus_down', args['on'])[0]
@@ -2084,6 +2425,7 @@ def prometheus_down(run, args):
     return []
 
 
+@registry.step('prometheus_up', ('act',), {'on'}, set())
 def prometheus_up(run, args):
     """Start the Metrics Node's Prometheus container again after prometheus_down, and wait until it answers its readiness check."""
     start_prometheus(run, nodes_of(run, 'prometheus_up', args['on'])[0])
@@ -2134,6 +2476,7 @@ def prometheus_facts(run, node):
     return {'started': started.stdout.strip(), 'targets': health}
 
 
+@registry.step('metrics_scrape', ('setup', 'act', 'expect'), {'on'}, {'save', 'expect'})
 def metrics_scrape(run, args):
     """Prometheus on the Metrics Node `on`. `save: NAME` keeps its container's StartedAt and targets. `expect` waits up to
     SCRAPE_SECONDS for: `started: NAME`, the same StartedAt as saved (no restart); `up: {node: [ports]}`, each target healthy;
@@ -2213,6 +2556,7 @@ def analytics_role_call(run, node_id, body, label):
     return analytics_roles(run, node_id).get('analytics') == 'active'
 
 
+@registry.step('analytics_fixture', ('setup',), {'on'}, set(), lock='global')
 def analytics_fixture(run, args):
     """Setup only, through product APIs: the analytics role on a Node, as an operator assigns it (docs/reference/analytics.md). The
     Node gets the `database` role, a canonical `plausible-db` owner connection on the managed fixture server proof-pgsql (database.create
@@ -2292,6 +2636,7 @@ print(json.dumps({'main': inspect(main), 'previous': inspect(main + '-previous')
 """
 
 
+@registry.step('plausible_facts', ('setup', 'expect'), {'on'}, {'expect', 'save'}, lock='read')
 def plausible_facts(run, args):
     """What the analytics Node really runs (read with `docker inspect` there, and one GET of the health URL): the Process's
     `plausible` container (`main`: id, image, status, spec label), the `-previous` container an update parks, the one-shot
@@ -2311,6 +2656,7 @@ def plausible_facts(run, args):
     return check_json(facts, args.get('expect') or [])
 
 
+@registry.step('plausible_fault', ('setup', 'act', 'expect'), {'on', 'do'}, set(), lock='global')
 def plausible_fault(run, args):
     """Case inputs on the analytics Node, labelled as such in the cases file, never product setup: `park_main` leaves the state an
     interrupted earlier update left (its stop-aside done, its create never run: the `plausible` container stopped and renamed
@@ -2340,6 +2686,7 @@ def plausible_fault(run, args):
 ARTISAN_OPERATION = re.compile(r'Operation #([0-9]+)')
 
 
+@registry.step('artisan', ('setup', 'act'), {'run'}, {'expect', 'save'})
 def artisan(run, args):
     """The product's Artisan command on the nested Gateway, as its managed user: the entry point of an operator-only command such
     as orbit:node-agent-rekey. `expect` checks `exit`, text the output must hold (`output`), `request: none` (no new Operation) and,
@@ -2396,6 +2743,7 @@ if [ -s "$f" ]; then journalctl -u orbit-agent.service -u orbit-executor.service
 """
 
 
+@registry.step('agent_key', ('setup', 'expect'), {'on'}, {'expect', 'save', 'seconds'}, lock='read', names_node=True)
 def agent_key(run, args):
     """The agent key of one Node against the Gateway's record (tools/swamp-proof-guest/agent-key-facts.php): `disk` is current, pending,
     other or missing; `pending` and `transfer` whether a pending key and its sealed transfer are recorded; `mode` the file's owner and
@@ -2429,7 +2777,8 @@ def agent_key(run, args):
     run.calls += 1
     run.evidence_text(f'agent-key-{run.calls}.json', json.dumps({'node': node, 'facts': facts}, indent=2))
     for path, name in (args.get('save') or {}).items():
-        run.names[name] = json_value(facts, path)
+        # The runner resolves step values, not keys: a source in the path is resolved here.
+        run.names[name] = json_value(facts, run.resolve(path))
     return check_json(facts, args.get('expect') or [])
 
 
@@ -2451,6 +2800,7 @@ AGENT_PLANTS = {
 }
 
 
+@registry.step('agent_plant', ('setup',), {'on', 'kind'}, set(), names_node=True)
 def agent_plant(run, args):
     """Setup only, a case input: `broken_unit` (an outside change that makes orbit-agent.service fail at its next start),
     `crash_loop` (an outside change that makes the agent exit 3 s after each start while systemd restarts it) or
@@ -2478,6 +2828,7 @@ def env_guest(run, request, what):
     return json_line(lines[-1])
 
 
+@registry.step('env_host_fixture', ('setup',), {'name', 'save'}, {'env', 'owner', 'laravel'}, lock='global')
 def env_host_fixture(run, args):
     """Setup only. Case input, historical: a host checkout not yet migrated by instance:migrate. Orbit makes no new host
     (non-container) Instance, so the row stands for one an older Orbit made (tools/swamp-proof-guest/env-import-facts.php); its
@@ -2511,10 +2862,12 @@ def env_host_fixture(run, args):
     planted = env_guest(run, {'plant': {'project': run.env_project, 'node': node_id, 'name': name, 'laravel': bool(args.get('laravel', False))}},
                         'env_host_fixture')
     run.names[args['save']] = int(planted['instance'])
+    run.names[args['save'] + '.path'] = path
     run.evidence_text(f"env-fixture-{args['name']}.json", json.dumps({'instance': planted['instance'], 'checkout': path, 'owner': owner}))
     return []
 
 
+@registry.step('env_prod_fixture', ('setup',), {'save'}, set(), lock='global')
 def env_prod_fixture(run, args):
     """Setup only, product path: the production clone of app-dev's default Instance onto app-prod (the public instance:clone),
     with no deploy. The clone makes the production account, its home and that home's `.env` from the candidate's stored values;
@@ -2527,11 +2880,77 @@ def env_prod_fixture(run, args):
     instance = (cloned.get('result') or {}).get('instance_id')
     if not isinstance(instance, int):
         raise Failed(f'instance:clone: the Operation names no Instance: {cloned.get("result")}')
-    run.evidence_text('env-prod-fixture.json', json.dumps({'candidate': candidate, 'instance': instance, 'operation': cloned.get('id')}))
+    home = cli_document(run, ['instance:show', instance], 'instance:show').get('production_home')
+    run.evidence_text('env-prod-fixture.json', json.dumps({'candidate': candidate, 'instance': instance, 'operation': cloned.get('id'), 'home': home}))
     run.names[args['save']] = instance
+    run.names[args['save'] + '.home'] = home
     return []
 
 
+@registry.step('env_file', ('expect',), {'path'}, {'on', 'expect'}, lock='read', names_node=True)
+def env_file(run, args):
+    """What a Node holds at one file, never its values: its owner, group and mode, the SHA-256 of its bytes and its dotenv key
+    names, sorted, and as `has.<KEY>`. A missing file answers `{"state": "absent"}`. `on` is the Node (default app-dev)."""
+    node = args.get('on', 'app-dev')
+    script = ('[ -e "$1" ] || { echo absent; exit 0; }; stat -c "%U %G %a %F" -- "$1"; sha256sum -- "$1" | cut -d" " -f1; '
+              'sed -n "s/^[[:space:]]*\\(export[[:space:]]\\+\\)\\?\\([A-Za-z_][A-Za-z0-9_]*\\)[[:space:]]*=.*/\\2/p" -- "$1" | sort')
+    done = run.fleet.sh(node, shlex.join(['sh', '-c', script, 'sh', str(args['path'])]))
+    lines = done.stdout.splitlines()
+    if done.returncode or not lines:
+        raise Infra(f'env_file {node}: {done.stderr.strip()[-200:]}')
+    if lines[0] == 'absent':
+        facts = {'state': 'absent'}
+    else:
+        owner, group, mode, kind = lines[0].split(' ', 3)
+        facts = {'state': 'present', 'type': kind, 'owner': owner, 'group': group, 'mode': mode.zfill(4), 'sha256': lines[1], 'keys': lines[2:], 'has': {key: True for key in lines[2:]}}
+    run.calls += 1
+    run.evidence_text(f'env-file-{run.calls}.json', json.dumps(facts, indent=2))
+    return check_json(facts, args.get('expect') or [])
+
+
+def release_container(run, label):
+    """The Incus container that serves the production Instance `production_release` bound as `label`, and its `.env`."""
+    instance, commit = run.names.get(f'{label}.instance'), run.names.get(f'{label}.commit')
+    if not isinstance(instance, int) or not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit):
+        raise Infra(f'release_env: no production_release bound {label}')
+    return f'instance-{instance}-{commit[:12]}', '/srv/workspace/current/.env'
+
+
+@registry.step('release_env_plant', ('setup',), {'release', 'line'}, set(), lock='global')
+def release_env_plant(run, args):
+    """Setup only. Case input: an operator's hand edit of the serving release's `.env`, one `line` appended inside the
+    container as its `orbit` account. No product path writes a key Orbit does not manage."""
+    name, path = release_container(run, args['release'])
+    line = str(args['line'])
+    if not re.fullmatch(r'[A-Z_][A-Z0-9_]*=[A-Za-z0-9_.-]*', line):
+        raise Infra('release_env_plant: one plain KEY=value line')
+    script = 'printf "%s\\n" "$1" >> "$2"'
+    done = run.fleet.sh('app-prod', shlex.join(['incus', 'exec', '--project', 'orbit-releases', name, '--', 'runuser', '-u', 'orbit', '--',
+                                                'sh', '-c', script, 'sh', line, path]))
+    if done.returncode:
+        raise Infra(f'release_env_plant: {done.stderr.strip()[-200:]}')
+    return []
+
+
+@registry.step('release_env_facts', ('expect',), {'release'}, {'expect'}, lock='read')
+def release_env_facts(run, args):
+    """What the serving release's `.env` holds, never a value: its owner and mode, its SHA-256, and its key names, sorted
+    and as `has.<KEY>`."""
+    name, path = release_container(run, args['release'])
+    script = ('stat -c "%U %a" -- "$1"; sha256sum -- "$1" | cut -d" " -f1; '
+              'sed -n "s/^[[:space:]]*\\(export[[:space:]]\\+\\)\\?\\([A-Za-z_][A-Za-z0-9_]*\\)[[:space:]]*=.*/\\2/p" -- "$1" | sort -u')
+    done = run.fleet.sh('app-prod', shlex.join(['incus', 'exec', '--project', 'orbit-releases', name, '--', 'sh', '-c', script, 'sh', path]))
+    lines = done.stdout.splitlines()
+    if done.returncode or len(lines) < 2:
+        raise Infra(f'release_env_facts: {done.stderr.strip()[-200:]}')
+    owner, mode = lines[0].split(' ', 1)
+    facts = {'owner': owner, 'mode': mode.zfill(4), 'sha256': lines[1], 'keys': lines[2:], 'has': {key: True for key in lines[2:]}}
+    run.calls += 1
+    run.evidence_text(f'release-env-{run.calls}.json', json.dumps(facts, indent=2))
+    return check_json(facts, args.get('expect') or [])
+
+
+@registry.step('env_values', ('expect',), {'instance'}, {'expect'}, lock='read')
 def env_values(run, args):
     """What the Gateway stores for an Instance after an import: its keys, and each value's SHA-256 (never the value)."""
     facts = env_guest(run, {'values': int(args['instance'])}, 'env_values')
@@ -2593,6 +3012,7 @@ def route_pages(run, domain, health):
     return pages
 
 
+@registry.step('production_release', ('setup', 'act'), {'as'}, {'candidate', 'name', 'preview', 'steps', 'health'}, lock='global')
 def production_release(run, args):
     """Setup or act: a production Instance on app-prod that serves a release, made through the public CLI only. It clones the candidate
     (`candidate`, or the fleet's default Instance) to app-prod as `name` with the preview `preview`, records each deploy step
@@ -2643,6 +3063,7 @@ def production_release(run, args):
             for reader, code in pages.items() if code != '200']
 
 
+@registry.step('production_route', ('act', 'expect'), {'release'}, {'health'}, lock='read')
 def production_route(run, args):
     """The production Instance `production_release` made as `release` still serves its Route: 200 on `health` from app-prod and
     app-dev."""
@@ -2655,6 +3076,7 @@ def production_route(run, args):
     return [f'production_route {label}: {domain}{health} from {reader} answered {code}, not 200' for reader, code in pages.items() if code != '200']
 
 
+@registry.step('agent_verifier_plant', ('setup',), {'on'}, set(), names_node=True)
 def agent_verifier_plant(run, args):
     """Setup only, a case input: the Gateway's record as a rekey leaves it before its key settles. The digest of the key on
     the Node becomes the pending verifier and a planted random verifier the current one (tools/swamp-proof-guest/
@@ -2697,6 +3119,7 @@ exec /usr/bin/caddy.proof-real "$@"
 """
 
 
+@registry.step('caddy_validate_fault', ('setup', 'act'), {'on'}, {'clear'}, names_node=True)
 def caddy_validate_fault(run, args):
     """Make `caddy validate` fail on the Node `on`, so a `config.apply` of the Caddyfile fails at its validator, puts the old file
     back and leaves the running Caddy as it was. Every other Caddy command runs the real binary. `clear: true` puts the real
@@ -2721,9 +3144,10 @@ def restore_caddy(run, node):
     run.__dict__.setdefault('caddy_faults', set()).discard(node)
 
 
+@registry.step('file_text', ('setup', 'expect'), {'on', 'path'}, {'has', 'lacks', 'absent'}, lock='read', names_node=True)
 def file_text(run, args):
     """Text a file on the Node `on` holds (`has`) or does not hold (`lacks`), as plain substrings. A missing file fails `has`
-    and passes `lacks`."""
+    and passes `lacks`. `absent: true` checks that nothing is at the path."""
     node = nodes_of(run, 'file_text', args['on'])[0]
     path = str(args['path'])
     if not path.startswith('/'):
@@ -2731,9 +3155,103 @@ def file_text(run, args):
     done = run.fleet.sh(node, shlex.join(['cat', '--', path]))
     run.evidence_text('file-' + path.strip('/').replace('/', '_') + '.txt', done.stdout)
     text = done.stdout if done.returncode == 0 else ''
+    if args.get('absent') is True:
+        exists = run.fleet.sh(node, shlex.join(['test', '-e', path]))
+        return [f'file_text {node} {path}: present'] if exists.returncode == 0 else []
     failures = [f'file_text {node} {path}: lacks {needle!r}' for needle in args.get('has') or [] if needle not in text]
     failures += [f'file_text {node} {path}: holds {needle!r}' for needle in args.get('lacks') or [] if needle in text]
     return failures
+
+
+DNSMASQ_FAULT = """#!/bin/sh
+# proof: dnsmasq_test_fault. The configuration test fails; every other command runs the real dnsmasq.
+for argument in "$@"; do
+  if [ "$argument" = --test ]; then
+    echo 'proof: dnsmasq --test refused by dnsmasq_test_fault' >&2
+    exit 1
+  fi
+done
+exec /usr/sbin/dnsmasq.proof-real "$@"
+"""
+
+
+@registry.step('dnsmasq_test_fault', ('setup', 'act'), {'on'}, {'clear'}, names_node=True)
+def dnsmasq_test_fault(run, args):
+    """Make `dnsmasq --test` fail on the Node `on`, so a `config.apply` of the private DNS records fails at its validator and
+    puts the old files back; the running dnsmasq keeps serving them. `clear: true` puts the real binary back; so does the
+    case's cleanup."""
+    node = nodes_of(run, 'dnsmasq_test_fault', args['on'])[0]
+    if args.get('clear'):
+        restore_dnsmasq(run, node)
+        return []
+    done = run.fleet.sh(node, '[ -e /usr/sbin/dnsmasq.proof-real ] || mv /usr/sbin/dnsmasq /usr/sbin/dnsmasq.proof-real; '
+                              'cat > /usr/sbin/dnsmasq && chmod 755 /usr/sbin/dnsmasq', stdin_text=DNSMASQ_FAULT)
+    if done.returncode:
+        raise Infra(f'dnsmasq_test_fault {node}: {done.stderr.strip()[-200:]}')
+    run.__dict__.setdefault('dnsmasq_faults', set()).add(node)
+    return []
+
+
+def restore_dnsmasq(run, node):
+    done = run.fleet.sh(node, '[ ! -e /usr/sbin/dnsmasq.proof-real ] || mv -f /usr/sbin/dnsmasq.proof-real /usr/sbin/dnsmasq')
+    if done.returncode:
+        raise Infra(f'dnsmasq_test_fault cleanup {node}: {done.stderr.strip()[-200:]}')
+    run.__dict__.setdefault('dnsmasq_faults', set()).discard(node)
+
+
+DNS_SOCKET = 'orbit-private-dns.socket'
+SOCKETS_WANTS = '/etc/systemd/system/sockets.target.wants'
+
+
+@registry.step('dns_listener_enable_fault', ('setup', 'act'), {'on'}, {'clear'}, names_node=True)
+def dns_listener_enable_fault(run, args):
+    """Make enabling the private DNS socket fail on the Node `on`, while it keeps serving: the socket is disabled but stays
+    active, and a regular file takes the place of `sockets.target.wants`, so `systemctl enable` cannot link it. A private DNS
+    publication still lands; the step that enables the listener after it fails. `clear: true` puts the folder back and
+    enables the socket; so does the case's cleanup."""
+    node = nodes_of(run, 'dns_listener_enable_fault', args['on'])[0]
+    if args.get('clear'):
+        restore_dns_listener(run, node)
+        return []
+    wants, aside = shlex.quote(SOCKETS_WANTS), shlex.quote(SOCKETS_WANTS + '.proof-real')
+    done = run.fleet.sh(node, f'set -e; systemctl is-active --quiet {DNS_SOCKET}; systemctl disable --quiet {DNS_SOCKET}; '
+                              f'if [ -d {wants} ] && [ ! -e {aside} ]; then mv {wants} {aside}; fi; '
+                              f'[ -f {wants} ] || {{ rm -rf {wants}; echo proof > {wants}; }}; systemctl is-active --quiet {DNS_SOCKET}')
+    if done.returncode:
+        raise Infra(f'dns_listener_enable_fault {node}: {done.stderr.strip()[-200:]}')
+    run.__dict__.setdefault('dns_listener_faults', set()).add(node)
+    return []
+
+
+def restore_dns_listener(run, node):
+    wants, aside = shlex.quote(SOCKETS_WANTS), shlex.quote(SOCKETS_WANTS + '.proof-real')
+    done = run.fleet.sh(node, f'set -e; if [ -f {wants} ]; then rm -f {wants}; fi; '
+                              f'if [ -d {aside} ]; then mv {aside} {wants}; fi; systemctl enable --quiet {DNS_SOCKET}')
+    if done.returncode:
+        raise Infra(f'dns_listener_enable_fault cleanup {node}: {done.stderr.strip()[-200:]}')
+    run.__dict__.setdefault('dns_listener_faults', set()).discard(node)
+
+
+AUTHORIZED_KEYS = '/home/orbit/.ssh/authorized_keys'
+
+
+@registry.step('authorized_keys_plant', ('setup',), {'on'}, names_node=True)
+def authorized_keys_plant(run, args):
+    """Setup, a case input: two more lines in the orbit user's `authorized_keys` on the Node `on`. One is a copy of the
+    Gateway's key (comment `orbit-gateway`) behind an options prefix, comment `orbit-gateway-copy`; the other an unrelated
+    Ed25519 key, comment `proof-unrelated`. A removal must take the copy and keep the unrelated line byte for byte."""
+    node = nodes_of(run, 'authorized_keys_plant', args['on'])[0]
+    done = run.fleet.sh(node, shlex.join(['cat', '--', AUTHORIZED_KEYS]))
+    gateway = next((line.split() for line in done.stdout.splitlines() if line.endswith(' orbit-gateway')), None)
+    if done.returncode or gateway is None or len(gateway) < 2:
+        raise Infra(f'authorized_keys_plant {node}: no orbit-gateway key to copy')
+    blob = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20' + os.urandom(32)
+    lines = f'from="10.0.0.0/8",no-pty {gateway[0]} {gateway[1]} orbit-gateway-copy\n' \
+            f'ssh-ed25519 {base64.b64encode(blob).decode()} proof-unrelated\n'
+    appended = run.fleet.sh(node, shlex.join(['tee', '-a', AUTHORIZED_KEYS]), stdin_text=lines)
+    if appended.returncode:
+        raise Infra(f'authorized_keys_plant {node}: {appended.stderr.strip()[-200:]}')
+    return []
 
 
 def unbuilt(name):
@@ -2742,44 +3260,95 @@ def unbuilt(name):
     return step
 
 
-FUNCTIONS = {name: unbuilt(name) for name in spec.STEPS}
-FUNCTIONS.update({'vault_fixture': vault_fixture, 'vault_credentials': vault_credentials, 'vault_facts': vault_facts})
-FUNCTIONS.update({'metrics_fixture': metrics_fixture, 'grafana_credential': grafana_credential, 'grafana_login': grafana_login,
-                  'grafana_down': grafana_down, 'grafana_up': grafana_up, 'prometheus_down': prometheus_down, 'prometheus_up': prometheus_up, 'metrics_scrape': metrics_scrape, 'api': api, 'env_host_fixture': env_host_fixture, 'env_prod_fixture': env_prod_fixture, 'env_values': env_values, 'agent_verifier_plant': agent_verifier_plant, 'analytics_fixture': analytics_fixture, 'plausible_facts': plausible_facts, 'plausible_fault': plausible_fault, 'artisan': artisan, 'agent_key': agent_key, 'agent_plant': agent_plant, 'mcp': mcp, 'database_facts': database_facts, 'websocket_facts': websocket_facts, 'websocket_hold': websocket_hold, 'database_plant': database_plant, 'dump_file': dump_file, 'database_recipient_clear': database_recipient_clear, 'events_listen': events_listen, 'events': events, 'executor_families': executor_families, 'caddy_validate_fault': caddy_validate_fault, 'file_text': file_text,
-                  'ufw_concurrency': ufw_concurrency, 'fault': fault, 'busy_node': busy_node, 'ipv6_addresses': ipv6_addresses, 'listener': listener, 'ufw_rule': ufw_rule, 'probe': probe, 'cli': cli, 'ufw': ufw, 'record': record, 'doctor': doctor,
-                  'service': service, 'package': package, 'ansible_changes': ansible_changes, 'unchanged': unchanged, 'ufw_delete': ufw_delete, 'agent_report': agent_report, 'node_down': node_down,
-                  'node_access_remove': node_access_remove, 'node_fixture': node_fixture, 'recorded_request': recorded_request,
-                  'executor_key': executor_key, 'executor_order': executor_order,
-                  'executor_publish': executor_publish, 'executor_round_trip': executor_round_trip,
-                  'executor_lost_result': executor_lost_result, 'executor_power': executor_power,
-                  'clone_fixture': lambda run, args: clone_fixture(run, args, anonymous=True), 'clone_create': clone_step('create'), 'clone_create_failed': clone_step('create_failed'), 'clone_destroy': clone_step('destroy'), 'clone_work': clone_step('work'), 'clone_work_compose': clone_step('work_compose'),
-                  'clone_shape': clone_step('shape'), 'clone_database': clone_step('own_database'), 'clone_work_shapes': clone_step('work_shapes'), 'clone_conn_destroy': clone_step('conn_destroy'), 'clone_hooks_unrun': clone_step('hooks_unrun'),
-                  'clone_compare': clone_step('compare'), 'clone_cleanup': clone_step('cleanup'),
-                  'renew_fixture': renew_fixture, 'renew_facts': renew_facts, 'unit_facts': unit_facts, 'unit_plant': unit_plant,
-                  'container_facts': container_facts, 'container_plant': container_plant, 'path_facts': path_facts,
-                  'route_fixture': route_fixture, 'route_create': clone_step('route_create'), 'route_swamp_merge': clone_step('route_swamp_merge'), 'route_destroy': clone_step('route_destroy'), 'route_main_serves': clone_step('route_main_serves'),
-                  'route_clone_destroy': clone_step('route_clone_destroy'), 'route_compare': clone_step('route_compare'),
-                  'update_fixture': lambda run, args: clone_fixture(run, args, 'UpdateLane', 'route_update'),
-                  'access_fixture': lambda run, args: clone_fixture(run, args, 'AccessLane', 'route_access'),
-                  'host_route': clone_step('host_route'), 'access_compare': clone_step('access_compare'),
-                  'host_refused_site': clone_step('host_refused_site'), 'host_swamp_site': clone_step('host_swamp_site'),
-                  'route_create_tld': clone_step('route_create_tld'), 'route_update': clone_step('route_update'),
-                  'update_compare': clone_step('update_compare'),
-                  'sync_fixture': lambda run, args: clone_fixture(run, args, 'SyncLane'), 'sync_copy': clone_step('copy'),
-                  'task_sync': clone_step('sync'), 'sync_compare': clone_step('sync_compare'),
-                  'cancel_fixture': lambda run, args: clone_fixture(run, args, 'CancelLane'), 'cancel_copy': clone_step('start_copy'),
-                  'task_cancel': clone_step('cancel'),
-                  'stale_fixture': lambda run, args: clone_fixture(run, args, 'StaleRunLane', 'stale_run'), 'stale_copy': clone_step('start_copy'),
-                  'cancelled_turn': clone_step('cancelled_turn'), 'stale_run': clone_step('stale_run'), 'stale_converge': clone_step('stale_converge'),
-                  'process_fixture': lambda run, args: clone_fixture(run, args, 'ProcessLane', 'process_control'),
-                  'host_instance': clone_step('host_instance'), 'process_create': clone_step('process'), 'schedule_create': clone_step('schedule'),
-                  'process_control': clone_step('start_stop'), 'process_replay': clone_step('replay'), 'process_retry': clone_step('retry'),
-                  'process_mismatch': clone_step('mismatch'),
-                  'schedule_enable': clone_step('enable'), 'process_refused': clone_step('refused'),
-                  'process_compare': clone_step('compare'), 'process_cleanup': clone_step('cleanup'),
-                  'restart_fixture': lambda run, args: clone_fixture(run, args, 'RestartLane', 'process_restart'),
-                  'process_restart': clone_step('restart'), 'restart_replay': clone_step('replay'), 'restart_retry': clone_step('retry'),
-                  'restart_lost_read': clone_step('read_replay'), 'restart_refused': clone_step('refused'),
-                  'production_fixture': lambda run, args: clone_fixture(run, args, 'ProductionLane', 'process_control'),
-                  'prod_executor': clone_step('prod_executor'), 'prod_refused': clone_step('prod_refused'),
-                  'production_release': production_release, 'production_route': production_route})
+# Steps whose function a factory makes, or that are declared but not built yet (None).
+registry.register('clone_fixture', lambda run, args: clone_fixture(run, args, anonymous=True), ('setup',), {'repository', 'branch'}, set(), lock='global')
+registry.register('clone_create', clone_step('create'), ('act',), {'name', 'via'}, set())
+registry.register('clone_create_failed', clone_step('create_failed'), ('act',), {'name'}, set())
+registry.register('clone_destroy', clone_step('destroy'), ('act',), {'name', 'via', 'sibling'}, {'fault'})
+registry.register('clone_compare', clone_step('compare'), ('expect',), {'engine', 'swamp'}, set())
+registry.register('clone_work', clone_step('work'), ('act',), {'name', 'quiet'}, set())
+registry.register('clone_work_compose', clone_step('work_compose'), ('act',), {'name', 'sibling'}, set())
+registry.register('clone_shape', clone_step('shape'), ('act',), {'name', 'shape'}, set())
+registry.register('clone_database', clone_step('own_database'), ('act',), {'name'}, set())
+registry.register('clone_work_shapes', clone_step('work_shapes'), ('act',), {'names'}, set())
+registry.register('clone_conn_destroy', clone_step('conn_destroy'), ('act',), {'name', 'sibling'}, {'reader'})
+registry.register('clone_hooks_unrun', clone_step('hooks_unrun'), ('act', 'expect'), {'name'}, set())
+# instance.fleet on a clone of a nested-fleet default; not built yet: its fixture needs such a default in the proof fleet.
+registry.register('clone_fleet', None, ('act',), {'name', 'sibling', 'answer'}, {'stopped', 'tunnel', 'started'})
+registry.register('clone_cleanup', clone_step('cleanup'), ('expect',), set(), set())
+registry.register('route_create', clone_step('route_create'), ('act',), {'name', 'clone'}, {'web_root'})
+registry.register('route_swamp_merge', clone_step('route_swamp_merge'), ('act',), {'name'}, set())
+registry.register('route_destroy', clone_step('route_destroy'), ('act',), {'name', 'via', 'sibling'}, {'fault'})
+registry.register('route_main_serves', clone_step('route_main_serves'), ('act',), {'clone'}, set())
+registry.register('route_clone_destroy', clone_step('route_clone_destroy'), ('act',), {'name', 'via', 'sibling', 'route'}, {'fault', 'kept'})
+registry.register('route_compare', clone_step('route_compare'), ('expect',), {'engine', 'swamp'}, {'kind'})
+registry.register('access_fixture', lambda run, args: clone_fixture(run, args, 'AccessLane', 'route_access'), ('setup',), {'repository', 'branch', 'laravel_branch'}, set(), lock='global')
+# The production clone fixture (tools/swamp-proof-guest/production_clone.py): instance:clone on the signed plan.
+registry.register('prod_clone_fixture', lambda run, args: clone_fixture(run, args, 'ProductionCloneLane', 'production_clone'), ('setup',), {'repository', 'branch'}, {'project_type', 'root'}, lock='global')
+registry.register('prod_clone', clone_step('clone_run'), ('act',), {'name'}, {'candidate', 'branch', 'local_branch', 'fault', 'expect', 'code'})
+registry.register('prod_clone_refused', clone_step('clone_refused'), ('act',), {'name', 'family'}, set())
+registry.register('prod_preview_withdraw', clone_step('preview_withdraw'), ('act',), {'name'}, set())
+registry.register('prod_foreign_account', clone_step('foreign_account'), ('act',), set(), set())
+registry.register('prod_foreign_untouched', clone_step('foreign_untouched'), ('expect',), {'name'}, set())
+registry.register('prod_failed_site_recorded', clone_step('failed_site_recorded'), ('act', 'expect'), {'name'}, set())
+registry.register('prod_clone_cleanup', clone_step('cleanup'), ('expect',), set(), set())
+registry.register('host_route', clone_step('host_route'), ('act',), {'name', 'via', 'sibling'}, set())
+registry.register('access_compare', clone_step('access_compare'), ('expect',), {'engine', 'swamp'}, set())
+registry.register('host_refused_site', clone_step('host_refused_site'), ('act',), {'name', 'host', 'web_root'}, set())
+registry.register('host_swamp_site', clone_step('host_swamp_site'), ('act',), {'name', 'host', 'web_root'}, set())
+registry.register('update_fixture', lambda run, args: clone_fixture(run, args, 'UpdateLane', 'route_update'), ('setup',), {'repository', 'branch'}, set())
+registry.register('route_create_tld', clone_step('route_create_tld'), ('act',), {'name', 'clone'}, set())
+registry.register('route_update', clone_step('route_update'), ('act',), {'name', 'to', 'via', 'sibling'}, {'fault', 'dns'})
+registry.register('update_compare', clone_step('update_compare'), ('expect',), {'engine', 'swamp'}, set())
+registry.register('sync_fixture', lambda run, args: clone_fixture(run, args, 'SyncLane'), ('setup',), {'repository', 'branch'}, set(), lock='global')
+registry.register('sync_copy', clone_step('copy'), ('act',), {'name', 'sibling'}, set())
+registry.register('task_sync', clone_step('sync'), ('act',), {'name', 'via', 'sibling'}, {'fault', 'key', 'work'})
+registry.register('sync_compare', clone_step('sync_compare'), ('expect',), {'engine', 'swamp'}, set())
+registry.register('cancel_fixture', lambda run, args: clone_fixture(run, args, 'CancelLane'), ('setup',), {'repository', 'branch'}, set(), lock='global')
+registry.register('cancel_copy', clone_step('start_copy'), ('act',), {'name'}, set())
+registry.register('task_cancel', clone_step('cancel'), ('act',), {'name', 'fault'}, set())
+registry.register('stale_fixture', lambda run, args: clone_fixture(run, args, 'StaleRunLane', 'stale_run'), ('setup',), {'repository', 'branch'}, set(), lock='global')
+registry.register('stale_copy', clone_step('start_copy'), ('act',), {'name'}, set())
+registry.register('cancelled_turn', clone_step('cancelled_turn'), ('act',), {'name'}, set())
+registry.register('stale_run', clone_step('stale_run'), ('act',), {'name', 'run'}, set())
+registry.register('stale_converge', clone_step('stale_converge'), ('act',), {'name', 'expect'}, set())
+registry.register('process_fixture', lambda run, args: clone_fixture(run, args, 'ProcessLane', 'process_control'), ('setup',), set(), set(), lock='global')
+registry.register('host_instance', clone_step('host_instance'), ('act',), {'name'}, set())
+registry.register('process_create', clone_step('process'), ('act',), {'name'}, {'runtime', 'start', 'instance', 'node'})
+registry.register('schedule_create', clone_step('schedule'), ('act',), {'name', 'calendar'}, {'retained', 'instance'})
+registry.register('process_control', clone_step('start_stop'), ('act',), {'name', 'via'}, {'sibling', 'on_demand', 'peer'})
+registry.register('process_replay', clone_step('replay'), ('act',), {'name'}, {'parent', 'verb'})
+registry.register('process_mismatch', clone_step('mismatch'), ('act',), {'name'}, set())
+registry.register('process_retry', clone_step('retry'), ('act',), {'name'}, set())
+registry.register('schedule_enable', clone_step('enable'), ('act',), {'name', 'via'}, {'fault', 'peer'})
+registry.register('process_refused', clone_step('refused'), ('act',), {'name', 'kind'}, set())
+registry.register('process_compare', clone_step('compare'), ('expect',), set(), set())
+registry.register('process_cleanup', clone_step('cleanup'), ('expect',), set(), set())
+registry.register('production_fixture', lambda run, args: clone_fixture(run, args, 'ProductionLane', 'process_control'), ('setup',), set(), set(), lock='global')
+registry.register('prod_executor', clone_step('prod_executor'), ('act',), set(), set())
+registry.register('prod_refused', clone_step('prod_refused'), ('act',), {'name'}, set())
+registry.register('restart_fixture', lambda run, args: clone_fixture(run, args, 'RestartLane', 'process_restart'), ('setup',), set(), set(), lock='global')
+registry.register('process_restart', clone_step('restart'), ('act',), {'name', 'via'}, {'sibling', 'on_demand', 'key'})
+registry.register('restart_replay', clone_step('replay'), ('act',), {'name'}, {'sibling'})
+registry.register('restart_retry', clone_step('retry'), ('act',), {'name'}, set())
+registry.register('restart_lost_read', clone_step('read_replay'), ('act',), {'name'}, {'sibling'})
+registry.register('restart_refused', clone_step('refused'), ('act',), {'name'}, set())
+
+# Each operation's own steps live in step_ops/<family>_<command>.py and declare themselves on import.
+for _module in sorted(Path(__file__).resolve().parent.glob('step_ops/*.py')):
+    if _module.stem != '__init__':
+        importlib.import_module(f'step_ops.{_module.stem}')
+
+
+class Functions(dict):
+    """The function of each step by name, read from the registry when first asked, so a step declared after this module
+    loaded is still found. Tests replace entries with patch.dict."""
+
+    def __missing__(self, name):
+        item = registry.STEPS.get(name)
+        if item is None:
+            raise KeyError(name)
+        return item.function or unbuilt(name)
+
+
+FUNCTIONS = Functions()

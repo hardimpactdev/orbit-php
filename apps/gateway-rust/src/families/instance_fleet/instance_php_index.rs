@@ -1010,6 +1010,8 @@ async fn qualified(request: &Qualification, phase: &mut &'static str) -> Result<
     ))
 }
 
+crate::families::local_plan!(PLAN);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1050,3 +1052,5 @@ mod tests {
         );
     }
 }
+
+crate::families::engine_handler!(HANDLER);

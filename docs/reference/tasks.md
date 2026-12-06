@@ -34,7 +34,7 @@ A single-step task can omit child subtasks and attach deliverables directly to t
 
 ### Task group modes
 
-All task groups run in `external` orchestration and declare a driving `mode` of `automatic` or `manual` ([ADR 0276](/decisions/0276-drive-every-task-from-todo-to-merged-by-itself)): new tasks default to `automatic`, migrated existing tasks and proof tasks stay `manual`, and `mode` is switchable at any time without locking agent settings. Each Node caps tasks in motion across both modes (`beast: 12`, default `1`) under one admission lock per Node, shared by `POST /api/v1/tasks/drive/claim` (`Idempotency-Key: drive:TASK`), manual `task:start` (which returns retryable `409 tasks.node_full` when full), and warm proofs. When a `todo` task already owns a healthy task copy and a subtask resumes, the parent task promotes to `running` so it stays visible in-progress.
+All task groups run in `external` orchestration and declare a driving `mode` of `automatic` or `manual` ([ADR 0276](/decisions/0276-drive-every-task-from-todo-to-merged-by-itself)): new tasks default to `automatic`, migrated existing tasks stay `manual`, and `mode` is switchable at any time without locking agent settings. Each Node caps tasks in motion across both modes (`beast: 12`, default `1`) under one admission lock per Node, shared by `POST /api/v1/tasks/drive/claim` (`Idempotency-Key: drive:TASK`), and manual `task:start` (which returns retryable `409 tasks.node_full` when full). When a `todo` task already owns a healthy task copy and a subtask resumes, the parent task promotes to `running` so it stays visible in-progress.
 
 ### External orchestration
 
@@ -456,6 +456,8 @@ Top-level tasks track `pr_url`, `pr_number`, `published_commit`, and `published_
 Publication targets the Project's default branch and verifies the candidate descends from the synced base.
 
 The optional [signed publication path](/reference/gateway-engine#task-publication-receipt-plan) takes a running copy with a passed check, a stable default head and an existing open draft whose title and normalized body already match. When the checked copy adds docs waiver lines, the same Operation continues through the standard publish workflow before issuing any write grant. Orbit refuses changes under `.github/workflows/` with `tasks.publish_workflow_change` and the changed paths. The push checks the admitted default head. Settlement checks the same draft and its pushed head.
+
+The signed path seals its push grant to the copy Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). A Node without one keeps the standard publish.
 
 ### Published work of a copy
 

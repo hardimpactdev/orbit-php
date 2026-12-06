@@ -172,12 +172,24 @@ it('stops a MySQL database create with a statement no table can satisfy', functi
         ->and(strpos($create, 'EXECUTE orbit_guard'))->toBeLessThan((int) strpos($create, 'CREATE USER'));
 });
 
-it('refuses a database whose derived user is the admin login', function (): void {
-    $this->postJson('/api/v1/database-connections', ['slug' => 'root', 'server' => 'beast-mysql'])
-        ->assertStatus(422)->assertJsonPath('error.code', 'database.user_reserved');
+it('refuses managed create without a Rust route before recording any intent or Operation', function (): void {
+    $this->postJson('/api/v1/database-connections', ['slug' => 'reporting', 'server' => 'beast-mysql'])
+        ->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
 
-    expect(DatabaseConnection::query()->where('slug', 'root')->exists())->toBeFalse()
-        ->and(Operation::query()->count())->toBe(0);
+    expect(DatabaseConnection::query()->where('slug', 'reporting')->exists())->toBeFalse()
+        ->and(Operation::query()->count())->toBe(0)
+        ->and(DatabaseExecutionIntent::query()->count())->toBe(0);
+});
+
+it('registers and unregisters a record-only connection without a Rust route', function (): void {
+    $route = '/api/v1/database-connections';
+    $this->postJson($route, ['slug' => 'local', 'driver' => 'sqlite', 'path' => '/tmp/local.sqlite'])
+        ->assertCreated()->assertJsonPath('data.slug', 'local');
+    $this->deleteJson($route.'/local')->assertOk()->assertJsonPath('data.slug', 'local');
+
+    expect(DatabaseConnection::query()->where('slug', 'local')->exists())->toBeFalse()
+        ->and(Operation::query()->count())->toBe(0)
+        ->and(DatabaseExecutionIntent::query()->count())->toBe(0);
 });
 
 it('runs one user create per server at a time', function () use ($create): void {
@@ -213,16 +225,24 @@ it('never drops the admin login that an old record names', function (string $dri
     expect($prepared[0]->input['users'])->toBe(['blog_owner', 'blog_move']);
 })->with([['mysql', 'root'], ['pgsql', 'postgres']]);
 
-it('keeps the Rust removal hold on the PHP path and protects the connection identity', function (): void {
+it('refuses managed removal without a Rust route before recording any intent or Operation', function (): void {
     $connection = DatabaseConnection::query()->where('slug', 'shop-pgsql')->sole();
-    $route = '/api/v1/database-connections/'.$connection->slug;
-    $operation = $this->deleteJson($route)->assertAccepted()->json('data.id');
-    Operation::query()->findOrFail($operation)->forceFill([
-        'lock_key' => 'database_server:'.$connection->database_server_id,
-        'state' => ['engine' => ['owner' => 'rust']],
-    ])->save();
 
-    $this->deleteJson($route)->assertStatus(409)->assertJsonPath('error.code', 'operation.target_busy');
+    $this->deleteJson('/api/v1/database-connections/'.$connection->slug)
+        ->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+
+    expect($connection->fresh()->database)->toBe('shop')
+        ->and(Operation::query()->count())->toBe(0)
+        ->and(DatabaseExecutionIntent::query()->count())->toBe(0);
+});
+
+it('protects the connection identity during a Rust removal', function (): void {
+    $connection = DatabaseConnection::query()->where('slug', 'shop-pgsql')->sole();
+    Operation::query()->create([
+        'kind' => 'database.destroy', 'target_type' => 'database_server', 'target_id' => $connection->database_server_id,
+        'node_id' => $connection->node_id, 'status' => 'running', 'triggered_by' => 'operator', 'input' => [],
+        'lock_key' => 'database_server:'.$connection->database_server_id, 'state' => ['engine' => ['owner' => 'rust']],
+    ]);
 
     expect(fn () => $connection->update(['database' => 'replacement']))
         ->toThrow(ResourceOperationException::class, 'Another Operation owns this target.');

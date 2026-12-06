@@ -173,15 +173,15 @@ impl Drop for Credential {
 }
 
 /// One attached run: the published endpoint and the init PID Docker reported for it.
-struct Exact<'a> {
-    run: &'a Endpoint,
-    address: SocketAddr,
+pub(crate) struct Exact<'a> {
+    pub(crate) run: &'a Endpoint,
+    pub(crate) address: SocketAddr,
     pid: u32,
-    deadline: Instant,
+    pub(crate) deadline: Instant,
 }
 
 impl<'a> Exact<'a> {
-    fn attach(run: &'a Endpoint, driver: Driver) -> Result<Self, Failure> {
+    pub(crate) fn attach(run: &'a Endpoint, driver: Driver) -> Result<Self, Failure> {
         let address = endpoint(&run.host, run.port)
             .ok_or_else(|| invalid("the database endpoint is not an IPv4 address and port"))?;
         if run.container_port != driver.container_port() {
@@ -201,7 +201,7 @@ impl<'a> Exact<'a> {
     }
 
     /// The run still holds the published endpoint, with the same init process.
-    fn check(&self) -> Result<(), Failure> {
+    pub(crate) fn check(&self) -> Result<(), Failure> {
         if published(self.run, self.address, self.deadline)? == self.pid {
             Ok(())
         } else {
@@ -1000,7 +1000,7 @@ pub(crate) fn auth_refused(error: &sqlx::Error) -> bool {
         .is_some_and(|code| matches!(code.as_ref(), "28P01" | "28000"))
 }
 
-fn within<T>(
+pub(crate) fn within<T>(
     deadline: Instant,
     work: impl Future<Output = Result<T, Failure>>,
 ) -> Result<T, Failure> {

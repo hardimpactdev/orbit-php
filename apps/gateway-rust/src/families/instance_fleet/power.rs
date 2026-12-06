@@ -603,6 +603,8 @@ fn correlated<'a>(
     .then_some(ran)
 }
 
+crate::families::engine_handler!(ENGINE_HANDLER);
+
 #[cfg(test)]
 #[expect(
     clippy::items_after_test_module,

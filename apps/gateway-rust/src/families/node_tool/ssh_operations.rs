@@ -20,6 +20,7 @@ use crate::{
 };
 
 const ACCESS: &str = "node.ssh_access_converge";
+// not declared with local_plan!: plans() serves it only while this Gateway controls SSH.
 pub(crate) const ACCESS_PLAN: &str = "node.ssh_access_converge.linux.v1";
 const APPEND: &str = "append-authorized-key";
 pub(super) const IDENTITY: &str = "/etc/orbit/swamp-role-worker/ssh-identity";
@@ -385,3 +386,5 @@ async fn read(input: &Input, deadline: Instant) -> Result<Value, ReadError> {
         .await?;
     Ok(json!({"ssh_access_ready":true}))
 }
+
+crate::families::engine_handler!(HANDLER);

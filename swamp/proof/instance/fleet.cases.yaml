@@ -8,6 +8,11 @@ chart: instance/fleet
 target: app-dev
 sources: [gateway]
 baseline: [operations]
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  fleet-deferred:
+    summary: Declared cases whose step is not built yet (instance:fleet's clone_fleet). No run selects them until the step is built.
+
 cases:
   - id: fleet-ready
     batch: fleet-deferred

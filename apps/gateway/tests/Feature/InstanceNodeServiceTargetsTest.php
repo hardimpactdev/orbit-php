@@ -13,10 +13,13 @@ use App\Domain\Instances\InstanceImage;
 use App\Domain\Instances\InstanceNodeServiceTargets;
 use App\Domain\Instances\InstanceState;
 use App\Domain\Instances\NodeServiceTargetOperation;
+use App\Domain\Nodes\RoleName;
+use App\Domain\Processes\ProcessControlEngineFlow;
 use App\Domain\Processes\ProcessRemovalGuard;
 use App\Domain\Processes\ProcessRuntime;
 use App\Domain\Processes\ProcessRuntimeManager;
 use App\Domain\Processes\ProcessTargetType;
+use App\Domain\Processes\RustProcessLifecycle;
 use App\Domain\Projects\ProjectType;
 use App\Domain\Shared\ResourceOperationException;
 use App\Http\Mcp\ApiDispatcher;
@@ -38,6 +41,8 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Laravel\Mcp\Request as McpRequest;
+use Tests\Support\InstancePool;
+use Tests\Support\RustExecutorFixture;
 
 uses(LazilyRefreshDatabase::class);
 require_once __DIR__.'/Domain/Instances/ContainerInstanceHelpers.php';
@@ -799,7 +804,12 @@ it('refuses to stop an attached service before recording any Operation for local
 })->with([false, true]);
 
 it('refuses changing an attached publication but permits unrelated intent and restart', function (bool $remoteTarget): void {
+    RustExecutorFixture::install(['process.restart.r1'],
+        [ProcessControlEngineFlow::ContainerReadAction, ProcessControlEngineFlow::ContainerRestartAction],
+        [...RustProcessLifecycle::ContainerControlReadFeatures, ...RustProcessLifecycle::ContainerRestartFeatures],
+        $this->beforeApplicationDestroyed(...));
     [$instance, $caller, $remote, $process, $input] = remoteNodeServiceFixture();
+    ($remoteTarget ? $remote : $caller)->roles()->create(['role' => RoleName::AppDev, 'status' => 'active']);
     $bind = $remoteTarget ? '10.44.0.11' : '0.0.0.0';
     if (! $remoteTarget) {
         $process = nodeServiceAttachmentProcess($caller, ['0.0.0.0:8094:8080/tcp'], 'local-service');
@@ -828,7 +838,9 @@ it('refuses changing an attached publication but permits unrelated intent and re
     expect($updated->runtime_config['image'])->toBe('fixture:next')
         ->and($updated->runtime_config['ports'])->toBe([$bind.':8094:8080/tcp']);
     $operation = app(RestartProcessAction::class)->admit($updated);
-    expect($operation->kind)->toBe('process.restart');
+    expect($operation->kind)->toBe('process.restart')
+        ->and($operation->state['engine']['owner'])->toBe('rust')
+        ->and($instance->nodeServiceTargets()->sole()->process_id)->toBe($updated->id);
 })->with([false, true]);
 
 it('reserves the service Nodes registered Database server port even for a different Process', function (): void {
@@ -843,6 +855,7 @@ it('reserves the service Nodes registered Database server port even for a differ
 });
 
 it('keeps a nested-fleet container\'s inner fleet in its bypass beside a remote Node service, at create and at detach', function (): void {
+    InstancePool::answer();
     $node = containerDefaultNode();
     $node->update(['settings' => [...($node->settings ?? []), 'nested_fleet' => true]]);
     $project = containerDefaultProject();

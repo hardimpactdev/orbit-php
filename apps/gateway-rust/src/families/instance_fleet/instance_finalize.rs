@@ -98,6 +98,8 @@ pub(crate) async fn read(id: i64, step: &StepRow, spec: &Value, deadline: i64) -
     (engine::now_ms() >= deadline).then(unmet)
 }
 
+crate::families::local_plan!(PLAN);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,3 +121,5 @@ mod tests {
         ));
     }
 }
+
+crate::families::engine_handler!(HANDLER);

@@ -1,7 +1,6 @@
 //! Capture development systemd units for Conn clone creation and launch.
 use laravel::db::AnyTransaction;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::readiness::instance_recipe;
 
@@ -24,7 +23,7 @@ struct Unit {
     preparing: bool,
 }
 
-pub(super) async fn render(
+pub(crate) async fn render(
     tx: &mut AnyTransaction<'_>,
     instance: i64,
     process: i64,
@@ -585,12 +584,13 @@ fn managed_environment(
             value.replace('\\', "\\\\").replace('"', "\\\"")
         ));
     }
-    Some((content.lines().count() > 1).then(|| {
-        format!(
-            "/etc/orbit/processes/{id}/{}.env",
-            hex::encode(Sha256::digest(content))
-        )
-    }))
+    if content.lines().count() > 1 {
+        Some(Some(
+            crate::process_admission::digest::environment_path(id, content.as_bytes()).ok()?,
+        ))
+    } else {
+        Some(None)
+    }
 }
 
 fn env_name(name: &str) -> bool {
@@ -621,8 +621,14 @@ fn escape(value: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn ordinary_unit_matches_gateway_systemd_layout() -> laravel::Result<()> {
+    #[tokio::test]
+    async fn ordinary_unit_matches_gateway_systemd_layout() -> laravel::Result<()> {
+        let app = laravel::Application::configure()
+            .with_config(|config, _| {
+                config.app.key = Some("base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into());
+            })
+            .create();
+        app.scope(async || {
         let row = Unit {
             name: "fixture-worker".into(),
             spec: String::new(),
@@ -640,7 +646,7 @@ mod tests {
         let spec = json!({"command": ["php", "/host/clone/apps/web/artisan", "queue:work", "%name$"],
             "environment": {"PATH": "ignored", "WORKER": "enabled", "ORBIT_SSR_PORT": "ignored"}});
         let unit = render_unit(17, &row, &spec, &instance_recipe()?).unwrap();
-        let digest = hex::encode(Sha256::digest(b"# Orbit Process 17\nWORKER=\"enabled\"\n"));
+        let digest = "999a4e07349cd2ce4d0e0458961a902aab27f6e33f896939f3a148ac533953ef";
         let environment = format!("/etc/orbit/processes/17/{digest}.env");
         assert_eq!(unit["name"], "orbit-process-17-fixture-worker.service");
         assert_eq!(unit["desired"], "stopped");
@@ -667,6 +673,7 @@ mod tests {
             )
         );
         Ok(())
+        }).await
     }
 
     #[tokio::test]

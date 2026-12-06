@@ -8499,3 +8499,23 @@ fn counts_only_reports_hidden_index_flags_when_asked() {
     assert!(counted_json(&s, &tree, None).get("hidden_index_flags").is_none());
     assert!(worktree_read(&s.system, &json!({"worktree": tree, "index_flags": true})).is_err());
 }
+
+#[test]
+fn worktree_read_tracked_answers_only_whether_the_index_holds_each_path() {
+    let s = scratch();
+    let (tree, _, _) = work(&s);
+    std::fs::create_dir(tree.join("app")).expect("app");
+    std::fs::write(tree.join("app/.env.testing"), "APP_ENV=testing\n").expect("file");
+    git(&tree, &["add", "app/.env.testing"]);
+    git(&tree, &["commit", "--quiet", "-m", "testing env"]);
+    std::fs::write(tree.join(".env.testing"), "UNTRACKED=1\n").expect("file");
+    let read = worktree_read(&s.system, &json!({"worktree": tree, "tracked": [".env.testing", "app/.env.testing", "a*"]})).expect("read");
+    assert_eq!(serde_json::to_value(read).expect("json"),
+        json!({"state": "present", "tracked": {".env.testing": false, "a*": false, "app/.env.testing": true}}),
+        "a name is a literal path, never a pattern");
+    for bad in [json!([]), json!(["/abs"]), json!(["../up"]), json!(["a/./b"])] {
+        assert_eq!(code(worktree_read(&s.system, &json!({"worktree": tree, "tracked": bad}))), "git.input_invalid");
+    }
+    assert_eq!(code(worktree_read(&s.system, &json!({"worktree": tree, "tracked": ["a.txt"], "counts_only": true}))), "git.input_invalid");
+    assert_eq!(worktree_read(&s.system, &json!({"worktree": s.at("none"), "tracked": ["a.txt"]})).expect("absent"), read::Worktree::Absent);
+}

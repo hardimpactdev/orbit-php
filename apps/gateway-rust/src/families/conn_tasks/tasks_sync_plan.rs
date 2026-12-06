@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use crate::engine::{StepRow, fail};
 
 pub(super) const KIND: &str = "tasks.sync";
+// not declared with local_plan!: the signed tasks.sync plan runs on the Node, not in the engine worker.
 pub(super) const PLAN: &str = "tasks.sync.signed-v1";
 const ROOT: &str = "/srv/workspace";
 const SKIP: &str = "not needed";

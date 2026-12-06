@@ -12,16 +12,16 @@ use App\Domain\Executor\ExecutorProofOperation;
 final readonly class OperationKinds
 {
     /**
-     * Kinds the Gateway runs or closes itself, with no Swamp run: the WebSocket registry tasks, the proof run, which closes when its
-     * runs (`proof.command`) have ended, the executor proof, which closes when its no-op result reaches its waiter, and a nested-fleet
-     * clone's fleet wait, which runs only on the engine (InstanceFleetOperation).
+     * Kinds the Gateway runs or closes itself, with no Swamp run: the WebSocket registry tasks, the executor proof, which closes when its
+     * no-op result reaches its waiter, a nested-fleet clone's fleet wait, which runs only on the engine (InstanceFleetOperation), and
+     * the database read, which runs only on the executor through the Rust Gateway's `database` family; without that family PHP
+     * refuses it (ReadDatabaseConnectionAction).
      */
     private const array GatewayJobs = [
         'websocket.sync' => ['executor' => 'gateway'],
         'websocket.app_create' => ['executor' => 'gateway'],
         'websocket.app_destroy' => ['executor' => 'gateway'],
         'websocket.app_rotate' => ['executor' => 'gateway'],
-        'proof.run' => ['executor' => 'gateway'],
         self::ConnLaunch => ['executor' => 'gateway'],
         'executor.proof' => ['executor' => 'gateway'],
         'executor.power_proof' => ['executor' => 'gateway'],
@@ -31,6 +31,10 @@ final readonly class OperationKinds
         'instance.fleet' => ['executor' => 'gateway'],
         'instance.finalize' => ['executor' => 'gateway'],
         'metrics.credentials_reset' => ['executor' => 'gateway'],
+        'analytics.disable' => ['executor' => 'gateway'],
+        'tasks.cancel' => ['executor' => 'gateway'],
+        'tasks.maintenance_finish' => ['executor' => 'gateway'],
+        'database.read' => ['executor' => 'gateway'],
     ];
 
     /** The form of every kind name, `<family>.<verb>` in lower case, such as `instance.deploy`. */
@@ -61,8 +65,6 @@ final readonly class OperationKinds
     /** The merge of a pull request that no Task group watches; it targets its Project. */
     public const string ProjectPrMerge = 'project.pr_merge';
 
-    public const string ProofRun = 'proof.run';
-
     public const string ConnLaunch = 'conn.launch';
 
     public const string ConnLaunchInspect = 'conn.launch_inspect';
@@ -71,14 +73,11 @@ final readonly class OperationKinds
 
     /** The exact native Operations each v1 Gateway coordinator can admit later, including cancellation and recovery. */
     public const array CoordinatorChildren = [
-        self::ProofRun => ['proof.command' => 1],
         self::ConnLaunch => [self::ConnLaunchInspect => 1, self::ConnLaunchDispatch => 1, 'instance.create' => 1,
             'instance.wake' => 1, 'instance.start' => 1, 'instance.complete' => 1, 'instance.sleep' => 1, 'instance.destroy' => 1],
     ];
 
     public const array PrivateConnKinds = [self::ConnLaunch, self::ConnLaunchInspect, self::ConnLaunchDispatch];
-
-    public const string ProofVerify = 'proof.verify';
 
     /** The proof-only executor round trip on a Node (docs/reference/executor.md#the-proof-operation). Only {@see ExecutorProofOperation} creates it. */
     public const string ExecutorProof = 'executor.proof';

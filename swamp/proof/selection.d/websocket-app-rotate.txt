@@ -1,0 +1,2 @@
+apps/gateway-rust/src/families/core_ops/websocket_admission/rotation.rs websocket:app:rotate
+swamp/proof/websocket/app-rotate.cases.yaml              websocket:app:rotate

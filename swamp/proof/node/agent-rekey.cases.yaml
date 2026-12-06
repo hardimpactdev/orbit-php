@@ -20,6 +20,20 @@ uncovered:
   "case:old-key-refused-after-promotion": "Needs a second client that still holds the old key. NodeAgentPendingKeyTest proves the login promotion and the refusal of the old key against the real middleware."
   "case:node-access-required": "Artisan runs as the Gateway's operator on the Gateway host; there is no API or MCP caller to refuse."
 
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  agent-rekey:
+    summary: >-
+      As database: app-dev's executor is enrolled as the database recipient, the key a rekey seals the new agent key to. The cases of
+      node:agent-rekey that leave app-dev's agent healthy run here, one after another.
+  agent-rekey-broken:
+    summary: As agent-rekey. A case breaks app-dev's agent unit until a converge writes it again, so no other case may share it.
+  agent-rekey-crashloop:
+    summary: As agent-rekey. A case makes systemd restart app-dev's agent every few seconds until a converge writes the unit again, so
+      no other case may share it.
+  agent-rekey-foreign:
+    summary: As agent-rekey. A case puts someone else's key in app-dev's agent key file, so no other case may share it.
+
 cases:
 
   - id: no-recipient
@@ -137,7 +151,7 @@ cases:
               on: app-dev
               expect: [{path: disk, equals: pending}, {path: pending, equals: true}, {path: transfer, equals: true}, {path: leaked, equals: false}]
       - act:
-          - cli: {run: [node:converge, "${app-dev.id}", --base, --full], expect: {exit: 0, status: succeeded}}
+          - api: {method: POST, path: "nodes/${app-dev.id}/converge", body: {base: true, full: true}, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
         expect:
           - agent_key:
               on: app-dev
@@ -183,7 +197,7 @@ cases:
               on: app-dev
               expect: [{path: disk, equals: pending}, {path: pending, equals: true}, {path: transfer, equals: true}, {path: leaked, equals: false}]
       - act:
-          - cli: {run: [node:converge, "${app-dev.id}", --base, --full], expect: {exit: 0, status: succeeded}}
+          - api: {method: POST, path: "nodes/${app-dev.id}/converge", body: {base: true, full: true}, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
         expect:
           - agent_key:
               on: app-dev

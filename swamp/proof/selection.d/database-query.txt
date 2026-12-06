@@ -1,0 +1,4 @@
+apps/gateway-rust/src/families/database/read*.rs        database:query
+swamp/proof/database/query.cases.yaml                    database:query
+apps/agent/crates/host/src/sql_read*.rs                  database:query
+apps/agent/crates/host/src/sqlite_read*.rs               database:query

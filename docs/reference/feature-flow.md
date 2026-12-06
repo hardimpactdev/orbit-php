@@ -69,6 +69,10 @@ swamp/proof/firewall/allow.cases.yaml                 firewall:allow
 swamp/workflows/workflow-vault-sync.yaml              none: no case yet
 ```
 
+Each command's own lines live in a file of their own, `swamp/proof/selection.d/<family>-<command>.txt`, so parallel changes never edit the same line. `bin/ci-build-plan` splices those files, in file name order, after the one `# @include selection.d/*.txt` line of `selection.txt`. That line sits just above the documentation globs, so a command's own lines win over every shared line and the documentation globs still win last.
+
+Shared lines, such as a directory that several commands use, stay in `selection.txt`. A glob lives in one place: to change an existing line, edit it where it lives, and a line that comes to name several commands moves to `selection.txt`. Planning fails with `proof.selection_invalid` when a file of `selection.d/` repeats a glob of another file. Orbit's `proof.run` reads only `selection.txt`.
+
 | Value | Meaning |
 | --- | --- |
 | `skip` | Needs no proof (docs, charts, web app). |
@@ -82,7 +86,7 @@ Matching rules:
 
 - Last matching line wins; documentation globs (`**/*.md`, `**/*.mdx`, `**/*.mmd`) stay at the bottom.
 - Unmapped paths fail with `proof.path_unmapped`; malformed lines fail with `proof.selection_invalid`.
-- Renames and deletes match both old and new paths; editing `selection.txt` alone selects nothing.
+- Renames and deletes match both old and new paths; editing `selection.txt` or a file of `selection.d/` alone selects nothing.
 - A final base-to-head comparison with 300 or more changed files, a missing selection list, or `--all` selects every cases file.
 - Each file supplies its `command`. An explicit head mapping to a different command fails with `proof.selection_invalid`.
 - Two names mapped at head to one cases file must both match it.

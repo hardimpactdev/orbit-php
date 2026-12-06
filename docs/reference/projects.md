@@ -9,7 +9,7 @@ covers:
   - "apps/gateway/app/{Domain,Infrastructure}/Instances/*ProductionRepository*.php"
   - "apps/cli/app/Commands/Projects/**"
   - "swamp/extensions/behaviors/{dependency_scanner.ts,_lib/service_detection.ts,_lib/{canonical_json,dependency_inventory,dependency_results,dependency_results_schema,project_schedule}.ts,_lib/maintenance/inspect.ts,operations/project-maintenance/**}"
-  - "apps/gateway/database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2027_03_25_000000_add_generic_projects,2027_01_13_120000_add_maintenance_to_projects,2027_01_13_130000_create_project_inspections_table,2027_01_14_120000_drop_project_node_exclusions_table}.php"
+  - "apps/gateway/database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2027_03_25_000000_add_generic_projects,2027_01_13_120000_add_maintenance_to_projects,2027_01_13_130000_create_project_inspections_table,2027_01_14_120000_drop_project_node_exclusions_table,2027_04_07_000000_create_project_registry_facts_table}.php"
 ---
 
 # Projects
@@ -238,12 +238,17 @@ Projects own ordered [setup and teardown steps](/reference/instance-setup) for d
 
 Dependency maintenance is opt-in per Project and off by default. Enable it with [`project:maintenance:enable`](/cli/project/maintenance-enable) on a `github_app` Project that has a default branch, a `task_check`, and an entry in `swamp/extensions/behaviors/operations/project-maintenance/projects.json` (otherwise runs fail with `project.maintenance_not_configured`). Disable it with [`project:maintenance:disable`](/cli/project/maintenance-disable); direct runs on disabled Projects fail with `project.maintenance_disabled` (409).
 
-An hourly schedule inspects the default branch's lockfiles via the GitHub App (skipping unchanged blob SHAs and caching registry lookups daily), selects weekly routine update tasks, and observes open maintenance PRs to refresh the [dependency findings index](/reference/instance-dependency-contracts). You can also trigger runs directly with [`project:maintenance:inspect`](/cli/project/maintenance-inspect) or the `project-maintenance-inspect` and `project-maintenance-routine` MCP tools.
+The Gateway's own [Rust plan](/reference/gateway-engine#projectdetect) inspects the default branch's lockfiles via the GitHub App. It skips unchanged blob SHAs and caches registry lookups daily. An hourly schedule runs these inspections, selects weekly routine update tasks, and observes open maintenance PRs to refresh the [dependency findings index](/reference/instance-dependency-contracts). You can also trigger runs directly with [`project:maintenance:inspect`](/cli/project/maintenance-inspect) or the `project-maintenance-inspect` and `project-maintenance-routine` MCP tools.
+
 Observation reads the current findings publication before reconciling its pull request state. The refresh writes a new revision when the evidence changes and the publication is still current. A superseded publication keeps the newer findings in place.
 
 With `project.observe` and `tasks.maintenance_finish` enabled for the development worker, an ended watched pull request can complete a settling maintenance group and its finish Operation in the same transaction. The group must be workspace-free, with a matching published pull request and a passing linked check. [Project worker settings](/reference/gateway-environment#rust-development-sockets)
 
 Each weekly routine admits at most one maintenance task per Project. Orbit uses the Monday UTC date to identify the weekly slot. A completed group carrying that schedule key fulfills the slot, including groups with an older brief format. Manual routine requests require an idempotency key. Scheduled maintenance tasks write structured briefs matching the [Todo brief contract](/reference/tasks#todo-brief-contract), and the maintenance projection checks that contract when computing whether a `backlog` task is `ready`. If a maintenance task cannot leave `backlog`, Orbit records an assistance request explaining why; fix the task and rerun `project-maintenance-routine` in the same week to resume it.
+
+### Registry facts cache
+
+The `project_registry_facts` table holds the registry facts of the inspection: one row per package, shared by every Project and reused for a day. No Project owns a row, and an inspection never deletes one.
 
 ## Nested fleet setting
 

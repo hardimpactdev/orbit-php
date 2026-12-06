@@ -533,6 +533,9 @@ pub(in crate::families) fn evidence(phase: &str, input: &Value, stdout: &str) ->
     })
 }
 
+crate::families::engine_handler!(HANDLER);
+crate::families::local_plan!(PLAN);
+
 #[cfg(test)]
 mod tests {
     use super::*;

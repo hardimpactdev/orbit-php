@@ -85,9 +85,40 @@ it('admits the weekly routine first, and the hourly inspection once the routine 
     fireTick([tickEntry($project)], startedAt: '2026-11-04T11:30:00Z');
 
     expect($starts->calls)->toBe([[$project->id, 'routine'], [$project->id, 'detect']])
-        ->and($starts->opens)->toBe([true, true])
+        // An inspection from the Schedule never opens a group (slice B); `open` is false for every start.
+        ->and($starts->opens)->toBe([false, false])
         ->and(maintenanceState()['admissions'])->toMatchArray([$project->id.':routine' => ['key' => $project->id.'-routine-2026-11-02', 'operation_id' => Operation::query()->where('kind', 'project.routine')->value('id')],
             $project->id.':detect' => ['key' => $project->id.'-detect-2026-11-04T10:00', 'operation_id' => Operation::query()->where('kind', 'project.detect')->value('id')]]);
+});
+
+it('keeps the routines of a tick when an inspection in it is refused', function (): void {
+    $starts = recordedStarts();
+    $inspected = maintainedProject();
+    fireTick([tickEntry($inspected)], startedAt: '2026-11-04T10:30:00Z');
+    $fresh = maintainedProject();
+    // The Gateway cannot run inspections now: a refused inspection must not roll back the rest of the tick.
+    $refusing = new class($starts)
+    {
+        public function __construct(private readonly object $starts) {}
+
+        public function start(Project $project, string $mode, ?string $requestId = null, bool $open = false): Operation
+        {
+            if ($mode === 'detect') {
+                throw new ResourceOperationException('project.executor_unavailable', 'No Gateway engine worker can run this inspection now.', 409);
+            }
+
+            return $this->starts->start($project, $mode, $requestId, $open);
+        }
+    };
+    app()->instance(ProjectMaintenanceIntent::class, $refusing);
+
+    fireTick([tickEntry($inspected), tickEntry($fresh)], run: 'tick-with-refusal', startedAt: '2026-11-04T11:30:00Z');
+
+    expect($starts->calls)->toBe([[$inspected->id, 'routine'], [$fresh->id, 'routine']])
+        ->and(maintenanceState()['admissions'])->toHaveKeys([$inspected->id.':routine', $fresh->id.':routine'])
+        ->and(maintenanceState()['admissions'])->not->toHaveKey($inspected->id.':detect')
+        ->and(maintenanceState()['terminal'])->toMatchArray(['run_id' => 'tick-with-refusal', 'status' => 'recorded'])
+        ->and(Operation::query()->where('kind', 'project.detect')->exists())->toBeFalse();
 });
 
 it('admits an observation, not an inspection, while a group that has not ended holds a pull request or waits for capacity', function (array $group): void {

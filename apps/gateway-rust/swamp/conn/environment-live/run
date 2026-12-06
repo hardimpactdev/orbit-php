@@ -8,9 +8,9 @@ worker=$(realpath "${2:?Pass the Rust Gateway worker binary}")
 executor=$(realpath "${3:?Pass the orbit-executor binary}")
 release=$(realpath "${4:?Pass the verified Conn Server 0.7.0 executable}")
 nats=$(realpath "${5:?Pass the pinned NATS executable}")
-proof=${6:-both}
+proof=${6:-renew}
 launch_case=${7:-accepted}
-[[ $proof == renew || $proof == restart || $proof == both || $proof == launch ]]
+[[ $proof == renew || $proof == launch ]]
 [[ $launch_case == accepted || ($proof == launch && ($launch_case == lost-reply || $launch_case == missing-project)) ]]
 workflow=conn-environment-live-pair
 source_workflow="$here/live-pair.yaml"
@@ -150,7 +150,7 @@ managed timeout -k 5 35 bash -Eec '
     mkdir -p serve/.swamp/pulled-extensions
     cp -a /home/orbit/orbit/swamp/.swamp/pulled-extensions/@swamp serve/.swamp/pulled-extensions/
     cp /home/orbit/orbit/swamp/extensions/models/upstream_extensions.json serve/extensions/models/
-    for workflow in environment-renew environment-restart direct pairing-revoke; do
+    for workflow in direct pairing-revoke; do
         cp "swamp/workflows/workflow-operation-conn-$workflow.yaml" serve/workflows/
     done
     if test -f launch.php; then cp swamp/workflows/workflow-operation-conn-launch.yaml serve/workflows/; fi
@@ -255,7 +255,7 @@ for owner in stock rust; do
     before=$(node cat "$remote/$owner.invocation")
     after=$(node "$remote/node" invocation "$owner")
     [[ $before =~ ^[0-9a-f]{32}$ && $after =~ ^[0-9a-f]{32}$ ]]
-    if [[ $proof == renew || $proof == launch ]]; then [[ $before == "$after" ]]; else [[ $before != "$after" ]]; fi
+    [[ $before == "$after" ]]
     if [[ $launch_case == lost-reply ]]; then
         expected=$'send\ndrop'
         if [[ $owner == rust ]]; then expected+=$'\nhistory'; fi
@@ -270,6 +270,6 @@ jq --arg source "$source_commit" --arg proof "$proof" --slurpfile observations "
     {scenario_id:.workflowName,source_commit:$source,run_id:(.id // .runId),status,verified_at:.completedAt,duration_ms:.duration,
      conn_version:"0.7.0", jobs:[.jobs[]?|{name,status,steps:[.steps[]|{name,status,duration}]}],
      binaries_sha256:{worker:$worker,executor:$executor,conn:$conn,nats:$nats},
-     proof:$proof, observed:$observations, invocation_changed:($proof == "restart" or $proof == "both")}
+     proof:$proof, observed:$observations, invocation_changed:false}
      + (if $proof == "launch" then {launch_case:$launch_case,dropped_reply_verified:($launch_case == "lost-reply"),
           rust_history_read_verified:($launch_case == "lost-reply")} else {} end)' "$scratch/results" >"$scratch/evidence"

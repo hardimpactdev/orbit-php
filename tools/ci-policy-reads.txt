@@ -49,6 +49,7 @@ swamp/proof/instance/clone.cases.yaml
 swamp/proof/instance/create.cases.yaml
 swamp/proof/instance/destroy.cases.yaml
 swamp/proof/instance/migrate.cases.yaml
+swamp/proof/selection.d/*.txt
 swamp/proof/selection.txt
 swamp/tests/_support/host_image_boundary.ts
 swamp/tests/_support/instance_host.ts
@@ -110,7 +111,6 @@ swamp/workflows/workflow-operation-instance-connection-environment.yaml
 apps/gateway/tests/Feature/Domain/Nodes/GatewayRuntimeFilesTest.php
 apps/gateway/tests/Feature/NestedFleetHostingTest.php
 apps/gateway/tests/Feature/Extensions/Conn/ConnThreadStartTest.php
-apps/gateway/tests/Feature/Domain/Proof/ProofRunCopiesTest.php
 apps/gateway/tests/Feature/InstanceNodeServiceTargetsTest.php
 apps/gateway/tests/Feature/Http/CollectionAccessContractTest.php
 # tools/test_ci_task_check.py:48,109 pass these to the Pest and PHPStan plans, which check that they exist (bin/task-check test_files, phpstan_files).
@@ -262,10 +262,6 @@ swamp/tests/project_extensions_test.ts
 swamp/tests/project_fleet_test.ts
 swamp/tests/project_inputs_test.ts
 swamp/tests/proof_observers_test.ts
-swamp/tests/proof_restore_order_test.ts
-swamp/tests/proof_run_copy_workflow_test.ts
-swamp/tests/proof_verify_copy_test.ts
-swamp/tests/proof_workspace_commit_test.ts
 swamp/tests/release_container_test.py
 swamp/tests/route_create_merge_native_test.ts
 swamp/tests/route_create_names_test.ts
@@ -282,7 +278,6 @@ swamp/tests/swamp_worker_renewal_test.ts
 swamp/tests/t3_copy_rpc_test.ts
 swamp/tests/worker_query_test.ts
 swamp/tests/workflow_absent_secrets_test.ts
-swamp/tests/workflow_conn_environment_restart_test.ts
 swamp/tests/workflow_engine_order_test.ts
 swamp/tests/workflow_engine_semantics_native_test.ts
 swamp/tests/workflow_expression_ends_test.ts

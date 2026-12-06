@@ -123,7 +123,6 @@ it('reads a declared shell report or PR receipt from its recorded result artifac
     expect(array_column($this->requests, 'type'))->toBe(['data.query']);
     expect($this->requests[0]['payload']['predicate'])->toBe('id == "'.$dataId.'" && version == 7');
 })->with([
-    'proof report' => ['proof.command', 'report'],
     'ready receipt' => ['tasks.pr_ready', 'pr_receipt'],
     'merge receipt' => ['tasks.pr_merge', 'pr_receipt'],
 ]);

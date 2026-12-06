@@ -79,9 +79,20 @@ final readonly class ScheduledProjectMaintenance implements ScheduledResultProje
                         ->whereIn('kind', self::Kinds)->whereNotIn('status', OperationStatus::terminalValues())->exists()) {
                         continue;
                     }
-                    $operation = app(OperationIdempotency::class)->under('project.'.$mode, 'native-maintenance:'.$key,
-                        hash('sha256', json_encode([$project->id, $mode, $key, $this->identity($project)], JSON_THROW_ON_ERROR)),
-                        fn () => app(ProjectMaintenanceIntent::class)->start($project, $mode, open: true));
+                    try {
+                        // An inspection never opens a group from the Schedule (slice B). A refused inspection must not roll back
+                        // the routines and observations of this tick.
+                        $operation = app(OperationIdempotency::class)->under('project.'.$mode, 'native-maintenance:'.$key,
+                            hash('sha256', json_encode([$project->id, $mode, $key, $this->identity($project)], JSON_THROW_ON_ERROR)),
+                            fn () => app(ProjectMaintenanceIntent::class)->start($project, $mode, open: false));
+                    } catch (ResourceOperationException $exception) {
+                        if ($mode !== 'detect') {
+                            throw $exception;
+                        }
+                        Log::warning('A scheduled Project inspection was refused.', ['project_id' => $project->id, 'error' => $exception->errorCode]);
+
+                        continue;
+                    }
                     $admissions[$project->id.':'.$mode] = ['key' => $key, 'operation_id' => $operation->id];
                 }
             }

@@ -974,6 +974,12 @@ fn seal_credential() -> laravel::Result<String> {
     laravel::crypt::encrypt_string(&random_alphanumeric(40)?)
 }
 
+// Rust broadcasts the Activity of these commands (firewall_notices::activity_hooks).
+crate::firewall_notices::activity_command!("websocket:app:create");
+crate::firewall_notices::activity_command!("websocket:app:destroy");
+crate::firewall_notices::activity_command!("websocket:app:rotate");
+crate::firewall_notices::activity_command!("websocket:sync");
+
 #[cfg(test)]
 mod tests {
     use super::*;

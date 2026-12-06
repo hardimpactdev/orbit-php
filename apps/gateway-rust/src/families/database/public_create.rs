@@ -1702,6 +1702,9 @@ fn clone_valkey_allow(privileges: &str) -> Result<Vec<String>, Answer> {
     Ok(deduped)
 }
 
+// Rust broadcasts the Activity of these commands (firewall_notices::activity_hooks).
+crate::firewall_notices::activity_command!("database:create");
+
 #[cfg(test)]
 mod retry_tests {
     use super::as_retry;

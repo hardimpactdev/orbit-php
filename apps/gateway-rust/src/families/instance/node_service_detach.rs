@@ -539,6 +539,9 @@ fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
 }
 
+crate::families::engine_handler!(handler!("instance.node_service_detach", self));
+crate::families::local_plan!("instance.node_service_detach.r1");
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -419,3 +419,6 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
         "mailer": mailer}),
     ))
 }
+
+crate::families::engine_handler!(handler!("instance.mail_update", self));
+crate::families::local_plan!("instance.mail_update.r1");

@@ -193,7 +193,7 @@ impl<S: System> Unit<'_, S> {
             None => match self.at {
                 Some(at) if self.local_guest => self.system.run_clean(left, &at.exec_local(left, &call)),
                 Some(at) => self.system.run_clean(left, &at.exec(left, &call)),
-                None => self.system.run_clean(left, &call),
+                None => crate::systemd_bus::text(self.system, &call, left),
             },
         };
         // `timeout` ends a call at the deadline; an answer at or past it came too late to count.

@@ -30,31 +30,6 @@ pub(crate) fn register(routing: &mut Routing) {
     });
 }
 
-pub(super) const ENGINE_HANDLERS: &[super::EngineHandler] = &[
-    peer_dns::HANDLER,
-    reboot::HANDLER,
-    power::ENGINE_HANDLER,
-    wake::ENGINE_HANDLER,
-    run_steps::HANDLER,
-    register::HANDLER,
-    env_import::HANDLER,
-    instance_destroy::HANDLER,
-    instance_finalize::HANDLER,
-    instance_fleet_worker::HANDLER,
-    instance_php_index::HANDLER,
-    instance_sync_environment::HANDLER,
-    super::EngineHandler {
-        supports: |kind| kind == unregister::KIND,
-        advance: |id, deadline| Box::pin(unregister::advance(id, deadline)),
-        on_receipt: |node, line| Box::pin(unregister::receipt(node, line)),
-    },
-    super::EngineHandler {
-        supports: |kind| kind == complete::KIND,
-        advance: |id, deadline| Box::pin(complete::advance(id, deadline)),
-        on_receipt: |node, line| Box::pin(complete::receipt(node, line)),
-    },
-];
-
 #[derive(laravel::db::FromRow)]
 struct Operation {
     kind: String,

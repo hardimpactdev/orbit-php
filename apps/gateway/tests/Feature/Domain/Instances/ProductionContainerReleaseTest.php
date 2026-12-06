@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use App\Domain\Engine\MachineBus;
 use App\Actions\Instances\ListInstanceReleasesAction;
 use App\Actions\Instances\StartInstanceDeployAction;
 use App\Actions\Instances\StartInstanceEnvironmentImportAction;
@@ -10,6 +9,7 @@ use App\Actions\Instances\StartInstanceEnvironmentSyncAction;
 use App\Actions\Instances\StartInstanceRollbackAction;
 use App\Domain\DatabaseConnections\DatabaseConnectionEnvProjection;
 use App\Domain\Engine\EngineRun;
+use App\Domain\Engine\MachineBus;
 use App\Domain\Instances\ContainerProcessCommands;
 use App\Domain\Instances\Deployment\AutomaticDeployFailure;
 use App\Domain\Instances\Deployment\ContainerHostPaths;
@@ -17,6 +17,7 @@ use App\Domain\Instances\Deployment\InstanceRollbackProjection;
 use App\Domain\Instances\Deployment\ProductionContainerRelease;
 use App\Domain\Instances\Deployment\ProductionContainerUnits;
 use App\Domain\Instances\Deployment\SharedPaths;
+use App\Domain\Instances\Environment\InstanceEnvironmentContextResolver;
 use App\Domain\Instances\Environment\NativeInstanceEnvironmentImportProjection;
 use App\Domain\Instances\Environment\NativeInstanceEnvironmentSync;
 use App\Domain\Instances\Environment\ProductionDatabaseEndpoints;
@@ -344,11 +345,12 @@ describe('production container deployments', function (): void {
             ->and($import->state)->not->toHaveKey('swamp_start');
         $projection = app(NativeInstanceEnvironmentImportProjection::class);
         $import->update(['lock_key' => null, 'status' => 'succeeded']);
-        $sync = app(StartInstanceEnvironmentSyncAction::class)->execute($instance);
-        expect($sync->input['production_control'])->toBe($target)
-            ->and(app(DirectOperation::class)->workflowFor($sync))->toBe('production-environment-sync');
+        // The serving release syncs only through the engine's planner: an executor without its actions refuses, recording nothing.
+        expect(fn () => app(StartInstanceEnvironmentSyncAction::class)->execute($instance))
+            ->toThrow(fn (ResourceOperationException $exception) => expect($exception->errorCode)->toBe('env.executor_unavailable'));
+        expect(Operation::query()->where('kind', 'instance.sync_environment')->exists())->toBeFalse();
         $instance->forceFill(['production_release' => ['live' => str_repeat('d', 40)]])->save();
-        expect(fn () => $projection->input($import))->toThrow(ResourceOperationException::class);
+        expect(fn () => $projection->assertPlacement($import))->toThrow(ResourceOperationException::class);
     });
 
     it('projects only this Instance’s attached private SQL publications, including same-port databases', function (): void {
@@ -602,7 +604,13 @@ describe('production container deployments', function (): void {
             ->and($files['content'])->not->toContain('REDIS_');
         appProdReleaseReceipt($back);
         InstanceEnvironmentValue::query()->create(['instance_id' => $instance->id, 'env_key' => 'APP_DEBUG', 'env_value' => 'false']);
-        $sync = app(StartInstanceEnvironmentSyncAction::class)->execute($instance->refresh());
+        // The sync's plan, as admission records it for the engine's planner (which this in-memory test cannot reach).
+        $target = ProductionContainerRelease::target($instance->refresh());
+        $context = app(InstanceEnvironmentContextResolver::class)->resolve($instance, true, productionContainer: true);
+        $sync = (new Operation)->forceFill(['kind' => 'instance.sync_environment', 'target_id' => $instance->id, 'node_id' => $instance->node_id,
+            'input' => ['instance_id' => $instance->id, 'production_control' => $target, 'force' => false,
+                'direct_environment' => app(NativeInstanceEnvironmentSync::class)->plan($context, includeRuntime: false,
+                    releaseMembers: ProductionContainerRelease::members($instance, $target['release']))]]);
         $synced = app(NativeInstanceEnvironmentSync::class)->admittedFiles($sync);
         expect($sync->input['direct_environment']['release_members'])->toBe($instance->production_release['members'][$a])
             ->and(array_column($synced['sql'], 'prefix'))->toBe(['DB'])

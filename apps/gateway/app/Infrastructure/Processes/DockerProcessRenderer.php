@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Infrastructure\Processes;
 
 use App\Domain\DatabaseServers\DatabaseServerCommands;
+use App\Domain\Processes\ProcessRuntimeDigest;
 use App\Domain\Processes\ProcessTarget;
 use App\Models\DatabaseServer;
 use App\Models\Process;
@@ -72,13 +73,24 @@ final readonly class DockerProcessRenderer
 
     public function specHash(#[SensitiveParameter] Process $process, ProcessTarget $target): string
     {
-        return hash('sha256', json_encode([
+        return ProcessRuntimeDigest::spec($this->specJson($process, $target));
+    }
+
+    /** Compare a spec recorded before keyed hashes using private runtime configuration. */
+    public function legacySpecHash(#[SensitiveParameter] Process $process, ProcessTarget $target): string
+    {
+        return hash('sha256', $this->specJson($process, $target));
+    }
+
+    private function specJson(#[SensitiveParameter] Process $process, ProcessTarget $target): string
+    {
+        return json_encode([
             'runtime_config' => $this->runtimeConfig($process),
             'working_directory' => $process->working_directory,
             'restart_policy' => $process->restart_policy,
             'node_id' => $target->node->id,
             ...$this->serverOptions($process),
-        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
     }
 
     /** @return array{healthcheck_arguments?: list<string>} */

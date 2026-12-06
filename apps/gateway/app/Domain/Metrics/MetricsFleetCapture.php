@@ -224,13 +224,14 @@ final readonly class MetricsFleetCapture
      * The digests Orbit renders for each exporter path of `$target`, enabled or disabled: file contents and the pinned digests
      * of the downloaded binaries. An exporter enable accepts a live file outside this set only when it carries Orbit's marker.
      *
+     * @param  array<string,mixed>|null  $enabledService  Captured while the member was selected.
      * @return array<string, list<string>>
      */
-    public function knownExporterDigests(Node $metrics, Node $target): array
+    public function knownExporterDigests(Node $metrics, Node $target, ?array $enabledService = null): array
     {
         $known = [];
         foreach ([true, false] as $enabled) {
-            $service = $this->forExporter($metrics, $target, $enabled);
+            $service = $enabled && $enabledService !== null ? $enabledService : $this->forExporter($metrics, $target, $enabled);
             foreach (RouteExecutionProof::objects($service['files']) as $file) {
                 if (is_string($file['content'] ?? null) && $file['content'] !== '') {
                     $known[ValidatedData::string($file['path'])][] = hash('sha256', $file['content']);

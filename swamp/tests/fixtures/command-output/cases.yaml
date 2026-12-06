@@ -3541,10 +3541,6 @@ non_command_output:
   task: Write the failure
   field: vars.failure_code
   reason: Maps Ansible failure metadata to a public error code; does not parse command output.
-- file: conn-environment-restart.yml
-  task: Write the failure
-  field: ansible.builtin.copy.content
-  reason: Maps Ansible failure metadata to a public error code; does not parse command output.
 - file: instance-server-switch.yml
   task: Write the failure
   field: ansible.builtin.copy.content

@@ -57,7 +57,7 @@ def select(before, after, code_changed=False, before_batches=None, after_batches
         if code_changed:
             return {'only': list(current), 'reasons': dict.fromkeys(current, 'command code changed')}
         # Tooling changes do not select commands, but must never narrow their own proof.
-        if any(path.startswith(('swamp/proof/runner/', 'apps/gateway/app/Domain/Proof/',
+        if any(path.startswith(('swamp/proof/runner/', 'swamp/proof/selection.d/', 'apps/gateway/app/Domain/Proof/',
                                 'apps/gateway/app/Infrastructure/Proof/'))
                or path in ('swamp/proof/selection.txt', 'bin/ci-build-plan', 'bin/ci-proof-run', '.github/workflows/ci.yml')
                for path in changed_paths):

@@ -89,17 +89,22 @@ final readonly class ProjectRustSettlement
         $operation->state = $state;
         $budget = OperationRunBudgets::seconds($operation);
         $started = $operation->started_at ?? $operation->created_at ?? throw new LogicException('A Project plan requires a persisted admission timestamp.');
+        $deadline = (int) $started->getPreciseTimestamp(3) + $budget * 1000;
         $state['engine'] = [
             'owner' => 'rust',
             'local_plan' => $operation->kind,
             'start_pending' => true,
             'budget_seconds' => $budget,
-            'deadline_ms' => (int) $started->getPreciseTimestamp(3) + $budget * 1000,
+            'deadline_ms' => $deadline,
             ...$provider,
         ];
         $this->store->change($operation, ['state' => $state]);
-        DB::afterCommit(function () use ($operation): void {
+        DB::afterCommit(function () use ($operation, $deadline): void {
             try {
+                // An inspection's deadline event settles it as timed out should its run never end.
+                if ($operation->kind === 'project.detect') {
+                    $this->bus->scheduleDeadline($operation->id, 'detect', 1, $deadline + 1000);
+                }
                 $this->bus->publishStart($operation->id);
             } catch (Throwable $exception) {
                 report($exception);

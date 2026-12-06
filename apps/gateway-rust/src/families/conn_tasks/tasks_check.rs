@@ -49,6 +49,12 @@ pub(super) const ENGINE_HANDLER: EngineHandler = EngineHandler {
     },
 };
 
+crate::families::engine_handler!(ENGINE_HANDLER);
+
+crate::families::local_plan!(PLAN);
+
+crate::families::local_plan!(HANDOFF_PLAN);
+
 /// Whether the check's bound plan is the dynamic handoff plan.
 async fn dynamic(id: i64) -> laravel::Result<bool> {
     let mut tx = crate::activity_http::gateway_db()?.begin().await?;

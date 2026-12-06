@@ -16,6 +16,9 @@ covers:
 
 A Process is a long-running systemd service or Docker container that Orbit manages for one owner: an Instance or a managed Node. A Project can also declare Process and Schedule definitions that Orbit copies into new Instances. [`process`](/cli/process) lists the CLI commands, and [Schedules](/reference/schedules) covers scheduled jobs.
 
+
+Unregistering a checkout without a Route holds its Process records through cleanup. The executor checks the unit's Process marker and the boot link, or checks the container's Process labels and immutable Docker ID. If cleanup fails, the same removal retains the Process records and confirmed progress for retry. [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout)
+
 ## Owners
 
 Each Process belongs to either an Instance or a Node:
@@ -121,6 +124,8 @@ Container defaults skip the `vite` preset (and deployments remove any earlier on
 
 Process create, update, start, stop, restart, and destroy return an [Operation](/reference/operations) with HTTP 202. On a non-container executor Node, `start` and `restart` execute synchronously and return HTTP 200 with Process data so an operator can recover executor services directly; `update`, `create`, `stop`, and `destroy` always return HTTP 202. Pass `--idempotency-key` to replay an admitted Operation safely. Every Node Process installs through these Operations, the ai-router collector included: its create or update writes the root-only environment file that its unit names.
 
+The Gateway uses keyed hashes for Docker Process spec labels and managed systemd environment filenames. A Process with an older label or filename takes the new format when its runtime configuration is next applied. Starting, stopping, and restarting an installed Process use the existing unit or container. Operation replies omit Process spec and unit hashes from older receipts.
+
 ## Upgrade a Process
 
 A systemd Process running a downloaded GitHub release can carry a release artifact ([ADR 0273](/decisions/0273-upgrade-a-process-to-a-new-upstream-version)). Configure it with [`process:artifact:set`](/cli/process/artifact-set) (or remove it with [`process:artifact:unset`](/cli/process/artifact-unset)) and upgrade on demand with [`process:upgrade`](/cli/process/upgrade). Orbit checks GitHub daily via `process:artifacts:check-latest` (`latest_version`, `latest_checked_at`) and never upgrades a Process automatically.
@@ -153,11 +158,13 @@ Creating or starting a Process requires an active Instance and Node (`process.ta
 
 `process.start`, `process.stop`, and `process.restart` verify the release directory (on production), prepare Vite Caddy routing when needed, apply systemd boot policy (skipping enablement on on-demand dev units), run the start/stop/restart action, and verify the resulting state. For `vp-dev`, if Vite has not yet bound its port during the immediate check, start fails with `vite.listener_unavailable` (or `vite.not_ready` on checkout readiness failure); stop the Process or retry `process:start` once Vite is ready.
 
-`process.start` and `process.stop` of a host systemd unit or a host Docker container can run on the Gateway engine as one signed order: the strict catalogue primitive `systemd.unit.ensure` for a unit, and the parity `docker.container.ensure` for a container. The projection is the same as on Swamp. A cancelled engine run records no error code, as on Swamp. Dev-server, production release, Instance-container, Gateway release-container and a Node's host Horizon units keep the Swamp workflow. So does every Process on an app-prod Node, or on a Node the Gateway's roles do not place in development, whatever its agent reports ([process.start and process.stop](/reference/gateway-engine#processstart-and-processstop)).
+`process.start` and `process.stop` of a plain Node-owned systemd unit or Docker container use signed Rust executor orders. A unit changes its boot policy with its runtime state. The executor verifies a container’s ownership label and changes the recorded container ID. A Node without the required executor reports `409 process.executor_unavailable` before admission.
+
+Instance-owned Processes, dev servers, production placement and release targets, and a host Horizon unit keep their existing control paths. [Gateway engine](/reference/gateway-engine#processstart-and-processstop)
 
 A Gateway release container runs the Gateway's scheduler as a systemd timer that starts one `schedule:run` each minute, not as its `schedule-work` Process. The record stays for a host Gateway, which runs `schedule:work` through it; starting it on a container Gateway runs a second scheduler until the next release stops it ([the scheduler in release containers](/reference/gateway-recovery#the-scheduler-in-release-containers)).
 
-`process.restart` of the same shapes runs as two orders: a read of the run in place (`systemd.unit.read`, `docker.container.read`, whose first answer the executor journals and replays), then the parity restart bound to that run (`systemd.unit.restart`, `docker.container.restart`). A lost receipt never restarts the Process twice. A Node whose agent does not report both actions, the read's replay feature and the restart's parity feature keeps the Swamp workflow ([process.restart](/reference/gateway-engine#processrestart)).
+`process.restart` of the same Node-owned shapes uses two signed orders. The executor journals the first read of the unit invocation or the container ID and start time. The restart acts on that recorded run and reuses the fence on receipt replay. Node Service and custom proxy attachments keep their endpoints. [Gateway engine](/reference/gateway-engine#processrestart)
 
 The process family's own actions (`process.ensure_state`, `process.read_instance`, `process.restart`) are deleted. A step an Operation bound to one before that release fails without an order, and the Operation records the failure a base run recorded for that phase.
 

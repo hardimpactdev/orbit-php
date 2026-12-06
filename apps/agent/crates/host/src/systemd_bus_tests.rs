@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
-use crate::systemd_bus::{format_property, list, show, timestamp, Print, Request, SystemdBus};
+use crate::systemd_bus::{format_property, list, show, timestamp, JobMode, Print, Request, SystemdBus, Verb};
 use crate::{strings, UnitBus as _};
 
 fn owned(value: &Value<'_>) -> OwnedValue {
@@ -41,6 +41,7 @@ fn units() -> HashMap<String, HashMap<String, OwnedValue>> {
         ("DropInPaths", Value::from(vec!["/etc/systemd/system/web.service.d/a.conf", "/run/systemd/system/web.service.d/b.conf"])),
         ("NRestarts", Value::from(3_u32)), ("MainPID", Value::from(4242_u32)), ("ControlPID", Value::from(0_u32)),
         ("ControlGroup", Value::from("/system.slice/web.service")), ("ExecMainCode", Value::from(0_i32)),
+        ("ActiveEnterTimestampMonotonic", Value::from(123_456_789_u64)),
         ("ExecMainStatus", Value::from(0_i32)), ("Transient", Value::from(false)), ("Description", Value::from("Web")),
     ]));
     units.insert("backup.timer".to_owned(), props(vec![
@@ -108,6 +109,8 @@ enum Mode {
 struct Fake {
     _dir: tempfile::TempDir,
     address: String,
+    /// The manager calls each connection made, in order.
+    calls: Arc<std::sync::Mutex<Vec<String>>>,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -118,15 +121,18 @@ impl Fake {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
         let listener = runtime.block_on(async { tokio::net::UnixListener::bind(&socket) }).expect("bind");
         let table = Arc::new(units());
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&calls);
         runtime.spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let table = Arc::clone(&table);
+                let log = Arc::clone(&log);
                 tokio::spawn(async move {
-                    let _ = serve(stream, table, mode).await;
+                    let _ = serve(stream, table, mode, log).await;
                 });
             }
         });
-        Self { address: format!("unix:path={}", socket.display()), _dir: dir, runtime: Some(runtime) }
+        Self { address: format!("unix:path={}", socket.display()), _dir: dir, calls, runtime: Some(runtime) }
     }
 
     fn bus(&self) -> SystemdBus {
@@ -142,9 +148,16 @@ impl Drop for Fake {
     }
 }
 
-async fn serve(stream: tokio::net::UnixStream, table: Arc<HashMap<String, HashMap<String, OwnedValue>>>, mode: Mode) -> zbus::Result<()> {
+#[expect(clippy::too_many_lines, reason = "one match answers every manager call the fake serves, each arm a few lines")]
+async fn serve(
+    stream: tokio::net::UnixStream,
+    table: Arc<HashMap<String, HashMap<String, OwnedValue>>>,
+    mode: Mode,
+    calls: Arc<std::sync::Mutex<Vec<String>>>,
+) -> zbus::Result<()> {
     let connection = zbus::connection::Builder::unix_stream(stream).server(zbus::Guid::generate())?.p2p().build().await?;
     let mut messages = zbus::MessageStream::from(&connection);
+    let mut jobs = 0_u32;
     while let Some(Ok(message)) = messages.next().await {
         let header = message.header();
         if header.message_type() != zbus::message::Type::MethodCall || mode == Mode::Silent {
@@ -190,6 +203,95 @@ async fn serve(stream: tokio::net::UnixStream, table: Arc<HashMap<String, HashMa
                 };
                 connection.reply(&header, &all).await?;
             }
+            ("/org/freedesktop/DBus", "AddMatch" | "RemoveMatch") | ("/org/freedesktop/systemd1", "Subscribe") => {
+                calls.lock().expect("calls").push(member.clone());
+                connection.reply(&header, &()).await?;
+            }
+            ("/org/freedesktop/systemd1", "StartUnit" | "StopUnit" | "RestartUnit" | "TryRestartUnit" | "ReloadUnit") => {
+                let (name, mode): (String, String) = message.body().deserialize()?;
+                calls.lock().expect("calls").push(format!("{member} {name} {mode}"));
+                jobs += 1;
+                let job = OwnedObjectPath::try_from(format!("/org/freedesktop/systemd1/job/{jobs}")).expect("path");
+                let result = match name.as_str() {
+                    "broken.service" => "failed",
+                    "dependent.service" => "dependency",
+                    "idle.service" if member == "TryRestartUnit" => "skipped",
+                    _ => "done",
+                };
+                // A flood of signals the call does not wait for: other jobs' ends and unit property changes.
+                for other in 0..300_u32 {
+                    let elsewhere = OwnedObjectPath::try_from(format!("/org/freedesktop/systemd1/job/{}", 100_000 + other)).expect("path");
+                    connection.emit_signal(None::<&str>, "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "JobRemoved",
+                        &(100_000 + other, &elsewhere, "other.service", "done")).await?;
+                    connection.emit_signal(None::<&str>, unit_path(&name).as_str(), "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                        &("org.freedesktop.systemd1.Unit", HashMap::<String, OwnedValue>::new(), Vec::<String>::new())).await?;
+                }
+                // A job may end before the call answers: the signal must already be read, not lost.
+                if name == "early.service" {
+                    connection.emit_signal(None::<&str>, "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "JobRemoved",
+                        &(jobs, &job, name.as_str(), result)).await?;
+                    connection.reply(&header, &job).await?;
+                } else {
+                    connection.reply(&header, &job).await?;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    connection.emit_signal(None::<&str>, "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "JobRemoved",
+                        &(jobs, &job, name.as_str(), result)).await?;
+                }
+            }
+            ("/org/freedesktop/systemd1", "ResetFailedUnit" | "Reload" | "KillUnit" | "EnableUnitFiles" | "DisableUnitFiles") => {
+                let detail = match member.as_str() {
+                    "ResetFailedUnit" => format!("ResetFailedUnit {}", message.body().deserialize::<(String,)>()?.0),
+                    "KillUnit" => {
+                        let (name, who, signal): (String, String, i32) = message.body().deserialize()?;
+                        format!("KillUnit {name} {who} {signal}")
+                    }
+                    "EnableUnitFiles" => {
+                        let (names, runtime, force): (Vec<String>, bool, bool) = message.body().deserialize()?;
+                        format!("EnableUnitFiles {} {runtime} {force}", names.join(","))
+                    }
+                    "DisableUnitFiles" => {
+                        let (names, runtime): (Vec<String>, bool) = message.body().deserialize()?;
+                        format!("DisableUnitFiles {} {runtime}", names.join(","))
+                    }
+                    _ => member.clone(),
+                };
+                calls.lock().expect("calls").push(detail);
+                match member.as_str() {
+                    "EnableUnitFiles" => connection.reply(&header, &(true, Vec::<(String, String, String)>::new())).await?,
+                    "DisableUnitFiles" => connection.reply(&header, &Vec::<(String, String, String)>::new()).await?,
+                    _ => connection.reply(&header, &()).await?,
+                }
+            }
+            ("/org/freedesktop/systemd1", "ListUnits") => {
+                let none = OwnedObjectPath::try_from("/").expect("path");
+                let mut listed: Vec<ListedUnit> = Vec::new();
+                for name in table.keys() {
+                    let path = OwnedObjectPath::try_from(unit_path(name)).expect("path");
+                    let active = table[name].get("ActiveState").and_then(|value| <&str>::try_from(&**value).ok()).unwrap_or("inactive").to_owned();
+                    listed.push((name.clone(), String::new(), "loaded".into(), active.clone(), "running".into(), String::new(), path.clone(), 0, String::new(), none.clone()));
+                    // An alias row of the same unit: the same object path.
+                    listed.push((format!("alias-of-{name}"), String::new(), "loaded".into(), active, "running".into(), String::new(), path, 0, String::new(), none.clone()));
+                }
+                // An inactive unit with a pending job still shows, as in `systemctl list-units`.
+                let queued = OwnedObjectPath::try_from(unit_path("queued.service")).expect("path");
+                listed.push(("queued.service".into(), String::new(), "loaded".into(), "inactive".into(), "dead".into(), String::new(), queued, 7, "start".into(), none.clone()));
+                // A follower: an active device unit with its own path that follows another unit. `systemctl show '*'` hides it.
+                let follower = OwnedObjectPath::try_from(unit_path("dev-follower.device")).expect("path");
+                listed.push(("dev-follower.device".into(), String::new(), "loaded".into(), "active".into(), "plugged".into(), "sys-devices-follower.device".into(), follower, 0, String::new(), none.clone()));
+                connection.reply(&header, &listed).await?;
+            }
+            (unit, "Get") => {
+                let (_, property): (String, String) = message.body().deserialize()?;
+                let name = table.keys().find(|name| unit_path(name) == unit).cloned()
+                    .or_else(|| ["queued.service", "dev-follower.device"].into_iter().find(|name| unit_path(name) == unit).map(str::to_owned))
+                    .unwrap_or_default();
+                let value = match property.as_str() {
+                    "Id" => owned(&Value::from(name.clone())),
+                    "NeedDaemonReload" => owned(&Value::from(name == "web.service")),
+                    _ => owned(&Value::from("")),
+                };
+                connection.reply(&header, &value).await?;
+            }
             _ => connection.reply_dbus_error(&header, zbus::fdo::Error::UnknownMethod(member)).await?,
         }
     }
@@ -217,11 +319,39 @@ fn the_read_shapes_the_host_names_parse_and_any_other_argv_is_refused() {
     assert!(Request::parse(&show_argv(&["--all", "--property=LoadState"], "x.service")).is_ok());
     let listed = strings(&["/usr/bin/systemctl", "--system", "list-units", "--state=failed", "--plain", "--full", "--no-legend", "--no-pager"]);
     assert_eq!(Request::parse(&listed).expect("list"), Request::ListUnits { state: "failed".into() });
+    let plain = Request::parse(&strings(&["/usr/bin/systemctl", "show", "--property=LoadState", "web.service"])).expect("no --");
+    assert_eq!(plain, Request::Show { unit: "web.service".into(), properties: strings(&["LoadState"]), value: false });
+    let loaded = strings(&["/usr/bin/systemctl", "show", "--property=Id", "--property=NeedDaemonReload", "--", "*"]);
+    assert_eq!(Request::parse(&loaded).expect("loaded"), Request::ShowLoaded);
+    assert_eq!(Request::parse(&strings(&["/usr/bin/systemctl", "daemon-reload"])).expect("reload"), Request::DaemonReload);
+    let unit = |verb, wait, mode| Request::Unit { unit: "web.service".into(), verb, wait, mode };
+    for (argv, wanted) in [
+        (vec!["start", "--", "web.service"], unit(Verb::Start, true, JobMode::Replace)),
+        (vec!["start", "--no-block", "web.service"], unit(Verb::Start, false, JobMode::Replace)),
+        (vec!["stop", "--job-mode=fail", "--", "web.service"], unit(Verb::Stop, true, JobMode::Fail)),
+        (vec!["try-restart", "--", "web.service"], unit(Verb::TryRestart, true, JobMode::Replace)),
+        (vec!["restart", "--no-block", "--", "web.service"], unit(Verb::Restart, false, JobMode::Replace)),
+        (vec!["reload", "web.service"], unit(Verb::Reload, true, JobMode::Replace)),
+        (vec!["reset-failed", "web.service"], unit(Verb::ResetFailed, true, JobMode::Replace)),
+        (vec!["enable", "--", "web.service"], unit(Verb::Enable, true, JobMode::Replace)),
+        (vec!["disable", "web.service"], unit(Verb::Disable, true, JobMode::Replace)),
+    ] {
+        let argv = [vec!["/usr/bin/systemctl"], argv].concat();
+        assert_eq!(Request::parse(&strings(&argv)).expect("a write"), wanted, "{argv:?}");
+    }
+    let kill = strings(&["/usr/bin/systemctl", "kill", "--kill-who=main", "--signal=SIGHUP", "--", "web.service"]);
+    assert_eq!(Request::parse(&kill).expect("kill"), Request::Kill { unit: "web.service".into(), signal: libc::SIGHUP });
     for argv in [
-        strings(&["/usr/bin/systemctl", "start", "--", "web.service"]),
         strings(&["/usr/bin/systemctl", "show", "--", "web.service"]),
-        strings(&["/usr/bin/systemctl", "show", "--property=LoadState", "web.service"]),
         strings(&["/usr/bin/systemctl", "show", "--property=LoadState", "--plain", "--", "web.service"]),
+        strings(&["/usr/bin/systemctl", "show", "--property=LoadState", "--", "*"]),
+        strings(&["/usr/bin/systemctl", "enable", "--no-block", "--", "web.service"]),
+        strings(&["/usr/bin/systemctl", "start", "--now", "--", "web.service"]),
+        strings(&["/usr/bin/systemctl", "start", "--", "-web.service"]),
+        strings(&["/usr/bin/systemctl", "kill", "--signal=SIGHUP", "--", "web.service"]),
+        strings(&["/usr/bin/systemctl", "kill", "--kill-who=main", "--signal=SIGWINCH", "--", "web.service"]),
+        strings(&["/usr/bin/systemctl", "reboot"]),
+        strings(&["/usr/bin/systemctl", "mask", "--", "web.service"]),
         strings(&["/usr/bin/systemctl", "--system", "list-units", "--state=", "--plain", "--full", "--no-legend", "--no-pager"]),
         strings(&["systemctl", "show", "--property=LoadState", "--", "web.service"]),
     ] {
@@ -312,8 +442,8 @@ fn a_refused_name_an_unreachable_bus_and_a_silent_one_fail_as_a_failed_systemctl
     assert_eq!(exit.code, Some(124), "a call that outlasts its limit reads as timeout's exit");
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
 
-    assert!(fake.bus().systemctl(&strings(&["/usr/bin/systemctl", "restart", "--", "web.service"]), Duration::from_secs(1)).is_err(),
-        "a write is not a read this bus answers");
+    assert!(fake.bus().systemctl(&strings(&["/usr/bin/systemctl", "reboot"]), Duration::from_secs(1)).is_err(),
+        "a reboot stays with systemctl");
 }
 
 /// Every read argv the host primitives send, as `systemd.unit.read` (plain, stability, effective, runtime), the transient read
@@ -400,4 +530,234 @@ fn the_bus_prints_what_systemctl_prints_for_real_units() {
     let _ = std::process::Command::new("/usr/bin/systemctl").args(["reset-failed", "--", &failed]).status();
     eprintln!("compared {compared} reads over {} units: {units:?}", units.len());
     assert!(units.len() >= 6, "a timer, a socket or a template instance was not found: {units:?}");
+}
+
+fn call(fake: &Fake, words: &[&str]) -> (Option<i32>, String, String) {
+    let argv = [vec!["/usr/bin/systemctl"], words.to_vec()].concat();
+    text(fake, &strings(&argv))
+}
+
+fn logged(fake: &Fake) -> Vec<String> {
+    std::mem::take(&mut *fake.calls.lock().expect("calls"))
+}
+
+#[test]
+fn a_blocking_job_waits_for_its_own_end_through_a_flood_of_other_signals() {
+    let fake = Fake::start(Mode::Answer);
+    let started = std::time::Instant::now();
+    assert_eq!(call(&fake, &["start", "--", "web.service"]).0, Some(0));
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    let calls = logged(&fake);
+    let subscribe = calls.iter().position(|call| call == "Subscribe").expect("subscribed");
+    let added = calls.iter().position(|call| call == "AddMatch").expect("a match rule");
+    let start = calls.iter().position(|call| call == "StartUnit web.service replace").expect("started");
+    assert!(added < start && subscribe < start, "the job stream opens before the call: {calls:?}");
+
+    // A job that ends before its call answers is not lost.
+    assert_eq!(call(&fake, &["start", "--", "early.service"]).0, Some(0));
+    assert_eq!(call(&fake, &["stop", "--job-mode=fail", "--", "web.service"]).0, Some(0));
+    assert!(logged(&fake).contains(&"StopUnit web.service fail".to_owned()));
+    assert_eq!(call(&fake, &["restart", "--", "web.service"]).0, Some(0));
+    assert_eq!(call(&fake, &["reload", "web.service"]).0, Some(0));
+    // A try-restart of an inactive unit skips its job, which is success, as for systemctl.
+    assert_eq!(call(&fake, &["try-restart", "--", "idle.service"]).0, Some(0));
+}
+
+#[test]
+fn a_job_that_ends_other_than_done_or_skipped_fails_with_its_result() {
+    let fake = Fake::start(Mode::Answer);
+    let (code, _, detail) = call(&fake, &["start", "--", "broken.service"]);
+    assert_eq!(code, Some(1));
+    assert!(detail.contains("broken.service") && detail.contains("'failed'"), "{detail}");
+    let (code, _, detail) = call(&fake, &["start", "--", "dependent.service"]);
+    assert_eq!(code, Some(1));
+    assert!(detail.contains("'dependency'"), "{detail}");
+}
+
+#[test]
+fn a_no_block_job_and_the_other_verbs_call_their_method_and_do_not_wait() {
+    let fake = Fake::start(Mode::Answer);
+    assert_eq!(call(&fake, &["start", "--no-block", "web.service"]).0, Some(0));
+    assert_eq!(call(&fake, &["restart", "--no-block", "--", "web.service"]).0, Some(0));
+    let calls = logged(&fake);
+    assert_eq!(calls, ["StartUnit web.service replace", "RestartUnit web.service replace"], "no subscription, no wait");
+    for (words, wanted) in [
+        (vec!["reset-failed", "web.service"], vec!["ResetFailedUnit web.service"]),
+        (vec!["enable", "web.service"], vec!["EnableUnitFiles web.service false false", "Reload"]),
+        (vec!["disable", "--", "web.service"], vec!["DisableUnitFiles web.service false", "Reload"]),
+        (vec!["kill", "--kill-who=main", "--signal=SIGUSR1", "--", "web.service"], vec!["KillUnit web.service main 10"]),
+        (vec!["daemon-reload"], vec!["Reload"]),
+    ] {
+        assert_eq!(call(&fake, &words).0, Some(0), "{words:?}");
+        assert_eq!(logged(&fake), wanted, "{words:?}");
+    }
+}
+
+#[test]
+fn show_of_every_loaded_unit_gives_one_block_per_primary_id() {
+    let fake = Fake::start(Mode::Answer);
+    let (code, out, _) = call(&fake, &["show", "--property=Id", "--property=NeedDaemonReload", "--", "*"]);
+    assert_eq!(code, Some(0));
+    let blocks: Vec<&str> = out.split("\n\n").filter(|block| !block.is_empty()).collect();
+    let shown = units().values().filter(|unit| unit.get("ActiveState").and_then(|value| <&str>::try_from(&**value).ok()) != Some("inactive")).count();
+    assert_eq!(blocks.len(), shown + 1, "the units not inactive, and the queued one; aliases share their path: {out}");
+    assert!(blocks.contains(&"Id=web.service\nNeedDaemonReload=yes"), "{out}");
+    assert!(blocks.contains(&"Id=queued.service\nNeedDaemonReload=no"), "an inactive unit with a pending job shows: {out}");
+    assert!(!out.contains("Id=idle.service"), "an inactive unit with no job does not show, as in systemctl: {out}");
+    assert!(!out.contains("Id=dev-follower.device"), "a unit that follows another does not show, as in systemctl: {out}");
+    assert!(!out.contains("alias-of-"), "{out}");
+}
+
+/// What one write leaves on the unit: its `ActiveState` and `UnitFileState` (read with `systemctl`).
+fn left_state(unit: &str) -> (String, String) {
+    let shown = std::process::Command::new("/usr/bin/systemctl")
+        .args(["show", "--property=ActiveState", "--property=UnitFileState", "--", unit])
+        .output()
+        .expect("systemctl show");
+    let text = String::from_utf8_lossy(&shown.stdout).into_owned();
+    let get = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)).unwrap_or_default().to_owned();
+    (get("ActiveState="), get("UnitFileState="))
+}
+
+/// One write case: its label, the `systemctl` steps that set the unit up, the write itself, and the unit to read back.
+type WriteCase<'a> = (&'a str, Vec<Vec<String>>, Vec<String>, String);
+
+fn systemctl_quiet(args: &[&str]) {
+    let _ = std::process::Command::new("/usr/bin/systemctl").args(args).output();
+}
+
+/// The committed write-equivalence proof: on a real systemd, as root, each write the host primitives send leaves the same
+/// result through the bus as through `systemctl`, from the same starting state: success or failure, then `ActiveState` and
+/// `UnitFileState`. It covers start, reload, restart and try-restart of a running service, a signal to its main process, stop,
+/// try-restart of an inactive unit, a failing start, a dependency failure, reset-failed, enable and disable, daemon-reload, and
+/// the loaded units' `NeedDaemonReload`. It installs its own units under `/etc/systemd/system` and removes them.
+/// Run in a migration clone: `sudo <host test binary> --ignored the_bus_writes_as_systemctl_writes`.
+#[test]
+#[ignore = "needs root and a real systemd; run it with --ignored in a migration clone"]
+fn the_bus_writes_as_systemctl_writes_for_real_units() {
+    let tag = std::process::id();
+    let ok = format!("orbit-eqw-ok-{tag}.service");
+    let fail = format!("orbit-eqw-fail-{tag}.service");
+    let dep = format!("orbit-eqw-dep-{tag}.service");
+    let files = [
+        (&ok, "[Service]\nExecStart=/bin/sleep 600\nExecReload=/bin/true\n[Install]\nWantedBy=multi-user.target\n".to_owned()),
+        (&fail, "[Service]\nType=oneshot\nExecStart=/bin/false\n".to_owned()),
+        (&dep, format!("[Unit]\nRequires={fail}\nAfter={fail}\n[Service]\nExecStart=/bin/sleep 600\n")),
+    ];
+    for (name, body) in &files {
+        std::fs::write(format!("/etc/systemd/system/{name}"), body).expect("unit file");
+    }
+    systemctl_quiet(&["daemon-reload"]);
+    let bus = SystemdBus::default();
+    let limit = Duration::from_secs(30);
+    let through_bus = |words: &[&str]| -> (bool, String) {
+        let argv = strings(&[vec!["/usr/bin/systemctl"], words.to_vec()].concat());
+        let exit = bus.systemctl(&argv, limit).expect("a known call");
+        (exit.code == Some(0), String::from_utf8_lossy(&exit.stderr).into_owned())
+    };
+    let through_cli = |words: &[&str]| -> bool {
+        std::process::Command::new("/usr/bin/systemctl").args(words).status().expect("systemctl").success()
+    };
+    // Each case: how to set the unit up, then the write, then which unit to read back.
+    let cases: Vec<WriteCase<'_>> = vec![
+        ("start", vec![vec!["stop".into(), "--".into(), ok.clone()]], vec!["start".into(), "--".into(), ok.clone()], ok.clone()),
+        ("reload", vec![vec!["start".into(), "--".into(), ok.clone()]], vec!["reload".into(), ok.clone()], ok.clone()),
+        ("restart", vec![vec!["start".into(), "--".into(), ok.clone()]], vec!["restart".into(), "--".into(), ok.clone()], ok.clone()),
+        ("try-restart running", vec![vec!["start".into(), "--".into(), ok.clone()]], vec!["try-restart".into(), "--".into(), ok.clone()], ok.clone()),
+        ("signal", vec![vec!["start".into(), "--".into(), ok.clone()]], vec!["kill".into(), "--kill-who=main".into(), "--signal=SIGUSR1".into(), "--".into(), ok.clone()], ok.clone()),
+        ("stop", vec![vec!["start".into(), "--".into(), ok.clone()]], vec!["stop".into(), "--job-mode=fail".into(), "--".into(), ok.clone()], ok.clone()),
+        ("try-restart inactive", vec![vec!["stop".into(), "--".into(), ok.clone()], vec!["reset-failed".into(), ok.clone()]], vec!["try-restart".into(), "--".into(), ok.clone()], ok.clone()),
+        ("failing start", vec![vec!["reset-failed".into(), fail.clone()]], vec!["start".into(), "--".into(), fail.clone()], fail.clone()),
+        ("reset-failed", vec![vec!["start".into(), fail.clone()]], vec!["reset-failed".into(), fail.clone()], fail.clone()),
+        ("dependency", vec![vec!["reset-failed".into(), fail.clone()], vec!["reset-failed".into(), dep.clone()]], vec!["start".into(), "--".into(), dep.clone()], dep.clone()),
+        ("enable", vec![vec!["disable".into(), ok.clone()]], vec!["enable".into(), ok.clone()], ok.clone()),
+        ("disable", vec![vec!["enable".into(), ok.clone()]], vec!["disable".into(), "--".into(), ok.clone()], ok.clone()),
+        ("no-block start", vec![vec!["stop".into(), "--".into(), ok.clone()]], vec!["start".into(), "--no-block".into(), ok.clone()], ok.clone()),
+    ];
+    for (label, setup, write, unit) in &cases {
+        let words: Vec<&str> = write.iter().map(String::as_str).collect();
+        // Every setup starts clean: `reset-failed` also clears the start-limit counter, which repeated starts of the same unit
+        // inside its rate window would otherwise hit, leaving the unit failed with no process for either side to act on.
+        let prepare = || {
+            systemctl_quiet(&["reset-failed", ok.as_str(), fail.as_str(), dep.as_str()]);
+            for step in setup {
+                let step: Vec<&str> = step.iter().map(String::as_str).collect();
+                systemctl_quiet(&step);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        prepare();
+        let cli = through_cli(&words);
+        std::thread::sleep(Duration::from_millis(500));
+        let cli = (cli, left_state(unit));
+        prepare();
+        let (native, detail) = through_bus(&words);
+        std::thread::sleep(Duration::from_millis(500));
+        let native = (native, left_state(unit));
+        assert_eq!(native, cli, "{label}: {words:?}: the bus said {detail:?}");
+        eprintln!("{label}: {cli:?}");
+    }
+    assert!(through_bus(&["daemon-reload"]).0, "daemon-reload");
+    let shown = |out: &[u8]| -> std::collections::BTreeSet<String> {
+        String::from_utf8_lossy(out).split("\n\n").map(|block| block.trim().to_owned()).filter(|block| block.starts_with("Id=")).collect()
+    };
+    let argv = ["show", "--property=Id", "--property=NeedDaemonReload", "--", "*"];
+    let cli = shown(&std::process::Command::new("/usr/bin/systemctl").args(argv).output().expect("systemctl").stdout);
+    let native = shown(&bus.systemctl(&strings(&[vec!["/usr/bin/systemctl"], argv.to_vec()].concat()), limit).expect("known").stdout);
+    let differ: Vec<&String> = cli.symmetric_difference(&native).collect();
+    assert!(differ.len() <= 2, "the loaded units and their NeedDaemonReload agree but for a unit loading meanwhile: {differ:?}");
+    eprintln!("show '*': {} units, {} differ", cli.len(), differ.len());
+    for (name, _) in &files {
+        systemctl_quiet(&["stop", name]);
+        systemctl_quiet(&["disable", name]);
+        systemctl_quiet(&["reset-failed", name]);
+        let _ = std::fs::remove_file(format!("/etc/systemd/system/{name}"));
+    }
+    systemctl_quiet(&["daemon-reload"]);
+}
+
+/// `systemd.unit.restart` and `systemd.unit.signal` read the unit's run before they act (`unit_once.rs`): that read must answer
+/// over the bus, `ActiveEnterTimestampMonotonic` as the raw decimal `systemctl` prints.
+#[test]
+fn the_restart_and_signal_read_answers_over_the_bus() {
+    let fake = Fake::start(Mode::Answer);
+    let argv = show_argv(&["--property=LoadState,ActiveState,InvocationID,ActiveEnterTimestampMonotonic,MainPID"], "web.service");
+    let (code, out, detail) = text(&fake, &argv);
+    assert_eq!(code, Some(0), "{detail}");
+    assert_eq!(out, "LoadState=loaded\nActiveState=active\nInvocationID=0f1e2d3c4b5a69788796a5b4c3d2e1f0\nActiveEnterTimestampMonotonic=123456789\nMainPID=4242\n");
+}
+
+/// Every property a host read asks for, anywhere in the host primitives, has a format: a read that asked for one without would
+/// fail on real systemd, which always answers it.
+#[test]
+fn every_property_a_host_read_asks_for_has_a_format() {
+    let typed: Vec<(&str, Value<'_>)> = vec![
+        ("ActiveEnterTimestampMonotonic", Value::from(1_u64)), ("ActiveState", Value::from("active")),
+        ("ControlGroup", Value::from("/x")), ("ControlPID", Value::from(0_u32)), ("Description", Value::from("d")),
+        ("DropInPaths", Value::from(vec!["/a"])), ("ExecMainCode", Value::from(1_i32)), ("ExecMainExitTimestampMonotonic", Value::from(1_u64)),
+        ("ExecMainStatus", Value::from(0_i32)), ("FragmentPath", Value::from("/f")), ("Id", Value::from("x.service")),
+        ("InvocationID", Value::from(INVOCATION.to_vec())), ("Job", job(0)), ("Listen", Value::from(vec![("Stream".to_owned(), "/s".to_owned())])),
+        ("LoadState", Value::from("loaded")), ("MainPID", Value::from(1_u32)), ("NRestarts", Value::from(0_u32)),
+        ("NeedDaemonReload", Value::from(false)), ("NextElapseUSecRealtime", Value::from(0_u64)), ("Result", Value::from("success")),
+        ("SubState", Value::from("running")), ("Transient", Value::from(false)), ("UnitFileState", Value::from("enabled")),
+    ];
+    let sources = [
+        include_str!("unit.rs"), include_str!("unit_once.rs"), include_str!("unit_parity.rs"), include_str!("unit_failed.rs"),
+        include_str!("unit_transient.rs"), include_str!("unit_executable.rs"),
+    ];
+    let mut asked = std::collections::BTreeSet::new();
+    for source in sources {
+        for list in source.split("--property=").skip(1) {
+            let list = list.split(|c: char| !(c.is_ascii_alphanumeric() || c == ',')).next().unwrap_or_default();
+            asked.extend(list.split(',').filter(|name| !name.is_empty()).map(str::to_owned));
+        }
+        if let Some(constant) = source.split("const PROPERTIES: &str = \"").nth(1) {
+            asked.extend(constant.split('"').next().unwrap_or_default().split(',').map(str::to_owned));
+        }
+    }
+    assert!(asked.len() > 15, "the sweep found the property lists: {asked:?}");
+    for name in &asked {
+        let (_, value) = typed.iter().find(|(known, _)| known == name).unwrap_or_else(|| panic!("{name}: no typed value in this table"));
+        assert!(format_property(name, value).is_ok(), "{name}: a host read asks for it, and the bus cannot print it");
+    }
 }

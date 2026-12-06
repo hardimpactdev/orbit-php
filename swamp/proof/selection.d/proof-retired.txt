@@ -1,0 +1,3 @@
+# The retired proof routes answer 410 proof.retired (ADR 0277).
+apps/gateway/app/Http/Controllers/Api/RetiredProofController.php proof:retired
+swamp/proof/proof/retired.cases.yaml                     proof:retired

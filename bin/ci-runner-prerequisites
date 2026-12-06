@@ -62,8 +62,8 @@ for mirror in azure.archive.ubuntu.com mirrors.edge.kernel.org; do
         -o 'APT::Update::Error-Mode=any'
         -o 'DPkg::Lock::Timeout=0'
     )
-    echo "Installing $package from $mirror (update and install budget: ${budget}s)"
-    # Root owns each apt process group so it can kill all children at the shared deadline.
+    echo "Installing $package from $mirror (update and download budget: ${budget}s)"
+    # Root owns the download process groups so it can stop them at the shared deadline.
     if sudo -n python3 - "$budget" "$package" "${options[@]}" <<'PYTHON'
 import os
 import signal
@@ -75,14 +75,16 @@ import time
 os.environ['NEEDRESTART_SUSPEND'] = '1'
 budget = int(sys.argv[1])
 package = sys.argv[2]
+apt = ['apt-get', *sys.argv[3:]]
+install = ['install', '--no-install-recommends', '--yes', package]
 deadline = time.monotonic() + budget
-for operation in (['update'], ['install', '--no-install-recommends', '--yes', package]):
+for operation, args in (('update', ['update']), ('download', ['--download-only', *install])):
     remaining = deadline - time.monotonic()
-    timeout_message = f'apt-get {operation[0]} exceeded the shared {budget}s deadline for {package}'
+    timeout_message = f'apt-get {operation} exceeded the shared {budget}s deadline for {package}'
     if remaining <= 0:
         print(timeout_message, file=sys.stderr)
         sys.exit(124)
-    child = subprocess.Popen(['apt-get', *sys.argv[3:], *operation], start_new_session=True)
+    child = subprocess.Popen([*apt, *args], start_new_session=True)
     try:
         result = child.wait(timeout=remaining)
     except subprocess.TimeoutExpired:
@@ -92,6 +94,9 @@ for operation in (['update'], ['install', '--no-install-recommends', '--yes', pa
         sys.exit(124)
     if result != 0:
         sys.exit(1)
+
+# The CI job timeout bounds this offline install. Let dpkg finish configuring the packages.
+sys.exit(subprocess.call([*apt, '--no-download', *install]))
 PYTHON
     then
         if ! have_tools; then

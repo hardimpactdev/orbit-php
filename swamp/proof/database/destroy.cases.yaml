@@ -12,6 +12,8 @@ command: database:destroy
 chart: database/destroy
 target: app-dev
 sources: [gateway]
+# The Rust Gateway families this command runs through; the proof base selects the union of every file's list.
+rust_families: [database]
 baseline: [operations]
 parallel: 1
 

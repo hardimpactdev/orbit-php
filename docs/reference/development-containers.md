@@ -5,7 +5,7 @@ covers:
   - apps/gateway/app/{Console/Commands/SyncKnownHostsCommand,Infrastructure/Ssh/KnownHostsStore,Infrastructure/Ssh/KnownHostsRepository,Models/ProofSeed,Domain/Proof/ProofSeeds,Models/InstanceRuntime,Actions/Nodes/AllocateInstanceBridgeAction,Domain/Nodes/NodeBridges,Console/Commands/RefreshNestedFleetsCommand,Console/Commands/InstanceIdMapSizeCommand,Console/Commands/InstanceInnerVolumeCommand,Console/Commands/InstancePhpIndexCommand,Domain/Tasks/TaskTurn,Domain/Tasks/TaskTurnProjection}.php
   - apps/gateway/app/Domain/Instances/{InstanceRuntimePowerState,ContainerNodes,InstanceHostIntent,InstanceImage,InstanceFolderPlan,InstanceNotes,InstanceAgentInstructions,InstanceContainer,InstanceEgress,DevelopmentMail,DevelopmentInstanceCreateProjection,ClonePublication,NestedFleetIntent,NestedFleetRefresh,PhpSymbolIndex,PhpSymbolIndexRefresh,IsolatedIdRanges,InstanceOperationAlerts,InstanceModelRoute,InstanceGitHubKey,PublicGitHubReadToken}.php
   - apps/gateway/app/Domain/{InstanceMigration/**,Instances/Environment/DevelopmentCreateEnvironment.php,Instances/Deployment/{ContainerDeployOutcome,DevelopmentDeploySteps}.php}
-  - apps/gateway/database/migrations/2027_02_{04_000000_add_seed_commit_to_instance_runtimes,04_000002_add_operation_owner_to_instance_runtimes,05_000001_clear_completed_container_default_projections,05_000002_clear_completed_container_default_projections_by_route_target,25_000000_create_proof_seeds,26_000000_add_ci_bridge_to_nodes,26_000001_release_an_unused_instance_bridge,27_000000_add_seed_sender_id_to_nodes,28_000000_allow_a_proof_copy_clone_on_its_seed_node}.php
+  - apps/gateway/database/migrations/{2027_02_04_000000_add_seed_commit_to_instance_runtimes,2027_02_04_000002_add_operation_owner_to_instance_runtimes,2027_02_05_000001_clear_completed_container_default_projections,2027_02_05_000002_clear_completed_container_default_projections_by_route_target,2027_02_25_000000_create_proof_seeds,2027_02_26_000000_add_ci_bridge_to_nodes,2027_02_26_000001_release_an_unused_instance_bridge,2027_02_27_000000_add_seed_sender_id_to_nodes,2027_02_28_000000_allow_a_proof_copy_clone_on_its_seed_node,2027_04_08_000000_drop_proof_warm_copies}.php
   - swamp/{tests/instance_github_token_test.py,ansible/{files/instance-github-token.py,instance-container.yml,instance_php_index.py,instance-container-destroy.yml,instance_node_runtime.py,instance_fleet_shrink.py,instance_fleet_runtime.py,tasks/instance-fleet-runtime.yml,instance_migrate_git.py,tasks/instance-node-runtime.yml,tasks/instance-container-phase.yml,tasks/instance-container-run-phase.yml},scripts/instance_clone{,_guest}.py,ansible/instance_{bridge,network,node_services}.py,extensions/behaviors/operations/instance-dev-command/result.ts,ansible/task-copy-turn.yml,workflows/workflow-operation-{task-copy-turn,instance-php-index}.yaml,extensions/behaviors/operations/task-copy-turn/*}
   - apps/gateway/{config/instances.php,database/migrations/{2027_02_03_000000_create_instance_runtimes,2027_02_11_000001_add_workspace_baseline_to_instance_runtimes,2027_02_12_000000_add_idle_watch_started_at_to_instance_runtimes,2027_02_15_000000_add_t3_port_last_to_nodes,2027_02_16_000000_add_idmap_size_to_instance_runtimes,2027_02_16_000001_add_id_ranges_to_nodes}.php,resources/instances/{notes/**,frankenphp.Caddyfile,workspace-git-read.py,id-map-read.py},app/Infrastructure/Instances/{ContainerWorkspaceRead,NodeIdMapRead}.php,app/Http/{Controllers/Api/InstanceGitHubTokenController,Middleware/RequireInstanceGitHubKey}.php,routes/api/github-token.php,database/migrations/2027_04_01_000000_add_github_key_to_instance_runtimes.php}
   - swamp/ansible/tasks/{instance-host,instance-folder,instance-image,instance-egress,instance-network-check,instance-network-nic-check,instance-network-move,instance-network-move-nic,instance-bridge-rules,instance-bridge-refresh,instance-mail}.yml
@@ -417,7 +417,7 @@ The result names the replacement `version` (null on withdrawal), `dry_run`, and 
 
 An existing container runtime that records `t3` can switch one way to `conn` through [`instance:server:switch`](/cli/instance/server-switch) (`POST /api/v1/instances/{instance}/server-switch`, MCP `instance-server-switch`). Both servers use `/home/agent/.t3/userdata`. On its first start, when `engine.sqlite` is absent beside T3's `statev2.sqlite`, the Conn Server imports every project, thread, message, session, and pairing in one transaction while opening `statev2.sqlite` read-only and leaving it unchanged. No Instance, container, database, or Route is removed or recreated.
 
-**Running container.** Before admitting `instance.server_switch`, the Gateway checks that no agent turn, pending runtime request, held reservation, or active task is running (`instance.container_server_busy`, 409). Right before writing `/etc/systemd/system/t3.service.d/20-orbit-server.conf` and restarting `t3.service`, Swamp re-checks `t3.service` processes with `t3-service-processes.j2` and refuses `instance.container_server_busy` if a terminal or command is active. After the restart, it waits up to 600 seconds for `/.well-known/t3/environment`, because the Conn Server listens only once its import has finished. That takes minutes on a large home.
+**Running container.** Before admitting `instance.server_switch`, the Gateway checks that no agent turn, pending runtime request, held reservation, or task with a live agent is running (`instance.container_server_busy`, 409). Right before writing `/etc/systemd/system/t3.service.d/20-orbit-server.conf` and restarting `t3.service`, Swamp re-checks `t3.service` processes with `t3-service-processes.j2` and refuses `instance.container_server_busy` if a terminal or command is active. After the restart, it waits up to 600 seconds for `/.well-known/t3/environment`, because the Conn Server listens only once its import has finished. That takes minutes on a large home.
 
 It then checks that the answer reports the `serverVersion` that `bin/conn-server --version` states, and the Gateway records `container_server = conn` and updates `conn_environments.server_version`. A run can fail after it has written the drop-in (`instance.t3_unready`, `instance.container_server_version_mismatch`). Its result then names `container_server: conn`, and the Gateway records `conn` too, so the record and the unit agree. Nothing restarts the import, and a retry is refused.
 
@@ -451,7 +451,7 @@ A task copy runs Orbit's turns, and its user may also run turns of their own in 
 
 Each is named by identity only, the way the next turn's settle names the run it stops: its T3 thread and the run it recorded. A turn cut before it recorded its run names none, because no identity ties a run in the copy to it. The Conn Server keeps no message ID of Orbit's: `thread send` takes none and makes its own, so a message cannot name the turn either. The list holds no time and is sorted. It changes only when a turn ends that way or a later turn settles it.
 
-The converge's T3 restart ignores an open run only when its thread and run ID are on that list ([Skip a phase whose input did not change](/reference/node-provisioning#skip-a-phase-whose-input-did-not-change)). A run with the same text, or with a new ID on the same thread, is not the turn's run, and it defers.
+The converge's Conn Server restart ignores an open run only when its thread and run ID are on that list ([Skip a phase whose input did not change](/reference/node-provisioning#skip-a-phase-whose-input-did-not-change)). A run with the same text, or with a new ID on the same thread, is not the turn's run, and it defers.
 
 ### Turn model and effort
 
@@ -583,7 +583,9 @@ Projects with `nested_fleet` enabled run an isolated three-Node Orbit fleet (`ga
 
 ### The inner volume
 
-Each nested-fleet container attaches a dedicated btrfs-on-zvol volume (`inner-<id>`, managed via `php artisan gateway:instance-inner-volume`) for inner Incus storage.
+Each new nested-fleet default attaches a dedicated `inner-<id>` volume for inner Incus storage. On a ZFS Node, it uses a 30 GiB zvol formatted as Btrfs. On a Btrfs Node, it uses a native Btrfs subvolume without a separate quota. Both volumes use ID shifting and hold the inner pool at `/srv/inner-pool/pool`. A clone copies the volume from the default's seed.
+
+Orbit reads the target Node's Incus pool driver before recording a create that needs an inner volume. Other drivers refuse with `instance.pool_driver_unsupported`. An unreadable pool refuses with `instance.host_unavailable`.
 
 ### The fleet step
 
@@ -611,7 +613,7 @@ The boot installs the recorded server drop-in before the container starts. Orbit
 
 ### Reset
 
-Proof batches reset a nested-fleet copy back to its clean `base` snapshot via `proof-fleet-restore`.
+The proof job resets a nested-fleet copy back to its clean `base` snapshot before each batch.
 
 The stop, the restore of `base`, the clear of the stale network pid files and the recovery after a failure are one shared callable, `swamp/ansible/instance_fleet_reset.py`. The Ansible reset (`instance-fleet-reset.yml`) calls it on the copy's Node through `incus exec` into the copy. The standalone proof job calls the whole reset inside the copy ([The proof job](/reference/verification-cases#the-proof-job)).
 
@@ -634,6 +636,8 @@ Refresh compares `orbit:node-converge-digest --base` digests and skips convergin
 The opt-in Rust seed copy checks the destination's WireGuard listener and pins its TLS certificate before copying. It sends the inner volume and stopped holder as separate orders, then checks the two snapshots and the remapped devices before recording the new seed. [Receipt-bound Instance plans](/reference/gateway-engine#receipt-bound-instance-plans-in-the-development-spike)
 
 `instance.seed_copy` pushes updated nested-fleet default seeds over WireGuard port `8444` (`incus copy --refresh --mode=push`) to every CI Node offering proof places ([The seed listener](/reference/node-provisioning#the-seed-listener)).
+
+The Gateway runs no proof since [ADR 0277](/decisions/0277-run-proofs-as-standalone-jobs-and-retire-the-proof-operations), so it keeps no warm proof copies: the `proof_warm_copies` table is dropped. The seeds and the CI places stay until their own removal.
 
 ### The doctor warning
 

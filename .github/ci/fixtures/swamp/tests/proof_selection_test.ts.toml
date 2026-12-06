@@ -9,5 +9,6 @@ cases = [
 ]
 inputs = [
   "swamp/proof/selection.txt",
+  "swamp/proof/selection.d/*.txt",
   "swamp/proof/*/*.cases.yaml",
 ]

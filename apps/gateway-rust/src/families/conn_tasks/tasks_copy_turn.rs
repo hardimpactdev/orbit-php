@@ -483,6 +483,8 @@ async fn on_receipt(node: i64, line: Value) -> laravel::Result<()> {
     advance(id).await
 }
 
+crate::families::local_plan!(PLAN);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,3 +497,5 @@ mod tests {
         assert_eq!(thought_level(&request), None);
     }
 }
+
+crate::families::engine_handler!(ENGINE_HANDLER);

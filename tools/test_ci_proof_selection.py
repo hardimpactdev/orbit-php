@@ -67,7 +67,7 @@ class ProofCaseSelectionTest(unittest.TestCase):
     def test_tooling_changes_widen_selected_commands_but_select_nothing_alone(self):
         fixture = json.loads((ROOT / 'tools/fixtures/proof-case-selection.json').read_text())['tests'][0]
         file = 'swamp/proof/demo/run.cases.yaml'
-        mapping = (ROOT / 'swamp/proof/selection.txt').read_text() + f'\n{file} demo:run\n'
+        mapping = plan.selection_of_checkout() + f'\n{file} demo:run\n'
         def read(ref, path):
             return fixture[('before' if ref == 'base' else 'after') + ('_batches' if path.endswith('batches.yaml') else '')]
         for path in (

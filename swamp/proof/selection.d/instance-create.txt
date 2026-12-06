@@ -1,0 +1,13 @@
+apps/gateway-rust/src/families/instance/create.rs        instance:create
+swamp/ansible/operation-instance-create.yml              instance:create
+swamp/ansible/schedule-logs.yml                          instance:create
+swamp/ansible/tasks/instance-create-setup-step.yml       instance:create
+swamp/scripts/instance_clone*.py                         instance:create
+swamp/scripts/instance_clone.py                          instance:create
+swamp/scripts/instance_clone_guest.py                    instance:create
+swamp/workflows/workflow-operation-database-create.yaml  instance:create
+swamp/workflows/workflow-operation-instance-create.yaml  instance:create
+swamp/workflows/workflow-operation-process-container.yaml instance:create
+swamp/workflows/workflow-operation-route-create.yaml     instance:create
+swamp/workflows/workflow-route-create-dns.yaml           instance:create
+swamp/workflows/workflow-route-create-ingress.yaml       instance:create

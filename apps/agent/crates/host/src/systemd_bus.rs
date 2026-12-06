@@ -66,26 +66,115 @@ impl SystemdBus {
     }
 }
 
-/// One read the host primitives name.
+/// One call the host primitives name.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Request {
-    /// `systemctl show [--all] [--value] --property=… -- <unit>`.
+    /// `systemctl show [--all] [--value] --property=… [--] <unit>`.
     Show { unit: String, properties: Vec<String>, value: bool },
+    /// `systemctl show --property=Id --property=NeedDaemonReload -- '*'`: every loaded unit's primary `Id` and whether it needs a
+    /// reload.
+    ShowLoaded,
     /// `systemctl --system list-units --state=<state> --plain --full --no-legend --no-pager`.
     ListUnits { state: String },
+    /// `systemctl daemon-reload`.
+    DaemonReload,
+    /// One verb on one unit: `systemctl <verb> [--no-block] [--job-mode=fail] [--] <unit>`. A job verb without `--no-block`
+    /// waits for its job, as `systemctl` does.
+    Unit { unit: String, verb: Verb, wait: bool, mode: JobMode },
+    /// `systemctl kill --kill-who=main --signal=<name> -- <unit>`.
+    Kill { unit: String, signal: i32 },
+}
+
+/// A verb on one unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verb {
+    ResetFailed,
+    Enable,
+    Disable,
+    Start,
+    Stop,
+    Restart,
+    TryRestart,
+    Reload,
+}
+
+impl Verb {
+    fn named(word: &str) -> Option<Self> {
+        Some(match word {
+            "reset-failed" => Self::ResetFailed,
+            "enable" => Self::Enable,
+            "disable" => Self::Disable,
+            "start" => Self::Start,
+            "stop" => Self::Stop,
+            "restart" => Self::Restart,
+            "try-restart" => Self::TryRestart,
+            "reload" => Self::Reload,
+            _ => return None,
+        })
+    }
+
+    /// The manager method that queues this verb's job, for the verbs that make one.
+    fn job_method(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Start => "StartUnit",
+            Self::Stop => "StopUnit",
+            Self::Restart => "RestartUnit",
+            Self::TryRestart => "TryRestartUnit",
+            Self::Reload => "ReloadUnit",
+            Self::ResetFailed | Self::Enable | Self::Disable => return None,
+        })
+    }
+}
+
+/// The job mode a job verb asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JobMode {
+    Replace,
+    Fail,
+}
+
+impl JobMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+/// The signals `systemd.unit.signal` names, by `systemctl kill --signal=` name.
+fn signal_number(name: &str) -> Option<i32> {
+    Some(match name {
+        "SIGHUP" => libc::SIGHUP,
+        "SIGINT" => libc::SIGINT,
+        "SIGQUIT" => libc::SIGQUIT,
+        "SIGTERM" => libc::SIGTERM,
+        "SIGKILL" => libc::SIGKILL,
+        "SIGUSR1" => libc::SIGUSR1,
+        "SIGUSR2" => libc::SIGUSR2,
+        _ => return None,
+    })
+}
+
+/// The options and the one unit of `<verb> [options] [--] <unit>`: the unit is the last word, after `--` or not an option.
+fn options_and_unit<'a, 'b>(rest: &'a [&'b str]) -> Option<(&'a [&'b str], &'b str)> {
+    match rest {
+        [options @ .., "--", unit] => Some((options, *unit)),
+        [options @ .., unit] if !unit.starts_with('-') && !options.contains(&"--") => Some((options, *unit)),
+        _ => None,
+    }
+    .filter(|(_, unit)| !unit.is_empty() && !unit.starts_with('-'))
 }
 
 impl Request {
-    /// The read `argv` names, or why it is not one this module answers.
+    /// The call `argv` names, or why it is not one this module answers.
     pub(crate) fn parse(argv: &[String]) -> Result<Self, String> {
         let words: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let refused = || format!("not a known systemctl read: {words:?}");
+        let refused = || format!("not a known systemctl call: {words:?}");
         match words.as_slice() {
+            ["/usr/bin/systemctl", "daemon-reload"] => Ok(Self::DaemonReload),
             ["/usr/bin/systemctl", "show", rest @ ..] => {
-                let (options, unit) = match rest {
-                    [options @ .., "--", unit] => (options, *unit),
-                    _ => return Err(refused()),
-                };
+                let (options, unit) = options_and_unit(rest).ok_or_else(refused)?;
                 let mut properties = Vec::new();
                 let mut value = false;
                 for option in options {
@@ -97,7 +186,10 @@ impl Request {
                         return Err(refused());
                     }
                 }
-                if properties.is_empty() || unit.is_empty() {
+                if unit == "*" {
+                    return if properties == ["Id", "NeedDaemonReload"] && !value { Ok(Self::ShowLoaded) } else { Err(refused()) };
+                }
+                if properties.is_empty() {
                     return Err(refused());
                 }
                 Ok(Self::Show { unit: unit.to_owned(), properties, value })
@@ -105,6 +197,29 @@ impl Request {
             ["/usr/bin/systemctl", "--system", "list-units", state, "--plain", "--full", "--no-legend", "--no-pager"] => {
                 let state = state.strip_prefix("--state=").filter(|state| !state.is_empty()).ok_or_else(refused)?;
                 Ok(Self::ListUnits { state: state.to_owned() })
+            }
+            ["/usr/bin/systemctl", "kill", rest @ ..] => {
+                let (options, unit) = options_and_unit(rest).ok_or_else(refused)?;
+                let [who, signal] = options else { return Err(refused()) };
+                let signal = signal.strip_prefix("--signal=").and_then(signal_number);
+                match (*who, signal) {
+                    ("--kill-who=main", Some(signal)) => Ok(Self::Kill { unit: unit.to_owned(), signal }),
+                    _ => Err(refused()),
+                }
+            }
+            ["/usr/bin/systemctl", verb, rest @ ..] => {
+                let verb = Verb::named(verb).ok_or_else(refused)?;
+                let (options, unit) = options_and_unit(rest).ok_or_else(refused)?;
+                let mut wait = true;
+                let mut mode = JobMode::Replace;
+                for option in options {
+                    match *option {
+                        "--no-block" if verb.job_method().is_some() => wait = false,
+                        "--job-mode=fail" if verb.job_method().is_some() => mode = JobMode::Fail,
+                        _ => return Err(refused()),
+                    }
+                }
+                Ok(Self::Unit { unit: unit.to_owned(), verb, wait, mode })
             }
             _ => Err(refused()),
         }
@@ -154,7 +269,7 @@ impl From<zbus::Error> for Read {
 /// A bus failure as a detail: the D-Bus error name when systemd answered one, never a value.
 fn bus_detail(error: &zbus::Error) -> String {
     match error {
-        zbus::Error::MethodError(name, _, _) => format!("systemd refused the read: {}", name.as_str()),
+        zbus::Error::MethodError(name, _, _) => format!("systemd refused the call: {}", name.as_str()),
         _ => "systemd bus call failed".to_owned(),
     }
 }
@@ -190,6 +305,146 @@ async fn read(connection: &zbus::Connection, request: &Request) -> Result<String
             rows.sort_unstable_by(|a, b| a[0].cmp(b[0]));
             Ok(list(rows.into_iter()))
         }
+        Request::ShowLoaded => show_loaded(connection).await,
+        Request::DaemonReload => {
+            connection.call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), "Reload", &()).await?;
+            Ok(String::new())
+        }
+        Request::Kill { unit, signal } => {
+            connection
+                .call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), "KillUnit", &(unit.as_str(), "main", *signal))
+                .await?;
+            Ok(String::new())
+        }
+        Request::Unit { unit, verb, wait, mode } => {
+            let unit = unit.as_str();
+            match (verb.job_method(), wait) {
+                (Some(method), true) => job(connection, method, unit, *mode).await?,
+                (Some(method), false) => {
+                    connection.call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), method, &(unit, mode.name())).await?;
+                }
+                (None, _) => match verb {
+                    Verb::ResetFailed => {
+                        connection.call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), "ResetFailedUnit", &(unit,)).await?;
+                    }
+                    // `systemctl enable` and `disable` change the unit files, then reload the manager, as here.
+                    Verb::Enable => {
+                        connection
+                            .call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), "EnableUnitFiles", &(vec![unit], false, false))
+                            .await?;
+                        connection.call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), "Reload", &()).await?;
+                    }
+                    Verb::Disable => {
+                        connection
+                            .call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), "DisableUnitFiles", &(vec![unit], false))
+                            .await?;
+                        connection.call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), "Reload", &()).await?;
+                    }
+                    _ => return Err(Read::Format(format!("{unit}: not a verb this bus runs"))),
+                },
+            }
+            Ok(String::new())
+        }
+    }
+}
+
+/// `systemctl show --property=Id --property=NeedDaemonReload -- '*'`: one block per unit `systemctl list-units` shows, by its primary `Id` (an alias
+/// shares its unit's object path and is not its own block), as `systemctl` prints it.
+async fn show_loaded(connection: &zbus::Connection) -> Result<String, Read> {
+    type Listed = (String, String, String, String, String, String, OwnedObjectPath, u32, String, OwnedObjectPath);
+    let units: Vec<Listed> = connection
+        .call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), "ListUnits", &())
+        .await?
+        .body()
+        .deserialize()?;
+    // As `systemctl show` expands `*`: the units `list-units` shows without `--all`, those not inactive or with a pending job, and
+    // not a unit that follows another (systemd hides a follower device or swap unit behind the unit it follows).
+    let mut paths: Vec<&OwnedObjectPath> = units.iter().filter(|unit| unit.5.is_empty() && (unit.3 != "inactive" || unit.7 != 0)).map(|unit| &unit.6).collect();
+    paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    paths.dedup();
+    let mut out = String::new();
+    for path in paths {
+        let id = unit_property(connection, path.as_str(), "Id").await?;
+        let need = unit_property(connection, path.as_str(), "NeedDaemonReload").await?;
+        for (name, value) in [("Id", &id), ("NeedDaemonReload", &need)] {
+            for text in format_property(name, value).map_err(Read::Format)? {
+                out.push_str(name);
+                out.push('=');
+                out.push_str(&text);
+                out.push('\n');
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// One property of the unit interface at `path`.
+async fn unit_property(connection: &zbus::Connection, path: &str, name: &str) -> Result<OwnedValue, Read> {
+    let body = ("org.freedesktop.systemd1.Unit", name);
+    Ok(connection
+        .call_method(Some(DESTINATION), path, Some("org.freedesktop.DBus.Properties"), "Get", &body)
+        .await?
+        .body()
+        .deserialize()?)
+}
+
+/// The manager's `JobRemoved` signals only: systemd sends every signal to every subscriber, and an unread stream would stall
+/// the connection, so the match rule filters on the bus and the stream is read while the call is pending.
+fn job_removed_rule() -> Result<zbus::MatchRule<'static>, zbus::Error> {
+    Ok(zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(DESTINATION)?
+        .interface(MANAGER)?
+        .member("JobRemoved")?
+        .path(MANAGER_PATH)?
+        .build())
+}
+
+/// Queues one job (`method` on `unit` in `mode`) and waits for it to end, as `systemctl` does without `--no-block`: the job
+/// stream opens before the call, its signals are read while the call is pending, and the job the reply names must end `done` or
+/// `skipped`. Any other result fails the call with that result.
+async fn job(connection: &zbus::Connection, method: &str, unit: &str, mode: JobMode) -> Result<(), Read> {
+    use futures_util::StreamExt as _;
+    let mut removed = zbus::MessageStream::for_match_rule(job_removed_rule()?, connection, Some(1024)).await?;
+    // systemd sends job signals only to clients that subscribed; the subscription ends with this connection.
+    connection.call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), "Subscribe", &()).await?;
+    let arguments = (unit, mode.name());
+    let call = connection.call_method(Some(DESTINATION), MANAGER_PATH, Some(MANAGER), method, &arguments);
+    futures_util::pin_mut!(call);
+    let mut ended: Vec<(OwnedObjectPath, String)> = Vec::new();
+    let job: OwnedObjectPath = loop {
+        tokio::select! {
+            reply = &mut call => break reply?.body().deserialize()?,
+            signal = removed.next() => {
+                if let Some(Ok(signal)) = signal {
+                    if let Ok((_, path, _, result)) = signal.body().deserialize::<(u32, OwnedObjectPath, String, String)>() {
+                        ended.push((path, result));
+                    }
+                }
+            }
+        }
+    };
+    let result = match ended.into_iter().find(|(path, _)| *path == job) {
+        Some((_, result)) => result,
+        None => loop {
+            match removed.next().await {
+                Some(Ok(signal)) => {
+                    if let Ok((_, path, _, result)) = signal.body().deserialize::<(u32, OwnedObjectPath, String, String)>() {
+                        if path == job {
+                            break result;
+                        }
+                    }
+                }
+                Some(Err(error)) => return Err(Read::Bus(error)),
+                None => return Err(Read::Format(format!("{unit}: the job stream ended before the job"))),
+            }
+        },
+    };
+    if matches!(result.as_str(), "done" | "skipped") {
+        Ok(())
+    } else {
+        Err(Read::Format(format!("Job for {unit} failed with result '{result}'.")))
     }
 }
 
@@ -248,7 +503,8 @@ pub(crate) fn format_property(name: &str, value: &Value<'_>) -> Result<Vec<Strin
             Value::Bool(flag) => one(if *flag { "yes" } else { "no" }.to_owned()),
             _ => Err(wrong()),
         },
-        "NRestarts" | "MainPID" | "ControlPID" | "ExecMainCode" | "ExecMainStatus" | "ExecMainExitTimestampMonotonic" => {
+        "NRestarts" | "MainPID" | "ControlPID" | "ExecMainCode" | "ExecMainStatus" | "ExecMainExitTimestampMonotonic"
+        | "ActiveEnterTimestampMonotonic" => {
             number(value).map(|text| vec![text]).ok_or_else(wrong)
         }
         "InvocationID" => match value {
@@ -332,4 +588,15 @@ pub(crate) fn timestamp(usec: u64) -> String {
     // of which outlive the call.
     let written = unsafe { libc::strftime(buffer.as_mut_ptr().cast(), buffer.len(), c"%a %Y-%m-%d %H:%M:%S %Z".as_ptr(), &raw const tm) };
     String::from_utf8_lossy(&buffer[..written]).into_owned()
+}
+
+/// One host `systemctl` call through the bus, answered as `System::run` and `run_clean` answer: the standard output on exit 0,
+/// else the failure's detail (a timeout as the limit it outlasted).
+pub(crate) fn text(system: &(impl crate::System + ?Sized), argv: &[String], limit: Duration) -> Result<String, String> {
+    let exit = system.unit_bus().systemctl(argv, limit)?;
+    match exit.code {
+        Some(0) => String::from_utf8(exit.stdout).map_err(|_| "systemd answered bytes that are not UTF-8".to_owned()),
+        Some(124) => Err(format!("the systemd call outlasted {} ms", limit.as_millis())),
+        _ => Err(String::from_utf8_lossy(&exit.stderr).trim().to_owned()),
+    }
 }

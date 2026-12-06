@@ -9,7 +9,6 @@ Bootstrapped the pinned PHP console kernel using in-memory SQLite and array cach
 | Kind | Loaded admission surface | Stock execution owner |
 | --- | --- | --- |
 | `conn.environment_renew` | `POST /conn/environments/{environment}/renew`, hourly Conn renewal command | `operation-conn-environment-renew`, then cleanup and due held renewals |
-| `conn.environment_restart` | `POST /conn/instances/{instance}/t3-restart`, Node bulk `POST /conn/nodes/{node}/t3-restart` | `operation-conn-environment-restart` for each admitted Instance |
 | `conn.gateway_sessions_revoke` | `POST /conn/environments/{environment}/sessions/cleanup`, registration and owed-work hooks | `operation-conn-direct` invoking the session branch of `operation-conn-pairing-revoke` |
 | `conn.launch` | `POST /conn/launches`, separate Conn show/cancel/retry | PHP coordinator and linked children |
 | `conn.launch_dispatch` | Private coordinator child | `operation-conn-launch` in send or recovery mode |
@@ -45,7 +44,7 @@ Routes above are relative to `/api/v1`. The public peer/extension/Node checks pr
 
 ## Review order and open gates
 
-Start with the signed `tasks.sync` path and record-only endings. Review host session cleanup against trusted T3 transport, then the narrow GitHub-only merge and routine scopes. Pairing issuance and held-session renewal need correlated provider recovery and secure custody. Environment restart needs reviewed guest systemd primitives. Conn launch needs both qualified children, a transport that preserves incarnation, and a closed Instance graph for any broader scope. Project observe needs findings-index ownership and any selected delayed children. Project detect has a concrete manual unchanged-path prequalification and needs separately qualified changed and scheduled flows. The runtime Task check, copy turn, publish and dependency merge charts record their missing contracts and intended comparisons. Physical counts that depend on unresolved adapters, pagination or polling remain open in the briefs.
+Start with the signed `tasks.sync` path and record-only endings. Review host session cleanup against trusted T3 transport, then the narrow GitHub-only merge and routine scopes. Pairing issuance and held-session renewal need correlated provider recovery and secure custody. Conn launch needs both qualified children, a transport that preserves incarnation, and a closed Instance graph for any broader scope. Project observe needs findings-index ownership and any selected delayed children. Project detect has a concrete manual unchanged-path prequalification and needs separately qualified changed and scheduled flows. The runtime Task check, copy turn, publish and dependency merge charts record their missing contracts and intended comparisons. Physical counts that depend on unresolved adapters, pagination or polling remain open in the briefs.
 
 Every case is a proposal. None was executed. Chart validation used the repository checker, scratch placements through the original bundler, and the canonical renderer with a minimal DOM harness. That harness opened every numbered step panel and checked annotations. It did not open a browser or load the migration dashboard.
 
@@ -56,7 +55,6 @@ Each row names the commit containing the latest brief/chart pair and both blob I
 | Kind | Pair commit | Chart blob | Brief blob |
 | --- | --- | --- | --- |
 | `conn.environment_renew` · [chart](conn/environment-renew.mmd) · [brief](conn/environment-renew.md) | `d4b7d763b0f60eb8c08efd7ee5fb757b0bfe8b9c` | `8236928664053f2c060d09409edda364963de56a` | `2101aad2bc4a28260f5a9f3396905647fc3138b5` |
-| `conn.environment_restart` · [chart](conn/environment-restart.mmd) · [brief](conn/environment-restart.md) | `d011944676b2ee84951eb0edae3b6eadbaf0f502` | `b6b9f6a3a67af66f7d85c2338df3726d649f4beb` | `d807921e921dd9d92ffcd095f932edfd2ac18bcb` |
 | `conn.gateway_sessions_revoke` · [chart](conn/gateway-sessions-revoke.mmd) · [brief](conn/gateway-sessions-revoke.md) | `4f4df204e02b586ba071f1ecefd1cea8fd7586b1` | `892105d745d4a9e4c0aae01bb29642262b0f8ed7` | `d0e43c43f3600a7affa3b2374f88db58b1a1dbf1` |
 | `conn.launch_dispatch` · [chart](conn/launch-dispatch.mmd) · [brief](conn/launch-dispatch.md) | `72b52684065441d2d3cbbae3cf9edaf973c9e1d2` | `4f5fe3e4537a304fc6ce137b857d658781778af0` | `82cb9d8d94dfb09fbb1a8b142296930acc64d0d7` |
 | `conn.launch_inspect` · [chart](conn/launch-inspect.mmd) · [brief](conn/launch-inspect.md) | `f34139533b430e9a799bc1850e37aba509aae3ca` | `9ae998be0b063843546a2f03dd0e4810a2e03210` | `b61671ecfcd9b1aa2de664c04676f7921c0ff8e9` |

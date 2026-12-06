@@ -1,0 +1,10 @@
+# conn:environment:renew on the signed executor (docs/cli/conn/environment-renew.mmd): its admission, plan, settlement and the guest
+# session primitive with the native Incus calls it uses.
+swamp/proof/conn/environment-renew.cases.yaml            conn:environment:renew
+apps/gateway-rust/src/families/conn_tasks/conn/public/renew.rs conn:environment:renew
+apps/gateway-rust/src/families/conn_tasks/environment_renew.rs conn:environment:renew
+apps/gateway/extensions/conn/src/Actions/AdmitConnRenewalAction.php conn:environment:renew
+apps/gateway/extensions/conn/src/Domain/ConnRenewalPlan.php conn:environment:renew
+apps/gateway/extensions/conn/src/Domain/ConnRenewalProjection.php conn:environment:renew
+apps/agent/crates/host/src/guest_conn.rs                 conn:environment:renew
+apps/agent/crates/incus/src/local.rs                     conn:environment:renew

@@ -1,0 +1,3 @@
+swamp/proof/task/cancel.cases.yaml                       task:cancel
+apps/gateway/app/Domain/Tasks/TaskEnd.php                task:cancel
+apps/gateway/app/Domain/Tasks/TaskCancelIntent.php       task:cancel

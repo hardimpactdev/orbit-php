@@ -149,6 +149,8 @@ pub(super) async fn project(
     }
 }
 
+crate::families::engine_handler!(ENGINE_HANDLER);
+
 #[cfg(test)]
 mod tests {
     use super::*;

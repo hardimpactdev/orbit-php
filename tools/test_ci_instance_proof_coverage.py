@@ -140,14 +140,14 @@ class InstanceExecutionProofTest(unittest.TestCase):
                 plan.report_instance_execution_coverage(coverage, selected)
 
     def test_clone_candidate_has_no_create_ownership(self):
-        mapping = (ROOT / plan.SELECTION).read_text()
+        mapping = plan.selection_of_checkout()
         coverage = plan.instance_execution_coverage(['swamp/workflows/workflow-instance-clone-candidate.yaml'],
                                                     mapping, self.read(after=REAL, mapping=mapping))
         self.assertEqual([item['command'] for item in coverage], ['instance:clone'])
         self.assertFalse(coverage[0]['enforced'])
 
     def test_incident_and_each_lifecycle_entry_warn_today(self):
-        mapping = (ROOT / plan.SELECTION).read_text()
+        mapping = plan.selection_of_checkout()
         def read(ref, path):
             p = ROOT / path
             return p.read_text() if p.exists() else None
@@ -164,7 +164,7 @@ class InstanceExecutionProofTest(unittest.TestCase):
         self.assertTrue(all(entry['only'] == [] for entry in selected))
 
     def test_documentation_and_fixtures_do_not_warn(self):
-        mapping = (ROOT / plan.SELECTION).read_text()
+        mapping = plan.selection_of_checkout()
         read = self.read(mapping=mapping)
         paths = ['docs/cli/instance/create.mdx', 'swamp/tests/instance_clone_test.py',
                  'swamp/extensions/behaviors/operations/instance-dev-command/result_test.ts',

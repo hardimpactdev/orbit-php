@@ -289,7 +289,10 @@ try {
         file_put_contents("$base/keys/signing", base64_encode(sodium_crypto_sign_secretkey($signing)));
         file_put_contents("$base/keys/public", base64_encode(sodium_crypto_sign_publickey($signing)));
         file_put_contents("$base/keys/recipient.key", sodium_crypto_box_secretkey($recipient));
-        file_put_contents("$base/keys/recipients.json", json_encode([1 => base64_encode(sodium_crypto_box_publickey($recipient))], JSON_THROW_ON_ERROR));
+        $recorded = DB::table('nodes')->where('id', 1)->update([
+            'executor_database_recipient' => base64_encode(sodium_crypto_box_publickey($recipient)),
+        ]);
+        requireObservation($recorded === 1, 'recipient-recorded');
         exit;
     }
     if ($mode === 'nats-config') {
@@ -402,8 +405,9 @@ try {
         'gateway_still_served' => $gatewayStillServed->status() === 200,
         'unrelated_retained' => file_get_contents('/etc/orbit/metrics-fixture-unrelated') === 'unrelated sentinel',
         'firewall_cleared' => $rules->successful() && ! preg_match('/\b(?:3000|9100|9102|9103|9114)\/tcp\b/', $rules->output()),
-        'exporter_removed' => ! str_starts_with($exporter->output(), 'ii')
-            && ! file_exists('/usr/local/bin/orbit-cadvisor')
+        // The package stays unless the Gateway records that Orbit installed it (ExporterPackageOwnership); Orbit's own files go.
+        'exporter_package_retained' => str_starts_with($exporter->output(), 'ii'),
+        'exporter_files_removed' => ! file_exists('/usr/local/bin/orbit-cadvisor')
             && ! file_exists('/etc/systemd/system/orbit-cadvisor.service')
             && ! file_exists('/etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf'),
         'exporter_directories_retained' => is_dir('/etc/systemd/system/prometheus-node-exporter.service.d')

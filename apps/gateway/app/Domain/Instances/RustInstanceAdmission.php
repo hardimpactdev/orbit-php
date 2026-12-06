@@ -131,39 +131,6 @@ final readonly class RustInstanceAdmission
     }
 
     /** @param array<string, mixed> $input */
-    public function unregister(Instance $instance, array $input, ?string $caller, ?string $requestId): ?Operation
-    {
-        if (! self::selected('instance:unregister')) {
-            return null;
-        }
-        $members = $input['members'] ?? null;
-        $teardown = data_get($input, 'direct_destroy.teardown');
-        if (! is_array($members) || count($members) !== 1 || data_get($members, '0.route_id') !== null || data_get($members, '0.run_teardown') !== false
-            || ($input['additional_route_ids'] ?? null) !== [] || ($input['after_operation_id'] ?? null) !== null
-            || ! is_array($teardown) || count($teardown) !== 1 || data_get($teardown, '0.steps') !== []) {
-            return null;
-        }
-        foreach (['native_destroy.native_runtime.processes', 'native_destroy.native_runtime.schedules', 'direct_destroy.runtime.processes',
-            'direct_destroy.runtime.schedules', 'direct_destroy.routes', 'direct_destroy.database.connection_ids', 'direct_destroy.database.servers',
-            'direct_destroy.database.sqlite'] as $path) {
-            if (data_get($input, $path) !== []) {
-                return null;
-            }
-        }
-        $bus = app(EngineBus::class);
-        $required = ['file.ensure', 'file.read'];
-        if (array_diff($required, $bus->nodeTargetActions($instance->node_id)) !== []
-            || array_diff($required, $bus->nodeActions($instance->node_id)) !== []) {
-            return null;
-        }
-        $operation = app(StartOperationAction::class)->execute('instance.unregister', 'instance', $instance->id, $instance->node_id,
-            $input, $caller, $requestId, start: false);
-        $this->bind($operation, ['instance_plan' => 'instance.unregister.host']);
-
-        return $operation;
-    }
-
-    /** @param array<string, mixed> $input */
     public function register(Instance $instance, array $input, ?string $requestId): ?Operation
     {
         if (! self::selected('instance:register') || ($input['protect_environment'] ?? null) !== true

@@ -1,0 +1,40 @@
+{
+    "$schema": "https://getcomposer.org/schema.json",
+    "name": "nckrtl/orbit",
+    "description": "Development orchestration for the Orbit monorepo.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.5"
+    },
+    "scripts": {
+        "bootstrap": "bin/bootstrap",
+        "docs-build": [
+            "bin/docs-navigation",
+            "bin/docs-flows",
+            "@php apps/docs/artisan orbit:docs-index"
+        ],
+        "docs-context": "@php apps/docs/artisan orbit:docs-context",
+        "docs-lint": "@php apps/docs/artisan orbit:docs-lint --format=agent --strict",
+        "docs-openapi": "bin/docs-openapi",
+        "api-fixtures": "bin/api-fixtures --check",
+        "mcp-tools": "bin/mcp-tools",
+        "cli-contract": "bin/cli-contract",
+        "test": "bin/test",
+        "audit:dependencies": "bin/dependency-audit",
+        "check": [
+            "Composer\\Config::disableProcessTimeout",
+            "bin/build-api",
+            "@docs-build",
+            "bin/review-check --prepared-api"
+        ]
+    },
+    "config": {
+        "preferred-install": "dist",
+        "process-timeout": 0,
+        "sort-packages": true
+    },
+    "require-dev": {
+        "laravel/pao": "^1.1"
+    }
+}

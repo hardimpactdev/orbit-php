@@ -19,6 +19,8 @@ command: analytics:update
 chart: analytics/update
 target: app-dev
 sources: [gateway]
+# The Rust Gateway families this command runs through; the proof base selects the union of every file's list.
+rust_families: [analytics]
 baseline: [operations]
 parallel: 1
 
@@ -28,6 +30,16 @@ uncovered:
   "case:migration-outlives-budget": "Needs a migrate that runs past its 170 s budget. The one-shot that leaves its run and answers docker.oneshot_running is covered by the docker crate tests."
   "case:replacement-fails-health": "Needs a new container that fails health after the move. The staged rollback (remove the created container by its ID, rename the previous back, probe it) is covered by the planner tests; the both-containers settle path covers the same primitives."
   "case:node-access-required": "Needs a caller without a grant to the Gateway Node; the runner's API caller is the fleet operator."
+
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  analytics:
+    summary: >-
+      As database. The cases' own setup (analytics_fixture) assigns the analytics role on app-dev through the product API: the database
+      role, a plausible-db connection on proof-pgsql, a ClickHouse Process, then the role, which runs Plausible at the default pin. The
+      cases run in file order on that one role.
+    # The role's first convergence pulls Plausible and ClickHouse and took about 4 minutes on Beast; each update pulls one more image.
+    budget_seconds: 6000
 
 cases:
 

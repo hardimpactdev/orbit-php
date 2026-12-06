@@ -16,6 +16,7 @@ use super::{
 };
 
 const KIND: &str = "node.add";
+// not declared with local_plan!: ssh_operations::plans() serves it only while this Gateway controls SSH.
 pub(crate) const PLAN: &str = "node.add.existing_mac.v1";
 const BIND: &str = "Bind the Node identity";
 const CHECK: &str = "Check the Node";
@@ -342,3 +343,5 @@ pub(super) async fn observe_existing_mac(
     }
     Ok(observation)
 }
+
+crate::families::engine_handler!(HANDLER);

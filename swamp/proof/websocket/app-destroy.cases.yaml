@@ -11,6 +11,8 @@ command: websocket:app:destroy
 chart: websocket/app-destroy
 target: gateway
 sources: [gateway]
+# The Rust Gateway families this command runs through; the proof base selects the union of every file's list.
+rust_families: [websocket]
 parallel: 1
 
 uncovered:

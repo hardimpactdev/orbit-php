@@ -1,5 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-d=$(dirname -- "$0")
-printf '%s\n' evaluator >> "$d/audit"
-"$d/../rust-gateway" "$@" | tee "$d/evaluator.stdout"

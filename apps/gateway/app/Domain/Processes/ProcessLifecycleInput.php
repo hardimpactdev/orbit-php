@@ -96,7 +96,11 @@ final readonly class ProcessLifecycleInput
                 $installation['definition'] = $definition;
                 $installation['has_environment'] = $environment !== '';
             }
-            $installation['environment_path'] = '/etc/orbit/processes/'.$processId.'/'.hash('sha256', $environment).'.env';
+            $installation['environment_path'] = match (true) {
+                $input['runtime'] === 'systemd' => ValidatedData::string($material['environment_path']),
+                ($input['keyed_runtime_digest'] ?? false) === true => ProcessRuntimeDigest::environmentPath($processId, $environment),
+                default => '/etc/orbit/processes/'.$processId.'/'.hash('sha256', $environment).'.env',
+            };
             $intent['installation'] = $installation;
             $paths = ValidatedData::stringList($installation['required_mount_paths'] ?? []);
             $intent['mounts'] = [];

@@ -81,9 +81,10 @@ pub fn unit_executable_read(system: &impl System, input: &Value) -> Result<Strin
 
     let deadline = Instant::now() + Duration::from_millis(input.budget_ms);
     let observe = || {
+        let limit = remaining(deadline)?;
         let exit = system
-            .run_for(
-                remaining(deadline)?,
+            .unit_bus()
+            .systemctl(
                 &strings(&[
                     "/usr/bin/systemctl",
                     "show",
@@ -93,6 +94,7 @@ pub fn unit_executable_read(system: &impl System, input: &Value) -> Result<Strin
                     "--",
                     &input.unit,
                 ]),
+                limit,
             )
             .map_err(failed)?;
         if exit.code != Some(0) {

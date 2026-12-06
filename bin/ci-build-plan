@@ -16,6 +16,11 @@ JOBS = ('php', 'gateway-static', 'gateway-tests', 'gateway-real-clients', 'cli',
 ROOT = Path(__file__).resolve().parent.parent
 registry = SimpleNamespace(**runpy.run_path(str(ROOT / 'bin/ci-registry')))
 SELECTION = 'swamp/proof/selection.txt'
+# Each operation's own selection lines, one file per operation, spliced into SELECTION at its one include line in file name order,
+# so parallel operations never edit the same line (docs/reference/verification-cases.mdx#choose-the-proof).
+SELECTION_FRAGMENTS = 'swamp/proof/selection.d'
+SELECTION_INCLUDE = '# @include selection.d/*.txt'
+SELECTION_FRAGMENT = re.compile(r'[a-z0-9][a-z0-9_-]*\.txt')
 SELECTION_COMMAND = re.compile(r'[a-z][a-z0-9_-]*(?::[a-z][a-z0-9_-]*)+')
 
 
@@ -35,6 +40,60 @@ def selection_regex(glob):
         pattern += '[^/]*' if glob[i] == '*' else '[^/]' if glob[i] == '?' else re.escape(glob[i])
         i += 1
     return re.compile(pattern)
+
+
+def selection_with_fragments(text, fragments):
+    """SELECTION's text with each fragment (file name, text) after its include line, in file name order. A list without the
+    include line (an older commit) takes no fragments."""
+    if text is None:
+        return None
+    lines = text.splitlines(keepends=True)
+    marks = [index for index, line in enumerate(lines) if line.strip() == SELECTION_INCLUDE]
+    fragments = sorted(fragments)
+    if not marks and not fragments:
+        return text
+    if len(marks) != 1:
+        raise ValueError(f'proof.selection_invalid: {SELECTION} needs exactly one `{SELECTION_INCLUDE}` line')
+    for name, _ in fragments:
+        if not SELECTION_FRAGMENT.fullmatch(name):
+            raise ValueError(f'proof.selection_invalid: {SELECTION_FRAGMENTS}/{name} is not a lower-case `<name>.txt` file')
+    # A glob lives in one place: a fragment line with the glob of another fragment's or of a shared line would win by sort order
+    # and drop the other line's commands. A line naming several commands stays in SELECTION.
+    def globs(text):
+        return [line.split(None, 1)[0] for line in text.splitlines() if line.strip() and not line.strip().startswith('#')]
+    owner = {glob: SELECTION for glob in globs(text)}
+    for name, fragment in fragments:
+        for glob in globs(fragment):
+            if glob in owner:
+                raise ValueError(f'proof.selection_invalid: {SELECTION_FRAGMENTS}/{name} repeats the glob {glob} of {owner[glob]}; '
+                                 'edit that line where it lives')
+            owner[glob] = f'{SELECTION_FRAGMENTS}/{name}'
+    body = ''.join(f'# {SELECTION_FRAGMENTS}/{name}\n' + fragment + ('' if fragment.endswith('\n') else '\n') for name, fragment in fragments)
+    return ''.join(lines[:marks[0] + 1]) + body + ''.join(lines[marks[0] + 1:])
+
+
+def selection_of_checkout(root=ROOT):
+    """The complete list of a checkout, or None without one."""
+    if not (root / SELECTION).is_file():
+        return None
+    fragments = [(path.name, path.read_text()) for path in (root / SELECTION_FRAGMENTS).glob('*') if path.is_file()]
+    return selection_with_fragments((root / SELECTION).read_text(), fragments)
+
+
+def selection_at(commit):
+    """The complete list at a commit, or None when the commit has none."""
+    process = subprocess.run(['timeout', '60', 'git', 'show', f'{commit}:{SELECTION}'], capture_output=True, text=True)
+    if process.returncode:
+        return None
+    names = subprocess.check_output(['timeout', '60', 'git', 'ls-tree', '--name-only', commit, '--', SELECTION_FRAGMENTS + '/'],
+                                    text=True).splitlines()
+    fragments = [(name.rsplit('/', 1)[-1], subprocess.check_output(['timeout', '60', 'git', 'show', f'{commit}:{name}'], text=True))
+                 for name in names]
+    return selection_with_fragments(process.stdout, fragments)
+
+
+def selection_changed(paths):
+    return any(path == SELECTION or path.startswith(SELECTION_FRAGMENTS + '/') for path in paths)
 
 
 def selection_rules(text):
@@ -111,7 +170,7 @@ def instance_execution_coverage(paths, selection, read, tracked_paths=()):
                 continue
             for command in commands(path, rules):
                 owners.setdefault(command, set()).add(path)
-    if SELECTION in paths:
+    if selection_changed(paths):
         for path in tracked_paths:
             if execution_path(path):
                 for command in commands(path, parsed[0]) - commands(path, parsed[1]):
@@ -390,8 +449,8 @@ def select(paths, main=False, selection=None, registry_checks=None, pull_request
     # their release-input selection without inventing a deleted changed path.
     swamp_only = not population_changed and bool(scope_paths) and all(path.startswith('swamp/') for path in scope_paths)
     registry_only = not population_changed and bool(paths) and not scope_paths
-    if selection is None and (ROOT / SELECTION).is_file():
-        selection = (ROOT / SELECTION).read_text()
+    if selection is None:
+        selection = selection_of_checkout()
     return {'jobs': jobs, 'swamp_checks': swamp_checks, 'gateway_release': main or (not swamp_only and not docs_only and not registry_only),
             'proof_run': proof_run(paths, selection)}
 
@@ -437,8 +496,7 @@ def proof_history(ancestor, head):
     commits = subprocess.check_output(['timeout', '60', 'git', 'rev-list', '--no-merges', f'{ancestor}..{head}'], text=True).split()
     history = []
     for commit in commits:
-        process = subprocess.run(['timeout', '60', 'git', 'show', f'{commit}:{SELECTION}'], capture_output=True, text=True)
-        history.append((commit, process.stdout if process.returncode == 0 else None, proof_diff(f'{commit}^', commit)[0]))
+        history.append((commit, selection_at(commit), proof_diff(f'{commit}^', commit)[0]))
     return history
 
 
@@ -495,12 +553,12 @@ def main():
                 if exists.returncode == 1 or exists.returncode == 128:
                     return None
                 raise ValueError(process.stderr)
-            return process.stdout
+            return selection_at(commit) if path == SELECTION else process.stdout
         files = subprocess.check_output(['timeout', '60', 'git', 'ls-tree', '-r', '--name-only', a.head, '--', 'swamp/proof'], text=True).splitlines()
         files = [file for file in files if re.fullmatch(r'swamp/proof/[a-z][a-z0-9_]*/[a-z][a-z0-9_-]*\.cases\.yaml', file)]
         paths, capped = proof_diff(base, a.head)
         selection = read('head', SELECTION)
-        tracked_paths = subprocess.check_output(['timeout', '60', 'git', 'ls-tree', '-r', '--name-only', a.head, '--', 'swamp'], text=True).splitlines() if SELECTION in paths else []
+        tracked_paths = subprocess.check_output(['timeout', '60', 'git', 'ls-tree', '-r', '--name-only', a.head, '--', 'swamp'], text=True).splitlines() if selection_changed(paths) else []
         coverage = instance_execution_coverage(paths, selection, read, tracked_paths)
         result['proof_cases'] = proof_cases(paths, selection, read, files, coverage, capped=capped, history=proof_history(base, a.head))
         result['instance_execution_coverage'] = coverage

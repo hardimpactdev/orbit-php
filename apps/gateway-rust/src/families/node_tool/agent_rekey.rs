@@ -37,3 +37,7 @@ pub(crate) async fn sealed_transfer(id: i64) -> laravel::Result<String> {
     row.map(|row| row.sealed)
         .ok_or_else(|| engine::fail("node.agent_rekey_transfer_unavailable"))
 }
+
+crate::families::engine_handler!(HANDLER);
+
+crate::families::local_plan!(PLAN);

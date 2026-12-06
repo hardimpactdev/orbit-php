@@ -12,7 +12,6 @@ use laravel::axum::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::{
     server_create::{self, Input, PublishedPort, accepted, invalid, reject, server},
@@ -343,7 +342,7 @@ impl Definition {
         let input = format!(
             r#"{{"runtime_config":{config},"working_directory":{directory},"restart_policy":"unless-stopped","node_id":{node},"healthcheck_arguments":{health}}}"#
         );
-        Ok(hex::encode(Sha256::digest(input.as_bytes())))
+        crate::process_admission::digest::spec(input.as_bytes())
     }
 }
 

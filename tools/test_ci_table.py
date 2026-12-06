@@ -107,6 +107,8 @@ OTHER_DEPENDENCIES = {'required', 'cli-release', 'proof-run', 'delivery', 'main-
 # Jobs that gate nothing and may pass the 4 minutes of a check: nobody waits for them.
 # The standalone proof in shadow (ADR 0277): it gates nothing while in shadow; a slot wait, the copy and at most 60 minutes of cases.
 UNGATED_LIMITS = {'proof-run': 275, 'agent-test-caches': 5, 'agent-release-cache': 30, 'standalone-proof': 120}
+# CI policy took up to 3m37s in recent successful runs. Leave room for slower hosted runners.
+CI_POLICY_TIMEOUT = 8
 PROOF_GATE_TIMEOUT = "${{ vars.ORBIT_PROOF_ENABLED == 'true' && github.event_name == 'pull_request' && needs.changes.outputs.proof_run == 'true' && 275 || 2 }}"
 RUST_GATEWAY_JOBS = {
     'rust-gateway', 'rust-gateway/fmt', 'rust-gateway/clippy', 'rust-gateway/archive',
@@ -134,7 +136,7 @@ def budget_errors(workflows, checks, fixture_budget):
         if type(limit) is not int:
             reject(label, 'timeout-minutes must be an integer')
             return
-        caps = {'agent-release': 30, 'agent/test': 8, 'web': 12}
+        caps = {'agent-release': 30, 'agent/test': 8, 'ci-policy': CI_POLICY_TIMEOUT, 'web': 12}
         cap = 30 if label in RUST_GATEWAY_JOBS else caps.get(label, 4)
         if label not in UNGATED_LIMITS and limit > cap:
             reject(label, f'timeout-minutes exceeds {cap} minutes')
@@ -157,9 +159,8 @@ def budget_errors(workflows, checks, fixture_budget):
             if label in RUST_GATEWAY_JOBS:
                 key = 'rust-gateway'
             if caller is None and name in NON_CHECKS:
-                # The policy tests took 73 to 106 seconds on hosted runners (19 November 2026): two minutes cut a passing run.
                 # The job on main that saves the Cargo cache builds from nothing after a compiler change, then saves.
-                expected = UNGATED_LIMITS[name] if name in UNGATED_LIMITS else 1 if name == 'proof-eligibility' else PROOF_GATE_TIMEOUT if name == 'required' else 3 if name == 'ci-policy' else 2
+                expected = UNGATED_LIMITS[name] if name in UNGATED_LIMITS else 1 if name == 'proof-eligibility' else PROOF_GATE_TIMEOUT if name == 'required' else CI_POLICY_TIMEOUT if name == 'ci-policy' else 2
             elif label in ('fixtures', 'self-hosted-fixtures'):
                 if 'shard_ceiling_seconds' not in fixture_budget:
                     reject(label, 'no entry in .github/ci/checks.toml')

@@ -1,0 +1,483 @@
+# The cases of database:query, and of the catalog reads that share its Operation kind (database.read): database:tables,
+# database:schema and database:describe. Format: docs/reference/verification-cases.
+# They assert outcomes and events only: the HTTP and MCP reply, the Operation result (the rows, names or columns the server
+# really holds, as text), who ran it (read from the Gateway's own record) and the Reverb events. The same cases prove the PHP
+# or the Rust Gateway.
+#
+# Each case makes its own connection on the fixture servers proof-pgsql and proof-mysql through POST /api/v1/database-connections,
+# and loads its tables through database:import, the product paths. Imports hold the server fence, so the cases run one at a time.
+# The SQLite case registers a file on app-dev and fills it with database:query --write, the product path. The external case's
+# databases are case inputs: someone else's databases outside Orbit (database_plant external), which the case registers through the
+# API with their logins; their reads run on the Gateway Node's executor, enrolled by a base converge (database_enroll).
+command: database:query
+chart: database/read
+target: app-dev
+sources: [gateway]
+# The Rust Gateway families this command runs through; the proof base selects the union of every file's list.
+rust_families: [database]
+baseline: [operations]
+parallel: 1
+
+uncovered:
+  "case:write": "database.write is its own operation and PR; a write still runs as before."
+  "case:password-redaction": "The connection's password is generated and never leaves the Gateway, so no case can select it; the Rust tests prove the result redaction."
+  "case:node-access-required": "Need a caller without a grant to the Gateway Node; the runner's API caller is the fleet operator."
+
+cases:
+
+  - id: pgsql-query
+    batch: database
+    covers: [main, query, succeeded, events]
+    summary: >-
+      A PostgreSQL query runs on the executor as the connection's user and answers its rows as text, NULL as null, with the
+      Rust Gateway owning the run and the Operation and Activity events; a query with no rows still names its columns.
+    setup:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-pg, server: proof-pgsql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - dump_file:
+          path: /home/orbit/imports/read-pg.sql
+          content: |
+            CREATE TABLE public.items (id integer PRIMARY KEY, name text NOT NULL, note text, price numeric(6,2));
+            CREATE TABLE public.orders (id integer NOT NULL, item integer);
+            INSERT INTO public.items VALUES (1, 'a/b', NULL, 1.50), (2, 'é', 'x', 10.00);
+      - api:
+          method: POST
+          path: database-connections/dbr-pg/import
+          body: {file: /home/orbit/imports/read-pg.sql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbr-pg/query
+          body: {sql: "select id, name, note, price, true as flag from items order by id;"}
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: database.read}
+              - {path: data.status, equals: queued}
+              - {path: data.target_type, equals: database_connection}
+              - {path: data.input.mode, equals: query}
+              - {path: data.input.sql, absent: true}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: error_code, equals: null}
+              - {path: result.columns, equals: [id, name, note, price, flag]}
+              - {path: "result.rows[0]", equals: {id: "1", name: "a/b", note: null, price: "1.50", flag: "t"}}
+              - {path: "result.rows[1].name", equals: "é"}
+              - {path: result.row_count, equals: 2}
+              - {path: result.truncated, equals: false}
+      - api:
+          method: POST
+          path: database-connections/dbr-pg/query
+          body: {sql: "select id, item from orders where id < 0"}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.columns, equals: [id, item]}
+              - {path: result.rows, equals: []}
+              - {path: result.row_count, equals: 0}
+    expect:
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: kind, equals: database.read}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: actions, equals: [docker.container.read, database.sql.read]}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "database:query"}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "database:query"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: mysql-query-and-binary
+    batch: database
+    covers: [main, query, succeeded, binary]
+    summary: >-
+      A MySQL query answers its rows as the text protocol sends them; a BLOB that is not UTF-8 comes back with each invalid
+      byte replaced by U+FFFD (mysql --xml printed the raw bytes), and NULL stays null.
+    setup:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-my, server: proof-mysql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - dump_file:
+          path: /home/orbit/imports/read-my.sql
+          content: |
+            CREATE TABLE items (id int PRIMARY KEY, name varchar(20) NOT NULL, note text, data blob);
+            INSERT INTO items VALUES (1, 'a/b', NULL, X'61FF62'), (2, 'é', 'x', X'6869');
+      - api:
+          method: POST
+          path: database-connections/dbr-my/import
+          body: {file: /home/orbit/imports/read-my.sql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbr-my/query
+          body: {sql: "select id, name, note, data, 1 = 1 as flag from items order by id"}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.columns, equals: [id, name, note, data, flag]}
+              - {path: "result.rows[0]", equals: {id: "1", name: "a/b", note: null, data: "a�b", flag: "1"}}
+              - {path: "result.rows[1]", equals: {id: "2", name: "é", note: "x", data: "hi", flag: "1"}}
+              - {path: result.truncated, equals: false}
+    expect:
+      - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}, {path: actions, equals: [docker.container.read, database.sql.read]}]}
+
+  - id: pgsql-catalog
+    batch: database
+    covers: [tables, schema, describe, table-missing]
+    summary: >-
+      On PostgreSQL the table names, the schema and one table's columns come from the executor in PHP's shapes, and describing
+      a table that does not exist fails with database.table_missing.
+    setup:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-pgc, server: proof-pgsql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - dump_file:
+          path: /home/orbit/imports/read-pgc.sql
+          content: |
+            CREATE TABLE public.items (id integer PRIMARY KEY, name text NOT NULL DEFAULT 'x');
+            CREATE TABLE public.orders (id integer NOT NULL, item integer);
+      - api:
+          method: POST
+          path: database-connections/dbr-pgc/import
+          body: {file: /home/orbit/imports/read-pgc.sql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: GET
+          path: database-connections/dbr-pgc/tables
+          expect: {status: 202, json: [{path: data.input.mode, equals: tables}], operation: [{path: status, equals: succeeded}, {path: result.tables, equals: [items, orders]}]}
+      - api:
+          method: GET
+          path: database-connections/dbr-pgc/schema
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: "result.tables[0].name", equals: items}
+              - {path: "result.tables[0].columns[0]", equals: {name: id, type: integer, nullable: false, default: null, primary: true}}
+              - {path: "result.tables[0].columns[1]", equals: {name: name, type: text, nullable: false, default: "'x'::text", primary: false}}
+              - {path: "result.tables[1].name", equals: orders}
+      - api:
+          method: GET
+          path: database-connections/dbr-pgc/describe/orders
+          expect:
+            status: 202
+            json: [{path: data.input.table, equals: orders}]
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.table, equals: orders}
+              - {path: "result.columns[1]", equals: {name: item, type: integer, nullable: true, default: null, primary: false}}
+      - api:
+          method: GET
+          path: database-connections/dbr-pgc/describe/missing_table
+          save: {data.id: missing}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.table_missing}]}
+    expect:
+      - database_facts: {operation: "${missing}", expect: [{path: engine_owner, equals: rust}]}
+
+  - id: mysql-catalog
+    batch: database
+    covers: [tables, describe]
+    summary: On MySQL the table names and one table's columns come from the executor in PHP's shapes.
+    setup:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-myc, server: proof-mysql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - dump_file:
+          path: /home/orbit/imports/read-myc.sql
+          content: |
+            CREATE TABLE items (id int PRIMARY KEY, name varchar(20) NOT NULL DEFAULT 'x');
+            CREATE TABLE orders (id int NOT NULL);
+      - api:
+          method: POST
+          path: database-connections/dbr-myc/import
+          body: {file: /home/orbit/imports/read-myc.sql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: GET
+          path: database-connections/dbr-myc/tables
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.tables, equals: [items, orders]}]}
+      - api:
+          method: GET
+          path: database-connections/dbr-myc/describe/items
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: "result.columns[0]", equals: {name: id, type: int, nullable: false, default: null, primary: true}}
+              - {path: "result.columns[1]", equals: {name: name, type: varchar(20), nullable: false, default: x, primary: false}}
+    expect:
+      - database_facts: {tables: dbr-myc, expect: [{path: tables, equals: [items, orders]}]}
+
+  - id: truncated
+    batch: database
+    covers: [limits]
+    summary: A query of 600 rows answers the first 500 and says truncated.
+    setup:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-many, server: proof-pgsql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbr-many/query
+          body: {sql: "select g from generate_series(1, 600) g"}
+          save: {data.id: op}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.row_count, equals: 500}, {path: result.truncated, equals: true}, {path: "result.rows[499].g", equals: "500"}]}
+    expect:
+      - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}]}
+
+  - id: refused-before-recording
+    batch: database
+    covers: [refused]
+    summary: >-
+      A write without the write flag, two statements, a function a read may not call and a malformed table answer their 422s
+      and record no Operation.
+    setup:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-ref, server: proof-pgsql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api: {method: POST, path: database-connections/dbr-ref/query, body: {sql: "delete from items"}, expect: {status: 422, code: database.write_required, request: none}}
+      - api: {method: POST, path: database-connections/dbr-ref/query, body: {sql: "select 1; select 2"}, expect: {status: 422, code: database.sql_multiple_statements, request: none}}
+      - api: {method: POST, path: database-connections/dbr-ref/query, body: {sql: "select pg_sleep(1)"}, expect: {status: 422, code: database.query_refused, request: none}}
+      - api: {method: GET, path: "database-connections/dbr-ref/describe/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklm", expect: {status: 422, code: validation.failed, request: none}}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+
+  - id: external-read
+    batch: database
+    covers: [external, query, tables, succeeded]
+    summary: >-
+      A read of a registered external PostgreSQL or MySQL database runs on the Gateway Node's executor with the connection's stored
+      login and answers its rows; the password is nowhere in the Operation or its engine step rows.
+    setup:
+      - database_enroll: {on: gateway}
+      # Case input: someone else's databases outside Orbit, each with a login whose password the caller registers.
+      - database_plant: {external: {server: proof-pgsql, name: dbr_ext_pg, password: dbr-ext-proof-pg-1}, save: {host: ext_pg_host, port: ext_pg_port}}
+      - database_plant: {external: {server: proof-mysql, name: dbr_ext_my, password: dbr-ext-proof-my-1}, save: {host: ext_my_host, port: ext_my_port}}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-ext-pg, driver: pgsql, host: "${ext_pg_host}", port: "${ext_pg_port}", database: dbr_ext_pg, username: dbr_ext_pg, password: dbr-ext-proof-pg-1}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-ext-my, driver: mysql, host: "${ext_my_host}", port: "${ext_my_port}", database: dbr_ext_my, username: dbr_ext_my, password: dbr-ext-proof-my-1}
+          expect: {status: 201}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbr-ext-pg/query
+          body: {sql: "select id, name from items order by id"}
+          save: {data.id: pg_op}
+          expect:
+            status: 202
+            json: [{path: data.kind, equals: database.read}, {path: data.input.sql, absent: true}]
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.rows, equals: [{id: "1", name: outside}, {id: "2", name: "é"}]}
+      - api:
+          method: GET
+          path: database-connections/dbr-ext-my/tables
+          save: {data.id: my_op}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.tables, equals: [items]}]}
+      - api:
+          method: POST
+          path: database-connections/dbr-ext-my/query
+          body: {sql: "select name from items where id = 2"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{name: "é"}]}]}
+    expect:
+      - database_facts:
+          operation: "${pg_op}"
+          absent: dbr-ext-proof-pg-1
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: actions, equals: [database.sql.read]}
+            - {path: node, equals: gateway}
+            - {path: absent, equals: true}
+      - database_facts:
+          operation: "${my_op}"
+          absent: dbr-ext-proof-my-1
+          expect: [{path: actions, equals: [database.sql.read]}, {path: node, equals: gateway}, {path: absent, equals: true}]
+
+  - id: sqlite-read
+    batch: database
+    covers: [sqlite, query, tables, describe, succeeded]
+    summary: >-
+      A read of a SQLite file runs on its Node's executor, in a helper that becomes the file's owner and opens it read only, and
+      answers the rows, the table names and one table's columns in PHP's shapes.
+    setup:
+      - dump_file: {path: /home/orbit/lite, kind: directory}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-lite, driver: sqlite, node_id: "${app-dev.id}", path: /home/orbit/lite/read.sqlite}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: database-connections/dbr-lite/query
+          body: {sql: "create table items (id integer primary key, name text not null default 'x', score real)", write: true}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - api:
+          method: POST
+          path: database-connections/dbr-lite/query
+          body: {sql: "insert into items values (1, 'a/b', 1.5), (2, 'é', null)", write: true}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbr-lite/query
+          body: {sql: "select id, name, score from items order by id"}
+          save: {data.id: op}
+          expect:
+            status: 202
+            json: [{path: data.kind, equals: database.read}, {path: data.input.sql, absent: true}]
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.columns, equals: [id, name, score]}
+              - {path: result.rows, equals: [{id: "1", name: "a/b", score: "1.5"}, {id: "2", name: "é", score: null}]}
+              - {path: result.truncated, equals: false}
+      - api:
+          method: GET
+          path: database-connections/dbr-lite/tables
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.tables, equals: [items]}]}
+      - api:
+          method: GET
+          path: database-connections/dbr-lite/describe/items
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: "result.columns[0].name", equals: id}
+              - {path: "result.columns[0].primary", equals: true}
+              - {path: "result.columns[1]", equals: {name: name, type: TEXT, nullable: false, default: "'x'", primary: false}}
+      - api:
+          method: POST
+          path: database-connections/dbr-lite/query
+          body: {sql: "pragma index_list(items)"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    expect:
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: actions, equals: [database.sql.read]}
+            - {path: node, equals: app-dev}
+
+  - id: sqlite-guard
+    batch: database
+    covers: [sqlite, refused-on-node]
+    summary: >-
+      SQL the Gateway lets through as a read but that would load code fails on the Node: the helper's authorizer refuses
+      load_extension, the task fails with database.query_failed and the file is unchanged.
+    setup:
+      - dump_file: {path: /home/orbit/lite-guard, kind: directory}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-lite-guard, driver: sqlite, node_id: "${app-dev.id}", path: /home/orbit/lite-guard/guard.sqlite}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: database-connections/dbr-lite-guard/query
+          body: {sql: "create table items (id integer primary key)", write: true}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbr-lite-guard/query
+          body: {sql: "select load_extension('/home/orbit/lite-guard/x')"}
+          save: {data.id: op}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.query_failed}]}
+      - api:
+          method: GET
+          path: database-connections/dbr-lite-guard/tables
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.tables, equals: [items]}]}
+    expect:
+      - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}, {path: actions, equals: [database.sql.read]}]}
+
+  - id: executor-unavailable
+    batch: database
+    covers: [refused, executor-unavailable]
+    summary: >-
+      With app-dev's executor reporting no host family (a fault, the case's input), a read answers 409
+      database.executor_unavailable (reason missing_capability) and records nothing.
+    setup:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-cap, server: proof-pgsql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - executor_families: {on: app-dev, without: [host]}
+    act:
+      - api:
+          method: GET
+          path: database-connections/dbr-cap/tables
+          expect: {status: 409, code: database.executor_unavailable, json: [{path: error.details.reason, equals: missing_capability}], request: none}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+
+  - id: mcp-and-replay
+    batch: database
+    covers: [mcp, idempotency]
+    summary: >-
+      The MCP tool database-query starts the same read on the executor, and a keyed read sent again answers its first
+      Operation.
+    setup:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-mcp, server: proof-mysql}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - mcp:
+          tool: database-query
+          arguments: {database_connection: dbr-mcp, sql: "select 42 as answer"}
+          is_error: false
+          save: {operation.id: mcp_op}
+          expect:
+            json: [{path: operation.kind, equals: database.read}]
+            operation: [{path: status, equals: succeeded}, {path: "result.rows[0].answer", equals: "42"}]
+      - api:
+          method: POST
+          path: database-connections/dbr-mcp/query
+          key: dbr-replay-key
+          body: {sql: "select 1 as one"}
+          save: {data.id: op}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - api:
+          method: POST
+          path: database-connections/dbr-mcp/query
+          key: dbr-replay-key
+          body: {sql: "select 1 as one"}
+          expect: {status: 202, json: [{path: data.id, equals: "${op}"}]}
+    expect:
+      - database_facts: {operation: "${mcp_op}", expect: [{path: engine_owner, equals: rust}]}

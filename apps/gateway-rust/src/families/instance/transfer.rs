@@ -778,6 +778,9 @@ async fn copy_checked(
     Ok(digest)
 }
 
+crate::families::engine_handler!(HANDLER);
+crate::families::local_plan!(PLAN);
+
 #[cfg(test)]
 mod tests {
     use super::*;

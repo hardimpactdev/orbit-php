@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Orbit\Extensions\Vault\Actions;
 
+use App\Models\DatabaseConnection;
+use App\Models\DatabaseUser;
+use App\Support\ValidatedData;
 use Illuminate\Support\Facades\Config;
 use Orbit\Extensions\Vault\Data\VaultStatusData;
 use Orbit\Extensions\Vault\Domain\DatabaseCredentialCatalog;
@@ -36,7 +39,15 @@ final readonly class ShowVaultStatusAction
         foreach ($published as $item) {
             $recorded[$item->source] = $item->fingerprint;
         }
-        $pending = count(array_diff_assoc($fingerprints, $recorded)) + count(array_diff_key($recorded, $fingerprints));
+        // A recorded item whose source still exists (an incomplete connection or user) is kept, not pending removal, and the
+        // sources the last sync skipped wait for the hourly check.
+        $skipped = array_flip($this->settings->skippedSources());
+        $present = array_flip([
+            ...DatabaseConnection::query()->pluck('id')->map(static fn (mixed $id): string => 'database-connection:'.ValidatedData::integer($id))->all(),
+            ...DatabaseUser::query()->pluck('id')->map(static fn (mixed $id): string => 'database-user:'.ValidatedData::integer($id))->all(),
+        ]);
+        $pending = count(array_diff_key(array_diff_assoc($fingerprints, $recorded), $skipped))
+            + count(array_diff_key($recorded, $fingerprints, $present, $skipped));
 
         return new VaultStatusData(
             configured: true,

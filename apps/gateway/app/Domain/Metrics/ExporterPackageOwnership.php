@@ -10,7 +10,8 @@ use App\Domain\Settings\SettingScopeType;
 
 /**
  * Whether Orbit installed a Node's `prometheus-node-exporter`. An exporter enable records it only when its own install step
- * ran and changed the Node; a disable removes the package only while the record is set, so an operator's own exporter stays.
+ * ran, which admission plans only for an absent package; a disable removes the package only while the record is set, so an
+ * operator's own exporter stays.
  */
 final readonly class ExporterPackageOwnership
 {

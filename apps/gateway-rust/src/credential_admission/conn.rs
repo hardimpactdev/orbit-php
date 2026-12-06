@@ -18,6 +18,11 @@ pub(crate) enum Request {
         pairing_id: i64,
         environment_id: i64,
     },
+    DevelopmentRetryUnit {
+        instance: i64,
+        process: i64,
+        definition: String,
+    },
 }
 
 pub(super) async fn apply(
@@ -32,6 +37,22 @@ pub(super) async fn apply(
     match input {
         Request::SealLaunch { private_request } => {
             seal_launch(&encrypter, caller, &private_request)
+        }
+        Request::DevelopmentRetryUnit {
+            instance,
+            process,
+            definition,
+        } => {
+            let mut tx = gateway_db()?.begin().await?;
+            let unit = crate::families::conn_tasks::conn::public::development_unit::render(
+                &mut tx,
+                instance,
+                process,
+                &definition,
+            )
+            .await?;
+            tx.rollback().await?;
+            Ok((StatusCode::OK, json!({"unit": unit}), None))
         }
         Request::ReadHeldSession {
             pairing_id,

@@ -13,9 +13,46 @@ pub(crate) fn shared_worker() -> bool {
     std::env::var_os("ORBIT_RUST_ENGINE_SOCKET").is_some_and(|path| !path.is_empty())
 }
 
+/// A command whose Activity the Rust ingress stages for Reverb. Each operation declares its commands in its own module with
+/// `activity_command!`, so parallel operations never edit one shared list.
+pub(crate) struct ActivityCommand(pub &'static str);
+
+inventory::collect!(ActivityCommand);
+
+/// Declare a command whose Activity the Rust ingress broadcasts.
+macro_rules! activity_command {
+    ($command:literal) => {
+        ::inventory::submit! { $crate::firewall_notices::ActivityCommand($command) }
+    };
+}
+
+pub(crate) use activity_command;
+
+/// The declared commands, sorted and unique, as one SQL list: `'a','b'`.
+fn activity_command_list() -> String {
+    let mut commands: Vec<&str> = inventory::iter::<ActivityCommand>
+        .into_iter()
+        .map(|command| command.0)
+        .collect();
+    commands.sort_unstable();
+    commands.dedup();
+    assert!(
+        commands.iter().all(|command| command
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b':' || byte == b'_' || byte == b'-')),
+        "an Activity command holds only lower-case letters, ':', '_' and '-'"
+    );
+    commands
+        .iter()
+        .map(|command| format!("'{command}'"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// Only the Rust ingress connection stages Activity here. PHP ingress
 /// publishes its own Activity through its observers.
 pub(crate) fn activity_hooks() -> [SqlStr; 2] {
+    let commands = activity_command_list();
     [
         ("created", "INSERT", ""),
         ("updated", "UPDATE", "AND OLD.status = 'running' AND NEW.status != 'running'"),
@@ -23,7 +60,7 @@ pub(crate) fn activity_hooks() -> [SqlStr; 2] {
     .map(|(event, operation, changed)| {
         AssertSqlSafe(format!(
             "CREATE TEMP TRIGGER orbit_firewall_activity_{event} AFTER {operation} ON main.activity_log
-             WHEN NEW.log_name = 'commands' AND NEW.command IN ('firewall:allow','firewall:deny','firewall:remove','database:create','database:destroy','database:import','websocket:app:create','websocket:app:destroy','vault:setup','websocket:app:rotate','websocket:sync','analytics:update','metrics:credentials:reset','conn:environment:renew') {changed}
+             WHEN NEW.log_name = 'commands' AND NEW.command IN ({commands}) {changed}
              BEGIN
                  INSERT INTO rust_firewall_notices(type, fleet, notice)
                  VALUES ('activity.{event}', 1, json_object(
@@ -101,4 +138,28 @@ pub async fn created(tx: &mut AnyTransaction<'_>, rule: i64) -> laravel::Result<
             from firewall_rules r join nodes n on n.id=r.node_id where r.id=?").bind(rule).statement().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod activity_command_tests {
+    use super::{activity_command_list, activity_hooks};
+
+    #[test]
+    fn the_declared_commands_form_one_sorted_sql_list_in_both_hooks() {
+        let list = activity_command_list();
+        let commands: Vec<&str> = list
+            .split(',')
+            .map(|item| item.trim_matches('\''))
+            .collect();
+        assert!(
+            commands.contains(&"firewall:allow") && commands.contains(&"conn:environment:renew")
+        );
+        assert!(
+            commands.windows(2).all(|pair| pair[0] < pair[1]),
+            "sorted and unique: {list}"
+        );
+        for hook in activity_hooks() {
+            assert!(hook.as_str().contains(&format!("NEW.command IN ({list})")));
+        }
+    }
 }

@@ -31,6 +31,10 @@ class Incus:
         self.stop_at, self.stopped = set(stop_at), set()
         # The open runs each container's server lists (T3_OPEN_RUNS); a container named here runs its T3.
         self.runs = runs or {}
+        # Containers whose conn-server.service is already active. Every other container still runs t3.service.
+        self.conn_active = set()
+        self.restarts = []
+        self.systemctl = []
 
     def missing(self, name):
         return subprocess.CompletedProcess([], 1, "", f'Error: Failed to fetch instance "{name}" in project "{PROJECT}": Instance not found\n')
@@ -64,8 +68,14 @@ class Incus:
             return subprocess.CompletedProcess(argv, 1, "", "Error: Failed to write: input/output error")
         if args[0] == "file" and args[1] == "pull":
             return subprocess.CompletedProcess(argv, 1, "", "Error: file does not exist")
+        if args[0] == "exec" and "systemctl" in args:
+            self.systemctl.append(args[args.index("systemctl") + 1:])
         if args[0] == "exec" and "is-active" in args:
-            return subprocess.CompletedProcess(argv, 0, "active\n", "") if name in self.runs else subprocess.CompletedProcess(argv, 3, "inactive\n", "")
+            unit = args[args.index("is-active") + 1]
+            active = name in (self.conn_active if unit == "conn-server.service" else self.runs)
+            return subprocess.CompletedProcess(argv, 0 if active else 3, "active\n" if active else "inactive\n", "")
+        if args[0] == "exec" and "try-restart" in args:
+            self.restarts.append((name, args[args.index("try-restart") + 1]))
         if args[0] == "exec" and "node" in args and name in self.runs:
             return subprocess.CompletedProcess(argv, 0, json.dumps(self.runs[name]), "")
         return subprocess.CompletedProcess(argv, 0, "no\n" if "NeedDaemonReload" in args else "", "")
@@ -215,6 +225,17 @@ class InstanceContainerFilesGoneTest(unittest.TestCase):
         self.assertEqual(summary, {"restarted": [], "stopped": [], "gone": [], "failed": [],
                                    "deferred": [{"project": PROJECT, "name": name, "reason": f"open turn in {runs[name][0]['threadId']}"} for name in runs]})
         self.assertEqual(pending, [{"project": PROJECT, "name": name} for name in runs])
+
+    def test_an_active_conn_server_unit_restarts_and_the_installed_unit_stays_when_it_is_the_one_running(self):
+        state = self.root / "t3-restart.json"
+        targets = [{"project": PROJECT, "name": name} for name in ("legacy", "current")]
+        programs = [{"project": PROJECT, "container": name, "program": "/opt/orbit-agent/current/agent/bin/conn-server"} for name in ("legacy", "current")]
+        incus = Incus(["legacy", "current"], runs={"legacy": [], "current": []})
+        incus.conn_active.add("current")
+        code, summary = self.run_pass(incus, lambda: FILES.t3_restart(targets, programs, str(state)))
+        self.assertEqual(code, 0, summary)
+        self.assertEqual(incus.restarts, [("legacy", "t3.service"), ("current", "conn-server.service")])
+        self.assertTrue({call[0] for call in incus.systemctl} <= {"is-active", "try-restart"})
 
     def test_a_restart_that_ignored_nothing_prints_the_base_summary(self):
         summary, _ = self.restart({"idle": []}, {"idle": [{"thread": "t", "run": "r"}]})

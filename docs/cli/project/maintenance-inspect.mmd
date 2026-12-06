@@ -1,20 +1,16 @@
 sequenceDiagram
-  %% Target design: ADR 0244 task (driver workflow), ADR 0239 orbit.dependencies.v1, Recall swamp-owns-dependencies + deps-one-group-per-project, R1-R3.
-  %% Tightened: flow-tighten 2026-11-02, rules 3, 9, 14, 15, 18 (no input read, no attempt records, head check folded into the read, no report or fail step).
-  %% Decided: Nick 2026-11-02, project:maintenance:detect becomes project:maintenance:inspect: per-Project opt-in, default branch only, blob-SHA short-circuit, changed files read through the GitHub App with no clone, daily registry and advisory check, no begin or finish notes, no orbit-gateway calls. The kind keeps its name until the code follows.
+  %% Target design: ADR 0244 task, ADR 0271 (Gateway state machine), docs/reference/projects.md#maintenance and docs/reference/gateway-engine.md#projectdetect.
+  %% Engine flow (phase 1): Rust admission records the inspection and the Gateway's own Rust plan reads GitHub and the registries. No Swamp path: a Gateway that cannot run the plan refuses with 409 project.executor_unavailable before anything is recorded. Opening a group (--open) is slice B and refused until then.
   %% status: draft
   %% command: project:maintenance:inspect
   %% kind: project.detect
-  %% Rule 23: 2026-11-03 required-only main path.
   autonumber
   %% lane CLI icon=terminal pill=caller tone=gray
-  %% lane GW icon=gateway pill=intent tone=blue
-  %% lane SW icon=workflow pill=executes tone=green
+  %% lane GW icon=gateway pill=executes tone=blue
   %% lane GH icon=server pill=target tone=purple
   %% lane REG icon=server pill=target tone=purple
   participant CLI as CLI / MCP<br/>orbit · MCP tools
-  participant GW as Gateway<br/>Laravel API
-  participant SW as Swamp<br/>serve on Node 209
+  participant GW as Gateway<br/>state machine
   participant GH as GitHub<br/>tree · blobs
   participant REG as Registries<br/>Packagist · npm
   CLI->>GW: maintenance:inspect 4<br/>Project id
@@ -23,107 +19,60 @@ sequenceDiagram
   %%> - syntax: `project:maintenance:inspect <project> [--open] [--idempotency-key=KEY]`
   %%> Input:
   %%> - the Project, required
-  %%> - `--open`, optional: also open the update task group for the findings (the `opt --open` block); by default, inspect shows the findings and creates nothing
+  %%> - `--open`, optional: refused with `project.open_unavailable` (409, nothing recorded) until opening groups moves to the Rust plan
   %%> - `--idempotency-key`, optional: reuse a key to retry the same start
-  %%> - `--json`, optional: return the final task as JSON
   %%> Who can call it:
   %%> - the `orbit` CLI and the MCP tool send the same request
-  %%> - the hourly `maintenance-projects` Schedule admits the same kind with `--open`, for each opted-in Project
-  Note over GW: Validate, mint read token<br/>task #5150 · vault key
+  %%> - the hourly `maintenance-projects` Schedule admits the same kind without `--open`, for each opted-in Project; a refused inspection does not stop the routines and observations of the same fire
+  Note over GW: Admit the inspection<br/>task #5150 · engine owner rust
   %%> Requirements:
   %%> - your Node has an access grant to the Gateway
-  %%> - maintenance is on for Project 4 (`project:maintenance:enable`); it is off by default, so customer repositories stay untouched
-  %%> - Project 4 reads its repository through the GitHub App and has a default branch; only that branch is inspected
-  %%> - no other `project.detect`, `project.routine` or `project.observe` task runs for Project 4
-  %%> What it does:
-  %%> - mints a GitHub App token with `contents: read` for this repository only
-  %%> - puts it in the `orbit-control-inputs` vault as `project-dependency-read-5150` (R3)
-  %%> Result:
-  %%> - task #5150 recorded with the full intent; no Node is a target
-  GW->>SW: Start run, full intent<br/>project-maintenance-inspect
-  %%> What it does:
-  %%> - starts one Swamp run on serve (Node 209)
-  %%> Inputs:
-  %%> - the repository and its default branch
-  %%> - the blob SHAs of the last inspection and the stored package list
-  %%> - whether the registry check is due: once a day, or at once with `--open`
-  %%> - the vault key name of the token, never the token
+  %%> - Project 4 reads its repository through the GitHub App and has a default branch and a check (`project.maintenance_unavailable`, 422)
+  %%> - maintenance is on for Project 4 (`project.maintenance_disabled`, 409); it is off by default, so customer repositories stay untouched
+  %%> - the Gateway runs the plan: its engine worker serves `project.detect` and the forge origins in its env are valid (`project.executor_unavailable`, 409, nothing recorded)
+  %%> Records:
+  %%> - task #5150 on the Gateway Node, with a 900-second budget; no vault copy and no Swamp run
   GW-->>CLI: 202 Accepted<br/>task #5150
-  %%> What you get:
-  %%> - the task number, at once
-  %%> Next:
-  %%> - the caller follows the task with `operation:show`
-  SW->>GH: Read the manifest SHAs<br/>head commit · Git tree
+  GW->>GH: Read commit and tree<br/>scoped token · no clone
   %%> What it does:
-  %%> - one `command/shell` step with `curl` on Node 209; the token from `vault.get` is only in its environment
-  %%> - reads the head commit of the default branch, then the Git tree of exactly that commit, into this run's directory
-  %%> Why no clone:
-  %%> - two small requests per opted-in Project each hour are cheap; a clone is not
-  Note over SW: Select the changed sources<br/>policy paths · blob SHAs
-  %%> What it does:
-  %%> - picks the blob SHAs of `composer.json`, `composer.lock`, `package.json`, workspace `package.json` files and the JavaScript lockfile of each policy path
-  %%> - compares them with the last inspection
-  %%> Short-circuit:
-  %%> - SHAs equal to the last inspection: the next steps are skipped by their `guard`, and the run directory is removed
+  %%> - checks Project 4 against the checked-in policy (`projects.json`); a Project it does not name fails with `project.maintenance_not_configured`
+  %%> - mints a GitHub App token with `contents: read` for this repository only; it stays in the Gateway's memory (`operation.github_token_unavailable` without App credentials)
+  %%> - reads the default branch's head commit and the Git tree of exactly that commit from `ORBIT_GITHUB_API_URL`; a tree too large for one answer fails with `project.scan_failed`
+  %%> Before any lock:
+  %%> - every forge and registry read runs outside the Gateway's write lock and outside any database transaction
+  Note over GW: Select the changed sources<br/>policy paths · blob SHAs
   opt a manifest SHA changed
-    SW->>GH: Read the changed files<br/>blobs by SHA · no clone
+    GW->>GH: Read the changed files<br/>blobs by SHA
     %%> What it does:
-    %%> - one `command/shell` step with `curl`; reads the files of the changed sources only, by blob SHA, so they match the tree just read
-    Note over SW: List the packages<br/>lockfiles · run directory
+    %%> - reads the files of the changed sources only, by blob SHA, so they match the tree just read; at most 32 MiB each
+    Note over GW: List the packages<br/>lockfiles in memory
     %%> What it does:
-    %%> - lists the installed packages and their versions from the lockfiles; other sources keep their stored packages
-    %%> - removes the run directory
-    %%> Result:
-    %%> - the new package list, in the step's output
+    %%> - lists the installed packages and their versions from composer, npm, bun and pnpm lockfiles; other sources keep their stored packages
   end
   opt check due or a package list changed
-    SW->>REG: Check latest, advisories<br/>Packagist · npm · advisory DB
+    GW->>REG: Check latest, advisories<br/>Packagist · npm
     %%> What it does:
-    %%> - compares the package list with the latest Packagist and npm versions and with the advisory database
+    %%> - reads releases and advisories from `ORBIT_PACKAGIST_URL` and `ORBIT_NPM_REGISTRY_URL`, at most 8 packages at once
     %%> Cache:
-    %%> - answers are cached per package across Projects, so a package that many Projects use is asked once a day
+    %%> - facts are cached per package across Projects in `project_registry_facts`; a package that many Projects use is asked once a day
     %%> Why daily:
     %%> - new releases and advisories appear without any change in the repository
   end
-  Note over SW: Find the updates<br/>policy · one package group
-  %%> What it does:
-  %%> - applies release-age policy, version constraints and the Project's exceptions
-  %%> - at most one package group: every eligible major and advisory fix together
-  %%> - skipped with the registry check when no file changed and no check was due
-  %%> Result:
-  %%> - the update targets, the blocked findings and the group request, in the step's output
-  %%> Not included:
-  %%> - no `orbit-gateway` behavior and no Gateway call
-  %%> - no begin or finish note: Swamp records each run, and the Gateway reads the terminal result
-  alt run succeeds
-    SW-->>GW: Run succeeded<br/>terminal event · findings
-    %%> How the Gateway learns it:
-    %%> - its shared run reader sees the terminal event; Swamp never calls the Gateway
+  alt the reads succeed
     Note over GW: Store the inspection<br/>SHAs · packages · findings
+    %%> In one short transaction:
+    %%> - checks that the task is still running and not cancelled
+    %%> - stores the blob SHAs, the package list and the findings for Project 4, and the facts just read
     %%> Result:
-    %%> - the blob SHAs, the package list and the findings stored for Project 4
-    %%> - nothing is created; the result shows the findings
+    %%> - nothing is created; the result counts the targets and blocked findings
     %%> - task #5150 succeeds
-    opt --open
-      Note over GW: Open the update group<br/>task group #812 · tasks.provision
-      %%> When:
-      %%> - the findings hold eligible updates
-      %%> Result:
-      %%> - task group #812 with one package group, for one pull request
-      %%> - the Gateway admits `tasks.provision` for it, which starts its task copy; no maintenance run follows, because the Pi task loop is removed
-      %%> Not admitted:
-      %%> - a group while Project 4 has an open maintenance task group or unfinished work, from the Gateway's own records
-    end
-  else a step fails
-    GH--xSW: token refused or error
+  else a read fails
+    GH--xGW: token refused or error
     %%> When:
-    %%> - the token is refused, a read fails, or a registry does not answer
-    SW--xGW: Run failed<br/>error_code, failed step
-    %%> The Gateway reads:
-    %%> - which step failed and its error code, for example `project.scan_failed`
+    %%> - the token is refused, a read fails, a registry does not answer, or a lockfile cannot be read
     Note over GW: Keep the last inspection<br/>task failed · rerun is safe
     %%> Result:
-    %%> - task #5150 fails; the stored SHAs and package list stay, and no task group is created
+    %%> - task #5150 fails with `project.scan_failed` (or the code above); the stored inspection stays
     %%> Retry:
     %%> - run the command again with a new key, or wait for the next hourly Schedule fire
   end
@@ -133,5 +82,5 @@ sequenceDiagram
     %%> - asks for the task's status every 2 seconds until it has ended
     GW-->>CLI: status + result
     %%> Returns:
-    %%> - the current status, and the counts of targets and blocked findings and any opened group ID once the task has ended
+    %%> - the current status, and the counts of changed sources, targets and blocked findings once the task has ended
   end

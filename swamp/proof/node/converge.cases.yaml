@@ -6,6 +6,9 @@ target: app-dev
 sources: [gateway, app-prod]
 baseline: [ufw, firewall_records, operations, listeners]
 parallel: 1
+batches:
+  executor-power-clone:
+    summary: As fresh-fleet, with a disposable development clone that this batch freezes.
 
 waits:
   executor-visitor-runner: "The fleet-reset runner needs a real T3/Vite clone with swap, a pinned power executor and observer, and steps to sample the TLS Route and its poll after each signed sleep. The live manual proof below ran on copy 3602."
@@ -206,8 +209,9 @@ cases:
       - service: {on: app-dev, name: orbit-executor.service, state: active}
 
   - id: executor-whole-container-sleep
-    batch: fresh-fleet
+    batch: executor-power-clone
     exclusive: true
+    timeout: 600
     covers: []
     summary: A signed sleep of the real executor-sleep-clone with T3 and Vite records a durable power proof Operation, a complete whole-container plan, swap limits and the asleep marker.
     # Live evidence, subtask 5768 run 2: .orbit-artifacts/5753/live-proof-5768/run-2/summary.json,
@@ -235,11 +239,46 @@ cases:
     # exactly one journal completion each, all outcomes done, matching action/target/outcome, zero mismatches.
     # journal-audit.json holds each completion and counts; compaction removed expired open/seen records.
     # Manual existing-helper proof; shared fleet-reset runner, converge and production flows not rerun.
-    fails_today: CI proof remains disabled; its fresh fleet does not create the real T3/Vite clone fixture. Live swap-backed manual proof returned done for all single, burst and recovered wakes.
     setup:
       - executor_key: {}
+      - cli: {run: [node:converge, "${app-dev.id}"], expect: {exit: 0, status: succeeded}}
+      # The base's webtest Project has a seeded default. Create a real clone through the product.
+      - api: {method: GET, path: projects, save: {"data[slug=webtest].id": project}, expect: {status: 200}}
+      # Create captures the Project's development Processes. An empty Vite root needs no application dependencies.
+      - api:
+          method: POST
+          path: "projects/${project}/process-definitions"
+          body:
+            name: proof-vite
+            environments: [development]
+            spec:
+              runtime: systemd
+              command:
+                - node
+                - /opt/orbit-runtime/current/vite-plus-home/recipe/runtime/node_modules/vite/bin/vite.js
+                - "--host=127.0.0.1"
+                - "--port=5173"
+                - --strictPort
+              working_directory: /tmp
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: instances
+          body: {project_id: "${project}", node_id: "${app-dev.id}", name: executor-sleep-clone}
+          save: {data.id: clone_create, data.target_id: instance}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      # The create returns before its completion Operation activates the clone.
+      - api:
+          method: GET
+          path: "operations/${clone_create}"
+          save: {data.result.completion_operation_id: clone_completion}
+          expect: {status: 200}
+      - api:
+          method: GET
+          path: "operations/${clone_completion}"
+          expect: {status: 200, operation: [{path: status, equals: succeeded}]}
     act:
-      - executor_power: {on: app-dev, instance: executor-sleep-clone, operation: whole-container-sleep}
+      - executor_power: {on: app-dev, instance: "${instance}", operation: whole-container-sleep, vite_port: 5173}
     expect:
       - service: {on: app-dev, name: orbit-executor.service, state: active}
 

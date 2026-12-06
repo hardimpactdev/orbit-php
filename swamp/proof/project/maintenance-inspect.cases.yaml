@@ -1,0 +1,290 @@
+# The cases of project:maintenance:inspect (project.detect). Format: docs/reference/verification-cases.
+# They assert outcomes and events only: the HTTP and MCP reply, the Operation result and who ran it (the Rust engine, no Swamp run),
+# the inspection row and the registry facts cache the Gateway records, what the forge and registry were asked, and the Reverb events.
+#
+# Setup through product paths: `detect_fixture` selects the `project` family and the project.detect engine kind on the nested
+# Gateway (base selection, as metrics_fixture selects its family), points the forge and registry origins at the stub with
+# `php artisan gateway:forges` (its cleanup runs `--reset`), and turns maintenance on with POST projects/{id}/maintenance/enable.
+#
+# Case inputs (labelled, never product setup):
+# - the stub forge and registry (`swamp/proof/runner/forge_stub.py`, an outside service): GitHub, Packagist and npm on loopback
+#   inside the nested Gateway, serving swamp/proof/project/detect at head `a` or `b` and release set `p2` or `p2_v2`;
+# - Orbit's GitHub App as the stub knows it: App 4242 with a key pair made inside the nested Gateway (the private key never leaves
+#   it); the App settings held before are put back at cleanup;
+# - the fixture Project row with ID 900001, which the checked-in policy names with a repository no real Project can match
+#   (`orbit--proof`: GitHub forbids `--` in account names);
+# - `detect_plant age` (historical: a day passed since the registry check), `detect_plant app: clear` (a Gateway whose App was
+#   removed), `detect_plant project` (a Project the policy does not name), and a paused Rust worker (an outside fault).
+#
+# The cases run in file order on one fixture: the first inspection, then the unchanged, changed and daily-due ones build on it.
+command: project:maintenance:inspect
+chart: project/maintenance-inspect
+target: gateway
+sources: [gateway]
+baseline: [operations]
+parallel: 1
+
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  detect:
+    summary: >-
+      As database. The cases' own setup (detect_fixture) selects the project family and the project.detect engine kind, starts the stub
+      forge and registry in the nested Gateway, points the forge origins at it with gateway:forges and plants the fixture Project. The
+      cases run in file order on that one Project.
+    # Nine inspections against a loopback stub take seconds each; the bound covers the family selection's Gateway restart.
+    budget_seconds: 1800
+
+uncovered:
+  "case:open-groups": "Opening maintenance groups from an inspection (open=true admitting a group) is slice B; this job proves its refusal."
+  "case:truncated-tree": "Needs a tree GitHub cannot answer in one request; project.scan_failed for it is covered by the Rust unit tests."
+  "case:npm-sources": "The fixture Project has one composer source; npm, bun and pnpm inventory and npm facts are proven by the differential corpus (apps/gateway-rust/src/families/conn_tasks/project/detect/corpus)."
+
+cases:
+
+  - id: open-refused
+    batch: detect
+    covers: [refused]
+    summary: "open=true answers 409 project.open_unavailable until slice B; nothing is recorded."
+    setup:
+      - detect_fixture: {}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {open: true}
+          expect: {status: 409, code: project.open_unavailable, request: none}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: inspection, equals: null}
+            - {path: requests.count, equals: 0}
+
+  - id: first-inspection
+    batch: detect
+    covers: [main, succeeded]
+    timeout: 600
+    summary: "The first inspection reads the commit, its tree and the source's two files with a repository-scoped token, checks Packagist for every installed package and records one security and one major target; Rust ran it without Swamp."
+    setup:
+      - detect_fixture: {head: a, releases: p2}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {}
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: project.detect}
+              - {path: data.input.open, equals: false}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: error_code, equals: null}
+              - {path: result.project_id, equals: 900001}
+              - {path: result.source_commit, equals: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+              - {path: result.changed_sources, equals: 1}
+              - {path: result.targets, equals: 2}
+              - {path: result.blocked, equals: 0}
+              - {path: result.requests, equals: []}
+              - {path: result.admitted_group_ids, equals: []}
+    expect:
+      - detect_facts:
+          save: {inspection.registry_checked_at: checked}
+          expect:
+            - {path: inspection.source_commit, equals: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+            - {path: inspection.package_names, equals: [acme/major-lib, acme/secure-lib, acme/util]}
+            - {path: inspection.targets, equals: [
+                {path: ".", manager: composer, package: acme/major-lib, version: "2.0.0", purpose: major, advisories: [], advisoryUrls: []},
+                {path: ".", manager: composer, package: acme/secure-lib, version: "1.0.1", purpose: security,
+                 advisories: [PKSA-proof-0001], advisoryUrls: ["https://advisories.example.test/PKSA-proof-0001"]}]}
+            - {path: inspection.blocked, equals: []}
+            - {path: fact_keys, equals: ["composer:acme/major-lib", "composer:acme/secure-lib", "composer:acme/util"]}
+            - {path: requests.token_mints, equals: 1}
+            - {path: requests.commit_reads, equals: 1}
+            - {path: requests.tree_reads, equals: 1}
+            - {path: requests.blob_reads, equals: 2}
+            - {path: requests.packagist_packages, equals: [acme/major-lib, acme/secure-lib, acme/util]}
+            - {path: requests.advisory_reads, equals: 3}
+            - {path: requests.npm_reads, equals: 0}
+            - {path: requests.unauthenticated_repository_reads, equals: 0}
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: kind, equals: project.detect}
+            - {path: status, equals: succeeded}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "project:maintenance:inspect"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: unchanged-inspection
+    batch: detect
+    covers: [succeeded]
+    summary: "The same head with the registry check not due reads the commit and tree only: no blob and no registry call; the targets and the registry check time stay."
+    setup:
+      - detect_fixture: {head: a, releases: p2}
+      - detect_facts: {save: {inspection.registry_checked_at: checked}}
+      - detect_fixture: {head: a, releases: p2}
+    act:
+      - mcp:
+          tool: project-maintenance-inspect
+          arguments: {project: 900001}
+          is_error: false
+          save: {operation.id: op}
+          expect:
+            json:
+              - {path: operation.kind, equals: project.detect}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.changed_sources, equals: 0}
+              - {path: result.targets, equals: 2}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: inspection.registry_checked_at, equals: "${checked}"}
+            - {path: requests.tree_reads, equals: 1}
+            - {path: requests.blob_reads, equals: 0}
+            - {path: requests.packagist_packages, equals: []}
+            - {path: requests.advisory_reads, equals: 0}
+      - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]}
+
+  - id: changed-lockfile
+    batch: detect
+    covers: [succeeded]
+    summary: "A new head that changes composer.lock reads that source's two files again and asks Packagist only for the package it never saw; cached packages cost no call."
+    setup:
+      - detect_fixture: {head: b, releases: p2}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.source_commit, equals: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}
+              - {path: result.changed_sources, equals: 1}
+              - {path: result.targets, equals: 2}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: inspection.package_names, equals: [acme/extra, acme/major-lib, acme/secure-lib, acme/util]}
+            - {path: requests.blob_reads, equals: 2}
+            - {path: requests.packagist_packages, equals: [acme/extra]}
+            - {path: requests.advisory_reads, equals: 1}
+            - {path: fact_keys, equals: ["composer:acme/extra", "composer:acme/major-lib", "composer:acme/secure-lib", "composer:acme/util"]}
+
+  - id: daily-registry-check
+    batch: detect
+    covers: [succeeded]
+    summary: "A day after the last registry check, only the stale package is read again; its new release moves the major target and the check time moves."
+    setup:
+      - detect_fixture: {head: b, releases: p2_v2}
+      - detect_plant:
+          age: {registry_days: 2, facts: [{ecosystem: composer, name: acme/major-lib, days: 2}]}
+      - detect_facts: {save: {inspection.registry_checked_at: aged}}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.changed_sources, equals: 0}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: requests.blob_reads, equals: 0}
+            - {path: requests.packagist_packages, equals: [acme/major-lib]}
+            - {path: "inspection.targets[0].package", equals: acme/major-lib}
+            - {path: "inspection.targets[0].version", equals: "2.1.0"}
+            - {path: "inspection.targets[1].package", equals: acme/secure-lib}
+            - {path: "inspection.targets[1].version", equals: "1.0.1"}
+
+  - id: maintenance-disabled-refused
+    batch: detect
+    covers: [refused]
+    summary: "With maintenance off the inspection answers 409 project.maintenance_disabled and records nothing."
+    setup:
+      - detect_fixture: {}
+      - api: {method: POST, path: projects/900001/maintenance/disable, expect: {status: 200}}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {}
+          expect: {status: 409, code: project.maintenance_disabled, request: none}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: inspection.source_commit, equals: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}
+            - {path: requests.count, equals: 0}
+
+  - id: executor-unavailable-refused
+    batch: detect
+    covers: [refused]
+    summary: "While the Gateway's Rust worker does not answer, the inspection answers 409 project.executor_unavailable and records nothing."
+    setup:
+      - detect_fixture: {}
+      - service: {on: gateway, name: orbit-gateway-rust-worker.service, state: pause}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {}
+          expect: {status: 409, code: project.executor_unavailable, request: none}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: inspection.source_commit, equals: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}
+            - {path: requests.count, equals: 0}
+
+  - id: not-configured-fails
+    batch: detect
+    covers: [failed]
+    summary: "A Project the checked-in policy does not name is admitted and fails with project.maintenance_not_configured, reading nothing from the forge."
+    setup:
+      - detect_fixture: {}
+      - detect_plant: {project: 900002}
+    act:
+      - api:
+          method: POST
+          path: projects/900002/maintenance/inspect
+          body: {}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: failed}
+              - {path: error_code, equals: project.maintenance_not_configured}
+    expect:
+      - detect_facts: {project: 900002, expect: [{path: inspection, equals: null}, {path: requests.count, equals: 0}]}
+      - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]}
+
+  - id: app-removed-fails
+    batch: detect
+    covers: [failed]
+    summary: "Without App credentials the inspection fails with operation.github_token_unavailable and the forge is never asked."
+    setup:
+      - detect_fixture: {}
+      - detect_plant: {app: clear}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: failed}
+              - {path: error_code, equals: operation.github_token_unavailable}
+    expect:
+      - detect_facts: {expect: [{path: requests.count, equals: 0}]}

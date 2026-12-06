@@ -9,19 +9,17 @@ use App\Domain\Broadcasting\RecordEventType;
 use App\Domain\DatabaseConnections\DatabaseConnectionRemovalGuard;
 use App\Domain\Shared\ResourceOperationException;
 use App\Models\DatabaseConnection;
-use App\Models\Operation;
 use Illuminate\Container\Attributes\Tag;
 
 final readonly class DestroyDatabaseConnectionAction
 {
     /** @param iterable<DatabaseConnectionRemovalGuard> $guards */
     public function __construct(
-        private DropServerDatabaseAction $drops,
         #[Tag(DatabaseConnectionRemovalGuard::class)] private iterable $guards,
         private RecordEventBroadcaster $broadcaster,
     ) {}
 
-    public function execute(DatabaseConnection $connection): ?Operation
+    public function execute(DatabaseConnection $connection): void
     {
         if ($connection->targets()->exists()) {
             throw new ResourceOperationException(
@@ -35,13 +33,11 @@ final readonly class DestroyDatabaseConnectionAction
             $guard->assertRemovable($connection);
         }
 
-        if ($connection->database_server_id === null) {
-            $connection->delete();
-            $this->broadcaster->broadcast(RecordEventType::DatabaseDeleted, $connection->id, ['id' => $connection->id, 'slug' => $connection->slug]);
-
-            return null;
+        if ($connection->database_server_id !== null) {
+            throw new ResourceOperationException('database.executor_unavailable', 'The Gateway executor cannot remove a managed database.', 409);
         }
 
-        return $this->drops->execute($connection);
+        $connection->delete();
+        $this->broadcaster->broadcast(RecordEventType::DatabaseDeleted, $connection->id, ['id' => $connection->id, 'slug' => $connection->slug]);
     }
 }

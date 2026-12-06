@@ -315,6 +315,9 @@ fn change(name: &str, action: &str, input: Value, output: bool) -> Next {
     }
 }
 
+crate::families::engine_handler!(handler!("instance.deploy", self));
+crate::families::local_plan!("instance.deploy.r1");
+
 #[cfg(test)]
 mod tests {
     use super::*;

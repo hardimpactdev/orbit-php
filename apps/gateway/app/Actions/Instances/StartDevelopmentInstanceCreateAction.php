@@ -70,7 +70,7 @@ final readonly class StartDevelopmentInstanceCreateAction
      * written, as the database allows an owner only then. Every other create passes none.
      */
     /**
-     * `$proofPlace`: the copy takes a CI place on its Node for a proof run (TaskStart, ProofRunIntent), so its create holds that place
+     * `$proofPlace`: the copy takes a CI place on its Node (the CI-places layer of ADR 0260, which ADR 0277 leaves to a later removal), so its create holds that place
      * first.
      *
      * A Conn launch wraps only the admission in its fence, after source and branch preflight.

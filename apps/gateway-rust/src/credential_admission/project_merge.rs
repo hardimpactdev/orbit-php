@@ -2,15 +2,14 @@
 //! The public listener receives only repository, head and base names.
 use std::time::Duration;
 
-use base64::{
-    Engine as _,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
-use laravel::{axum::http::StatusCode, crypt::Encrypter};
+use laravel::axum::http::StatusCode;
 use orbit_gateway::forge_urls::ForgeUrls;
 use serde_json::{Value, json};
 
-use crate::activity_http::{Answer, error, gateway_db};
+use crate::{
+    activity_http::{Answer, error, gateway_db},
+    github_app::{read_token, send},
+};
 
 #[derive(laravel::db::FromRow)]
 struct Project {
@@ -19,13 +18,6 @@ struct Project {
     merge_check: Option<String>,
     source_access: String,
     review_and_merge: bool,
-}
-
-#[derive(laravel::db::FromRow)]
-struct Setting {
-    key: String,
-    value: String,
-    is_secret: bool,
 }
 
 pub(super) async fn evidence(
@@ -106,28 +98,7 @@ pub(super) async fn evidence(
             "The Project needs a GitHub repository.",
         ));
     };
-    let settings = db.query("select key, value, is_secret from settings where scope_type = 'gateway' and scope_id = 0
-        and key in ('github.app', 'github.app.private_key')").select_as::<Setting>().await?;
-    let encrypter = Encrypter::from_config(&laravel::config::config().app)?;
-    let value = |key| -> Option<String> {
-        let setting = settings.iter().find(|setting| setting.key == key)?;
-        if setting.is_secret {
-            encrypter.decrypt_string(&setting.value).ok()
-        } else if key == "github.app" {
-            Some(setting.value.clone())
-        } else {
-            None
-        }
-    };
-    let app = value("github.app").and_then(|value| serde_json::from_str::<Value>(&value).ok());
-    let Some(app_id) = app
-        .as_ref()
-        .and_then(|app| app["app_id"].as_i64())
-        .filter(|id| *id > 0)
-    else {
-        return Ok(unreadable());
-    };
-    let Some(jwt) = value("github.app.private_key").and_then(|pem| app_jwt(app_id, &pem)) else {
+    let Some(jwt) = crate::github_app::jwt_from_settings().await? else {
         return Ok(unreadable());
     };
     let Ok(forges) = ForgeUrls::read() else {
@@ -175,53 +146,6 @@ pub(crate) fn repository(origin: &str) -> laravel::Result<Option<String>> {
         std::str::from_utf8(owner)?,
         std::str::from_utf8(name)?
     )))
-}
-
-pub(crate) fn app_jwt(id: i64, pem: &str) -> Option<String> {
-    use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
-    let (begin, end, pkcs8) = if pem.starts_with("-----BEGIN RSA PRIVATE KEY-----") {
-        (
-            "-----BEGIN RSA PRIVATE KEY-----",
-            "-----END RSA PRIVATE KEY-----",
-            false,
-        )
-    } else {
-        (
-            "-----BEGIN PRIVATE KEY-----",
-            "-----END PRIVATE KEY-----",
-            true,
-        )
-    };
-    let body = pem.trim().strip_prefix(begin)?.strip_suffix(end)?;
-    let der = STANDARD
-        .decode(
-            body.chars()
-                .filter(|ch| !ch.is_ascii_whitespace())
-                .collect::<String>(),
-        )
-        .ok()?;
-    let key = if pkcs8 {
-        RsaKeyPair::from_pkcs8(&der)
-    } else {
-        RsaKeyPair::from_der(&der)
-    }
-    .ok()?;
-    let now = crate::engine::now_ms() / 1000;
-    let input = format!(
-        "{}.{}",
-        URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#),
-        URL_SAFE_NO_PAD
-            .encode(json!({"iat": now - 60, "exp": now + 540, "iss": id.to_string()}).to_string())
-    );
-    let mut signature = vec![0; key.public().modulus_len()];
-    key.sign(
-        &RSA_PKCS1_SHA256,
-        &ring::rand::SystemRandom::new(),
-        input.as_bytes(),
-        &mut signature,
-    )
-    .ok()?;
-    Some(format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature)))
 }
 
 #[allow(
@@ -348,39 +272,6 @@ async fn observe(
         json!({"repository": repository, "head_ref": pull["head"]["ref"].as_str(), "base_ref": base_ref, "check": check}),
         None,
     )
-}
-
-async fn send(request: reqwest::RequestBuilder, token: &str) -> Option<Value> {
-    request
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()
-}
-
-fn read_token(reply: &Value, permission: &str) -> Option<String> {
-    let expires: jiff::Timestamp = reply["expires_at"].as_str()?.parse().ok()?;
-    let lifetime = expires.as_second() - jiff::Timestamp::now().as_second();
-    let grants = reply["permissions"].as_object()?;
-    if !(1..=3600).contains(&lifetime)
-        || reply["permissions"][permission] != "read"
-        || grants
-            .iter()
-            .any(|(name, level)| (name != permission && name != "metadata") || level != "read")
-    {
-        return None;
-    }
-    reply["token"]
-        .as_str()
-        .filter(|token| !token.is_empty())
-        .map(str::to_owned)
 }
 
 fn check_state(rows: &[Value], head: &str) -> &'static str {

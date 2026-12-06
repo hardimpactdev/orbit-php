@@ -3,6 +3,15 @@ chart: instance/container/destroy
 target: app-dev
 sources: [gateway]
 baseline: [operations]
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  real-copy-shapes:
+    summary: >-
+      As fresh-fleet. The cases whose clones take the shapes of real copies (a foreign-owned `.git`, Vite+ hooks, the legacy
+      task-VM deny rule, an owned database), apart from fresh-fleet so each run keeps within its budget.
+    # The instance:destroy cases took 19 minutes; x 1.5 plus the reset and setup bounds, rounded up to five minutes.
+    budget_seconds: 3000
+
 cases:
   - id: signed-and-swamp-clone-lifecycle
     batch: fresh-fleet

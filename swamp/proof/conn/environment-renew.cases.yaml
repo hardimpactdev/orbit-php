@@ -26,6 +26,15 @@ uncovered:
   "validation.failed": "The api step sends a JSON object; Pest covers malformed JSON on the route."
   "hourly": "The hourly sweep admits the same Operation through the same plan; Pest covers its order and limits."
 
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  conn-renew:
+    summary: >-
+      As fresh-fleet. conn:environment:renew's cases each make a disposable Project, its seeded default and one clone on app-dev, and
+      one runs app-dev's executor without its host family, so they keep apart from fresh-fleet's clone cases.
+    # Two fixtures of about 8 minutes each and their removal, x 1.5 plus the reset and setup bounds, rounded up to five minutes.
+    budget_seconds: 3600
+
 cases:
 
   - id: renew-api-and-mcp

@@ -251,7 +251,6 @@ additionalFiles:
   - ansible/instance-mail-update.yml
   - ansible/instance-container-power.yml
   - ansible/instance-server-switch.yml
-  - ansible/conn-environment-restart.yml
   - ansible/conn-server-rollout.yml
   - ansible/tool-release.yml
   - ansible/files/conn-server-probe.py

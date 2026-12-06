@@ -39,6 +39,7 @@ use App\Models\TaskCheck;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Tests\Support\InstancePool;
 use Tests\TestCase;
 
 uses(LazilyRefreshDatabase::class);
@@ -47,6 +48,7 @@ require_once __DIR__.'/../Domain/Instances/ContainerInstanceHelpers.php';
 
 beforeEach(function (): void {
     Queue::fake();
+    InstancePool::answer();
     $swamp = Node::withoutEvents(fn (): Node => Node::query()->create([
         'name' => 'control', 'status' => 'active', 'platform' => 'linux', 'wireguard_ip' => '10.44.0.209', 'public_ssh_host' => '10.44.0.209', 'user' => 'orbit',
     ]));

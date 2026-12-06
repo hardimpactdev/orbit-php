@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use App\Domain\Nodes\RoleName;
-use App\Domain\Operations\OperationKinds;
 use App\Domain\Tasks\TaskExtensionState;
 use App\Http\Controllers\Api\RetiredProofController;
 use App\Models\Activity;
@@ -32,7 +31,7 @@ it('answers 410 proof.retired on every retired proof path and starts no Operatio
         ->assertJsonPath('error.code', RetiredProofController::Code)
         ->assertJsonPath('error.message', RetiredProofController::Message);
 
-    expect(Operation::query()->whereIn('kind', [OperationKinds::ProofRun, OperationKinds::ProofVerify, 'proof.command'])->count())->toBe(0)
+    expect(Operation::query()->whereIn('kind', ['proof.run', 'proof.verify', 'proof.command'])->count())->toBe(0)
         ->and(Activity::query()->count())->toBe(0);
 })->with(RETIRED_PROOF_PATHS);
 

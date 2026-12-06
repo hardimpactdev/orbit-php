@@ -489,3 +489,5 @@ async fn finish(id: i64, outcome: Outcome) -> laravel::Result<()> {
         .bind(now_ms()).bind(id).statement().await?;
     Ok(())
 }
+
+crate::families::engine_handler!(ENGINE_HANDLER);

@@ -712,6 +712,9 @@ pub(super) fn unhandled() -> Answer {
     )
 }
 
+// Rust broadcasts the Activity of these commands (firewall_notices::activity_hooks).
+crate::firewall_notices::activity_command!("conn:environment:renew");
+
 #[cfg(test)]
 mod json_tests {
     use super::valid_json_body;

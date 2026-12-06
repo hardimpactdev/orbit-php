@@ -7,8 +7,8 @@ use App\Domain\GatewayReleases\GatewayReleaseLayout;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationCleanupReview;
 use App\Domain\Operations\OperationVersionCleanup;
-use App\Domain\Proof\ProofCommandProjection;
 use App\Domain\Tasks\TaskExtensionState;
+use App\Domain\Tools\AptRepositoryProjection;
 use App\Models\GatewayRelease;
 use App\Models\Operation;
 use App\Models\Project;
@@ -57,7 +57,7 @@ function publishCleanupRelease(string $root, string $live, string $old): void
 /** @param array<string,mixed> $policy */
 function useCleanupPolicy(array $policy): void
 {
-    config(['operation_versions' => ['proof.verify' => $policy]]);
+    config(['operation_versions' => ['tool.apt_repository_add' => $policy]]);
     app()->forgetInstance(DirectOperation::class);
 }
 
@@ -71,8 +71,8 @@ beforeEach(function (): void {
     file_put_contents($this->root.'/orbit/GATEWAY_ORIGIN', 'https://github.com/fixture/orbit.git');
     file_put_contents($this->root.'/orbit/swamp/workflows/mismatched-filename.yaml',
         "id: daace7ba-223f-47b6-9452-7c0da7cf384e\nname: legacy-proof\njobs: [*unresolved]\n");
-    $this->policy = ['current' => 2, 'retained' => [1 => ['workflow' => 'legacy-proof', 'projection' => ProofCommandProjection::class]], 'deprecated' => [1]];
-    config(['operation_versions' => ['proof.verify' => $this->policy]]);
+    $this->policy = ['current' => 2, 'retained' => [1 => ['workflow' => 'legacy-proof', 'projection' => AptRepositoryProjection::class]], 'deprecated' => [1]];
+    config(['operation_versions' => ['tool.apt_repository_add' => $this->policy]]);
     app()->forgetInstance(DirectOperation::class);
     app(TaskExtensionState::class)->enable();
     $this->project = Project::query()->create(['name' => 'Gateway source', 'slug' => 'gateway-source', 'repository_url' => 'git@github.com:fixture/orbit.git', 'default_branch' => 'main', 'root' => 'public']);
@@ -91,7 +91,7 @@ it('files one backlog Task at the next verified release step, keeps it after clo
     expect(cleanupStep(selectCleanupRelease($this->root, $b, 'verified', old: $this->sha)))->toBe(0);
     $task = Task::topLevel()->sole();
     expect($task->project_id)->toBe($this->project->id)->and($task->status->value)->toBe('backlog')
-        ->and($task->brief)->toContain($this->sha, 'legacy-proof', 'daace7ba-223f-47b6-9452-7c0da7cf384e', ProofCommandProjection::class);
+        ->and($task->brief)->toContain($this->sha, 'legacy-proof', 'daace7ba-223f-47b6-9452-7c0da7cf384e', AptRepositoryProjection::class);
     $task->update(['status' => 'cancelled']);
     cleanupStep(selectCleanupRelease($this->root, $c, 'verified', old: $b));
     expect(Task::topLevel()->count())->toBe(1)->and(DB::table('operation_cleanup_tasks')->value('filed_sha'))->toBe($this->sha);
@@ -101,25 +101,25 @@ it('files one backlog Task at the next verified release step, keeps it after clo
     expect(DB::table('operation_cleanup_tasks')->value('removed_sha'))->toBeNull();
     cleanupStep(selectCleanupRelease($this->root, $e, 'verified', old: $d));
     expect(DB::table('operation_cleanup_tasks')->value('removed_sha'))->toBe($d)
-        ->and(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->exists())->toBeTrue();
+        ->and(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->exists())->toBeTrue();
 });
 
 it('records work that drains later at the then-serving release and files it at the release after', function (): void {
-    config(['operation_versions' => ['proof.verify' => $this->policy, 'proof.command' => $this->policy]]);
+    config(['operation_versions' => ['tool.apt_repository_add' => $this->policy, 'tool.apt_repository_remove' => $this->policy]]);
     app()->forgetInstance(DirectOperation::class);
     [$b, $c, $d] = [str_repeat('b', 40), str_repeat('c', 40), str_repeat('d', 40)];
-    $old = Operation::query()->create(['kind' => 'proof.command', 'target_type' => 'node', 'target_id' => 1, 'status' => 'running', 'input' => [], 'triggered_by' => 'test']);
+    $old = Operation::query()->create(['kind' => 'tool.apt_repository_remove', 'target_type' => 'node', 'target_id' => 1, 'status' => 'running', 'input' => [], 'triggered_by' => 'test']);
     $release = selectCleanupRelease($this->root, $this->sha, 'verified');
     $this->artisan('operations:check-cleanup', ['--fence-only' => true])->assertSuccessful();
     expect(cleanupStep($release))->toBe(75);
-    // proof.command v1 in this fixture has no declared child.
+    // tool.apt_repository_remove v1 in this fixture has no declared child.
     cleanupStep(selectCleanupRelease($this->root, $b, 'verified', old: $this->sha));
-    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire proof.verify v1']);
+    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire tool.apt_repository_add v1']);
     $old->update(['status' => 'succeeded']);
     cleanupStep(selectCleanupRelease($this->root, $c, 'verified', old: $b));
     expect(Task::topLevel()->count())->toBe(1);
     cleanupStep(selectCleanupRelease($this->root, $d, 'verified', old: $c));
-    expect(Task::topLevel()->orderBy('id')->pluck('title')->all())->toBe(['Retire proof.verify v1', 'Retire proof.command v1']);
+    expect(Task::topLevel()->orderBy('id')->pluck('title')->all())->toBe(['Retire tool.apt_repository_add v1', 'Retire tool.apt_repository_remove v1']);
 });
 
 it('leaves rows unclaimed while Tasks is off, the Project is missing or the version is current, and retries at the next verified release', function (): void {
@@ -139,16 +139,16 @@ it('leaves rows unclaimed while Tasks is off, the Project is missing or the vers
     expect(cleanupStep(selectCleanupRelease($this->root, $c, 'verified', old: $b)))->toBe(1)
         ->and(DB::table('operation_cleanup_reviews')->where('release_id', $release->id)->whereNull('processed_at')->count())->toBe(1);
     Project::query()->create(['name' => 'Orbit', 'slug' => 'orbit', 'repository_url' => 'https://github.com/fixture/orbit', 'default_branch' => 'main', 'root' => 'public']);
-    config(['operation_versions' => ['proof.verify' => $this->policy, 'proof.command' => ['current' => 1, 'deprecated' => [1]]]]);
+    config(['operation_versions' => ['tool.apt_repository_add' => $this->policy, 'tool.apt_repository_remove' => ['current' => 1, 'deprecated' => [1]]]]);
     app()->forgetInstance(DirectOperation::class);
     cleanupStep(selectCleanupRelease($this->root, $d, 'verified', old: $c));
-    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire proof.verify v1']);
+    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire tool.apt_repository_add v1']);
 });
 
 it('isolates an unregistered release origin and replays the migration with pending evidence intact', function (): void {
     $old = selectCleanupRelease($this->root, str_repeat('d', 40), 'verified');
     DB::table('operation_cleanup_reviews')->insert(['release_id' => $old->id, 'repository' => 'https://github.com/fixture/former',
-        'kind' => 'proof.verify', 'version' => 1, 'brief' => 'Older checkout.', 'parked' => '[]']);
+        'kind' => 'tool.apt_repository_add', 'version' => 1, 'brief' => 'Older checkout.', 'parked' => '[]']);
     $migration = require database_path('migrations/2027_03_08_000006_create_operation_cleanup_tasks.php');
     $migration->up();
     $release = selectCleanupRelease($this->root, $this->sha, 'verified');
@@ -162,7 +162,7 @@ it('isolates an unregistered release origin and replays the migration with pendi
 
 it('records removal of a whole policy while protecting the default v1 mapping', function (): void {
     $policy = ['current' => 3, 'retained' => [2 => $this->policy['retained'][1]], 'deprecated' => [2]];
-    config(['operation_versions' => ['proof.command' => $policy, 'proof.verify' => $this->policy]]);
+    config(['operation_versions' => ['tool.apt_repository_remove' => $policy, 'tool.apt_repository_add' => $this->policy]]);
     app()->forgetInstance(DirectOperation::class);
     [$next, $later] = [str_repeat('f', 40), str_repeat('e', 40)];
     $release = selectCleanupRelease($this->root, $this->sha, 'verified');
@@ -172,8 +172,8 @@ it('records removal of a whole policy while protecting the default v1 mapping', 
     app()->forgetInstance(DirectOperation::class);
     cleanupStep(selectCleanupRelease($this->root, $next, 'verified', old: $this->sha));
     cleanupStep(selectCleanupRelease($this->root, $later, 'verified', old: $next));
-    expect(DB::table('operation_cleanup_tasks')->where('kind', 'proof.command')->value('removed_sha'))->toBe($next)
-        ->and(DB::table('operation_cleanup_tasks')->where('kind', 'proof.verify')->value('removed_sha'))->toBeNull();
+    expect(DB::table('operation_cleanup_tasks')->where('kind', 'tool.apt_repository_remove')->value('removed_sha'))->toBe($next)
+        ->and(DB::table('operation_cleanup_tasks')->where('kind', 'tool.apt_repository_add')->value('removed_sha'))->toBeNull();
 });
 
 it('files only after a later verified release replaced the stopped release that held the version', function (): void {
@@ -185,7 +185,7 @@ it('files only after a later verified release replaced the stopped release that 
         ->and(json_decode((string) DB::table('operation_cleanup_reviews')->value('parked'), true))->toBe([$before]);
     // The next verified release keeps the drained release as old and deletes the one before it.
     cleanupStep(selectCleanupRelease($this->root, $next, 'verified', old: $this->sha));
-    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire proof.verify v1'])
+    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire tool.apt_repository_add v1'])
         ->and(DB::table('operation_cleanup_tasks')->value('filed_sha'))->toBe($this->sha);
 });
 
@@ -198,15 +198,15 @@ it('files nothing after a rollback to the stopped release that still uses the ve
     expect(Task::topLevel()->count())->toBe(0);
     // A corrective release replaced both stopped releases, but its code keeps v1 open: the row stays unclaimed.
     useCleanupPolicy(['current' => 2, 'retained' => $this->policy['retained']]);
-    DB::table('deprecated_operation_versions')->insertOrIgnore(['kind' => 'proof.verify', 'version' => 1]);
+    DB::table('deprecated_operation_versions')->insertOrIgnore(['kind' => 'tool.apt_repository_add', 'version' => 1]);
     cleanupStep(selectCleanupRelease($this->root, $fix, 'verified', old: str_repeat('4', 40)));
     expect(Task::topLevel()->count())->toBe(0)
         ->and(DB::table('operation_cleanup_reviews')->whereNull('processed_at')->count())->toBe(1);
     // The filing guard itself, independent of the ledger reopening the fence: only a closed version is reviewable.
     $reviews = app(OperationCleanupReview::class);
-    expect($reviews->reviewable('proof.verify', 1, ['current' => 1, 'retained' => [], 'deprecated' => []]))->toBeFalse()
-        ->and($reviews->reviewable('proof.verify', 1, ['current' => 2, 'retained' => [1 => []], 'deprecated' => []]))->toBeFalse()
-        ->and($reviews->reviewable('proof.verify', 1, ['current' => 2, 'retained' => [1 => []], 'deprecated' => [1]]))->toBeTrue();
+    expect($reviews->reviewable('tool.apt_repository_add', 1, ['current' => 1, 'retained' => [], 'deprecated' => []]))->toBeFalse()
+        ->and($reviews->reviewable('tool.apt_repository_add', 1, ['current' => 2, 'retained' => [1 => []], 'deprecated' => []]))->toBeFalse()
+        ->and($reviews->reviewable('tool.apt_repository_add', 1, ['current' => 2, 'retained' => [1 => []], 'deprecated' => [1]]))->toBeTrue();
 });
 
 it('files nothing across two failed releases and resumes after a verified one', function (): void {
@@ -217,7 +217,7 @@ it('files nothing across two failed releases and resumes after a verified one', 
     cleanupStep(selectCleanupRelease($this->root, $again, 'failed', old: $this->sha, earlier: $failed));
     expect(Task::topLevel()->count())->toBe(0);
     cleanupStep(selectCleanupRelease($this->root, $good, 'verified', old: $this->sha));
-    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire proof.verify v1']);
+    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire tool.apt_repository_add v1']);
 });
 
 it('skips a GitHub CLI Project quietly until it uses the GitHub App', function (): void {
@@ -247,11 +247,11 @@ it('files nothing while the stopped old reverted the deprecation, and contains a
     cleanupStep(selectCleanupRelease($this->root, $again, 'verified', old: $revert));
     expect(Task::topLevel()->count())->toBe(0);
     DB::table('operation_cleanup_reviews')->insert(['release_id' => $other->id, 'repository' => 'https://github.com/fixture/former',
-        'kind' => 'proof.verify', 'version' => 1, 'brief' => 'Other.', 'parked' => '{not json']);
+        'kind' => 'tool.apt_repository_add', 'version' => 1, 'brief' => 'Other.', 'parked' => '{not json']);
     Project::query()->create(['name' => 'Former', 'slug' => 'former', 'repository_url' => 'https://github.com/fixture/former', 'default_branch' => 'main', 'root' => 'public']);
     // M+2 verifies and keeps M+1, which closed v1 itself, as its old.
     expect(cleanupStep(selectCleanupRelease($this->root, $later, 'verified', old: $again)))->toBe(1);
-    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire proof.verify v1']);
+    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire tool.apt_repository_add v1']);
 });
 
 it('keeps filing the other rows of a repository when one of its rows is malformed', function (): void {
@@ -259,10 +259,10 @@ it('keeps filing the other rows of a repository when one of its rows is malforme
     // An earlier row of the same repository with a broken stopped-release list is processed first.
     $earlier = GatewayRelease::query()->create(['sha' => str_repeat('9', 40), 'requested' => str_repeat('9', 40), 'trigger' => 'auto', 'outcome' => 'verified', 'phases' => [], 'duration_ms' => 0]);
     DB::table('operation_cleanup_reviews')->insert(['release_id' => $earlier->id, 'repository' => 'https://github.com/fixture/orbit',
-        'kind' => 'proof.verify', 'version' => 1, 'brief' => 'Broken.', 'parked' => '{not json']);
+        'kind' => 'tool.apt_repository_add', 'version' => 1, 'brief' => 'Broken.', 'parked' => '{not json']);
     cleanupStep(selectCleanupRelease($this->root, $this->sha, 'verified', old: $before));
     expect(cleanupStep(selectCleanupRelease($this->root, str_repeat('2', 40), 'verified', old: $this->sha)))->toBe(1);
-    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire proof.verify v1'])
+    expect(Task::topLevel()->pluck('title')->all())->toBe(['Retire tool.apt_repository_add v1'])
         ->and(DB::table('operation_cleanup_reviews')->where('release_id', $earlier->id)->value('processed_at'))->toBeNull();
 });
 
@@ -278,26 +278,26 @@ it('never files from the scheduler; it only repairs the fence, also with Tasks d
     app(TaskExtensionState::class)->disable();
     DB::table('deprecated_operation_versions')->delete();
     $this->artisan('operations:repair-fence')->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->where('version', 1)->exists())->toBeTrue();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->where('version', 1)->exists())->toBeTrue();
 });
 
 it('keeps an outgoing release from rewriting the fence after the next release reopened a version and published', function (): void {
     selectCleanupRelease($this->root, $this->sha, 'verified');
     $this->artisan('operations:check-cleanup', ['--fence-only' => true])->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->where('version', 1)->exists())->toBeTrue();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->where('version', 1)->exists())->toBeTrue();
     // Release C reopens v1 in its pre-publication fence, then publishes.
     $c = str_repeat('c', 40);
     useCleanupPolicy(['current' => 1]);
     file_put_contents($this->root.'/orbit/REVISION', $c);
     $this->artisan('operations:check-cleanup', ['--fence-only' => true])->assertSuccessful();
     publishCleanupRelease($this->root, $c, $this->sha);
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->exists())->toBeFalse();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->exists())->toBeFalse();
     // The outgoing worker keeps its own policy and checkout; neither its check nor its repair tick writes the fence.
     useCleanupPolicy($this->policy);
     file_put_contents($this->root.'/orbit/REVISION', $this->sha);
     $this->artisan('operations:check-cleanup', ['--json' => true])->assertSuccessful();
     $this->artisan('operations:repair-fence')->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->exists())->toBeFalse();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->exists())->toBeFalse();
 });
 
 it('heals a fence that the outgoing release rewrote before publication on the serving release tick', function (): void {
@@ -305,13 +305,13 @@ it('heals a fence that the outgoing release rewrote before publication on the se
     $c = str_repeat('c', 40);
     // C fenced with v1 reopened, but has not published: the outgoing release still serves and closes v1 again.
     $this->artisan('operations:check-cleanup', ['--json' => true])->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->exists())->toBeTrue();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->exists())->toBeTrue();
     // C publishes. Its next repair tick rewrites the fence from its own policy.
     publishCleanupRelease($this->root, $c, $this->sha);
     useCleanupPolicy(['current' => 1]);
     file_put_contents($this->root.'/orbit/REVISION', $c);
     $this->artisan('operations:repair-fence')->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->exists())->toBeFalse();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->exists())->toBeFalse();
 });
 
 it('keeps v1 open after a rollback to a release whose fence command predates cleanup Tasks', function (): void {
@@ -319,12 +319,12 @@ it('keeps v1 open after a rollback to a release whose fence command predates cle
     selectCleanupRelease($this->root, $this->sha, 'verified', old: $legacy);
     $this->artisan('operations:check-cleanup', ['--fence-only' => true])->assertSuccessful();
     // Rollback: the legacy target's own fence reopens v1, then it publishes.
-    DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->where('version', 1)->delete();
+    DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->where('version', 1)->delete();
     publishCleanupRelease($this->root, $legacy, $this->sha);
     // The outgoing worker still runs the head code and checkout, and must not close v1 again.
     app(OperationVersionCleanup::class)->check();
     $this->artisan('operations:repair-fence')->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->exists())->toBeFalse();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->exists())->toBeFalse();
 });
 
 it('gives a release container without a readable inventory no fence-write authority', function (): void {
@@ -341,7 +341,7 @@ it('gives a release container without a readable inventory no fence-write author
     unlink($this->root.'/.orbit/gateway-containers.json');
     config(['orbit.gateway_container' => false]);
     $this->artisan('operations:repair-fence')->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->exists())->toBeTrue();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->exists())->toBeTrue();
 });
 
 it('rejects a null verified list and trusts live and old only when the field is absent', function (): void {
@@ -408,7 +408,7 @@ it('skips the scheduled repair while a release switch holds the release lock, in
     $this->artisan('operations:check-cleanup', ['--fence-only' => true])->assertSuccessful();
     useCleanupPolicy(['current' => 1]);
     $this->artisan('operations:repair-fence')->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->where('version', 1)->exists())->toBeTrue();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->where('version', 1)->exists())->toBeTrue();
     // The switch runs the repair itself under the lock it holds.
     $this->artisan('operations:repair-fence', ['--release-lock-held' => true])->assertSuccessful();
     expect(DB::table('deprecated_operation_versions')->exists())->toBeFalse();
@@ -417,14 +417,14 @@ it('skips the scheduled repair while a release switch holds the release lock, in
     // Once the lock is free, the tick repairs again.
     useCleanupPolicy($this->policy);
     $this->artisan('operations:repair-fence')->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->exists())->toBeTrue();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->exists())->toBeTrue();
 });
 
 it('rejects malformed stopped-release evidence inside the row handler', function (string $parked): void {
     $before = str_repeat('1', 40);
     $earlier = GatewayRelease::query()->create(['sha' => str_repeat('9', 40), 'requested' => str_repeat('9', 40), 'trigger' => 'auto', 'outcome' => 'verified', 'phases' => [], 'duration_ms' => 0]);
     DB::table('operation_cleanup_reviews')->insert(['release_id' => $earlier->id, 'repository' => 'https://github.com/fixture/orbit',
-        'kind' => 'proof.verify', 'version' => 1, 'brief' => 'Malformed.', 'parked' => $parked]);
+        'kind' => 'tool.apt_repository_add', 'version' => 1, 'brief' => 'Malformed.', 'parked' => $parked]);
     cleanupStep(selectCleanupRelease($this->root, $this->sha, 'verified', old: $before));
     expect(cleanupStep(selectCleanupRelease($this->root, str_repeat('2', 40), 'verified', old: $this->sha)))->toBe(1);
     // Only the valid row filed; the malformed row stays unclaimed.
@@ -452,5 +452,5 @@ it('skips the scheduled repair after an interrupted publication until the handov
     // --recover writes the inventory and removes the marker; the repair runs again.
     unlink($this->root.'/.orbit/gateway-handover');
     $this->artisan('operations:repair-fence')->assertSuccessful();
-    expect(DB::table('deprecated_operation_versions')->where('kind', 'proof.verify')->exists())->toBeTrue();
+    expect(DB::table('deprecated_operation_versions')->where('kind', 'tool.apt_repository_add')->exists())->toBeTrue();
 });

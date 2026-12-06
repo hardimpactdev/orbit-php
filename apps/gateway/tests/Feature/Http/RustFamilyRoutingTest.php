@@ -497,7 +497,7 @@ it('preserves a database creation hold after an ambiguous terminal result', func
     $safety->assertNoRustMutation(72);
 });
 
-it('refuses PHP deletion of a Rust create reservation with a foreign name', function (): void {
+it('protects a foreign name in a Rust create reservation', function (): void {
     $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
     $server = DatabaseServer::query()->create([
         'slug' => 'isolated', 'driver' => 'pgsql', 'node_id' => $this->target->id,
@@ -518,11 +518,12 @@ it('refuses PHP deletion of a Rust create reservation with a foreign name', func
         'state' => ['engine' => ['owner' => 'rust']],
     ]);
     $this->deleteJson('/api/v1/database-connections/foreign')
-        ->assertConflict()->assertJsonPath('error.code', 'database.ownership_unproven');
+        ->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
     $this->assertDatabaseHas('database_connections', ['id' => $connection->id]);
     $this->assertDatabaseMissing('operations', ['kind' => 'database.destroy']);
     $safety = app(DatabaseDestroySafety::class);
     $safety->assertAcceptsRemoval($server);
+    expect(fn () => $safety->assertOwnsConnection($connection))->toThrow(ResourceOperationException::class);
     $safety->assertOwnsConnection($sibling);
 });
 
@@ -568,6 +569,23 @@ it('keeps excluded database writes in PHP while forwarding reads to Rust', funct
 
     $this->postJson($url, ['sql' => 'SELECT 1'])->assertAccepted()->assertJsonPath('data.kind', 'database.read');
     Http::assertSentCount(1);
+});
+
+it('refuses a database read in PHP without the database family and records nothing', function (): void {
+    config(['orbit.rust_families' => '', 'orbit.rust_socket' => '/test/database.sock']);
+    $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
+    Http::fake();
+    DatabaseConnection::query()->create(['slug' => 'sample', 'driver' => 'sqlite', 'node_id' => $this->target->id,
+        'path' => '/home/orbit/sample/database/database.sqlite']);
+    $base = '/api/v1/database-connections/sample';
+
+    $this->getJson($base.'/tables')->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+    $this->getJson($base.'/schema')->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+    $this->postJson($base.'/query', ['sql' => 'SELECT 1'])->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+    $this->postJson($base.'/query', ['sql' => 'DELETE FROM sample'])->assertUnprocessable();
+
+    expect(Operation::query()->count())->toBe(0);
+    Http::assertNothingSent();
 });
 
 it('forwards database server creation input unchanged', function (string $driver): void {

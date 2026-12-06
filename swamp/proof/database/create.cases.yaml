@@ -10,6 +10,8 @@ command: database:create
 chart: database/create
 target: app-dev
 sources: [gateway]
+# The Rust Gateway families this command runs through; the proof base selects the union of every file's list.
+rust_families: [database]
 baseline: [operations]
 parallel: 1
 
@@ -18,6 +20,13 @@ uncovered:
   "case:register-external": "Registering an external connection records a row and does no Node work; database:create's executor path is the managed create. The registration's 201 and its 422 rule order are covered by the Rust public_create tests."
   "case:write-outcome-unknown": "Need fault injection between the server's commit and the executor's receipt to prove a resumed create with the same attempt answers the owner and databases it made."
   "case:node-access-required": "Need a caller without a grant to the Gateway Node; the runner's API caller is the fleet operator."
+
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  database-foreign-owner:
+    summary: >-
+      As database, apart so that no case of the same run records an owner for the Instance on proof-pgsql first: a case plants
+      someone else's role under the Instance's owner name.
 
 cases:
 

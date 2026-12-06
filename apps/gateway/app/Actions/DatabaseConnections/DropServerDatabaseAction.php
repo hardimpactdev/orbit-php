@@ -18,27 +18,12 @@ use App\Models\DatabaseConnection;
 use App\Models\DatabaseServer;
 use App\Models\DatabaseUser;
 use App\Models\Node;
-use App\Models\Operation;
 use App\Support\ValidatedData;
-use Illuminate\Support\Facades\DB;
 
 /** Admission records identities only. Swamp owns every probe, statement and effect. */
 final readonly class DropServerDatabaseAction
 {
     public function __construct(private RecordDatabaseOperationAction $operations, private DatabaseUserPrivileges $privileges) {}
-
-    public function execute(DatabaseConnection $connection): Operation
-    {
-        return $this->executeMany([$connection])[0];
-    }
-
-    /** @param list<DatabaseConnection> $connections
-     * @return list<Operation>
-     */
-    public function executeMany(array $connections): array
-    {
-        return DB::transaction(fn (): array => array_map($this->operations->start(...), $this->prepareMany($connections)));
-    }
 
     /** @param list<DatabaseConnection> $connections
      * @return list<PreparedDatabaseOperation>

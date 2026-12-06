@@ -3,15 +3,14 @@
 declare(strict_types=1);
 
 use App\Actions\Operations\ExpireOperationAction;
-use App\Actions\Operations\StartOperationAction;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\DirectOperationContribution;
 use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Operations\OperationVersionCleanup;
-use App\Domain\Proof\ProofCommandProjection;
-use App\Domain\Proof\ProofVerifyProjection;
 use App\Domain\Shared\ResourceOperationException;
+use App\Domain\Tools\AptRepositoryProjection;
+use App\Domain\Tools\ToolConvergeProjection;
 use App\Infrastructure\Swamp\StartSwampRun;
 use App\Jobs\Operations\StartAdmittedSwampRun;
 use App\Models\Node;
@@ -48,8 +47,8 @@ function operationVersionsForTest(array $policy, array $custom = []): DirectOper
 
 it('pins the declared workflow, private inputs and projection across upgrades and preserves an idempotent replay after the fence', function (): void {
     $kind = 'fixture.versioned';
-    $historical = ['workflow' => 'proof-fleet-verify-v1', 'projection' => ProofCommandProjection::class];
-    $current = ['workflow' => 'proof-fleet-verify-v2', 'projection' => ProofVerifyProjection::class];
+    $historical = ['workflow' => 'fixture-versioned-v1', 'projection' => AptRepositoryProjection::class];
+    $current = ['workflow' => 'fixture-versioned-v2', 'projection' => ToolConvergeProjection::class];
     operationVersionsForTest([], [$kind => $historical]);
     $store = app(OperationStore::class);
     $key = app(OperationIdempotency::class);
@@ -60,7 +59,7 @@ it('pins the declared workflow, private inputs and projection across upgrades an
     expect($operation->operation_version)->toBe(1);
     $direct = operationVersionsForTest([$kind => ['current' => 2, 'retained' => [1 => $historical], 'deprecated' => [1]]], [$kind => $current]);
     expect($direct->definition($operation))->toBe($historical)->and($direct->workflowFor($operation))->toBe($historical['workflow'])
-        ->and($direct->projection($operation))->toBeInstanceOf(ProofCommandProjection::class);
+        ->and($direct->projection($operation))->toBeInstanceOf(AptRepositoryProjection::class);
     $this->artisan('operations:check-cleanup', ['--fence-only' => true, '--json' => true])->expectsOutput('{"fenced":true}')->assertSuccessful();
     expect(DB::table('deprecated_operation_versions')->where('kind', $kind)->value('eligible_at'))->toBeNull();
     expect($store->create($kind, 'node', 1, $this->node->id, [], 'operator', null)->id)->toBe($operation->id);
@@ -84,20 +83,25 @@ it('pins the declared workflow, private inputs and projection across upgrades an
 });
 
 it('defers removal for pending children and unproven native terminals until the last affected work drains', function (): void {
+    // A three-kind chain that pins its children: fixture.root -> fixture.middle -> fixture.leaf.
+    $chain = ['fixture.root' => ['workflow' => 'fixture-root', 'projection' => ToolConvergeProjection::class, 'child_versions' => ['fixture.middle' => 1]],
+        'fixture.middle' => ['workflow' => 'fixture-middle', 'projection' => AptRepositoryProjection::class, 'child_versions' => ['fixture.leaf' => 1]],
+        'fixture.leaf' => ['workflow' => 'fixture-leaf', 'projection' => ToolConvergeProjection::class]];
+    operationVersionsForTest([], $chain);
     $store = app(OperationStore::class);
-    $queued = $store->create('proof.command', 'task_group', 1, $this->node->id, [], 'operator', null);
-    $waiting = $store->create('proof.verify', 'node', 2, $this->node->id, [], 'operator', null);
+    $queued = $store->create('fixture.middle', 'task_group', 1, $this->node->id, [], 'operator', null);
+    $waiting = $store->create('fixture.leaf', 'node', 2, $this->node->id, [], 'operator', null);
     $waiting->forceFill(['status' => 'waiting'])->save();
-    $late = $store->create('proof.verify', 'node', 3, $this->node->id, [], 'operator', null);
+    $late = $store->create('fixture.leaf', 'node', 3, $this->node->id, [], 'operator', null);
     $late->forceFill(['status' => 'failed', 'error_code' => 'operation.timed_out', 'state' => ['native_timeout' => ['native_terminal_status' => 'unproven']]])->save();
-    $store->create('proof.run', 'task_group', 4, $this->node->id, [], 'operator', null)->forceFill(['status' => 'succeeded'])->save();
-    operationVersionsForTest(['proof.verify' => ['deprecated' => [1]]]);
+    $store->create('fixture.root', 'task_group', 4, $this->node->id, [], 'operator', null)->forceFill(['status' => 'succeeded'])->save();
+    operationVersionsForTest(['fixture.leaf' => ['deprecated' => [1]]], $chain);
     $cleanup = app(OperationVersionCleanup::class);
     expect($cleanup->check()['versions'][0]['outstanding'])->toBe(3);
     $this->artisan('operations:check-cleanup', ['--json' => true])->assertExitCode(75);
-    expect(fn () => $store->create('proof.command', 'task_group', 6, $this->node->id, [], 'operator', null))->toThrow(ResourceOperationException::class);
+    expect(fn () => $store->create('fixture.middle', 'task_group', 6, $this->node->id, [], 'operator', null))->toThrow(ResourceOperationException::class);
     // The old binary lacks child_versions. An independently persisted transitive edge fences it as well.
-    expect(fn () => DB::table('operations')->insert(['kind' => 'proof.run', 'target_type' => 'task_group', 'target_id' => 9, 'status' => 'queued',
+    expect(fn () => DB::table('operations')->insert(['kind' => 'fixture.root', 'target_type' => 'task_group', 'target_id' => 9, 'status' => 'queued',
         'node_id' => $this->node->id, 'input' => '{}', 'state' => '{}']))->toThrow(QueryException::class, 'operation.version_deprecated');
     foreach ([$queued, $waiting] as $run) {
         $run->forceFill(['status' => 'succeeded'])->save();
@@ -106,7 +110,7 @@ it('defers removal for pending children and unproven native terminals until the 
     $late->forceFill(['state' => ['native_timeout' => ['native_terminal_status' => 'failed']]])->save();
     $this->artisan('operations:check-cleanup', ['--json' => true])->assertSuccessful();
     expect(fn () => $late->forceFill(['status' => 'running'])->save())->toThrow(QueryException::class, 'operation.version_retired');
-    expect($cleanup->check()['versions'][0])->toBe(['kind' => 'proof.verify', 'version' => 1, 'eligible' => true, 'outstanding' => 0]);
+    expect($cleanup->check()['versions'][0])->toBe(['kind' => 'fixture.leaf', 'version' => 1, 'eligible' => true, 'outstanding' => 0]);
 });
 
 it('reopens the versions that a rolled-back release admits when it fences before serving again', function (): void {
@@ -114,72 +118,49 @@ it('reopens the versions that a rolled-back release admits when it fences before
     $insertV1 = fn (string $kind) => DB::table('operations')->insert(['kind' => $kind, 'target_type' => 'node', 'target_id' => 7,
         'status' => 'queued', 'node_id' => $this->node->id, 'input' => '{}', 'state' => '{}']);
     // Release N moves the kinds to v2 and closes v1. Its cleanup check proves that no v1 work remains.
-    operationVersionsForTest(['proof.verify' => ['current' => 2, 'deprecated' => [1]], 'fixture.known' => ['current' => 2, 'deprecated' => [1]],
-        'fixture.newer' => ['current' => 2, 'deprecated' => [1]]], ['fixture.known' => ['workflow' => 'fixture-known-v2', 'projection' => ProofVerifyProjection::class],
-            'fixture.newer' => ['workflow' => 'fixture-newer-v2', 'projection' => ProofVerifyProjection::class]]);
+    operationVersionsForTest(['tool.apt_repository_add' => ['current' => 2, 'deprecated' => [1]], 'fixture.known' => ['current' => 2, 'deprecated' => [1]],
+        'fixture.newer' => ['current' => 2, 'deprecated' => [1]]], ['fixture.known' => ['workflow' => 'fixture-known-v2', 'projection' => ToolConvergeProjection::class],
+            'fixture.newer' => ['workflow' => 'fixture-newer-v2', 'projection' => ToolConvergeProjection::class]]);
     $this->artisan('operations:check-cleanup', ['--json' => true])->assertSuccessful();
-    expect(fn () => $insertV1('proof.verify'))->toThrow(QueryException::class, 'operation.version_deprecated')
+    expect(fn () => $insertV1('tool.apt_repository_add'))->toThrow(QueryException::class, 'operation.version_deprecated')
         ->and(fn () => $insertV1('fixture.known'))->toThrow(QueryException::class, 'operation.version_deprecated');
-    $newer = $store->create('proof.verify', 'node', 8, $this->node->id, [], 'operator', null);
+    $newer = $store->create('tool.apt_repository_add', 'node', 8, $this->node->id, [], 'operator', null);
     $newer->forceFill(['status' => 'succeeded'])->save();
-    // The rollback target knows only v1 of proof.verify, defines fixture.known without a version policy and
+    // The rollback target knows only v1 of tool.apt_repository_add, defines fixture.known without a version policy and
     // does not define fixture.newer at all.
-    operationVersionsForTest(['proof.verify' => ['current' => 1], 'proof.run' => ['deprecated' => [1]]],
-        ['fixture.known' => ['workflow' => 'fixture-known-v1', 'projection' => ProofVerifyProjection::class]]);
+    operationVersionsForTest(['tool.apt_repository_add' => ['current' => 1], 'tool.apt_repository_remove' => ['deprecated' => [1]]],
+        ['fixture.known' => ['workflow' => 'fixture-known-v1', 'projection' => ToolConvergeProjection::class]]);
     $this->artisan('operations:check-cleanup', ['--fence-only' => true, '--json' => true])->expectsOutput('{"fenced":true}')->assertSuccessful();
-    $insertV1('proof.verify');
+    $insertV1('tool.apt_repository_add');
     $insertV1('fixture.known');
     expect(DB::table('deprecated_operation_versions')->get(['kind', 'version'])->map(fn ($row): string => $row->kind.'@'.$row->version)->all())
-        ->toBe(['fixture.newer@1', 'proof.run@1'])
-        ->and(fn () => $insertV1('proof.run'))->toThrow(QueryException::class, 'operation.version_deprecated')
+        ->toBe(['fixture.newer@1', 'tool.apt_repository_remove@1'])
+        ->and(fn () => $insertV1('tool.apt_repository_remove'))->toThrow(QueryException::class, 'operation.version_deprecated')
         ->and(fn () => $insertV1('fixture.newer'))->toThrow(QueryException::class, 'operation.version_deprecated');
-    $old = $store->create('proof.verify', 'node', 9, $this->node->id, [], 'operator', null);
+    $old = $store->create('tool.apt_repository_add', 'node', 9, $this->node->id, [], 'operator', null);
     expect($old->operation_version)->toBe(1);
     // A forward release closes v1 again.
-    operationVersionsForTest(['proof.verify' => ['current' => 2, 'deprecated' => [1]]]);
+    operationVersionsForTest(['tool.apt_repository_add' => ['current' => 2, 'deprecated' => [1]]]);
     $this->artisan('operations:check-cleanup', ['--fence-only' => true])->assertSuccessful();
-    expect(fn () => $insertV1('proof.verify'))->toThrow(QueryException::class, 'operation.version_deprecated');
+    expect(fn () => $insertV1('tool.apt_repository_add'))->toThrow(QueryException::class, 'operation.version_deprecated');
 });
 
 it('rejects version declarations that reuse a native workflow identity', function (): void {
-    $old = app(DirectOperation::class)->definition('proof.verify');
-    expect(fn () => operationVersionsForTest(['proof.verify' => ['current' => 2, 'retained' => [1 => $old]]]))->toThrow(LogicException::class, 'distinct native workflow identities');
-});
-
-it('starts the deferred shard of its old waiting proof using the parent pin after the new admission fence', function (): void {
-    $store = app(OperationStore::class);
-    $parent = $store->create('proof.run', 'task_group', 1, $this->node->id, [], 'operator', null);
-    $parent->forceFill(['status' => 'waiting'])->save();
-    $old = app(DirectOperation::class)->definition('proof.command');
-    $old['workflow'] = 'operation-proof-command-v1';
-    $direct = operationVersionsForTest(['proof.command' => ['current' => 2, 'retained' => [1 => $old], 'deprecated' => [1]]]);
-    $this->artisan('operations:check-cleanup', ['--fence-only' => true])->assertSuccessful();
-    $start = app(StartOperationAction::class);
-    $shard = $start->execute('proof.command', 'task_group', 8, $this->node->id, ['proof_operation_id' => $parent->id],
-        'proof', null, start: false, parent: $parent);
-    expect($shard->operation_version)->toBe(1)->and($shard->parent_operation_id)->toBe($parent->id)
-        ->and($direct->workflowFor($shard))->toBe('operation-proof-command-v1');
-    $new = $start->execute('proof.command', 'task_group', 9, $this->node->id, [], 'operator', null, start: false);
-    expect($new->operation_version)->toBe(2);
-    expect(fn () => $start->execute('proof.command', 'task_group', 8, $this->node->id, ['proof_operation_id' => 999],
-        'proof', null, start: false, parent: $parent))->toThrow(ResourceOperationException::class);
-    $parent->forceFill(['status' => 'succeeded'])->save();
-    expect(fn () => $start->execute('proof.command', 'task_group', 10, $this->node->id, ['proof_operation_id' => $parent->id],
-        'proof', null, start: false, parent: $parent))->toThrow(ResourceOperationException::class);
-    expect(app(OperationVersionCleanup::class)->check()['versions'][0]['outstanding'])->toBe(1);
+    $old = app(DirectOperation::class)->definition('tool.apt_repository_add');
+    expect(fn () => operationVersionsForTest(['tool.apt_repository_add' => ['current' => 2, 'retained' => [1 => $old]]]))->toThrow(LogicException::class, 'distinct native workflow identities');
 });
 
 it('counts every affected row beyond one chunk and excludes unrelated work', function (): void {
     $rows = [];
     foreach (range(1, 1005) as $id) {
-        $rows[] = ['kind' => 'proof.verify', 'target_type' => 'node', 'target_id' => $id, 'node_id' => $this->node->id,
+        $rows[] = ['kind' => 'tool.apt_repository_add', 'target_type' => 'node', 'target_id' => $id, 'node_id' => $this->node->id,
             'input' => '{}', 'state' => '{}', 'status' => 'queued'];
     }
     foreach (array_chunk($rows, 100) as $chunk) {
         DB::table('operations')->insert($chunk);
     }
     DB::table('operations')->insert([...$rows[0], 'kind' => 'unrelated.work']);
-    operationVersionsForTest(['proof.verify' => ['deprecated' => [1]]]);
+    operationVersionsForTest(['tool.apt_repository_add' => ['deprecated' => [1]]]);
     expect(app(OperationVersionCleanup::class)->check()['versions'][0]['outstanding'])->toBe(1005);
 });
 

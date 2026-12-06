@@ -187,3 +187,5 @@ async fn reserve(id: i64, deadline: bool) -> laravel::Result<Option<(Input, Step
     tx.commit().await?;
     Ok(send.map(|step| (input, step)))
 }
+
+crate::families::engine_handler!(HANDLER);

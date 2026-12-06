@@ -75,7 +75,7 @@ FULL_SUITES = ('packages/php-sdk',)
 # from such a test breaks it, so no path mapping finds it. Each runs whenever CI selects its project's Pest job.
 PIN_TESTS = {
     'apps/gateway': ('tests/Feature/Domain/Nodes/GatewayRuntimeFilesTest.php', 'tests/Feature/NestedFleetHostingTest.php',
-                     'tests/Feature/Extensions/Conn/ConnThreadStartTest.php', 'tests/Feature/Domain/Proof/ProofRunCopiesTest.php',
+                     'tests/Feature/Extensions/Conn/ConnThreadStartTest.php',
                      'tests/Feature/InstanceNodeServiceTargetsTest.php', 'tests/Feature/Http/CollectionAccessContractTest.php'),
     'apps/cli': ('tests/Feature/CommandSurfaceTest.php',),
 }

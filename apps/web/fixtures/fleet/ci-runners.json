@@ -91,6 +91,7 @@
             ],
             "repositories": [{ "repository": "acme/shop", "error_code": null, "truncated": false }],
             "github_error_code": null,
+            "github_observed_at": "2026-10-28T12:00:00Z",
             "jobs": [
                 {
                     "job_id": 502,

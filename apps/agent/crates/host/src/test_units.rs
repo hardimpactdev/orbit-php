@@ -14,6 +14,9 @@ pub(crate) enum Via {
     RunClean,
     /// `exec_bounded(seconds, argv, bytes)`, `seconds` the limit rounded up.
     ExecBounded(usize),
+    /// `run_for(limit, argv)` for an argv with `--` or no unit (`daemon-reload`), as the strict and manager calls send it, else
+    /// `run(seconds, argv)`, as the plain `systemd.unit.ensure` sends it; exit 0 with the standard output, or 1 with the error.
+    RunForOrRun,
 }
 
 pub(crate) struct SystemctlAs<'a, S: ?Sized> {
@@ -35,6 +38,14 @@ impl<S: System + ?Sized> crate::UnitBus for SystemctlAs<'_, S> {
             Via::ExecBounded(bytes) => {
                 let seconds = u32::try_from(limit.as_millis().div_ceil(1000)).unwrap_or(u32::MAX);
                 self.system.exec_bounded(seconds, argv, bytes)
+            }
+            Via::RunForOrRun if argv.len() == 2 || argv.iter().any(|word| word == "--") => self.system.run_for(limit, argv),
+            Via::RunForOrRun => {
+                let seconds = u32::try_from(limit.as_millis().div_ceil(1000)).unwrap_or(u32::MAX).max(1);
+                Ok(match self.system.run(seconds, argv) {
+                    Ok(stdout) => Exit { code: Some(0), stdout: stdout.into_bytes(), stderr: Vec::new() },
+                    Err(error) => Exit { code: Some(1), stdout: Vec::new(), stderr: error.into_bytes() },
+                })
             }
         }
     }

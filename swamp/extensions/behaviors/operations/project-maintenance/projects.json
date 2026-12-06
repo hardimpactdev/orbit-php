@@ -471,5 +471,18 @@
     },
     "check": "composer check",
     "defaultBranch": "main"
+  },
+  {
+    "projectId": 900001,
+    "repository": "https://github.com/orbit--proof/detect-fixture.git",
+    "worker": {
+      "composerPaths": [
+        "."
+      ],
+      "jsPaths": [],
+      "policy": {}
+    },
+    "check": "composer check",
+    "defaultBranch": "main"
   }
 ]

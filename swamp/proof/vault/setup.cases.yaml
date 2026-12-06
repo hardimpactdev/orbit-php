@@ -25,6 +25,21 @@ uncovered:
   "code:vault.setup_cleanup_failed": "Needs fault injection between the probe's delete and its readback."
   "path:cancelled": "Needs a cancel between admission and the worker's first effect; the worker starts within a second."
 
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  vault:
+    summary: >-
+      As fresh-fleet, with the Vault fixture: the vault family on the Rust Gateway, the extension enabled through the API, and as a
+      case input someone else's Vaultwarden on app-dev with its disposable account, reached through the private Route
+      vault-proof.orbit that POST /api/v1/routes makes.
+    # Each setup logs in with the pinned CLI (about 18 runs of 0.4 s) and the batch makes a Route and pulls one image; 30 minutes.
+    budget_seconds: 1800
+    setup:
+      - vault_fixture: {}
+      # The minute-scheduled vault:sync starts once a setup is configured and takes the family lock between cases; vault.sync has its
+      # own proof. Stopping the scheduler keeps the cases' setups from racing it. The next batch's reset starts it again.
+      - service: {on: gateway, name: orbit-gateway-schedule.service, state: stop}
+
 cases:
 
   - id: setup-configures

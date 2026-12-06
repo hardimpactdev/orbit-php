@@ -1,0 +1,6 @@
+swamp/workflows/workflow-operation-task-sync-copy.yaml   task:sync
+swamp/ansible/tasks/task-instance-workspace-phase.yml    task:sync
+swamp/ansible/tasks/task-copy-base-names.yml             task:sync
+swamp/proof/task/sync.cases.yaml                         task:sync
+apps/gateway/app/Domain/Tasks/TaskSyncEngineFlow.php     task:sync
+apps/agent/crates/instance/src/sync.rs                   task:sync

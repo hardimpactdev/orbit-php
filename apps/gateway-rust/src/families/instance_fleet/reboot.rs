@@ -351,6 +351,8 @@ fn failed(member: &Member, failure: ReadFailure) -> Value {
     json!({"row": row, "failed_units": []})
 }
 
+crate::families::local_plan!(PLAN);
+
 #[cfg(test)]
 mod assessment_tests {
     use super::*;
@@ -390,3 +392,5 @@ mod assessment_tests {
         }
     }
 }
+
+crate::families::engine_handler!(HANDLER);

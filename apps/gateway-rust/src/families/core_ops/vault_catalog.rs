@@ -10,7 +10,8 @@ const NOTES: &str = "Managed by Orbit. Orbit overwrites changes made here and de
 pub(super) struct LedgerItem {
     source: String,
     cipher_id: String,
-    revision_date: String,
+    // Option: a row an older Gateway stored without a revision still reads.
+    revision_date: Option<String>,
     fingerprint: String,
 }
 
@@ -67,6 +68,7 @@ impl Cipher {
         username: &str,
         password: String,
         source: &str,
+        installation: &str,
     ) -> Self {
         let postgres = connection.driver == "pgsql";
         let port = connection
@@ -87,6 +89,7 @@ impl Cipher {
             ("password", password),
             ("tls", "disabled".into()),
             ("orbit.source", source.into()),
+            ("orbit.installation", installation.into()),
         ];
         Self {
             name,
@@ -121,9 +124,48 @@ impl Cipher {
     }
 }
 
+/// This Gateway's Vault installation ID: the marker field `orbit.installation` on every item it publishes, so a sync adopts only items
+/// this installation made. It is made once and kept, also across a teardown, so items kept by `vault:destroy --keep-items` stay adoptable.
+pub(super) async fn installation(tx: &mut AnyTransaction<'_>) -> laravel::Result<String> {
+    let key = "vault.installation_id";
+    let stored = tx
+        .query("select value from settings where scope_type='gateway' and scope_id=0 and key=?")
+        .bind(key)
+        .scalar::<String>()
+        .await?;
+    if let Some(stored) = stored.filter(|value| uuid::Uuid::parse_str(value).is_ok()) {
+        return Ok(stored);
+    }
+    let made = uuid::Uuid::new_v4().to_string();
+    let now = crate::engine::now();
+    tx.query("insert into settings (scope_type,scope_id,key,is_secret,value,created_at,updated_at)
+        values ('gateway',0,?,0,?,?,?) on conflict (scope_type,scope_id,key) do update set value=excluded.value, updated_at=excluded.updated_at")
+        .bind(key).bind(&made).bind(&now).bind(&now).statement().await?;
+    Ok(made)
+}
+
+/// The sources whose record still exists, complete or not. Sync removes an item only when its source is gone: an incomplete
+/// connection or user (no password, no host, another driver) keeps its item and ledger row.
+pub(super) async fn present(tx: &mut AnyTransaction<'_>) -> laravel::Result<Vec<String>> {
+    let connections = tx
+        .query("select id from database_connections order by id")
+        .select_as::<(i64,)>()
+        .await?;
+    let users = tx
+        .query("select id from database_users order by id")
+        .select_as::<(i64,)>()
+        .await?;
+    Ok(connections
+        .into_iter()
+        .map(|(id,)| format!("database-connection:{id}"))
+        .chain(users.into_iter().map(|(id,)| format!("database-user:{id}")))
+        .collect())
+}
+
 pub(super) async fn wanted(
     tx: &mut AnyTransaction<'_>,
     settings: &Value,
+    installation: &str,
 ) -> laravel::Result<Vec<Wanted>> {
     let key = std::env::var("APP_KEY")
         .map_err(|_| std::io::Error::other("Vault catalogue key unavailable"))?;
@@ -144,6 +186,7 @@ pub(super) async fn wanted(
                     username,
                     password,
                     &source,
+                    installation,
                 );
                 wanted.push(cipher.item(source, settings, key.as_bytes())?);
             }
@@ -166,7 +209,14 @@ pub(super) async fn wanted(
             }
             let source = format!("database-user:{}", user.id);
             let name = format!("{} ({})", connection.slug, user.username);
-            let cipher = Cipher::new(name, &connection, &user.username, password, &source);
+            let cipher = Cipher::new(
+                name,
+                &connection,
+                &user.username,
+                password,
+                &source,
+                installation,
+            );
             wanted.push(cipher.item(source, settings, key.as_bytes())?);
         }
     }

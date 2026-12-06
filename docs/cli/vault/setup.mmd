@@ -1,6 +1,6 @@
 sequenceDiagram
   %% Target design: ADR 0244 task, DECISIONS R2-R4 (Vaultwarden = human copy). docs/reference/vaultwarden.md.
-  %% Engine flow (phase 1): the Gateway's own Rust engine worker runs the setup with the pinned Bitwarden CLI (plan vault.setup.r1); no executor order and no Node target. Without the CLI or the plan, 409 vault.worker_unavailable before anything is recorded. No Swamp path.
+  %% Engine flow (phase 1): the Gateway's own Rust engine worker runs the setup with the pinned Bitwarden CLI (plan vault.setup.r1); no executor order and no Node target. Without the CLI or plan, 409 vault.worker_unavailable with details.reason when vault is selected in ORBIT_RUST_FAMILIES, or 409 vault.executor_unavailable without details.reason when it is off. Orbit records nothing and starts no Swamp run.
   %% status: draft
   %% command: vault:setup
   %% kind: vault.setup
@@ -23,7 +23,7 @@ sequenceDiagram
   %%> - the `vault` extension is on (`extension.disabled`); your Node has an access grant to the Gateway
   %%> - a JSON object with the six fields; the URL is an HTTPS origin on a `.orbit` host (`validation.failed`)
   %%> - one active Gateway Node (`vault.gateway_missing`)
-  %%> - the engine worker advertises the plan `vault.setup.r1` and runs the pinned CLI 2026.6.0 named by `ORBIT_RUST_VAULT_CLI`; otherwise `vault.worker_unavailable` (HTTP 409, `details.reason` `plan_unavailable` or `cli_unavailable`) before anything is recorded, with no Swamp fallback
+  %%> - the engine worker advertises the plan `vault.setup.r1` and runs the pinned CLI 2026.6.0 named by `ORBIT_RUST_VAULT_CLI`; without either, Orbit refuses with HTTP 409 before recording anything. With `vault` selected in `ORBIT_RUST_FAMILIES`, it returns `vault.worker_unavailable` with `details.reason` `plan_unavailable` or `cli_unavailable`. With the family off, it returns `vault.executor_unavailable` without `details.reason`
   %%> - no other setup, sync or teardown runs (`vault.sync_busy`)
   Note over GW: Record the Operation<br/>task #5167 · sealed snapshot
   %%> What it does:

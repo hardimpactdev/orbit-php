@@ -308,9 +308,6 @@ final readonly class StartSwampRun
 
     private function defer(Operation $operation, int $seconds): bool
     {
-        if (isset($operation->state['proof_child_start'])) {
-            return false;
-        }
         $deferred = DB::transaction(function () use ($operation): bool {
             $this->lock($operation);
             $count = is_int($operation->state['start_deferrals'] ?? null) ? $operation->state['start_deferrals'] : 0;

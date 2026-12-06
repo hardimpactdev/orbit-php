@@ -17,7 +17,6 @@ use laravel::{
 };
 use orbit_executor_core::action::Action;
 use orbit_nats::machine::{NodeCapabilities, Outcome};
-use sha2::{Digest, Sha256};
 
 use super::engine as worker;
 use serde::{Deserialize, Serialize};
@@ -115,7 +114,7 @@ pub(super) async fn admit(
         let volume = format!("orbit-{}-data", input.slug);
         let ports: Vec<_> = endpoints.iter().map(|endpoint| format!("{endpoint}:6379")).collect();
         let config = runtime_config(&volume, &ports);
-        let spec = spec_hash(&config, input.node_id);
+        let spec = spec_hash(&config, input.node_id)?;
         let mut random = [0u8; 24];
         getrandom::fill(&mut random).map_err(|_| intent_invalid())?;
         let password = laravel::crypt::encrypt_string(&hex::encode(random)).map_err(|_| intent_invalid())?;
@@ -660,13 +659,13 @@ fn runtime_config(volume: &str, ports: &[String]) -> String {
     .expect("runtime config contains only JSON primitives")
 }
 
-fn spec_hash(config: &str, node: i64) -> String {
+fn spec_hash(config: &str, node: i64) -> laravel::Result<String> {
     let health = serde_json::to_string(&HEALTH_ARGUMENTS).expect("fixed health arguments");
     // Match the PHP renderer's field order and JSON_UNESCAPED_SLASHES.
     let spec = format!(
         r#"{{"runtime_config":{config},"working_directory":"/data","restart_policy":"unless-stopped","node_id":{node},"healthcheck_arguments":{health}}}"#
     );
-    hex::encode(Sha256::digest(spec.as_bytes()))
+    crate::process_admission::digest::spec(spec.as_bytes())
 }
 
 fn approved_digest(node: i64) -> Option<String> {

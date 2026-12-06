@@ -26,6 +26,9 @@ struct AuthorizedKey {
     path: String,
     owner: Owner,
     key: String,
+    /// `absent` (feature `ssh.authorized_key.ensure_absent`) removes the key; without it the key is appended.
+    #[serde(default)]
+    state: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -85,7 +88,12 @@ pub fn authorized_key_ensure(
     system: &impl System,
     input: &serde_json::Value,
 ) -> Result<u32, Failure> {
-    let AuthorizedKey { path, owner, key } = object(input)?;
+    let AuthorizedKey { path, owner, key, state } = object(input)?;
+    let absent = match state.as_deref() {
+        None => false,
+        Some("absent") => true,
+        Some(_) => return Err(invalid("authorized key state: absent")),
+    };
     if !bounded(&path)
         || !owner.valid()
         || key.len() > 2048
@@ -118,6 +126,9 @@ pub fn authorized_key_ensure(
         if ids.uid != requested.uid || ids.gid != requested.gid || !ssh_mode(ids.mode) {
             return Err(conflict());
         }
+        if absent {
+            return remove_key(system, &entry, old, ids, identity, failed);
+        }
         if old.bytes.split(|&byte| byte == b'\n').any(|line| {
             // Comments may use a legacy encoding. The key fields themselves are ASCII.
             let line = String::from_utf8_lossy(line);
@@ -129,6 +140,10 @@ pub fn authorized_key_ensure(
         if !bytes.is_empty() && !bytes.ends_with(b"\n") {
             bytes.push(b'\n');
         }
+    }
+    if absent {
+        // No file holds no key: nothing to remove.
+        return Ok(0);
     }
     bytes.extend_from_slice(key.as_bytes());
     bytes.push(b'\n');
@@ -144,6 +159,33 @@ pub fn authorized_key_ensure(
         MAX_KEYS,
         failed,
     )
+}
+
+/// Removes every line that holds `identity`, also behind an options prefix, and keeps every other byte, the owner and the
+/// mode. Answers the count of lines removed: 0 when none held it.
+fn remove_key(
+    system: &impl System,
+    entry: &Entry,
+    old: &Snapshot,
+    ids: Ids,
+    identity: (&str, &str),
+    failed: impl Fn() -> Failure,
+) -> Result<u32, Failure> {
+    let mut removed = 0u32;
+    let mut bytes = Vec::with_capacity(old.bytes.len());
+    for line in old.bytes.split_inclusive(|&byte| byte == b'\n') {
+        let text = String::from_utf8_lossy(line);
+        if has_identity(text.trim(), identity) {
+            removed += 1;
+        } else {
+            bytes.extend_from_slice(line);
+        }
+    }
+    if removed == 0 {
+        return Ok(0);
+    }
+    replace(system, entry, Some(old), ids, &bytes, MAX_KEYS, failed)?;
+    Ok(removed)
 }
 
 fn ssh_mode(mode: u32) -> bool {

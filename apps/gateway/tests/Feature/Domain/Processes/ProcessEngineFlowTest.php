@@ -434,7 +434,8 @@ it('enables the process family on app-dev only, from the agent that knows it', f
 
     expect($intent('0.31.0', RoleName::AppDev)['enabled'])->toBe("firewall\ninstance\npower\nprocess\nproof\nroute\n")
         ->and($intent('0.30.0', RoleName::AppDev)['enabled'])->toBe("firewall\ninstance\npower\nproof\nroute\n")
-        ->and($intent('0.31.0', RoleName::AppProd)['enabled'])->toBe("firewall\nproof\n");
+        // app-prod runs no Process on the executor; its production clone families start with `route` at this delivery.
+        ->and($intent('0.31.0', RoleName::AppProd)['enabled'])->toBe("firewall\nproof\nroute\n");
 });
 
 it('binds the run with its Process lock and fences competing Operations on both engines until a terminal receipt', function (): void {

@@ -4,12 +4,11 @@ sidebarTitle: "project:maintenance:inspect"
 description: "Inspect a Project's default branch for dependency updates and advisories, without a clone."
 ---
 
-Inspect the default branch of a Project with [dependency maintenance](/reference/projects#maintenance) on. Orbit reads the blob SHAs of its manifests and lockfiles, reads again only the files that changed, and compares the installed packages with Packagist, npm and their advisories. It stores what it found for the Project. Without `--open`, nothing is created; with `--open`, the Gateway also opens one update task group for every eligible major and advisory fix together. The hourly maintenance Schedule inspects each opted-in Project the same way, with `--open`.
+Inspect the default branch of a Project with [dependency maintenance](/reference/projects#maintenance) on. The Gateway reads the blob SHAs of its manifests and lockfiles, reads again only the files that changed, and compares the installed packages with Packagist, npm and their advisories. It stores what it found for the Project and creates nothing. The hourly maintenance Schedule inspects each opted-in Project the same way.
 
 ```bash
 orbit project:maintenance:inspect <project> [--open] [--idempotency-key=KEY] [--json]
 orbit project:maintenance:inspect 46
-orbit project:maintenance:inspect 46 --open
 ```
 
 | Argument | Required | Meaning |
@@ -18,10 +17,19 @@ orbit project:maintenance:inspect 46 --open
 
 | Option | Meaning |
 | --- | --- |
-| `--open` | Open the update task group for the eligible updates. It also asks the registries at once instead of waiting for the daily check. |
+| `--open` | Open the update task group for the eligible updates. Refused for now with `project.open_unavailable` (409); nothing is recorded. |
 | `--idempotency-key=KEY` | Reuse a key to retry this operation start. |
 
-A Project with maintenance off returns `project.maintenance_disabled`. The task result names the inspected commit, how many sources changed, and how many targets and blocked findings the inspection holds. A failed step leaves the stored inspection as it was.
+The task result names the inspected commit, how many sources changed, and how many targets and blocked findings the inspection holds. A failed inspection leaves the stored one as it was.
+
+| Code | Status | When |
+| --- | --- | --- |
+| `project.maintenance_disabled` | 409 | Maintenance is off for the Project. Nothing is recorded. |
+| `project.open_unavailable` | 409 | `--open` was passed. Nothing is recorded. |
+| `project.executor_unavailable` | 409 | The Gateway's engine worker cannot run the inspection now, or its [forge origins](/reference/gateway-environment#forge-and-registry-origins) are invalid. Nothing is recorded. |
+| `project.maintenance_not_configured` | task fails | The checked-in policy (`projects.json`) does not name the Project with its repository, branch and check. |
+| `operation.github_token_unavailable` | task fails | The Gateway has no GitHub App credentials, or the App cannot mint a read token for the repository. |
+| `project.scan_failed` | task fails | A forge or registry read failed, a lockfile could not be read, or the Git tree is too large for one answer. |
 
 ## How it works
 

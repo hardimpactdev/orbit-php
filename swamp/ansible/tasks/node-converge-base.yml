@@ -55,6 +55,15 @@
 - name: Reconcile the system bus
   when: *manual_only
   ansible.builtin.import_tasks: node-system-bus.yml
+# A crash-looping agent (Restart=always) can use up systemd's start limit, so the start or restart below would fail with
+# start-limit-hit and a converge could not repair the agent. reset-failed clears the failed state and the start limit; a unit
+# that systemd has not loaded yet (a first install before the reload) has neither.
+- name: Clear the agent's failed state and start limit
+  when: *manual_only
+  ansible.builtin.command: { argv: [systemctl, reset-failed, orbit-agent.service] }
+  register: agent_reset_failed
+  changed_when: false
+  failed_when: agent_reset_failed.rc != 0 and 'not loaded' not in agent_reset_failed.stderr
 - name: Start the agent and restart only for managed changes
   when: *manual_only
   ansible.builtin.systemd:
