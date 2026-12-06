@@ -28,6 +28,7 @@ use App\Models\OperationEngineStep;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Tests\Support\InstancePool;
 use Tests\Support\SwampNodeFixture;
 
 uses(LazilyRefreshDatabase::class);
@@ -35,6 +36,7 @@ require_once __DIR__.'/ContainerInstanceHelpers.php';
 
 beforeEach(function (): void {
     Queue::fake();
+    InstancePool::answer();
     Http::preventStrayRequests();
 });
 

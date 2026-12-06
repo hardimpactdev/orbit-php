@@ -41,6 +41,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Laravel\Mcp\Request as McpRequest;
+use Tests\Support\InstancePool;
 use Tests\Support\RustExecutorFixture;
 
 uses(LazilyRefreshDatabase::class);
@@ -854,6 +855,7 @@ it('reserves the service Nodes registered Database server port even for a differ
 });
 
 it('keeps a nested-fleet container\'s inner fleet in its bypass beside a remote Node service, at create and at detach', function (): void {
+    InstancePool::answer();
     $node = containerDefaultNode();
     $node->update(['settings' => [...($node->settings ?? []), 'nested_fleet' => true]]);
     $project = containerDefaultProject();
