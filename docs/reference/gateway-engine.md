@@ -247,7 +247,7 @@ Rust records the Operation and native workflow start together. The Gateway worke
 
 ## Task checks
 
-PHP admits `tasks.check` and binds a receipt plan (`tasks.check.r1`) for a baseline check of a task copy. It does so only when the Node has the [task check actions](/reference/executor#task-check-reads). Any other check shape runs through Swamp. [Baseline check](/reference/tasks#baseline-check)
+PHP admits `tasks.check` and binds a receipt plan (`tasks.check.r1`) for a baseline check of a task copy. The Node needs the [task check actions](/reference/executor#task-check-reads). A check that neither this plan nor the handoff plan can run answers 409 `tasks.executor_unavailable`; no check runs through Swamp. [Baseline check](/reference/tasks#baseline-check)
 
 The worker runs the steps in order:
 

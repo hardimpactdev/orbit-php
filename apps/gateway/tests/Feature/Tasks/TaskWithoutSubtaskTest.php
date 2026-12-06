@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Actions\Tasks\CreateTaskGroupAction;
+use App\Data\Tasks\StartTaskCheckData;
 use App\Domain\Extensions\ExtensionStore;
 use App\Domain\Instances\ContainerModelRoute;
 use App\Domain\Instances\InstanceRuntimePowerState;
@@ -13,6 +14,8 @@ use App\Domain\Projects\ProjectMaintenanceProjection;
 use App\Domain\Tasks\AssistanceKind;
 use App\Domain\Tasks\DeliverablePathRepository;
 use App\Domain\Tasks\TaskAssistance;
+use App\Domain\Tasks\TaskCheckIntent;
+use App\Domain\Tasks\TaskCheckKind;
 use App\Domain\Tasks\TaskCheckProjection;
 use App\Domain\Tasks\TaskCheckStatus;
 use App\Domain\Tasks\TaskStatus;
@@ -36,6 +39,7 @@ use App\Models\TaskCheck;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Tests\TestCase;
 
 uses(LazilyRefreshDatabase::class);
 
@@ -139,9 +143,24 @@ function soloCheckEnded(Operation $check, string $outcome): void
         'head' => str_repeat('d', 40), 'tree' => str_repeat('e', 40), 'changed_paths' => [], 'failed_step' => null, 'evidence' => null,
         'subtask_start_commit' => str_repeat('c', 40), 'check_id' => $input['check_id'], 'group_id' => $input['group_id'], 'subtask' => $input['subtask'],
         'phase' => $input['phase'], 'deliverables' => [], 'commit' => str_repeat('d', 40), 'ci' => null];
-    $check->forceFill(['status' => OperationStatus::Running, 'state' => ['swamp_run_id' => 'run-check']])->save();
+    $check->forceFill(['status' => OperationStatus::Running, 'state' => ['swamp_run_id' => 'run-check',
+        'engine' => ['owner' => 'rust', 'receipt_plan' => ['kind' => 'tasks.check']]]])->save();
     app(TaskCheckProjection::class)->apply($check->refresh(), ['run_id' => 'run-check', 'status' => 'succeeded', 'started_at' => now()->subMinute()->toIso8601String(),
-        'finished_at' => now()->toIso8601String(), 'result' => ['instance_receipt' => ['result_json' => json_encode($receipt, JSON_THROW_ON_ERROR)]]]);
+        'finished_at' => now()->toIso8601String(), 'result' => $receipt]);
+}
+
+/**
+ * A check of the task by its own id. The test Node has no executor actions, so the API answers 409 after it found the work and
+ * recorded nothing; the check then runs as admission binds it on a Node that has them.
+ */
+function soloCheck(TestCase $test, int $id, TaskCheckKind $phase): Operation
+{
+    $test->postJson("/api/v1/tasks/{$id}/check", ['phase' => $phase->value])->assertConflict()->assertJsonPath('error.code', 'tasks.executor_unavailable');
+    $group = Task::topLevel()->findOrFail($id);
+    $intent = app(TaskCheckIntent::class)->capture($group, new StartTaskCheckData($group->tasks()->sole()->id, $phase));
+
+    return Operation::query()->create(['kind' => 'tasks.check', 'target_type' => 'task_group', 'target_id' => $id,
+        'node_id' => $intent['node_id'], 'status' => OperationStatus::Queued, 'input' => $intent, 'state' => []]);
 }
 
 /** The implementer turn's run ended done in T3 thread THREAD. */
@@ -169,9 +188,7 @@ it('creates a task with deliverables and no subtask, and takes it by its own id 
     $start = $this->withHeader('Idempotency-Key', 'solo-start')->postJson("/api/v1/tasks/{$id}/start")->assertStatus(202)->json('data.id');
     soloCopyFinished(Operation::query()->findOrFail($start));
 
-    $baseline = $this->withHeader('Idempotency-Key', 'solo-baseline')->postJson("/api/v1/tasks/{$id}/check", ['phase' => 'baseline'])
-        ->assertStatus(202)->assertJsonPath('data.kind', 'tasks.check')->json('data.id');
-    $baseline = Operation::query()->findOrFail($baseline);
+    $baseline = soloCheck($this, $id, TaskCheckKind::Baseline);
     expect($baseline->input['subtask'])->toBe($work->id)->and($baseline->target_id)->toBe($id);
     soloCheckEnded($baseline, 'passed');
 
@@ -185,8 +202,7 @@ it('creates a task with deliverables and no subtask, and takes it by its own id 
         ->not->toContain('subtask');
     expect(soloTurnEnded($turn, 'mcp:1')->status)->toBe(OperationStatus::Succeeded);
 
-    $failed = $this->withHeader('Idempotency-Key', 'solo-handoff-1')->postJson("/api/v1/tasks/{$id}/check", ['phase' => 'handoff'])->assertStatus(202)->json('data.id');
-    $failed = Operation::query()->findOrFail($failed);
+    $failed = soloCheck($this, $id, TaskCheckKind::Handoff);
     expect($failed->input['deliverables'])->toBe([soloDeliverables()[0], [...soloDeliverables()[1], 'fails_on_base' => false]]);
     soloCheckEnded($failed, 'failed');
 
@@ -195,8 +211,7 @@ it('creates a task with deliverables and no subtask, and takes it by its own id 
         ->assertJsonPath('data.work.deliverables', [soloDeliverables()[1]])->assertJsonPath('data.subtasks', []);
     expect($work->refresh()->copy_correction_check_id)->toBe($failed->input['check_id']);
 
-    $handoff = $this->withHeader('Idempotency-Key', 'solo-handoff-2')->postJson("/api/v1/tasks/{$id}/check", ['phase' => 'handoff'])->assertStatus(202)->json('data.id');
-    $handoff = Operation::query()->findOrFail($handoff);
+    $handoff = soloCheck($this, $id, TaskCheckKind::Handoff);
     expect($handoff->input['deliverables'])->toBe([[...soloDeliverables()[1], 'fails_on_base' => false]]);
     soloCheckEnded($handoff, 'passed');
 

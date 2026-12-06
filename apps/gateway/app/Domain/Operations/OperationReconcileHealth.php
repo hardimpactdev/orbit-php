@@ -7,7 +7,6 @@ namespace App\Domain\Operations;
 use App\Actions\Operations\ExpireOperationAction;
 use App\Domain\InstanceMigration\InstanceMigrateProjection;
 use App\Domain\Proof\ProofRunSettlement;
-use App\Domain\Tasks\TaskCheckProjection;
 use App\Models\Operation;
 use App\Models\ProblemCollectorState;
 use Carbon\CarbonImmutable;
@@ -38,10 +37,6 @@ final class OperationReconcileHealth
         try {
             $operation = $operation->refresh();
             if ($operation->status->terminal() && ! ExpireOperationAction::awaitsSettlement($operation) && ! InstanceMigrateProjection::unsettled($operation)) {
-                return;
-            }
-            // A check whose root succeeded stays running by design while hosted CI is pending. A failed projection is no such wait.
-            if ($projected && TaskCheckProjection::awaitsHostedCi($operation)) {
                 return;
             }
         } catch (Throwable) {

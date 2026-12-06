@@ -1996,7 +1996,7 @@ describe('a stop of a subtask in a copy', function (): void {
         finishedCopy($group, startCopy($group));
         $subtask = $group->tasks()->firstOrFail();
         copyTurnEnded(copyTurn($group), 'succeeded', copyTurnDone('mcp:1'));
-        app(TaskCheckIntent::class)->start($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', null);
+        app(TaskCheckIntent::class)->capture($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff));
         $check = $subtask->checks()->sole();
         expect($check->status)->toBe(TaskCheckStatus::Running)->and($check->pid)->toBe(0);
 
@@ -2034,9 +2034,9 @@ describe('a baseline check of a copy group', function (): void {
         $copy->runtime->update(['power_state' => InstanceRuntimePowerState::Running]);
         $subtask = $group->tasks()->firstOrFail();
 
-        $check = app(TaskCheckIntent::class)->start($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Baseline), 'test', null);
+        $intent = app(TaskCheckIntent::class)->capture($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Baseline));
 
-        expect($check->kind)->toBe('tasks.check')
+        expect($intent['phase'])->toBe('baseline')
             ->and($subtask->refresh()->subtask_start_commit)->toBeNull()
             ->and($subtask->checks()->sole()->only(['pid', 'process_started', 'head_before']))->toBe(['pid' => 0, 'process_started' => '', 'head_before' => '']);
     });
@@ -3593,7 +3593,7 @@ describe('a turn of a group that owns a copy', function (): void {
         // The stopped run holds nothing: a new thread and a check are admitted.
         $fresh = copyTurn($group, ['thread' => 'new']);
         copyTurnEnded($fresh, 'succeeded', copyTurnDone('mcp:2'));
-        expect(app(TaskCheckIntent::class)->start($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', null)->kind)->toBe('tasks.check');
+        expect(app(TaskCheckIntent::class)->capture($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff))['phase'])->toBe('handoff');
     });
 
     it('keeps a thread\'s question when the turn that would answer it launched nothing', function (): void {
@@ -3667,7 +3667,7 @@ describe('a turn of a group that owns a copy', function (): void {
         $next = copyTurn($group, ['prompt' => 'Blue.']);
         expect(array_column($next->input['turn']['settle'], 'operation_id'))->toBe([$held->id]);
         copyTurnEnded($next, 'succeeded', [...copyTurnDone('mcp:1'), 'settled' => [$held->id]]);
-        expect(app(TaskCheckIntent::class)->start($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff), 'test', null)->kind)->toBe('tasks.check');
+        expect(app(TaskCheckIntent::class)->capture($group->refresh(), new StartTaskCheckData($subtask->id, TaskCheckKind::Handoff))['phase'])->toBe('handoff');
     })->with(['tasks.copy_question_unstopped', 'tasks.copy_question_unread']);
 
     it('names the provider instance, the model and the effort the thread started with in the turn\'s result, and continues the thread at the new effort when only effort changes', function (): void {

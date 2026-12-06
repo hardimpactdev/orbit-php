@@ -2,14 +2,13 @@
 
 declare(strict_types=1);
 
-use App\Domain\Operations\DirectOperation;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\AgentView\WebSocketClient;
 use App\Infrastructure\AgentView\WebSocketEndpoint;
 use App\Infrastructure\Swamp\SwampCommandStep;
 use App\Infrastructure\Swamp\SwampConnection;
 
-const COLLECTOR_WORKFLOW = '4a2d9dd5-9f83-41d4-b8df-8e46367ed230';
+const COLLECTOR_DATA = 'collector-data';
 
 /** A read connection that answers each request with the reply the test names for its type. */
 function collectorSocket(array $replies): WebSocketClient
@@ -71,18 +70,14 @@ function collectorRun(?string $stdout): array
 function terminalRows(array $run): array
 {
     $step = app(SwampCommandStep::class);
-    $selector = app(DirectOperation::class)->scheduledResultDefinitions()[COLLECTOR_WORKFLOW]['terminal_result'];
+    // A terminal selector that names the behavior whose data artifact holds the collector output.
+    $selector = ['job' => 'checks', 'step' => 'collect', 'data' => COLLECTOR_DATA];
     $method = new ReflectionMethod($step, 'terminalOutput');
 
     return $method->invoke($step, $run, $selector);
 }
 
 afterEach(fn () => app(SwampConnection::class)->release());
-
-it('names the behavior that holds the collector output in the check declaration', function (): void {
-    expect(app(DirectOperation::class)->scheduledResultDefinitions()[COLLECTOR_WORKFLOW]['terminal_result'])
-        ->toBe(['job' => 'checks', 'step' => 'collect', 'data' => 'task-check-ci-data']);
-});
 
 it('reads the rows from the data artifact when the run history did not inline the step output', function (): void {
     $rows = '{"checks":[{"operation_id":11153,"node_id":625,"kind":"tasks.check","root_run_id":"986bc349-54dc-4dea-9f22-76e3353d1c81","status":"succeeded","result":{"outcome":"passed"}}]}';
@@ -92,7 +87,7 @@ it('reads the rows from the data artifact when the run history did not inline th
 
     expect($result['checks'][0]['operation_id'])->toBe(11153)
         ->and($socket->frames[0]['type'])->toBe('data.get')
-        ->and($socket->frames[0]['payload'])->toBe(['modelIdOrName' => 'task-check-ci-data', 'dataName' => 'output', 'version' => 22]);
+        ->and($socket->frames[0]['payload'])->toBe(['modelIdOrName' => COLLECTOR_DATA, 'dataName' => 'output', 'version' => 22]);
 });
 
 it('reads no artifact when the run history inlined the output', function (): void {

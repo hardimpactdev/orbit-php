@@ -121,34 +121,6 @@ class CopyExportTest(unittest.TestCase):
         self.phase('export', intent=bad, ok=False)
 
 
-class CopyCheckTest(unittest.TestCase):
-    """The container check child, on the check harness."""
-
-    setUp = base.CheckHarness.setUp
-    git = base.CheckHarness.git
-    phase = base.CheckHarness.phase
-    cel = base.CheckHarness.cel
-    ran = base.CheckHarness.ran
-    write_input = base.CheckHarness.write_input
-    ansible_intent = base.CheckHarness.ansible_intent
-    behavior = base.CheckHarness.behavior
-    run_phase = base.CheckHarness.run_phase
-    evidence = base.CheckHarness.evidence
-    checked = base.CheckHarness.checked
-    finished = base.CheckHarness.finished
-
-    def test_the_candidate_holds_no_environment_file_that_the_create_excluded(self):
-        # As the create leaves a copy: the .env Orbit wrote, and its line in info/exclude; the Project's .gitignore does not name it.
-        (self.checkout / '.env').write_text('APP_KEY=base64:not-a-real-key\n')
-        with (self.checkout / '.git/info/exclude').open('a') as stream:
-            stream.write('/.env\n')
-        _, local = self.checked()
-        self.assertEqual(local['outcome'], 'passed', local)
-        candidate, _ = self.finished()
-        self.assertNotIn('.env', self.git('ls-tree', '-r', '--name-only', candidate['commit']).splitlines())
-        self.assertEqual((self.checkout / '.env').read_text(), 'APP_KEY=base64:not-a-real-key\n')
-
-
 PUBLISH = ROOT / 'workflows/workflow-operation-task-publish.yaml'
 
 

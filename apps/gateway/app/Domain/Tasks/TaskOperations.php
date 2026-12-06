@@ -146,8 +146,11 @@ final readonly class TaskOperations
     /** @return Builder<Operation> */
     private function holders(Task $group): Builder
     {
+        // A kind that runs only as a receipt plan, such as the task check, holds its group too.
+        $direct = app(DirectOperation::class);
+
         return Operation::query()->exceptCancelWait()->where('target_type', OperationKinds::TaskGroupTarget)->where('target_id', $group->id)
-            ->whereIn('kind', array_keys(app(DirectOperation::class)->definitions()))
+            ->whereIn('kind', [...array_keys($direct->definitions()), ...$direct->receiptKinds()])
             ->whereNotIn('status', OperationStatus::terminalValues());
     }
 }
