@@ -188,8 +188,8 @@ cases:
     covers: [fails-on-base]
     summary: >-
       A handoff check whose command deliverables must fail on the start tree. The start tree is exported, staged with the copy's
-      installed dependencies and run in its own unit before each head run. The deliverable that needs a file the start lacks (the
-      Project command writes it on the head) fails there and passes on the head; the one that passes on the start too fails with
+      installed dependencies and run in its own unit before each head run. The deliverable that needs the copy's ignored .env (the
+      start tree, a git archive, lacks it) fails there and passes on the head; the one that passes on the start too fails with
       Swamp's reason, so the check settles failed and makes no commit.
     timeout: 1800
     setup:
@@ -199,10 +199,10 @@ cases:
       - api: {method: POST, path: ai-router/task-guard, body: {}, key: check-proof-b-guard, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
       - api: {method: POST, path: extensions/tasks/enable, body: {}, expect: {status: 200}}
       - api: {method: GET, path: projects, save: {"data[slug=webtest].id": project}, expect: {status: 200}}
-      # The head has files the start tree lacks: the Project command writes them before the deliverables run. Only the test file
-      # under tests/ is overlaid onto the start (admission takes only a test file, admitted by the created file deliverable), so
-      # base-proof.txt at the root stays missing there.
-      - api: {method: PATCH, path: "projects/${project}", body: {task_check: "echo base-proof > base-proof.txt; mkdir -p tests; echo overlay > tests/base-proof.txt"}, expect: {status: 200}}
+      # A started group is gated, so no command may change the tree. The difference is the copy's .env: Orbit wrote it and Git
+      # ignores it, so the start tree (a git archive of the start commit) lacks it, while the installed vendor or node_modules
+      # are staged onto both. The overlay is a test file the start tree already holds, as admission requires.
+      - api: {method: PATCH, path: "projects/${project}", body: {task_check: "true"}, expect: {status: 200}}
       - api:
           method: POST
           path: tasks
@@ -213,9 +213,8 @@ cases:
             orchestration: external
             brief: "**Problem:**\n- The proof needs deliverables that must fail on the start tree.\n\n**Expected outcome:**\n- The base runs decide each deliverable.\n\n**Guardrails:**\n- Decided: proof only; no change lands."
             deliverables:
-              - {id: needs-head, type: command, description: Fails on the start., command: "test -f base-proof.txt && { test -d vendor || test -d node_modules; }", fails_on_base: true, paths: [tests/base-proof.txt]}
-              - {id: passes-anyway, type: command, description: Passes on the start too., command: "test -f tests/base-proof.txt", fails_on_base: true, paths: [tests/base-proof.txt]}
-              - {id: overlay-file, type: file, description: The overlaid test file., path: tests/base-proof.txt, change: created}
+              - {id: needs-head, type: command, description: Fails on the start., command: "test -f .env && { test -d vendor || test -d node_modules; }", fails_on_base: true, paths: [tests/TestCase.php]}
+              - {id: passes-anyway, type: command, description: Passes on the start too., command: "test -f tests/TestCase.php", fails_on_base: true, paths: [tests/TestCase.php]}
           save: {data.id: group}
           expect: {status: 201}
       - api: {method: POST, path: "tasks/${group}/start", body: {}, key: check-base-start, expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: kind, equals: instance.create}]}}
