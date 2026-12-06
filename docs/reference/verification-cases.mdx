@@ -82,7 +82,7 @@ The `metrics-exporters` batch of `metrics:exporter:enable` acts on two members o
 1. `metrics_fixture` runs on app-prod, as for `metrics:credentials`, so app-prod's executor runs the `host` and `docker` families.
 2. In the same step, its `converge` list runs `node:converge --base` on app-dev and the gateway Node (`fleet.base_converge`), so both members' executors run the `host` family. One step keeps both inside the batch setup's deadline.
 
-Metrics enable selects both members by their roles, so Swamp installed their exporters before the cases run. The cases run in file order on that one fleet. The nested gateway Node cannot run Docker yet, so it is a member here, not the Metrics Node.
+Metrics enable selects both members by their roles, so Swamp installed their exporters before the cases run. The cases share one fleet. The runner schedules cases that hold the fleet after those that can share it. The foreign drop-in case runs last in this batch. The nested gateway Node is a member here and app-prod is the Metrics Node.
 
 The Metrics Node's rules allow its WireGuard address, so the cases name it as `${app-prod.wg}`: the address the Gateway records for the Node, not its proof-bridge source (`${app-prod.src}`).
 
@@ -259,7 +259,8 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `grafana_credential` | `setup` | Keep the active Grafana password under the name `save` for a later `grafana_login`. It stays in memory, never in the evidence. |
 | `exporter_disable_events` | `setup` | Subscribe to Reverb's fleet channel and follow each created exporter-disable Operation on its private channel. |
 | `exporter_disable_facts` | `setup`, `expect` | Read the package, preference, install record and, for an Operation, its Rust owner, receipt Nodes and timestamps. |
-| `exporter_disable_input` | `setup`, `act` | Supply a labelled case input. Preinstall an operator-managed service, plant an exact tagged allow from a previous Metrics installation, or rename or pause the running scraper for a controlled failure. |
+| `exporter_disable_input` | `setup`, `act` | Supply a labelled case input. Preinstall an operator-managed service or rename or pause the running scraper for a controlled failure. |
+| `exporter_legacy_fpm_rules` | `setup` | Plant the old FPM allow and deny for `address` on `on`. The allow uses the Metrics Node's `source` address. The enable case checks that both disappear while FPM metrics are inactive. |
 | `grafana_down`, `grafana_up` | `setup`; `act` | Case input, an outside fault: stop the Grafana container of the Metrics Node `on` (`grafana_down`, runs alone; the cleanup starts it again), or start it again and wait for its health check (`grafana_up`). |
 | `grafana_login` | `setup`, `expect` | Log in to the Grafana of the Metrics Node `on` from the Gateway Node with a kept `password` or the `current` stored one. `expect: admin` wants HTTP 200, `refused` HTTP 401. The password reaches curl on stdin, never argv or the evidence. |
 | `metrics_fixture` | Batch setup | The [Metrics fixture](#the-metrics-fixture) on `on`. `converge` names more Nodes the fixture base-converges after the role (Metrics exporter members). `enabled: false` stops after the family selection and the recipient enrollment, for the cases of a Gateway without a Metrics role. |

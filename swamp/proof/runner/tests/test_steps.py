@@ -586,6 +586,13 @@ class StepTest(unittest.TestCase):
         self.fleet.ufw['app-dev'].append(self.fleet.ufw['app-dev'][1])
         self.assertIn('appears 2 times', steps.ufw(self.run, {'on': 'app-dev', 'rows': [allow]})[0])
 
+    def test_ufw_reads_tagged_rules_when_the_destination_fills_its_column(self):
+        output = '[ 9] 10.45.0.1 9100/tcp on orbit ALLOW IN    10.45.0.3                  # orbit:metrics-node-exporter\n'
+        rule = {'to': '10.45.0.1 9100/tcp on orbit', 'action': 'ALLOW', 'from': '10.45.0.3', 'comment': 'orbit:metrics-node-exporter'}
+        with patch.object(self.fleet, 'sh', return_value=completed(out=output)):
+            self.assertEqual(steps.ufw(self.run, {'on': 'app-dev', 'family': 4, 'rows': [rule]}), [])
+            self.assertIn('is present', steps.ufw(self.run, {'on': 'app-dev', 'family': 4, 'rows': [], 'absent': [rule]})[0])
+
     def test_partial_application_requires_each_allow_above_deny_without_ordering_the_allows(self):
         port = self.blocked_port()
         steps.ufw_rule(self.run, {'as': 'existing', 'on': 'app-dev', 'action': 'allow', 'proto': 'tcp',
