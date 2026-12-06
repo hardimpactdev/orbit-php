@@ -20,6 +20,8 @@ The Git capability report includes `git.bundle.from_guest` for bounded guest exp
 
 The Gateway selects the [receipt-bound Tool and Router plans](/reference/gateway-engine#receipt-bound-tool-and-router-plans) only for Nodes whose executor reports the actions and optional inputs each plan uses. A Conn Server dry run also needs the Node system bus to expose systemd’s loaded service command to the executor. See [the ExecStart read contract](/reference/executor#systemdunitread-and-restart-parity).
 
+[Database Server creation](/reference/database-servers#create-a-server) checks the Node's Docker and host actions and the registered database recipient before it records an Operation.
+
 The executor can check the first rule of a guest nftables output chain and add a local guest account to a supplementary group. It verifies the named account and group's numeric IDs before changing membership. [Action primitives](/reference/executor#action-primitives)
 
 The executor's authenticated PostgreSQL and Valkey actions connect inside the named Docker run. They use a separate Node encryption key for inbound credentials. The Gateway signing key verifies order authority. The Valkey endpoint probe checks Docker's published TCP binding for the named run and sends PING over a fresh unauthenticated socket. [Database actions bound to a container run](/reference/executor#database-actions-bound-to-a-container-run)

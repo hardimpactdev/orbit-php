@@ -174,6 +174,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `conn.pairing.issue` | One pairing link of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
 | `conn.project.ensure` | One project of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
 | `conn.session.issue` | One session of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
+| `database.admin.login.read` | Verify the built-in MySQL or PostgreSQL administrator login at the exact published run | Built | |
 | `database.dump.load.read` | One dump load that `database.dump.load.start` began, read only: running, its final counts, or lost | Built ([contract](#managed-database-import)) | The poll of `database.import` |
 | `database.dump.load.start` | Open a caller's dump as the Node's SSH user and start loading it as the owner into one empty PostgreSQL or MySQL database on one exact run | Built ([contract](#managed-database-import)) | The load of `database.import` |
 | `database.login.read` | The password login of one owner over TCP on one exact PostgreSQL or MySQL run, which must refuse a wrong password first | Built ([contract](#managed-database-creation)) | The owner check of the `operation-database-create` workflow |
@@ -227,7 +228,6 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `firewall.policy.apply` | A Node's whole firewall policy as one `inet` nftables table, loaded in one atomic netlink batch behind a fixed lockout floor; enforce or shadow; optionally pending until confirmed | Built; [its contract](#the-nftables-policy) | `ufw.ensure_rule` and the ufw writes of roles, Instances and converge, once the Gateway sends whole policies (phase 1, PR 1b and 2) |
 | `firewall.policy.confirm` | One pending policy generation, promoted to applied | Built; [its contract](#the-nftables-policy) | |
 | `firewall.policy.read` | That table read back: its identity, rule comments, would-drop flows and lifecycle state, read only | Built; [its contract](#the-nftables-policy) | `ufw.rule.list` and the agent's `ufw` fact |
-| `firewall.policy.rules.remove` | A scoped removal of exact input rules from a settled native policy, with guarded retention checks and live readback | Built; [its contract](#the-nftables-policy) | Route withdrawal of unused native openings |
 | `git.blob.read` | A UTF-8 byte range from one regular blob at a full commit ID | Built ([contract](#read-a-blob-at-a-pinned-commit)) | Retained Gateway release compatibility reads |
 | `git.bundle.ensure` | One bundle file of one ref, written on the Node from a local or guest repository | Built ([the git family](#the-git-family)) | The bundle export of `instance.sync_base` |
 | `git.checkout` | The branch of one work tree: checked out, renamed, reset or cleaned | Built | `instance.checkout`, the branch rename of `instance.names` |
@@ -361,6 +361,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `ufw.rule.list` | The ufw rules whose comment starts with one prefix, or which carry no comment when the prefix is empty. Results are typed or flagged unaddressable, read only | Built; [its contract](#the-firewall-family) | The rule list of `instance.destroy` |
 | `user.tty.read` | Whether one session or one tty is active, read only | Built | The session and tty a restart reads on a service's processes |
 | `valkey.acl_file.create` | Exclusively publish a sealed initial Valkey ACL in an empty dedicated volume | Built | |
+| `valkey.acl_file.ensure` | Publish a managed Valkey ACL and reconcile its exact live run | Built | |
 | `valkey.acl_user.ensure` | One Valkey default ACL user and its persisted entry | Built | |
 | `valkey.config.read` | The database count of one exact Valkey run | Built | |
 | `valkey.endpoint.authenticate` | Authenticate and require PONG at one exact run’s published Valkey TCP endpoint | Built | |
@@ -458,7 +459,6 @@ The executor implements these action families today. Only `proof.noop` meets the
 | `proof.noop` | `proof` | No-op diagnostic targeting the Node |
 | `sleep`, `wake`, `discard` | `power` | Signed container freeze, memory restore/unfreeze, and plan cleanup |
 | `firewall.policy.apply`, `firewall.policy.confirm`, `firewall.policy.read` | `firewall` | A Node's whole policy as one nftables table over netlink; pending, confirm and rollback; read-back |
-| `firewall.policy.rules.remove` | `firewall` | Checks exact retained and obsolete input rules in the active native policy, removes only the named matching rules and verifies the live table |
 | `ufw.ensure_rule` | `firewall` | Idempotent UFW rule add/remove with post-change table verification |
 | `ufw.rule.list` | `firewall` | Reads the added rules under one comment prefix as typed rules; changes nothing |
 | `tls.ensure_csr` | `route` | Creates the RSA 2048 key once and returns a CSR (`output`) for a domain, in-process (rcgen); folder, owner, modes and subject come from the input |
@@ -644,8 +644,6 @@ A pending policy rolls back to `applied.json`. Without one, a ufw Node loses the
 At executor start, a table that differs from `applied.json` is reloaded. At boot, a unit that the Gateway installs with the migration runs `orbit-agent execute firewall-restore <table> <interface> <port>` after `nftables.service` (whose `/etc/nftables.conf` flushes the ruleset) and before the network. It drops a pending policy and loads `applied.json`. On an `nft` Node without one, it loads the floor alone with both chains' policy drop, so forwarding stops but SSH over `WireGuard` stays open.
 
 `firewall.policy.read` answers `{"status": {...}, "live": {"mode", "hash", "rules": {"input": [...], "forward": [...]}}, "would_drop": {"packets", "flow_count", "flows": [...]}}`, with at most 256 flows, each `{chain, iifname, saddr, protocol, dport}` (`dport` 0 for a protocol without ports).
-
-The guarded `firewall.policy.rules.remove` order takes `retain` and `remove` lists of exact input rules. It requires a settled native enforcing policy and checks each supplied rule against the policy and the live table under the policy lock. A retained rule must be present. An obsolete rule may already be absent. Removal retains rule order and the rest of the policy, advances the generation and verifies the settled rules through netlink.
 
 The Node's backend flag is `/etc/orbit/firewall-backend`. The migration writes `nft` there after it disables ufw. Then the executor refuses `ufw.ensure_rule` with `firewall.backend_nft`, the locked ufw frontend (`swamp/ansible/files/node-ufw.py`) refuses every command but a read, `enable` included, and the Gateway's bootstrap (`gateway-swamp.yml`) neither adds ufw rules nor enables ufw. Until then ufw stays the Node's firewall and these actions are inert.
 
@@ -3768,6 +3766,10 @@ It meets the [five conditions](#what-a-primitive-may-be). It acts on one image. 
 The fenced `docker.volume.dedicated` order takes a `name` and exact ownership `labels`. It verifies that the volume is unused and that Docker reports the default local driver with no driver options. The mountpoint must match the volume's data directory under Docker's reported data root.
 
 The fenced `docker.container.configured.create` order takes the container `name`, digest-pinned `image`, `command`, `working_directory`, dedicated `volume` identity, `volume_target`, TCP `ports`, `labels` and `health_command`. The process starts at a vacant name with private IPv4 bindings and the `unless-stopped` restart policy. The receipt gives the immutable container ID and the exact start timestamp.
+
+For managed Database Servers, `docker.container.configured_database` advertises the volume and run ownership checks, safe retry, and sealed startup environment of `docker.container.configured.create`. The executor starts SQL with the sealed environment only when its volume needs initialization. After a successful `database.admin.login.read`, the same action can replace the exact initialized run with one that has no startup password. The Docker daemon can expose the first container’s environment to privileged inspection until replacement. Passwords stay out of Process records, labels, and receipts.
+
+`valkey.acl_file.ensure` writes the recorded hashed ACL atomically on the owned volume. On an attested running server it uses `ACL LOAD` when the managed file can load live. A configuration that cannot load it live uses a restart of the same attested run. A separate endpoint probe verifies passwordless access and the sealed admin login.
 
 The fenced `docker.container.configured.health` order takes that same `profile` plus `id` and `started_at`. It checks the image, command, working directory, volume, labels, bindings, restart policy and probe before accepting Docker's healthy report for the exact run. The health wait has a 60-second budget.
 

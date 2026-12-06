@@ -726,11 +726,13 @@ cases:
           body: {}
           expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       - unregister_route_site_facts: {'on': app-prod, domain: u2-public.proof.test, expect: [{path: configured, equals: true}]}
+      - unregister_route_ingress_rules: {'on': app-prod, present: true}
       - events_listen: {operation_kind: instance.unregister}
     act:
       - unregister_routed: {instance: '${checkout}', key: u2-ingress-public-withdraw, save: op}
     expect:
       - unregister_route_site_facts: {'on': app-prod, domain: 'u2-public.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_ingress_rules: {'on': app-prod, present: false}
       - unregister_facts:
           instance: '${checkout}'
           operation: '${op}'

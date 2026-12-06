@@ -227,28 +227,6 @@ def unregister_route_record_lan(run, args):
     return []
 
 
-LAN_RULE = r"""
-import json
-import subprocess
-import sys
-
-source = sys.argv[1]
-rules = json.loads(subprocess.check_output(['nft', '-j', 'list', 'ruleset'], text=True))['nftables']
-count = 0
-for entry in rules:
-    expressions = (entry.get('rule') or {}).get('expr', [])
-    matches = [expr['match'] for expr in expressions if 'match' in expr and expr['match'].get('op') == '==']
-    left = {tuple(sorted(entry['left']['payload'].items())): entry['right']
-            for entry in matches if isinstance(entry.get('left'), dict) and 'payload' in entry['left']}
-    address = left.get((('field', 'saddr'), ('protocol', 'ip')))
-    port = left.get((('field', 'dport'), ('protocol', 'tcp')))
-    same_source = address == source or address == {'prefix': {'addr': source, 'len': 32}}
-    if same_source and port == 443 and any('accept' in expr for expr in expressions):
-        count += 1
-print(count)
-"""
-
-
 @registry.step('unregister_route_lan_facts', ('setup', 'expect'), {'on', 'source', 'present'}, set(), lock='read', names_node=True)
 def unregister_route_lan_facts(run, args):
     """Read the real ruleset for the exact Router-to-workload TCP 443 allowance."""
@@ -257,12 +235,31 @@ def unregister_route_lan_facts(run, args):
     except ipaddress.AddressValueError:
         raise steps.Infra('unregister Route LAN fixture needs the recorded IPv4 Router address') from None
     node = steps.nodes_of(run, 'unregister_route_lan_facts', args['on'])[0]
-    done = run.fleet.sh(node, shlex.join(['python3', '-I', '-c', LAN_RULE, source]))
-    if done.returncode or not done.stdout.strip().isdigit():
-        raise steps.Infra(f'unregister Route LAN rules on {node} were unreadable')
-    count = int(done.stdout)
-    run.evidence_text(f'unregister-route-lan-{node}.json', json.dumps({'source': source, 'port': 443, 'count': count}))
-    return [] if (count > 0) is args['present'] else [f'unregister Route LAN rule presence on {node}: observed {count}']
+    text, rows = steps.ufw_rows(run, node)
+    if 'Status: active' not in text.splitlines():
+        raise steps.Infra(f'UFW on {node} was inactive or unreadable')
+    owned = [row for row in rows if row['action'] == 'ALLOW' and row['from'] == source
+             and ((row['to'] == '443/tcp' and not row['comment'])
+                  or (re.fullmatch(r'orbit:route-[1-9][0-9]*-lan', row['comment'])
+                      and re.fullmatch(r'[0-9.]+ 443/tcp', row['to'])))]
+    run.evidence_text(f'unregister-route-lan-{node}.json', json.dumps({'source': source, 'rules': owned}))
+    return [] if bool(owned) is args['present'] else [f'unregister Route LAN rule presence on {node}: observed {len(owned)}']
+
+
+@registry.step('unregister_route_ingress_rules', ('setup', 'expect'), {'on', 'present'}, set(), lock='read', names_node=True)
+def unregister_route_ingress_rules(run, args):
+    node = steps.nodes_of(run, 'unregister_route_ingress_rules', args['on'])[0]
+    text, rows = steps.ufw_rows(run, node)
+    if 'Status: active' not in text.splitlines():
+        raise steps.Infra(f'UFW on {node} was inactive or unreadable')
+    ports = {'orbit:ingress-http': '80/tcp', 'orbit:ingress-https': '443/tcp'}
+    owned = [row for row in rows if row['comment'] in ports]
+    run.evidence_text(f'unregister-route-ingress-rules-{node}.json', json.dumps(owned))
+    if not args['present']:
+        return [f'Ingress UFW rules remain on {node}'] if owned else []
+    observed = {row['comment'] for row in owned if row['action'] == 'ALLOW'
+                and row['to'].removesuffix(' (v6)') == ports[row['comment']]}
+    return [] if observed == set(ports) else [f'Ingress UFW rules are incomplete on {node}']
 
 
 @registry.step('unregister_route_update_open', ('setup',), {'operation'}, set(), lock='read')

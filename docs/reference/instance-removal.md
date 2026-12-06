@@ -112,7 +112,7 @@ The Gateway deletes admitted records after all cleanup is confirmed. The checkou
 
 The removal admits exact primary, secondary, pending, failed and replacement Route IDs. It includes the workload, current and transition placements, Routers, Ingress and private DNS Nodes recorded for those Routes. A shared target or open publication refuses before a change.
 
-The signed graph applies and reads back guarded Caddy, DNS and PHP-FPM revisions. It removes only leaf scopes no site uses. Explicit private DNS entries withdraw with their Routes. Names covered by a Node or Cluster TLD keep the inherited answer. Caddy reloads before PHP-FPM releases a departing pool socket. Native firewall policy retains exact tuples with surviving Route owners and withdraws obsolete tuples after the sites go. A participant on an unsupported firewall backend refuses before admission.
+The signed graph applies and reads back guarded Caddy, DNS and PHP-FPM revisions. It removes only leaf scopes no site uses. Explicit private DNS entries withdraw with their Routes. Names covered by a Node or Cluster TLD keep the inherited answer. Caddy reloads before PHP-FPM releases a departing pool socket. The executor withdraws the Route publisher’s exact UFW rules after the sites go. It keeps shared LAN and Ingress openings while a Route still uses them. A Node that cannot run the required UFW actions refuses before admission.
 
 A new-key retry takes the same publication fences for unconfirmed Nodes. It renders from current records with the admitted Route IDs removed and checks the live before or after state before any write. The guarded write compares the observed digest under the Node lock. Verified Nodes stay complete. A sibling published between attempts remains in the current render.
 

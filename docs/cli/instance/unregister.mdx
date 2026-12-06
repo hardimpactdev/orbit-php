@@ -50,7 +50,7 @@ A failed run keeps the Instance and its removal record. Run unregister with a fr
 | `instance.id_invalid` | The Instance is missing or is not a positive integer, and the CLI cannot prompt. |
 | `input.confirmation_required` | The call cannot prompt and has no `--yes`. |
 | `input.cancelled` | You declined, pressed Ctrl-C, or the input ended. |
-| `instance.executor_unavailable` | A required worker, executor action or native Route firewall backend is unavailable. HTTP 409 before admission. |
+| `instance.executor_unavailable` | A required worker, executor action or Route firewall backend is unavailable. HTTP 409 before admission. |
 | `route.publication_held` | A Route writer already holds an admitted participant. HTTP 409 before admission. |
 | `owned_revision_conflict` | A live publication file differs from its owned render. HTTP 409 before admission when preflight detects it. |
 | `route.withdrawal_failed` | A signed withdrawal step failed. The removal ID and confirmed progress survive. |

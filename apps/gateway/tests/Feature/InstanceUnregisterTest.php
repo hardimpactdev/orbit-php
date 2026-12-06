@@ -13,6 +13,7 @@ use App\Domain\Instances\InstanceRemovalKind;
 use App\Domain\Instances\InstanceRemovalStatus;
 use App\Domain\Instances\InstanceRemovalStep;
 use App\Domain\Instances\InstanceState;
+use App\Domain\Instances\InstanceUnregisterFirewall;
 use App\Domain\Instances\InstanceUnregisterProjection;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\DirectOperation;
@@ -31,6 +32,7 @@ use App\Domain\Shared\ResourceOperationException;
 use App\Http\Mcp\ApiDispatcher;
 use App\Http\Mcp\ApiOperationTool;
 use App\Http\Mcp\ToolManifest;
+use App\Infrastructure\AppDev\DevelopmentSite;
 use App\Infrastructure\AppDev\DevelopmentSiteRepository;
 use App\Infrastructure\Engine\EngineBus;
 use App\Models\Activity;
@@ -589,6 +591,82 @@ it('binds only Route and runtime cleanup actions', function (): void {
     expect(app(DirectOperation::class)->receiptOnly($operation->kind))->toBeTrue()
         ->and($actions)->toContain('config.apply', 'http.probe', 'file.read')
         ->and(array_diff($actions, ['config.apply', 'http.probe', 'file.read', 'systemd.unit.read', 'systemd.manager.ensure']))->toBe([]);
+});
+
+describe('Route firewall withdrawal', function (): void {
+    beforeEach(function (): void {
+        $this->node->update(['lan_ip' => '192.0.2.10']);
+        $this->swamp->update(['lan_ip' => '192.0.2.11']);
+        $this->routeSites = fn (string $domain): array => [
+            new DevelopmentSite($this->node->id, $this->node->wireguard_ip, 'workload', '', '', null, $domain),
+            new DevelopmentSite($this->swamp->id, $this->swamp->wireguard_ip, 'router', '', '', null, $domain,
+                upstreamAddresses: [$this->node->lan_ip]),
+        ];
+        $this->untaggedLan = ['route' => false, 'action' => 'allow', 'source' => '192.0.2.11',
+            'destination' => 'any', 'port' => '443', 'protocol' => 'tcp', 'comment' => ''];
+        $this->firewallPlan = function (array $rules, Closure $plan, bool $nft = false): mixed {
+            $reads = $this->mock(NodeReadBus::class);
+            $reads->shouldReceive('readAll')->andReturnUsing(static fn (int $id, array $orders): array => array_map(
+                static function (SignedExecutorOrder $order) use ($id, $rules, $nft): array {
+                    $body = json_decode(base64_decode(explode('.', $order->wire)[0]), true, flags: JSON_THROW_ON_ERROR);
+                    $facts = $body['action'] === 'file.read'
+                        ? ($nft ? ['state' => 'present', 'type' => 'file', 'size' => 4, 'content' => ['base64' => base64_encode("nft\n")]] : ['state' => 'absent'])
+                        : ['rules' => $rules[$body['input']['comment_prefix']] ?? []];
+
+                    return ['status' => 'output', 'action' => $body['action'], 'operation' => $order->operation,
+                        'target' => (string) $id, 'stdout' => json_encode($facts, JSON_THROW_ON_ERROR)];
+                }, $orders));
+
+            return withUnregisterExecutor($this->root.'/firewall-worker.sqlite', ['file.read', 'ufw.rule.list', 'ufw.ensure_rule'],
+                ['file.read_content', 'ufw.ensure_rule_tuple', 'ufw.ensure_rule_fenced', 'ufw.rule.list_untagged', 'ufw.ensure_rule_untagged_input'], $plan);
+        };
+    });
+
+    it('keeps the publisher LAN rule until the last Route withdraws', function (): void {
+        $departing = ($this->routeSites)('departing.example.test');
+        $sibling = ($this->routeSites)('sibling.example.test');
+        ($this->firewallPlan)(['' => [$this->untaggedLan]], function () use ($departing, $sibling): void {
+            $firewall = app(InstanceUnregisterFirewall::class);
+            $shared = $firewall->plan($this->node, collect([...$departing, ...$sibling]), collect($sibling), [41 => 'departing.example.test'], false);
+            $last = $firewall->plan($this->node, collect($departing), collect(), [41 => 'departing.example.test'], false);
+            expect($shared)->toBe(['retain' => [], 'retire' => []])
+                ->and(array_column($last['retire'], 'input'))->toBe([[...$this->untaggedLan, 'ensure' => 'absent']]);
+        });
+    });
+
+    it('keeps a shared allowance when the departing checkout published a Route-specific rule', function (): void {
+        $comment = 'orbit:route-41-lan';
+        $labelled = [...$this->untaggedLan, 'destination' => $this->node->lan_ip, 'comment' => $comment];
+        $departing = ($this->routeSites)('departing.example.test');
+        $sibling = ($this->routeSites)('sibling.example.test');
+        $plan = ($this->firewallPlan)([$comment => [$labelled]], fn () => app(InstanceUnregisterFirewall::class)
+            ->plan($this->node, collect([...$departing, ...$sibling]), collect($sibling), [41 => 'departing.example.test'], false));
+
+        expect(array_column($plan['retain'], 'input'))->toBe([[...$this->untaggedLan, 'ensure' => 'present']])
+            ->and(array_column($plan['retire'], 'input'))->toBe([[...$labelled, 'ensure' => 'absent']]);
+    });
+
+    it('retains the Ingress role rules when a public site survives and refuses a foreign tuple with an owned comment', function (): void {
+        $rule = ['route' => false, 'action' => 'allow', 'source' => 'any', 'destination' => 'any',
+            'port' => '80', 'protocol' => 'tcp', 'comment' => 'orbit:ingress-http'];
+        $sibling = new DevelopmentSite($this->node->id, $this->node->wireguard_ip, 'sibling', '', '', null, 'sibling.example.test', publicListener: true);
+        ($this->firewallPlan)(['orbit:ingress-' => [$rule, [...$rule, 'port' => '8443', 'comment' => 'orbit:ingress-foreign']]], function () use ($rule, $sibling): void {
+            $firewall = app(InstanceUnregisterFirewall::class);
+            expect($firewall->plan($this->node, collect([$sibling]), collect([$sibling]), [], true))->toBe(['retain' => [], 'retire' => []])
+                ->and(array_column($firewall->plan($this->node, collect(), collect(), [], true)['retire'], 'input'))
+                ->toEqual([[...$rule, 'ensure' => 'absent']]);
+        });
+        expectUnregisterRefusal(fn () => ($this->firewallPlan)(['orbit:ingress-' => [[...$rule, 'port' => '8443']]],
+            fn () => app(InstanceUnregisterFirewall::class)->plan($this->node, collect(), collect(), [], true)), 'instance.removal_conflict');
+    });
+
+    it('refuses before recording when a required Node uses a different firewall backend', function (): void {
+        $departing = ($this->routeSites)('departing.example.test');
+        expectUnregisterRefusal(fn () => ($this->firewallPlan)(['' => [$this->untaggedLan]],
+            fn () => app(InstanceUnregisterFirewall::class)->plan($this->node, collect($departing), collect(), [41 => 'departing.example.test'], false),
+            nft: true), 'instance.executor_unavailable');
+        expect(Operation::query()->count())->toBe(0)->and(InstanceRemoval::query()->count())->toBe(0);
+    });
 });
 
 describe('refusals before any change', function (): void {

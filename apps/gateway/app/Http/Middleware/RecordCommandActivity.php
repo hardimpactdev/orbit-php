@@ -153,6 +153,11 @@ final readonly class RecordCommandActivity
             return $response;
         }
 
+        // An unselected database create refuses before admitting work or recording Activity.
+        if ($request->routeIs('database:server:create')) {
+            return $next($request);
+        }
+
         $activity = $this->start($request);
         // A persisted `running` row is ended at shutdown if a fatal error stops the request first.
         $shutdown = $activity->exists ? ActivityShutdownFinalizer::arm($activity) : null;

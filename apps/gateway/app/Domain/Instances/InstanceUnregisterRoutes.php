@@ -81,6 +81,8 @@ final readonly class InstanceUnregisterRoutes
         }
         $capture = $this->removal->captureMany($routes);
         $domainNames = ValidatedData::stringList($routes->pluck('domain')->all());
+        $domainsById = array_column($capture['routes'], 'domain', 'route_id');
+        $firewallByNode = array_column($capture['nodes'], null, 'node_id');
         $desired = $this->sites->renderAll()->reject(static fn (DevelopmentSite $site): bool => in_array($site->domain, $domainNames, true))->values();
         $departing = $routes->flatMap(fn (Route $route): array => $this->sites->routeSites($route))->values();
         if ($departing->contains(static fn (DevelopmentSite $site): bool => $site->usesDedicatedPhpRuntime())) {
@@ -138,10 +140,13 @@ final readonly class InstanceUnregisterRoutes
             $plan = $this->planNode($node, $before, $desired, $domainNames, $leafScopes, $isServing, $isDns, $removalId);
             $steps += $plan;
             $groups["route-node-{$node->id}"] = array_key_last($plan) ?? throw InstanceUnregisterCleanup::conflict();
-            if ($isServing && ($firewall = $this->firewall->plan($node, $before, $desired)) !== null) {
-                $beforeSites["route-firewall-retain-{$node->id}"] = $firewall[0];
-                $afterSites["route-firewall-retire-{$node->id}"] = $firewall[1];
-                $groups["route-node-{$node->id}"] = "route-firewall-retire-{$node->id}";
+            if ($isServing) {
+                $firewallMember = $firewallByNode[$node->id] ?? [];
+                $lanDomains = array_intersect_key($domainsById, array_flip($firewallMember['lan_route_ids'] ?? []));
+                $firewall = $this->firewall->plan($node, $before, $desired, $lanDomains, $firewallMember['ingress_firewall'] ?? false);
+                $beforeSites += $firewall['retain'];
+                $afterSites += $firewall['retire'];
+                $groups["route-node-{$node->id}"] = array_key_last($firewall['retire']) ?? $groups["route-node-{$node->id}"];
             }
         }
 

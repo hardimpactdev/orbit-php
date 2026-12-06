@@ -105,16 +105,6 @@ struct Record {
     deadline: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct RuleRemoval {
-    before_generation: u64,
-    before_hash: String,
-    after: Record,
-}
-
-const RULE_REMOVAL: &str = "rule-removal.json";
-
-
 /// One rollback, as Doctor reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RolledBack {
@@ -243,11 +233,6 @@ impl<N: Netfilter, C: Clock> Store<N, C> {
     pub fn apply(&self, input: &serde_json::Value) -> Result<u32, Failure> {
         let policy = Policy::from_input(input).map_err(Failure::from)?;
         let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.recover_rule_removal_locked()?;
-        self.apply_locked(policy)
-    }
-
-    fn apply_locked(&self, policy: Policy) -> Result<u32, Failure> {
         let hash = policy.hash();
         let applied: Option<Record> = self.load("applied.json");
         let pending: Option<Record> = self.load("pending.json");
@@ -307,110 +292,6 @@ impl<N: Netfilter, C: Clock> Store<N, C> {
         }
     }
 
-    /// Withdraw exact input rules from the current native enforcement policy.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a legacy or unsettled backend, a mismatched owned rule, or unconfirmed netlink readback.
-    pub fn remove_input_rules(&self, input: &serde_json::Value) -> Result<u32, Failure> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Rules {
-            retain: Vec<policy::Rule>,
-            remove: Vec<policy::Rule>,
-        }
-        let rules: Rules = serde_json::from_value(input.clone())
-            .map_err(|_| Failure::from("firewall.input_invalid"))?;
-        let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.recover_rule_removal_locked()?;
-        if !self.backend_is_nft() || self.load::<Record>("pending.json").is_some() {
-            return Err(Failure::from("firewall.policy_unavailable"));
-        }
-        let live = self.live(Detail::Summary)?;
-        let mut current = self.load::<Record>("applied.json")
-            .filter(|record| {
-                record.policy.mode == policy::Mode::Enforce && !live.ufw_loaded
-                    && live.identity.as_ref().is_some_and(|(generation, mode, hash)| {
-                        *generation == record.policy.generation
-                            && mode == record.policy.mode.as_str() && *hash == record.hash
-                    })
-            })
-            .ok_or_else(|| Failure::from("firewall.policy_unavailable"))?
-            .policy;
-        let mut names = std::collections::BTreeSet::new();
-        for (requested, must_exist) in rules.retain.iter().map(|rule| (rule, true))
-            .chain(rules.remove.iter().map(|rule| (rule, false)))
-        {
-            if !names.insert(&requested.comment) || requested.action != policy::Action::Accept {
-                return Err(Failure::from("firewall.input_invalid"));
-            }
-            let mut matching = current.input.iter().filter(|rule| rule.comment == requested.comment);
-            let found = matching.next();
-            let live_count = live.rules.iter()
-                .filter(|(chain, comment)| chain == "input" && comment == &requested.comment).count();
-            if matching.next().is_some() || found.is_some_and(|rule| rule != requested)
-                || (must_exist && found.is_none()) || live_count != usize::from(found.is_some())
-            {
-                return Err(Failure::from("owned_revision_conflict"));
-            }
-        }
-        let prior = current.input.len();
-        current.input.retain(|rule| !rules.remove.contains(rule));
-        if prior == current.input.len() {
-            return Ok(0);
-        }
-        current.generation = current.generation.checked_add(1)
-            .ok_or_else(|| Failure::from("firewall.generation_conflict"))?;
-        current.confirm_seconds = None;
-        current.check().map_err(Failure::from)?;
-        let table = current.table.clone();
-        let Some((before_generation, _, before_hash)) = live.identity else {
-            return Err(Failure::from("firewall.policy_unavailable"));
-        };
-        let recovery = RuleRemoval {
-            before_generation,
-            before_hash,
-            after: Record {
-                hash: current.hash(),
-                ports: self.ports(&current),
-                at: self.clock.now(),
-                deadline: None,
-                policy: current.clone(),
-            },
-        };
-        self.save(RULE_REMOVAL, &recovery)?;
-        let changes = self.apply_locked(current)?;
-        self.drop_file(RULE_REMOVAL)?;
-        let committed = self.net.read(&table, Detail::Summary)?;
-        if committed.ufw_loaded || !rules.retain.iter().all(|rule| {
-            committed.rules.iter().any(|(chain, name)| chain == "input" && name == &rule.comment)
-        }) || rules.remove.iter().any(|rule| {
-            committed.rules.iter().any(|(chain, name)| chain == "input" && name == &rule.comment)
-        }) {
-            return Err(Failure::from("firewall.verify_failed"));
-        }
-        Ok(changes)
-    }
-
-    fn recover_rule_removal_locked(&self) -> Result<(), Failure> {
-        let Some(removal) = self.load::<RuleRemoval>(RULE_REMOVAL) else {
-            return Ok(());
-        };
-        let live = self.net.read(&removal.after.policy.table, Detail::Summary)?;
-        let Some((generation, mode, hash)) = live.identity else {
-            return Err(Failure::from("firewall.policy_unavailable"));
-        };
-        if generation == removal.after.policy.generation
-            && mode == removal.after.policy.mode.as_str()
-            && hash == removal.after.hash
-        {
-            self.save("applied.json", &removal.after)?;
-        } else if generation != removal.before_generation || hash != removal.before_hash {
-            return Err(Failure::from("firewall.policy_unavailable"));
-        }
-        self.drop_file(RULE_REMOVAL)
-    }
-
     /// `firewall.policy.confirm`: promotes the pending generation to applied. 0 when it is already applied.
     ///
     /// # Errors
@@ -464,7 +345,6 @@ impl<N: Netfilter, C: Clock> Store<N, C> {
     /// The rollback's or reload's failure.
     pub fn recover(&self) -> Result<(), Failure> {
         let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.recover_rule_removal_locked()?;
         if let Some(pending) = self.load::<Record>("pending.json") {
             self.rollback(&pending, "executor_restart")?;
         } else if let Some(applied) = self.load::<Record>("applied.json") {
@@ -625,7 +505,6 @@ impl<N: Netfilter, C: Clock> Store<N, C> {
     /// `firewall.read_failed`.
     pub fn read(&self) -> Result<serde_json::Value, Failure> {
         let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.recover_rule_removal_locked()?;
         let live = self.live(Detail::Flows)?;
         let status = self.status(&live);
         let _ = self.save("status.json", &status);

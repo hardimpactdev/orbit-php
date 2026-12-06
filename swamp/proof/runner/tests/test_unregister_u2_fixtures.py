@@ -134,14 +134,19 @@ class UnregisterU2FixtureTest(unittest.TestCase):
                          ['unregister Route update was not open: HTTP 200 state succeeded'])
 
     def test_lan_fixture_checks_the_exact_router_address(self):
-        result = subprocess.CompletedProcess(['nft'], 0, '1\n', '')
+        result = subprocess.CompletedProcess(['ufw'], 0, 'Status: active\n'
+                                             '[ 1] 443/tcp ALLOW IN  10.23.2.3\n'
+                                             '[ 2] 443/tcp ALLOW IN  10.23.2.30\n'
+                                             '[ 3] 443/tcp ALLOW IN  10.23.2.3  # operator\n', '')
         run = SimpleNamespace(fleet=SimpleNamespace(sh=Mock(return_value=result)), evidence_text=Mock())
         with patch.object(fixtures.steps, 'nodes_of', return_value=['app-dev']):
             self.assertEqual(fixtures.unregister_route_lan_facts(run, {
                 'on': 'app-dev', 'source': '10.23.2.3', 'present': True,
             }), [])
         self.assertEqual(json.loads(run.evidence_text.call_args.args[1]),
-                         {'source': '10.23.2.3', 'port': 443, 'count': 1})
+                         {'source': '10.23.2.3', 'rules': [
+                             {'n': 1, 'to': '443/tcp', 'action': 'ALLOW', 'from': '10.23.2.3', 'comment': ''},
+                         ]})
 
     def test_lan_fixture_records_the_live_address_through_node_update(self):
         reply = subprocess.CompletedProcess(['ip'], 0, '[{"addr_info":[{"local":"10.23.2.3"}]}]', '')

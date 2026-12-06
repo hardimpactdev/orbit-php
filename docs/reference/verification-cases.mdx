@@ -60,7 +60,7 @@ The whole preparation ends with the managed database fixture (`database_fixture`
 2. It adds `RUST_FAMILIES` to the nested Gateway's `ORBIT_RUST_FAMILIES`: `database` and `database_import` (PHP routes the import endpoint through its own family), and `websocket` for the websocket app commands. It restarts the Rust Gateway when the `.env` changed.
 3. It makes the servers `proof-pgsql` and `proof-mysql` on app-dev through `POST /api/v1/database-servers` and follows each Operation to its end.
 
-The servers still ride `database_server.create`'s Swamp workflow until that operation migrates. The stamps cover the `.env`; the job's base check also requires app-dev's recorded recipient and both servers.
+Fixture servers use the Rust-owned `database_server.create` Operation. Its standalone `database:server:create` job covers each engine, executor refusal, replay, retry, and live Valkey ACL repair. The job’s server facts read only safe ownership, runtime and login evidence. The stamps cover the `.env`; the job's base check also requires app-dev's recorded recipient and both servers.
 
 ### The Metrics fixture
 
@@ -232,6 +232,11 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `database_plant` | `setup` | Plant a case input that no current product path makes: someone else's database on a fixture server (`server`, `database`), a Database server record on app-dev with no Process (`record`: `slug`, `driver`, `status`), a PostgreSQL connection as the Swamp path recorded it (`legacy`), someone else's role (`role`, with a MySQL `host` on request), an outside change to a role (`alter`), a `CONNECT` grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`), a Valkey connection record (`valkey`), or someone else's database outside Orbit (`external`: `server`, `name`, `password`), a login and its own database with one `items` table. `save` binds facts of the answer, such as the external database's `host` and `port`. Label each plant in the cases file as a case input that Orbit made earlier or that someone else made. Operational state, such as keys, env and files, comes only from product paths. |
 | `database_enroll` | `setup` | Enroll the executor of the Node `on` as a database recipient the supported way: a base converge of the Node, as the database fixture does for app-dev. It does nothing when the Gateway already records a recipient. |
 | `database_recipient_clear` | `setup` | Case input: the nested Gateway forgets the executor database recipient it records on the Node `on`, as on a Node no converge enrolled ([the database recipient key](/reference/executor#the-database-recipient-key)). The key on the Node stays; the case's cleanup puts the record back. Runs alone. |
+| `server_create_case_input` | `setup` | Case input marks a proof server as an interrupted removal. |
+| `server_create_counts` | `setup`, `expect` | Check that a refusal or replay creates no Server, Process, Operation or create Activity. |
+| `server_create_facts` | `setup`, `act`, `expect` | Read secret-free Server, Process, Operation and Docker facts, and verify SQL admin login from the nested Gateway. |
+| `server_create_start_fault` | `setup` | Case input briefly holds the requested port with an outside listener while the first create attempts to start. |
+| `server_create_valkey` | `setup`, `act`, `expect` | Check Valkey login, or plant outside ACL drift and track a client through live reconciliation. |
 | `database_write_sqlite_lock` | `setup`, `act` | An outside client acquires or releases a real SQLite write lock at the fixture `path`. Case cleanup releases a held lock. |
 | `database_write_mysql_lock` | `setup`, `act` | An outside client acquires or releases an InnoDB lock on row 1 in the external fixture's `items` table. Set `state` to `acquire` with `database`, `host`, `port`, and the fixture `password`, or to `release` with `database`. Case cleanup releases a held lock. |
 | `database_write_mysql_active` | `act`, `expect` | Use the external fixture login to check whether the MySQL process list contains a write with `marker`. `state: present` waits for it. `state: absent` checks immediately. Optional `quiet_seconds` waits after the check before the next assertion. |
@@ -334,7 +339,8 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `unregister_route_checkout` | setup | A checkout with an older source record. The setup calls the Project and environment APIs. |
 | `unregister_route_cluster_activate` | setup | Activates the Cluster over its pinned CA, waits for an accepted Operation and verifies the stored Cluster state. |
 | `unregister_route_history` | setup | Labels an admitted Route as a previous placement, a partial publication or a shared target. |
-| `unregister_route_lan_facts` | setup, expect | The exact Router-to-workload TCP 443 allowance in the live firewall. |
+| `unregister_route_lan_facts` | setup, expect | The exact Router-to-workload TCP 443 allowance in UFW. |
+| `unregister_route_ingress_rules` | setup, expect | The Ingress role's HTTP and HTTPS rules in UFW. |
 | `unregister_route_record_lan` | setup | Records the real Node LAN address through the Node API. |
 | `unregister_route_shared_pools` | setup | Both fixture pool scopes and sockets share one PHP-FPM version. |
 | `unregister_route_site_facts` | setup, expect | The host's rendered and loaded Caddy site. |
