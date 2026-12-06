@@ -23,6 +23,11 @@ class UnregisterU2FixtureTest(unittest.TestCase):
         self.assertEqual(len(cases.cases), 14)
         self.assertTrue(all(case.setup for case in cases.cases))
         self.assertFalse(cases.waiting)
+        by_id = {case.id: case for case in cases.cases}
+        self.assertIs(by_id['private-local'].setup[0].args['pooled'], False)
+        self.assertIs(by_id['pooled-sibling'].setup[0].args['pooled'], True)
+        self.assertEqual(by_id['cluster-router'].setup[3].args['path'], 'clusters/${cluster}/router/${app-prod.id}')
+        self.assertEqual(by_id['ingress-public'].setup[3].args['path'], 'clusters/${cluster}/router/${app-dev.id}')
 
     def test_cluster_activate_records_the_timeout_without_reply_body(self):
         run = SimpleNamespace(evidence_text=Mock())

@@ -26,8 +26,8 @@ batches:
 fixtures:
   private-checkout:
     params:
-      domain: {type: string}
-      pooled: {type: boolean, default: false}
+      domain: ''
+      pooled: false
     steps:
       - unregister_route_checkout: {name: main, save: checkout, pooled: '${pooled}'}
       - api:
@@ -44,8 +44,8 @@ fixtures:
       - unregister_route_site_facts: {'on': app-dev, domain: '${domain}', expect: [{path: configured, equals: true}]}
   sibling:
     params:
-      domain: {type: string}
-      pooled: {type: boolean, default: false}
+      domain: ''
+      pooled: false
     steps:
       - unregister_route_checkout: {name: sibling, save: sibling, pooled: '${pooled}'}
       - api:
@@ -57,7 +57,7 @@ fixtures:
           expect: {status: 202, operation: [{path: status, equals: succeeded}]}
   cluster-members:
     params:
-      router: {type: string, default: '${app-prod.id}'}
+      router: '${app-prod.id}'
     steps:
       - api:
           method: POST
