@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Standalone case using the Route fixture's Rust Gateway and target.
+set -euo pipefail
+
+bundle=${1:?usage: account-certificate-ownership BUNDLE RUN_NAME}
+name=${2:?usage: account-certificate-ownership BUNDLE RUN_NAME}
+[[ $name =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]]
+export FX_ROOT="$bundle/runs"
+export FX_FIREWALL_PARITY_BACKEND=rust FX_ROUTE_PARITY_CASE=create
+export PATH="$bundle/artifacts/bin:$PATH"
+export LD_LIBRARY_PATH="$bundle/artifacts/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+fx() { bash "$bundle/fixture/fx" "$1" "$name" "${@:2}"; }
+trap 'fx down >/dev/null' EXIT
+fx up
+fixture=$(fx path)
+account_tree=/home/orbit/.orbit/certificates
+scope="$account_tree/app-instance-1"
+
+# Labelled case input. Older publication made these parent directories as root.
+fx target -- install -d -o root -g root -m 0755 "$scope/versions"
+for path in "${account_tree%/*}" "$account_tree" "$scope" "$scope/versions"; do
+    test "$(fx target -- stat -c '%U:%G %a' "$path")" = 'root:root 755'
+done
+tar -C "$fixture/published" -cf - . | fx target -- bash -c "$(cat "$bundle/route/publish-prior")"
+
+api=http://10.231.0.1:18431/api/v1
+request() { fx in -- curl --noproxy '*' -fsS --max-time 25 -H 'Accept: application/json' "$@"; }
+publish() {
+    local method=$1 path=$2 body=$3 key=$4 admitted id show
+    admitted=$(request -X "$method" -H 'Content-Type: application/json' -H "Idempotency-Key: $key" -d "$body" "$api/$path")
+    id=$(jq -er '.data.id | numbers' <<<"$admitted")
+    for _ in {1..120}; do
+        show=$(request "$api/operations/$id")
+        if jq -e '.data.status | IN("succeeded", "failed", "interrupted", "cancelled")' <<<"$show" >/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if ! jq -e '.data.status == "succeeded"' <<<"$show" >/dev/null; then
+        jq -c '.data | {id,status,failed_step,error_code}' <<<"$show" >&2
+        return 1
+    fi
+    test "$(sqlite3 -readonly "$fixture/gateway.sqlite" "SELECT json_extract(state,'$.engine.owner') FROM operations WHERE id=$id")" = rust
+    jq -er '.data.result.route_id // .data.target_id | numbers' <<<"$show"
+}
+
+check_leaf() {
+    local domain=$1 path
+    for path in "${account_tree%/*}" "$account_tree" "$scope"; do
+        test "$(fx target -- stat -c '%U:%G %a' "$path")" = 'orbit:orbit 755'
+    done
+    for path in "$scope/versions" "$scope/current"; do
+        test "$(fx target -- stat -Lc '%U:%G %a' "$path")" = 'orbit:orbit 700'
+    done
+    for path in "$scope/current/key.pem" "$scope/current/cert.pem"; do
+        test "$(fx target -- stat -c '%U:%G %a' "$path")" = 'orbit:orbit 600'
+    done
+    test "$(fx in -- curl --noproxy '*' -fsS --max-time 8 --cacert "$fixture/ca/root.pem" "https://$domain/proof.txt")" = 'primary fixture bytes'
+}
+
+created=$(publish POST routes '{"domain":"first.parity.test","instance_id":1}' cert-owner-create)
+check_leaf first.parity.test
+inode=$(fx target -- stat -c '%i' "$account_tree")
+publish PATCH "routes/$created" '{"domain":"second.parity.test"}' cert-owner-update >/dev/null
+check_leaf second.parity.test
+test "$(fx target -- stat -c '%i' "$account_tree")" = "$inode"
+
+agent=/usr/local/bin/orbit-agent
+agent_hash=$(fx target -- sha256sum "$agent" | cut -d' ' -f1)
+root_hash=$(fx target -- sha256sum /usr/local/share/ca-certificates/orbit-managed-root-ca.crt | cut -d' ' -f1)
+request_leaf=$(jq -cn --arg agent "$agent_hash" --arg root "$root_hash" '{
+  agent_sha256:$agent, deadline_ms:15000,
+  input:{user:"orbit",home:"/home/orbit",scope:"proof-fresh-leaf",version:"0123456789abcdef",root_hash:$root,domain:"agent.parity.test"}
+}')
+# Only the result and metadata enter the proof evidence. The Agent's key stays on the target.
+leaf=$(fx target -- "$agent" command certificate.request-leaf <<<"$request_leaf")
+jq -e '.ok and .data.state == "request"' <<<"$leaf" >/dev/null
+test "$(fx target -- stat -c '%U:%G %a' "$account_tree/proof-fresh-leaf/versions/0123456789abcdef.candidate/key.pem")" = 'orbit:orbit 600'
+printf '%s\n' 'Rust create repaired the root-owned tree, Rust update reused it, and the managed account requested a fresh leaf.'
