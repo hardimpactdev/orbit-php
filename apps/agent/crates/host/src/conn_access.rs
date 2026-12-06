@@ -58,9 +58,17 @@ struct ClientIdentity {
     ip_address: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+enum SessionIdentity {
+    Optional,
+    Required,
+}
+
 impl Row {
-    fn view(&self, held: bool) -> Result<Session<'_>, Failure> {
-        if held && (self.current.is_none() || self.subject.is_none() || self.client.is_none()) {
+    fn view(&self, identity: SessionIdentity) -> Result<Session<'_>, Failure> {
+        if matches!(identity, SessionIdentity::Required)
+            && (self.current.is_none() || self.subject.is_none() || self.client.is_none())
+        {
             return Err(failed());
         }
         let issued_at_ms = self
@@ -239,7 +247,7 @@ impl<'a> Provider<'a> {
         match selection {
             Selection::GatewayCleanup { revision, label } if *revision > 0 && !label.is_empty() => {
                 let rows = self.inventory().await?;
-                let sessions = views(&rows, false)?;
+                let sessions = views(&rows, SessionIdentity::Optional)?;
                 let selected = select(&sessions, &[label], &[]).map_err(|_| failed())?;
                 let replies = self
                     .revocations(
@@ -303,7 +311,12 @@ impl<'a> Provider<'a> {
             })
             .collect();
         let rows = self.inventory().await?;
-        let rows = views(&rows, selectors.iter().any(|pairing| pairing.held))?;
+        let identity = if selectors.iter().any(|pairing| pairing.held) {
+            SessionIdentity::Required
+        } else {
+            SessionIdentity::Optional
+        };
+        let rows = views(&rows, identity)?;
         let selected = match select(&rows, &[], &selectors) {
             Ok(selected) => selected,
             Err(RevocationError::Unmatched) => {
@@ -404,12 +417,12 @@ impl<'a> Provider<'a> {
     }
 }
 
-fn views(rows: &[Row], held: bool) -> Result<Vec<Session<'_>>, Failure> {
+fn views(rows: &[Row], identity: SessionIdentity) -> Result<Vec<Session<'_>>, Failure> {
     // Without an identified authenticating session the selector cannot distinguish it from stale access.
     if rows.iter().filter(|row| row.current == Some(true)).count() != 1 {
         return Err(failed());
     }
-    rows.iter().map(|row| row.view(held)).collect()
+    rows.iter().map(|row| row.view(identity)).collect()
 }
 
 fn decode(text: &str) -> Result<Option<Vec<Row>>, Failure> {
@@ -451,7 +464,7 @@ mod tests {
         let inventory = decode(&frame.to_string())
             .expect("fixture reply is valid")
             .expect("fixture reply is valid");
-        let rows = views(&inventory, false).expect("fixture reply is valid");
+        let rows = views(&inventory, SessionIdentity::Optional).expect("fixture reply is valid");
         assert_eq!(
             select(&rows, &["Gateway"], &[])
                 .expect("fixture reply is valid")
@@ -472,10 +485,10 @@ mod tests {
     fn requires_a_single_identified_current_session() {
         let inventory = r#"[{"sessionId":"one","current":false}]"#;
         let rows: Vec<Row> = serde_json::from_str(inventory).expect("fixture reply is valid");
-        assert!(views(&rows, false).is_err());
+        assert!(views(&rows, SessionIdentity::Optional).is_err());
         let inventory =
             r#"[{"sessionId":"one","current":true},{"sessionId":"two","current":true}]"#;
         let rows: Vec<Row> = serde_json::from_str(inventory).expect("fixture reply is valid");
-        assert!(views(&rows, false).is_err());
+        assert!(views(&rows, SessionIdentity::Optional).is_err());
     }
 }
