@@ -473,6 +473,12 @@ cases:
           expect: {status: 202}
           save: {data.id: unknown_op}
       - database_write_journal: {operation: '${unknown_op}', wait: open, interrupt: true}
+      - database_write_journal: {operation: '${unknown_op}', wait: done}
+      - api:
+          method: POST
+          path: database-connections/dbw-unknown/query
+          body: {sql: "insert into items values (2, 'blocked during drain')", write: true}
+          expect: {status: 409, code: operation.target_busy, request: none}
       - database_write_sqlite_lock: {path: /home/orbit/write-proof/dbw-unknown.sqlite, state: release}
       - api:
           method: POST

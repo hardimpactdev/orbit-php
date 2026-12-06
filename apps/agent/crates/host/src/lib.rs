@@ -1030,8 +1030,8 @@ pub(crate) fn strings(values: &[&str]) -> Vec<String> {
 
 /// The table that [`features`] answers. A static, so a new feature adds a line here and never lengthens the function.
 static FEATURES: &[(u8, &str, &[&str])] = &[
-    // `account.ensure` takes `assign` when a uid or gid is omitted, and `state: group` for one standalone group.
     (5, "database.sql.write", &["database.sql.write_receipt"]),
+    // `account.ensure` takes `assign` when a uid or gid is omitted, and `state: group` for one standalone group.
     (5, "account.ensure", &["account.ensure_assigned"]),
     (5, "account.ensure", &["account.ensure_guest_member"]),
     (5, "account.read", &["account.read_group"]),

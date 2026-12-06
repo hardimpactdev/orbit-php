@@ -599,6 +599,9 @@ async fn sql_write_recovery_keeps_its_identity_and_never_uses_read_resends() {
             assert_eq!(next(&run, 45_000, true), Next::Send);
             run.op.cancel_requested_at = Some("requested".to_owned());
             assert_eq!(next(&run, 45_000, true), Next::DrainWrite(130_000));
+            run.op.cancel_requested_at = None;
+            run.step.resend_at_ms = Some(write_drain_deadline(&run));
+            assert_eq!(next(&run, 45_000, true), Next::Wait);
             assert_eq!(next(&run, 130_000, true), Next::WriteUnknown);
         })
         .await;
