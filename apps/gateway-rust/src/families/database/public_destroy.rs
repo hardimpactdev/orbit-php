@@ -152,6 +152,9 @@ pub(crate) async fn commit(
     let Some(target) = destroy::connection(&mut tx, slug).await? else {
         return Ok(destroy::connection_missing());
     };
+    if super::write::pending(&mut tx, target.id).await? {
+        return Ok(super::write::busy());
+    }
     if let Some(answer) = dependency_guard(&mut tx, slug, &target).await? {
         return Ok(answer);
     }

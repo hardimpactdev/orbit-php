@@ -13,6 +13,7 @@ use App\Domain\Broadcasting\RecordEventType;
 use App\Domain\DatabaseConnections\DatabaseConnectionProfile;
 use App\Domain\DatabaseConnections\DatabaseConnectionUpdateHook;
 use App\Domain\DatabaseConnections\DatabaseDriver;
+use App\Domain\DatabaseConnections\DatabaseWriteFence;
 use App\Domain\Nodes\NodeAccessAuthorizer;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Processes\DockerProcessRenderer;
@@ -35,6 +36,7 @@ final readonly class UpdateDatabaseConnectionAction
     public function execute(DatabaseConnection $connection, UpdateDatabaseConnectionData $data): Operation
     {
         return DB::transaction(function () use ($connection, $data): Operation {
+            DatabaseWriteFence::assertIdle($connection);
             $locked = DatabaseConnection::query()->lockForUpdate()->findOrFail($connection->id);
             $attributes = DatabaseConnectionProfile::fromUpdate($locked, $data)->attributes();
             unset($attributes['slug']);

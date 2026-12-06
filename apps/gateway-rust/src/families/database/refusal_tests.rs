@@ -36,7 +36,7 @@ async fn refusal_with_details(
                 process_id integer, status text, default_open integer, tag text, port integer)",
             "create table database_connections (id integer primary key, slug text, driver text, database_server_id integer,
                 node_id integer, database text, host text, port integer, path text, username text, password text,
-                owner_instance_id integer, test_database text, test_processes integer)",
+                owner_instance_id integer, test_database text, test_processes integer, updated_at text)",
             "create table database_connection_targets (database_connection_id integer)",
             "create table processes (id integer primary key, name text, runtime text, runtime_config text)",
             "create table operations (id integer primary key, kind text, target_type text, target_id integer,

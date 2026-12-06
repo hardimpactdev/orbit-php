@@ -29,8 +29,10 @@ use App\Models\Instance;
 use App\Models\InstanceRemoval;
 use App\Models\Node;
 use App\Models\NodeFact;
+use App\Models\Operation;
 use App\Models\ProcessArtifact;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Str;
 use UnexpectedValueException;
 
 /**
@@ -71,15 +73,19 @@ final readonly class FactDoctor
         $selected = array_values(array_filter(DoctorFamily::cases(), static fn (DoctorFamily $family): bool => $families === [] || in_array($family, $families, true)));
 
         $instances = in_array(DoctorFamily::Instance, $selected, true) ? self::instancesWithRemovals($nodes) : [];
+        $writeFences = $nodes !== [] && in_array(DoctorFamily::DatabaseServer, $selected, true) ? self::databaseWriteFences($nodes) : [];
 
-        return DoctorReportData::fromNodes(array_map(fn (Node $node): DoctorNodeReportData => $this->node($node, $selected, $instances[$node->id] ?? []), $nodes));
+        return DoctorReportData::fromNodes(array_map(fn (Node $node): DoctorNodeReportData => $this->node(
+            $node, $selected, $instances[$node->id] ?? [], $writeFences[$node->id] ?? [],
+        ), $nodes));
     }
 
     /**
      * @param  list<DoctorFamily>  $families
      * @param  list<array{0:Instance,1:?InstanceRemoval}>  $instances
+     * @param  list<Operation>  $writeFences
      */
-    private function node(Node $node, array $families, array $instances): DoctorNodeReportData
+    private function node(Node $node, array $families, array $instances, array $writeFences): DoctorNodeReportData
     {
         $agent = $this->liveness->for($node);
         $facts = $agent === null ? [] : NodeFact::query()->where('node_id', $node->id)
@@ -95,8 +101,52 @@ final readonly class FactDoctor
             DoctorFamily::Firewall => $this->firewallFamily($inspect($family)),
             DoctorFamily::Instance => $this->instanceFamily($inspect($family), $instances),
             DoctorFamily::Tool => $this->tools->inspect($inspect($family)),
+            DoctorFamily::DatabaseServer => $this->databaseServerFamily($inspect($family), $writeFences),
             default => DoctorFamilyReportData::fromIssues($family, 0, []),
         }, $families), $agent);
+    }
+
+    /**
+     * @param  list<Node>  $nodes
+     * @return array<int, list<Operation>>
+     */
+    private static function databaseWriteFences(array $nodes): array
+    {
+        $writes = Operation::query()->whereIn('node_id', array_map(static fn (Node $node): int => $node->id, $nodes))
+            ->where('kind', 'database.write')->where('error_code', 'database.write_outcome_unknown')
+            ->where(static fn ($query) => $query->where('state->engine->hold_resource', true)
+                ->orWhereNotNull('state->engine->write_fence_released_at'))
+            ->get(['id', 'node_id', 'lock_key', 'state']);
+        $byNode = [];
+        foreach ($writes as $write) {
+            if ($write->node_id !== null) {
+                $byNode[$write->node_id][] = $write;
+            }
+        }
+
+        return $byNode;
+    }
+
+    /** @param list<Operation> $writes */
+    private function databaseServerFamily(DoctorFamilyInspection $check, array $writes): DoctorFamilyReportData
+    {
+        $code = DatabaseServerDoctorIssueCode::WriteFenceHeld->value;
+        foreach ($writes as $write) {
+            $check->read($write->id, [$code], static function () use ($check, $code, $write): void {
+                if ($write->lock_key !== null && data_get($write->state, 'engine.hold_resource') === true) {
+                    $session = data_get($write->state, 'engine.write_session.id');
+                    $server = data_get($write->state, 'engine.write_session.server.uuid');
+                    $witness = is_int($session) && is_string($server) && Str::isUuid($server)
+                        ? " MySQL connection {$session} on server {$server}." : '';
+                    $check->issue($code, $write->id, "Operation {$write->id}",
+                        'Orbit could not confirm the MySQL write session stopped. The database write fence is held.'.$witness,
+                        'session stopped', 'unconfirmed');
+                }
+                $check->observed($write->id, $code);
+            });
+        }
+
+        return $check->report();
     }
 
     private function nodeFamily(DoctorFamilyInspection $check): DoctorFamilyReportData

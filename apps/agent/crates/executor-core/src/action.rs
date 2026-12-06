@@ -232,6 +232,10 @@ actions! {
     /// inside a READ ONLY transaction on one exact PostgreSQL or MySQL run, and answer its rows as text (database.read). It
     /// runs outside the journal and the target lock, so no answer is kept on the Node and a resend is a fresh read.
     DatabaseSqlRead = "database.sql.read", Host, Node, read_only;
+    /// Execute one sealed SQL statement and journal its typed count.
+    DatabaseSqlWrite = "database.sql.write", Host, Node, fenced, at_most_once;
+    /// Check whether an earlier MySQL write's exact session has stopped.
+    DatabaseSqlWriteDrain = "database.sql.write_drain", Host, Node, read_only;
     /// Create a vacant private directory and return its filesystem identity. Its target is the Node.
     DirectoryCreatePrivate = "directory.create.private", Host, Node, fenced, at_most_once;
     /// Remove one directory after matching its filesystem identity. Its target is the Node.
