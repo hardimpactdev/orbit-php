@@ -3,8 +3,9 @@ use std::{net::SocketAddr, time::Duration};
 use laravel::{
     axum::{
         Extension,
+        body::Bytes,
         extract::{ConnectInfo, Path},
-        http::{HeaderMap, StatusCode},
+        http::{HeaderMap, Method, StatusCode, Uri},
         response::Response,
     },
     db::AnyTransaction,
@@ -14,99 +15,360 @@ use orbit_executor_core::action::Action;
 use orbit_nats::machine::{NodeCapabilities, Outcome};
 use serde_json::{Value, json};
 
-use super::engine as worker;
-use super::server_create::{accepted, authorize, blocked, key, missing, reject, replay, server};
+use super::{
+    engine as worker,
+    server_create::{accepted, missing, reject, server},
+    user_public::{fingerprint_for, replay_kind},
+};
 use crate::{
-    activity_http::{self, gateway_db},
+    activity_http::{self, Answer, gateway_db},
+    credential_admission::{self, Operation, Replay, Request},
     engine, firewall,
     firewall_ingress::PhpIngress,
+    public_http::{CommandAudit, PublicInput},
 };
 
 const KIND: &str = "database_server.destroy";
+const COMMAND: &str = "database:server:destroy";
+const NOT_OWNED: &str = "database.server_container_not_owned";
+crate::firewall_notices::activity_command!("database:server:destroy");
 
 pub(super) fn register(routing: &mut Routing) {
     routing.api(|route| {
-        route.delete(
-            "/v1/database-servers/{slug}",
-            super::server_close_public::dispatch,
-        );
+        route.delete("/v1/database-servers/{slug}", dispatch);
     });
 }
 
-pub(super) async fn admit(
+async fn dispatch(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(slug): Path<String>,
-    Extension(ingress): Extension<PhpIngress>,
+    ingress: Option<Extension<PhpIngress>>,
+    uri: Uri,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
-    let request = activity_http::request_id(&headers);
-    activity_http::gateway_response(KIND, &request, async {
-        if let Some(denied) = authorize(peer).await? {
-            return Ok(denied);
+    let id = activity_http::request_id(&headers);
+    let response_id = id.clone();
+    laravel::task::spawn(async move {
+        let input = match PublicInput::from_http(&headers, &uri, body) {
+            Ok(input) => input,
+            Err(answer) => {
+                return CommandAudit::refuse_unparsed(
+                    COMMAND,
+                    &id,
+                    peer,
+                    &Method::DELETE,
+                    &uri,
+                    answer,
+                )
+                .await;
+            }
+        };
+        let (status, mut data, _) = match prepare(
+            peer,
+            &headers,
+            ingress
+                .as_ref()
+                .and_then(|ingress| ingress.fingerprint.as_deref()),
+            &input.bytes,
+            slug,
+            &id,
+        )
+        .await
+        {
+            Ok(answer) => answer,
+            Err(error) => return activity_http::gateway_response(COMMAND, &id, Err(error)),
+        };
+        let replayed = data
+            .as_object_mut()
+            .and_then(|body| body.remove("_replayed"))
+            .is_some();
+        if status == StatusCode::ACCEPTED && !replayed {
+            let audit = async {
+                CommandAudit::start_for(COMMAND, &id, peer, &Method::DELETE, &uri, &input.fields)
+                    .await?
+                    .finish(None, status.as_u16(), &data)
+                    .await
+            };
+            if let Err(error) = audit.await {
+                tracing::error!(%error, "Database server removal Activity failed");
+            }
         }
-        let writer = engine::WRITER.lock().await;
-        let mut tx = gateway_db()?.begin().await?;
+        activity_http::respond(status, &id, data)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let (status, body, _) = executor_unavailable();
+        activity_http::respond(status, &response_id, body)
+    })
+}
+
+async fn prepare(
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    signed_fingerprint: Option<&str>,
+    body: &[u8],
+    slug: String,
+    id: &str,
+) -> laravel::Result<Answer> {
+    let caller = match activity_http::active_peer(peer).await? {
+        Ok(caller) => caller,
+        Err(answer) => return Ok(answer),
+    };
+    if let Some(answer) = activity_http::gateway_access(&caller).await? {
+        return Ok(answer);
+    }
+    let replay = match credential_admission::untargeted_replay(headers, body, &[]) {
+        Ok(replay) => replay.map(|mut key| {
+            key.fingerprint = signed_fingerprint
+                .map(str::to_owned)
+                .unwrap_or_else(|| fingerprint_for("database_server", slug.as_str(), body, None));
+            key
+        }),
+        Err(answer) => return Ok(answer),
+    };
+    Ok(credential_admission::send(&Request {
+        request_id: id.to_owned(),
+        caller: caller.id,
+        replay,
+        operation: Operation::ServerDestroy { slug },
+    })
+    .await
+    .unwrap_or_else(executor_unavailable))
+}
+
+fn executor_unavailable() -> Answer {
+    reject(
+        StatusCode::CONFLICT,
+        "database.executor_unavailable",
+        "The Node cannot run this database server removal on its executor.",
+    )
+}
+
+fn container_not_owned() -> Answer {
+    reject(
+        StatusCode::CONFLICT,
+        NOT_OWNED,
+        "The container at this server's name could not be verified as belonging to its Process.",
+    )
+}
+
+fn target_busy() -> Answer {
+    reject(
+        StatusCode::CONFLICT,
+        "operation.target_busy",
+        "Another Operation owns this target.",
+    )
+}
+
+#[derive(PartialEq, Eq)]
+struct Target {
+    server: i64,
+    node: i64,
+    process: Option<Container>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Container {
+    process: i64,
+    name: String,
+}
+
+struct Admission<'a> {
+    slug: &'a str,
+    id: &'a str,
+    caller: i64,
+    replay: Option<&'a Replay>,
+}
+
+impl Admission<'_> {
+    async fn target(&self, tx: &mut AnyTransaction<'_>) -> laravel::Result<Result<Target, Answer>> {
         // Obtain the SQLite write reservation before checking replay and dependents.
-        tx.query("update database_servers set id=id where 0").statement().await?;
-        if let Some(answer) = replay(&mut tx, KIND, &headers, &ingress, &request).await? {
-            return Ok(answer);
+        tx.query("update database_servers set id=id where 0")
+            .statement()
+            .await?;
+        let Some(actor) = tx
+            .query("select id,name from nodes where id=? and status='active'")
+            .bind(self.caller)
+            .select_one_as::<activity_http::NodeRow>()
+            .await?
+        else {
+            return Ok(Err(reject(
+                StatusCode::FORBIDDEN,
+                "peer.identity_unknown",
+                "Active WireGuard peer identity required.",
+            )));
+        };
+        if let Some(answer) = activity_http::gateway_access(&actor).await? {
+            return Ok(Err(answer));
         }
-        let Some(server) = server(&mut tx, &slug).await? else { return Ok(missing()) };
-        if tx.query("select id from database_connections where database_server_id=? limit 1")
-            .bind(server.id).scalar::<i64>().await?.is_some() {
-            return Ok(reject(StatusCode::CONFLICT, "database.server_in_use",
-                "The server still holds databases. Destroy their connections first."));
+        if let Some(replay) = self.replay
+            && let Some(mut answer) = replay_kind(KIND, tx, replay, self.id).await?
+        {
+            if answer.0 == StatusCode::ACCEPTED {
+                answer.1["_replayed"] = json!(true);
+            }
+            return Ok(Err(answer));
         }
-        if let Some(kind) = tx.query("select kind from operations where target_type='database_server'
+        let Some(server) = server(tx, self.slug).await? else {
+            return Ok(Err(missing()));
+        };
+        if tx
+            .query("select id from database_connections where database_server_id=? limit 1")
+            .bind(server.id)
+            .scalar::<i64>()
+            .await?
+            .is_some()
+        {
+            return Ok(Err(reject(
+                StatusCode::CONFLICT,
+                "database.server_in_use",
+                "The server still holds databases. Destroy their connections first.",
+            )));
+        }
+        if let Some(kind) = tx
+            .query(
+                "select kind from operations where target_type='database_server'
              and target_id=? and status in ('queued','running','waiting')
-             and kind in ('database_server.create','database_server.destroy') order by id limit 1")
-            .bind(server.id).scalar::<String>().await? {
-            return Ok(reject(StatusCode::CONFLICT, "database.server_busy", pending_message(&kind)));
+             and kind in ('database_server.create','database_server.destroy') order by id limit 1",
+            )
+            .bind(server.id)
+            .scalar::<String>()
+            .await?
+        {
+            return Ok(Err(reject(
+                StatusCode::CONFLICT,
+                "database.server_busy",
+                pending_message(&kind),
+            )));
         }
         let process = if let Some(id) = server.process_id {
             tx.query("select id, name, runtime, owner_type, owner_id from processes where id=?")
-                .bind(id).select_one_as::<Process>().await?
+                .bind(id)
+                .select_one_as::<Process>()
+                .await?
         } else {
             None
         };
-        if let Some(process) = &process
-            && tx.query("select id from operations where lock_key=? and status in ('queued','running','waiting') limit 1")
-                .bind(format!("process:{}", process.id)).scalar::<i64>().await?.is_some()
-        {
-            return Ok(reject(StatusCode::CONFLICT, "operation.target_busy",
-                "An engine run holds a Process this removal would delete."));
-        }
-        if tx.query("select id from operations where lock_key=? and status in ('queued','running','waiting') limit 1")
-            .bind(format!("database_server:{}", server.id)).scalar::<i64>().await?.is_some() {
-            return Ok(reject(StatusCode::CONFLICT, "operation.target_busy", "Another Operation owns this target."));
-        }
-        let keyed = key(&headers, &ingress);
-        let host_backed = process.is_some();
-        let operation = if let Some(process) = process {
-            let Some(name) = process.container(server.node_id) else {
-                return Ok(reject(StatusCode::CONFLICT, "database.server_intent_invalid",
-                    "Server removal does not match its admitted Node and Process."));
-            };
-            if !executor_ready(server.node_id).await {
-                tx.rollback().await?;
-                drop(writer);
-                return Ok(blocked(server.node_id, &[Action::DockerContainerRead.name(), Action::DockerContainerEnsure.name()],
-                    "authoritative Docker absence and deletion fenced by recorded ownership and exact container ID").await);
+        let process = if let Some(process) = process {
+            if lock_held(tx, format!("process:{}", process.id)).await? {
+                return Ok(Err(reject(
+                    StatusCode::CONFLICT,
+                    "operation.target_busy",
+                    "An engine run holds a Process this removal would delete.",
+                )));
             }
-            admit_container(&mut tx, server.id, server.node_id, process.id, &name, &request, keyed).await?
+            let Some(name) = process.container(server.node_id) else {
+                return Ok(Err(reject(
+                    StatusCode::CONFLICT,
+                    "database.server_intent_invalid",
+                    "Server removal does not match its admitted Node and Process.",
+                )));
+            };
+            Some(Container {
+                process: process.id,
+                name,
+            })
         } else {
-            remove_record(&mut tx, server.id, server.node_id, &request, keyed).await?
+            None
         };
+        if lock_held(tx, format!("database_server:{}", server.id)).await? {
+            return Ok(Err(target_busy()));
+        }
+        Ok(Ok(Target {
+            server: server.id,
+            node: server.node_id,
+            process,
+        }))
+    }
+
+    fn key(&self) -> Option<(&str, &str)> {
+        self.replay
+            .map(|replay| (replay.key.as_str(), replay.fingerprint.as_str()))
+    }
+}
+
+async fn lock_held(tx: &mut AnyTransaction<'_>, lock: String) -> laravel::Result<bool> {
+    Ok(tx.query("select id from operations where lock_key=? and
+        (status in ('queued','running','waiting') or json_extract(state,'$.engine.hold_resource')=1) limit 1")
+        .bind(lock).scalar::<i64>().await?.is_some())
+}
+
+pub(crate) async fn commit(
+    id: &str,
+    caller: i64,
+    replay: Option<Replay>,
+    slug: &str,
+) -> laravel::Result<Answer> {
+    let admission = Admission {
+        slug,
+        id,
+        caller,
+        replay: replay.as_ref(),
+    };
+    let db = gateway_db()?;
+    let writer = engine::WRITER.lock().await;
+    let mut tx = db.begin().await?;
+    let target = match admission.target(&mut tx).await? {
+        Ok(target) => target,
+        Err(answer) => return Ok(answer),
+    };
+    let Some(container) = &target.process else {
+        let operation =
+            remove_record(&mut tx, target.server, target.node, id, admission.key()).await?;
         let data = firewall::operation_data(&mut tx, operation, false).await?;
         tx.commit().await?;
-        drop(writer);
-        if host_backed
-            && let Err(error) = engine::publish_start(operation).await
-        {
-            tracing::error!(operation, %error, "Database server removal start publish was not confirmed");
-        }
-        Ok(accepted(data, &request))
-    }.await)
+        return Ok(accepted(data, id));
+    };
+    tx.rollback().await?;
+    drop(writer);
+
+    // The point read must finish before an Operation or Activity is recorded. Recheck every
+    // admission guard under the writer after the network round trip.
+    let expected_id = match attest(target.node, container).await {
+        Ok(expected_id) => expected_id,
+        Err(answer) => return Ok(answer),
+    };
+    let writer = engine::WRITER.lock().await;
+    let mut tx = db.begin().await?;
+    match admission.target(&mut tx).await? {
+        Ok(current) if current == target => {}
+        Ok(_) => return Ok(target_busy()),
+        Err(answer) => return Ok(answer),
+    }
+    let operation = admit_container(&mut tx, &target, container, expected_id, &admission).await?;
+    let data = firewall::operation_data(&mut tx, operation, false).await?;
+    tx.commit().await?;
+    drop(writer);
+    if let Err(error) = engine::publish_start(operation).await {
+        tracing::error!(operation, %error, "Database server removal start publish was not confirmed");
+    }
+    Ok(accepted(data, id))
+}
+
+async fn attest(node: i64, container: &Container) -> Result<Value, Answer> {
+    if !executor_ready(node).await {
+        return Err(executor_unavailable());
+    }
+    let name = format!("database-server-destroy-{}", uuid::Uuid::new_v4());
+    let read = engine::request_read(
+        node,
+        node,
+        &name,
+        Action::DockerContainerRead.name(),
+        json!({"name":container.name, "timeout_seconds":3, "presence":true, "labels":OWNER_LABELS}),
+    );
+    let line = tokio::time::timeout(Duration::from_secs(4), read)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
+        .ok_or_else(executor_unavailable)?;
+    let observed = (line["status"] == "output")
+        .then(|| serde_json::from_str::<Value>(line["stdout"].as_str()?).ok())
+        .flatten()
+        .ok_or_else(executor_unavailable)?;
+    owned_id(container.process, &observed).ok_or_else(container_not_owned)
 }
 
 #[derive(laravel::db::FromRow)]
@@ -224,19 +486,28 @@ fn inspect_evidence(intent: &Value, _: Option<&Value>, outcome: Outcome) -> Opti
         return None;
     };
     let observed: Value = serde_json::from_str(&stdout).ok()?;
+    // The admission read fixed the identity. Never adopt a different ID after admission.
+    // Previously admitted Rust runs used the worker's ownership read to fix it.
+    let id = match intent["ownership"].get("expected_id") {
+        Some(id) => id.clone(),
+        None => owned_id(intent["process_id"].as_i64()?, &observed)?,
+    };
+    Some(json!({"expected_id":id}))
+}
+
+fn owned_id(process: i64, observed: &Value) -> Option<Value> {
     if observed.is_null() {
-        return Some(json!({"expected_id":null}));
+        return Some(Value::Null);
     }
     let id = observed["id"].as_str().filter(|id| full_id(id))?;
-    let process = intent["process_id"].as_i64()?.to_string();
     let labels = &observed["labels"];
     if labels[OWNER_LABELS[0]] != "true"
         || labels[OWNER_LABELS[1]] != "process"
-        || labels[OWNER_LABELS[2]].as_str() != Some(&process)
+        || labels[OWNER_LABELS[2]].as_str() != Some(&process.to_string())
     {
         return None;
     }
-    Some(json!({"expected_id":id}))
+    Some(json!(id))
 }
 
 fn full_id(id: &str) -> bool {
@@ -265,6 +536,7 @@ fn remove_evidence(_: &Value, _: Option<&Value>, outcome: Outcome) -> Option<Val
 
 fn removal_failure(executor_code: Option<&str>) -> &'static str {
     match executor_code {
+        Some("docker.container_id_mismatch") => NOT_OWNED,
         Some("docker.readback_mismatch") => "database.server_remove_incomplete",
         _ => "database.server_remove_failed",
     }
@@ -272,20 +544,22 @@ fn removal_failure(executor_code: Option<&str>) -> &'static str {
 
 async fn admit_container(
     tx: &mut AnyTransaction<'_>,
-    server: i64,
-    node: i64,
-    process: i64,
-    container: &str,
-    request: &str,
-    keyed: Option<(&str, &str)>,
+    target: &Target,
+    container: &Container,
+    expected_id: Value,
+    admission: &Admission<'_>,
 ) -> laravel::Result<i64> {
     let now = timestamp();
-    let input = json!({"server_id":server,"process_id":process,"container":container});
+    let Target { server, node, .. } = *target;
+    let keyed = admission.key();
+    let input = json!({
+        "server_id":server, "process_id":container.process, "container":container.name, "ownership":{"expected_id":expected_id}
+    });
     let operation = tx.query("insert into operations
         (operation_version, kind, target_type, target_id, node_id, input, state, status, sequence, attempts,
          triggered_by, request_id, idempotency_key, idempotency_fingerprint, lock_key, created_at, updated_at)
         values (1,?,'database_server',?,?,?,'[]','queued',1,0,'operator',?,?,?,?,?,?) returning id")
-        .bind(KIND).bind(server).bind(node).bind(input.to_string()).bind(request)
+        .bind(KIND).bind(server).bind(node).bind(input.to_string()).bind(admission.id)
         .bind(keyed.map(|(key, _)| key)).bind(keyed.map(|(_, digest)| digest))
         .bind(format!("database_server:{server}")).bind(&now).bind(&now)
         .insert_returning_id().await?.ok_or_else(intent_invalid)?;
@@ -371,13 +645,17 @@ async fn remove_record(
     let input = json!({"server_id":server,"process_id":null,"container":null});
     let result = json!({"backend":"absent"});
     let operation = tx.query("insert into operations
-        (operation_version, kind, target_type, target_id, node_id, input, state, result, status, sequence, attempts,
-         triggered_by, request_id, idempotency_key, idempotency_fingerprint, started_at, finished_at, created_at, updated_at)
-        values (1,?,'database_server',?,?,?,'[]',?,'succeeded',2,0,'operator',?,?,?,?,?,?,?) returning id")
-        .bind(KIND).bind(server).bind(node).bind(input.to_string()).bind(result.to_string()).bind(request)
+        (operation_version, kind, target_type, target_id, node_id, input, state, status, sequence, attempts,
+         triggered_by, request_id, idempotency_key, idempotency_fingerprint, created_at, updated_at)
+        values (1,?,'database_server',?,?,?,'{\"engine\":{\"owner\":\"rust\"}}','queued',1,0,'operator',?,?,?, ?,?) returning id")
+        .bind(KIND).bind(server).bind(node).bind(input.to_string()).bind(request)
         .bind(keyed.map(|(key, _)| key)).bind(keyed.map(|(_, digest)| digest))
-        .bind(&now).bind(&now).bind(&now).bind(&now).insert_returning_id().await?
-        .ok_or_else(|| laravel::abort_with(500, "database removal operation vanished"))?;
+        .bind(&now).bind(&now).insert_returning_id().await?
+        .ok_or_else(intent_invalid)?;
+    crate::firewall_notices::operation(tx, operation, true, true).await?;
+    tx.query("update operations set status='succeeded',sequence=2,result=?,started_at=?,finished_at=? where id=?")
+        .bind(result.to_string()).bind(&now).bind(&now).bind(operation).statement().await?;
+    crate::firewall_notices::operation(tx, operation, false, true).await?;
     let deleted = tx
         .query("delete from database_servers where id=? and
                 (process_id is null or not exists (select 1 from processes where processes.id=database_servers.process_id))")
@@ -476,6 +754,26 @@ mod tests {
             Value::Null
         );
         assert!(remove_input(&intent, Some(&json!({}))).is_err());
+    }
+
+    #[test]
+    fn remove_uses_the_admitted_id_even_when_the_name_now_resolves_elsewhere() {
+        let admitted = "a".repeat(64);
+        let replacement = "b".repeat(64);
+        let intent =
+            json!({"process_id":9, "container":"example", "ownership":{"expected_id":admitted}});
+        let receipt = Outcome::Output {
+            stdout: json!({"id":replacement, "labels":{}}).to_string(),
+        };
+        let observed = inspect_evidence(&intent, None, receipt).unwrap();
+        assert_eq!(
+            remove_input(&intent, Some(&observed)).unwrap()["expected_id"],
+            admitted
+        );
+        assert_eq!(
+            removal_failure(Some("docker.container_id_mismatch")),
+            NOT_OWNED
+        );
     }
 
     #[test]

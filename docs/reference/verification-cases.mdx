@@ -222,6 +222,12 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `database_enroll` | `setup` | Enroll the executor of the Node `on` as a database recipient the supported way: a base converge of the Node, as the database fixture does for app-dev. It does nothing when the Gateway already records a recipient. |
 | `database_recipient_clear` | `setup` | Case input: the nested Gateway forgets the executor database recipient it records on the Node `on`, as on a Node no converge enrolled ([the database recipient key](/reference/executor#the-database-recipient-key)). The key on the Node stays; the case's cleanup puts the record back. Runs alone. |
 | `dump_file` | `setup` | Caller input: write the dump a caller copies to a Node before `database:import`, as `scp` would. It writes `path` on `on` (default app-dev) as the Node's SSH user, the `user` the Node record shows. `content` is the text, and `gzip: true` compresses it. `owner: root` writes it as root (another user's file). `kind: symlink` (with `target`) and `kind: directory` make those instead. `save` binds the file's size in bytes. It writes no product state. |
+| `server_destroy_lock_input` | `setup` | Plant a labelled open create or Process lock for a server the case made through the API. |
+| `server_destroy_records` | `expect` | Read the server status and Process link, check whether the Process row exists, and count removal Activities. |
+| `server_destroy_reverb_ready` | `act` | Wait for the private Operation subscription while the case holds engine delivery. |
+| `server_destroy_runtime` | `setup`, `expect` | Read the exact Docker ID, ownership labels and retained data volume. A labelled outside input may remove the attested container or replace it with a foreign container and volume. |
+
+Run `runner.py job database:server:destroy` to verify removal through Rust. The job checks both HTTP and MCP, the stored Operation owner, the container and volumes, the Gateway records and the Reverb events. It uses public APIs to provision servers and connections.
 
 ### Env
 

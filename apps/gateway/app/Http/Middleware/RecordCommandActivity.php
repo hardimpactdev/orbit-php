@@ -132,6 +132,11 @@ final readonly class RecordCommandActivity
             return $response;
         }
 
+        // A database server removal that did not reach Rust cannot be admitted.
+        if ($request->routeIs('database:server:destroy')) {
+            return $next($request);
+        }
+
         $activity = $this->start($request);
         // A persisted `running` row is ended at shutdown if a fatal error stops the request first.
         $shutdown = $activity->exists ? ActivityShutdownFinalizer::arm($activity) : null;

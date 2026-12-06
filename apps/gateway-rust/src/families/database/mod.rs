@@ -17,7 +17,7 @@ mod refusal_tests;
 pub(crate) mod server_close;
 mod server_close_public;
 pub(crate) mod server_create;
-mod server_destroy;
+pub(crate) mod server_destroy;
 mod sql_validation;
 mod update;
 pub(crate) mod user_create;

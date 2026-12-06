@@ -287,6 +287,11 @@ pub(crate) fn public_input(row: &OperationRow) -> Value {
         input.remove("spec");
         input.remove("content_hash");
     }
+    if row.kind == "database_server.destroy"
+        && let Some(input) = input.as_object_mut()
+    {
+        input.remove("ownership");
+    }
     input
 }
 

@@ -255,9 +255,11 @@ The drop binds each PostgreSQL database and role to the OID the read saw. Each d
 
 ## Remove a server
 
-`database:server:destroy <slug>` refuses with `database.server_in_use` (409) while any connection points to the server. Otherwise it marks the server as removing (blocking new database creation), runs `docker rm --force` on the recorded container name, inspects afterward to confirm no container with that name remains, and deletes the server and Process records. Because removal deletes by name before inspecting, it does not verify container ownership first and can remove a same-name replacement container. The data volume stays on disk so data survives; remove the volume manually when you want to discard its data.
+`database:server:destroy <slug>` returns a removal Operation. Orbit checks that no connection uses the server and that no open server Operation or Process lock blocks removal. For a server with no Process, it deletes the record and settles the Operation at once.
 
-While a [Gateway engine run](/reference/gateway-engine#processstart-and-processstop) holds the server's Process, the removal refuses `operation.target_busy` before it changes anything.
+For a server with a Process, Orbit reads the container on its Node before recording the removal. The container's ownership labels must match the Process. A same-name container that fails the check stays in place, and the request returns `409 database.server_container_not_owned`. A Node without the required executor actions returns `409 database.executor_unavailable`. Both refusals leave the server and Process as they were.
+
+Once accepted, the executor removes only the exact container ID from that read. It checks that the container is gone before Orbit deletes the server and Process records. The data volume stays on disk. Follow the Operation to its terminal state. If it fails, the records stay, and a new request reads the live container again. Repeating an accepted request with the same idempotency key returns its original Operation.
 
 A Node running a Database server cannot be removed; [Node removal](/reference/node-provisioning#remove-a-node) refuses with `node.has_database_servers`, even offline.
 
@@ -285,6 +287,9 @@ Database server commands return these error codes:
 | `database.server_port_in_use` | 409 | Another Process on the Node publishes the port. |
 | `database.server_removing` | 409 | The server is currently being removed. |
 | `database.server_busy` | 409 | Another server Operation is already in progress. |
+| `database.executor_unavailable` | 409 | The Node's executor cannot run server removal, or its Rust route is unselected. No removal is recorded. |
+| `database.server_container_not_owned` | 409 | A container at the server's name could not be tied to its Process. If a replacement appears after admission, the Operation fails with the same code. |
+| `operation.target_busy` | 409 | An Operation holds the server or its Process. |
 | `database.server_in_use` | 409 | A connection still points to the server, another removal or ACL change is running, or closing would lock out a client. |
 | `database.server_inactive` | 409 | The server is not active yet. Repeat `database:server:create` to finish it. |
 | `database.server_connection_managed` | 409 | An update would replace a managed connection's identity or credentials. |
