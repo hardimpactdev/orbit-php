@@ -3,7 +3,7 @@ title: "Database connections"
 description: "The Gateway-owned registry of mysql, pgsql, sqlite, and redis connections, the databases that Instances own, their test databases, and how an operator attaches a connection to an Instance."
 covers:
   - "{swamp/workflows/workflow-operation-database-write.yaml,apps/gateway-rust/{swamp/database/**,src/families/database/**}}"
-  - apps/gateway/app/Actions/DatabaseConnections/**
+  - "apps/gateway/app/{Actions/DatabaseConnections/**,Console/Commands/ReleaseDatabaseWriteFenceCommand.php}"
   - apps/gateway/app/Domain/DatabaseConnections/**
   - apps/gateway/app/Infrastructure/DatabaseConnections/**
   - apps/gateway/app/Http/Controllers/Api/{DatabaseConnectionsController,DatabaseConnectionAttachmentsController}.php
@@ -18,7 +18,7 @@ A Database connection is a Gateway record that describes one database: its drive
 
 The [development Gateway engine](/reference/gateway-engine#receipt-bound-database-operations-in-the-development-spike) supports managed Valkey index changes and can admit MySQL and PostgreSQL Database User creation.
 
-PHP keeps list, detail, schema and describe requests. With the database family enabled, Rust admits both read and write SQL queries through one route. The Operation uses the existing Swamp workflow with the database placement and the protected intent recorded at admission.
+PHP keeps list, detail, schema and describe requests. The Rust database family admits both SQL query kinds through one route and runs each on the executor for its connection.
 
 The Rust query and import routes record a running Activity before reading the request body. Query Activities keep their input empty. Send query and import fields using a supported [Operation request format](/reference/operations#start-an-operation). For a server error, use the request ID to find the redacted diagnostic in the `orbit-gateway-rust` service journal.
 
@@ -121,9 +121,21 @@ A read that its Node cannot run on the executor answers `database.executor_unava
 
 ### Direct SQL writes
 
-`database:query --write` starts a `database.write` Operation. A write still runs the database client: `docker exec -i` into the server's container, the `mysql` or `psql` client on the executor host for a registered external database, or `sqlite3` on the linked Node. Writes are limited to 16,384 bytes and one statement. SQLite runs `sqlite3 -safe`, so `ATTACH`, `VACUUM`, file functions, and shell commands fail with `database.query_failed` and leave the file unchanged.
+`database:query --write` starts a `database.write` Operation for one statement of up to 16,384 bytes. A managed PostgreSQL or MySQL write runs on the server Node against its inspected container run. A registered external server runs from the Gateway Node. Each uses the connection's own login. A SQLite write runs as the file's owner on its Node and can create a missing registered file. The SQLite helper refuses attachments, extensions and file functions.
 
-The result holds the affected `row_count` (`ROW_COUNT()` on MySQL, the command tag on PostgreSQL, `changes()` on SQLite) and `truncated`, without result rows. A failed or timed-out statement returns `database.query_failed`; unreadable client output returns `database.write_outcome_unknown`.
+The public result contains `backend: active`, `row_count` and `truncated`. PostgreSQL counts from the command tag, MySQL counts changed rows, and SQLite uses `changes()`. A proven write reports `truncated: false`. The executor discards result rows and returns a typed count independently of their size.
+
+A write holds its connection through settlement. A managed write shares the server fence with import and removal, so a write during an import returns `operation.target_busy` (409). A missing executor, recipient or Rust route returns `database.executor_unavailable` (409) before admission. A driver rejection fails the Operation with `database.query_failed`.
+
+After `database.write_outcome_unknown`, confirm the statement has stopped and check its effect before submitting a new write. Reusing the same idempotency key returns the original Operation.
+
+MySQL may continue executing after its client stops. Orbit checks the original session after an interruption and releases the fence when the session is gone. If those checks cannot confirm it stopped, the failed Operation keeps its fence. Doctor reports `database_server.write_fence_held` with the Operation ID and the journaled MySQL connection ID and server UUID when available.
+
+Run the release command from the Gateway application directory. The Rust engine checks the original session again. A visible session keeps the fence. A confirmed restart or removal of the managed container run releases it. If MySQL denies access with error 1044 or 1045, a database administrator can independently confirm that the original session is gone or its server restarted. Then run the command with `--confirm-stopped`. Connection timeouts, an unreachable server, and connection limits keep the fence. Activity records the operator and how the fence was released.
+
+```bash
+php artisan database:release-write-fence <operation-id> [--confirm-stopped]
+```
 
 ### Dump imports
 

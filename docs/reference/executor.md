@@ -183,6 +183,8 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `database.removal.read` | The classification of one connection's owner, extra users and databases, and what still uses them, on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-removal)) | The blocker query of the `operation-database-destroy` drop batch |
 | `database.schema.create` | The planned databases of one owner and their grants on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The database and grant part of the `operation-database-create` batch |
 | `database.sql.read` | One bounded read as the connection's user, answered as text: a managed or external server's `READ ONLY` transaction, or a SQLite file opened read only | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
+| `database.sql.write` | One journaled SQL statement as the connection's user, with only a typed count in the receipt | Built ([contract](#database-writes)) | `database.write` |
+| `database.sql.write_drain` | Read whether one earlier MySQL write's exact session stopped | Built ([contract](#database-writes)) | `database.write` recovery |
 | `directory.create.private` | One vacant directory created with mode `0700` | Built; [its contract](#a-directory) | Stage a private archive |
 | `directory.discard` | One directory removed by device and inode | Built; [its contract](#a-directory) | Discard an introduced checkout after a failed transfer |
 | `directory.publish_if_absent` | Move one prepared directory to a vacant name on the same filesystem | Built; [its contract](#conditional-files-and-apt-observations) | Publish a checked release directory |
@@ -1392,6 +1394,18 @@ Because the helper is the owner, SQLite makes any side file it needs, such as a 
 Each read takes its own fence (`database_read:<id>`), so reads of one connection run side by side.
 
 The action runs outside the journal and the target lock: the Node keeps no answer, and a resend is a fresh read. The rows travel only in the in-flight receipt, which the receipts stream (WorkQueue) deletes once the Gateway acknowledges it. The step row keeps only the counts (`row_count`, `truncated` and the number of columns). The rows are stored only in the Operation's result.
+
+##### Database writes
+
+`database.sql.write` requires the host family and the `database.sql.write_receipt` feature. The order binds `driver` and one placement. Managed writes take `run` and `database` after a journaled Docker container read on the server Node. External writes take `external` and `database` and run on the Gateway Node. SQLite writes take `file` and run on the file's Node. SQL and the connection's own password travel only in the sealed secret. A SQLite file has no database password.
+
+PostgreSQL and MySQL run one statement through sqlx. The SQLite helper drops to the named non-root owner before opening the checked file and its sidecars. It can create a missing file in the checked parent and rejects symbolic links, attachments, extensions and file functions. The helper uses rusqlite and reads no result columns.
+
+The executor journals the claim before execution and the outcome before sending the receipt. The claim omits the sealed SQL and login. An identical Operation, step and target can recover the receipt without executing the statement again. A proven receipt contains only the bound target evidence and a typed count. The Gateway projects `backend: active`, `row_count` and `truncated: false`.
+
+PostgreSQL uses a 25-second server-side statement timeout. MySQL uses 25-second row and metadata lock timeouts. Before it sends SQL, the executor syncs the connection ID, server UUID, server start time and session marker to the journal. If MySQL loses the result or hits the client deadline, the executor uses the same login to cancel the marked session's query and waits for the session to leave the server.
+
+After the drain deadline for an interrupted or unconfirmed MySQL write, `database.sql.write_drain` checks the original journal identity and process list. It accepts a sealed login and returns the verdict and the recorded session identity when available. The Gateway retries the read with bounded backoff and releases the fence once it has proof the session stopped or the SQL was never sent. The Operation reports `database.write_outcome_unknown` when the original result is missing. An operator can request the same typed check for a held fence. See [Direct SQL writes](/reference/database-connections#direct-sql-writes).
 
 ##### Managed database import
 
