@@ -125,6 +125,23 @@ it('answers every requester and name exactly as before, also while a Router chan
     expect($answers)->toBe(json_decode((string) file_get_contents(PRIVATE_DNS_GOLDEN), true));
 });
 
+it('points a Cluster Route to the Router when the workload site also proxies', function (): void {
+    $fleet = liveShapedDnsFleet();
+    $domain = 'container.example.org';
+    $route = Route::query()->create(['kind' => 'app', 'project_id' => $fleet['project']->id, 'cluster_id' => $fleet['cluster']->id,
+        'provenance' => 'explicit', 'publication' => 'private', 'domain' => $domain, 'status' => 'pending']);
+    $sites = [
+        new DevelopmentSite($fleet['sabre']->id, '10.44.0.10', 'app-instance-1', '', '', null, $domain,
+            localHttpUpstream: '192.168.10.2:8080'),
+        new DevelopmentSite($fleet['beast']->id, '10.44.0.7', "route-{$route->id}-router", '', '', null, $domain,
+            upstreamAddresses: ['192.168.6.21']),
+    ];
+
+    $answers = privateDnsMatrix($fleet, $sites)['answers'];
+    expect($answers['node:gateway'][$domain])->toBe('10.44.0.7')
+        ->and($answers['node:sabre'][$domain])->toBe('192.168.6.20');
+});
+
 it('writes no record a TLD already answers, and keeps every other one', function (): void {
     $fleet = liveShapedDnsFleet();
     $records = privateDnsMatrix($fleet, liveShapedDnsSites($fleet))['records'];

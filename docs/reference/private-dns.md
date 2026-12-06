@@ -74,7 +74,7 @@ The listener selects the Cluster Router's LAN address for a query when:
 - The Cluster is active and its Router has a `lan_ip`.
 - The requester's WireGuard source IP belongs to an active member of that Cluster with its own `lan_ip`.
 
-All other requesters receive the Router's WireGuard address. If a LAN path breaks, Orbit does not fall back to WireGuard; fix the LAN path or clear `lan_ip` and reconverge.
+All other requesters receive the Router's WireGuard address, including when a workload Node has its own proxy for the Route's container. If a LAN path breaks, Orbit does not fall back to WireGuard; fix the LAN path or clear `lan_ip` and reconverge.
 
 | Name | Answer |
 | --- | --- |

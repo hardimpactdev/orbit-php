@@ -377,10 +377,13 @@ def cluster_activation_facts(run, _args):
         failures.append(f'Route did not settle on the Cluster: {route}')
     domain = only_route(run)['domain']
     router = rows(run.fleet, f'SELECT wireguard_ip FROM nodes WHERE id={int(run.names["activation_router"])}')[0]['wireguard_ip']
-    answer = shell(run.fleet, 'gateway', shlex.join(['dig', '+short', '+time=2', '+tries=1', f'@{fleet_module.NESTED_GATEWAY}', domain, 'A']))
-    if router not in answer.splitlines():
-        failures.append(f'private DNS did not select the Router for {domain}: {answer.strip()}')
     router_lan = str(ipaddress.IPv4Address(run.fleet.nodes[ROUTER]['bridge']))
+    query = shlex.join(['dig', '+short', '+time=2', '+tries=1', f'@{fleet_module.NESTED_GATEWAY}', domain, 'A'])
+    answers = {node: shell(run.fleet, node, query).splitlines() for node in ('gateway', 'app-dev')}
+    run.evidence_text('cluster-activation-dns-answers.json', json.dumps(answers, indent=2))
+    for node, expected in [('gateway', router), ('app-dev', router_lan)]:
+        if answers[node] != [expected]:
+            failures.append(f'private DNS did not select Router address {expected} for {node}: {answers[node]}')
     reached = probe_route(run, router_lan, node='app-dev')
     if reached != '200':
         failures.append(f'the activated Route returned HTTP {reached}')
