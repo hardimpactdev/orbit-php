@@ -54,6 +54,30 @@ fixtures:
         method: PUT
         path: nodes/${app-dev.id}/access/${app-dev.id}
         expect: {status: 200}
+  ai-router:
+    params: {}
+    steps:
+    - api:
+        method: POST
+        path: extensions/ai-router/enable
+        body: {}
+        expect: {status: 200}
+    - api:
+        method: POST
+        path: database-connections
+        body: {slug: prep-complete-cache, driver: redis, host: 10.45.0.2, port: 6399, database: '0'}
+        expect: {status: 201}
+    - api:
+        method: POST
+        path: ai-router
+        body: {node_id: 3, cache_connection: prep-complete-cache, cliproxy_url: 'http://10.45.0.2:8317', cliproxy_management_key: proof-inert-management-key}
+        expect: {status: 201}
+    - api:
+        method: POST
+        path: ai-router/task-guard
+        body: {}
+        key: prep-completion-router-task-guard
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}
 cases:
 - id: prepared-no-work
   batch: prepared-no-work
@@ -115,6 +139,7 @@ cases:
       body: {}
       expect: {status: 200}
   - use: app-dev-caller
+  - use: ai-router
   - api:
       method: POST
       path: conn/projects/${project}/reservations
@@ -257,27 +282,7 @@ cases:
   summary: Use the task control proof product path to admit a copy with its parent linkage.
   timeout: 1800
   setup:
-  - api:
-      method: POST
-      path: extensions/ai-router/enable
-      body: {}
-      expect: {status: 200}
-  - api:
-      method: POST
-      path: database-connections
-      body: {slug: prep-complete-cache, driver: redis, host: 10.45.0.2, port: 6399, database: '0'}
-      expect: {status: 201}
-  - api:
-      method: POST
-      path: ai-router
-      body: {node_id: 3, cache_connection: prep-complete-cache, cliproxy_url: 'http://10.45.0.2:8317', cliproxy_management_key: proof-inert-management-key}
-      expect: {status: 201}
-  - api:
-      method: POST
-      path: ai-router/task-guard
-      body: {}
-      key: prep-conn-task-copy-3
-      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - use: ai-router
   - api:
       method: POST
       path: extensions/tasks/enable
