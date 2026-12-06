@@ -51,6 +51,7 @@ cases:
       expect: [{path: state, equals: active}]}
   - {events_listen: {follow: process.destroy}}
   act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: DELETE
       path: processes/${pid}
@@ -65,6 +66,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: kind, equals: process.destroy}
         - {path: target_id, equals: '${pid}'}
@@ -126,6 +134,7 @@ cases:
       expect: [{path: state, equals: inactive}]}
   - {events_listen: {follow: process.destroy}}
   act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: DELETE
       path: processes/${pid}
@@ -140,6 +149,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: kind, equals: process.destroy}
         - {path: target_id, equals: '${pid}'}
@@ -209,6 +225,7 @@ cases:
       expect: [{path: state, equals: failed}]}
   - {events_listen: {follow: process.destroy}}
   act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: DELETE
       path: processes/${pid}
@@ -223,6 +240,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: kind, equals: process.destroy}
         - {path: target_id, equals: '${pid}'}
@@ -299,6 +323,7 @@ cases:
       save: {id: original}
   - {events_listen: {follow: process.destroy}}
   act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: DELETE
       path: processes/${pid}
@@ -313,6 +338,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: kind, equals: process.destroy}
         - {path: target_id, equals: '${pid}'}
@@ -378,6 +410,7 @@ cases:
       save: {id: original}
   - {events_listen: {follow: process.destroy}}
   act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - mcp:
       tool: process-destroy
       arguments: {process: '${pid}', Idempotency-Key: proof-destroy-docker-stopped}
@@ -391,13 +424,20 @@ cases:
         - {path: operation.poll_after_seconds, present: true}
         - {path: poll.tool, equals: operation-show}
         - {path: poll.after_seconds, present: true}
+      save: {operation.id: op}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: kind, equals: process.destroy}
         - {path: target_id, equals: '${pid}'}
         - {path: status, equals: succeeded}
         - {path: error_code, equals: null}
         - {path: result.ready, equals: true}
-      save: {operation.id: op}
   expect:
   - events:
       has:
@@ -453,6 +493,7 @@ cases:
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
   - {events_listen: {follow: process.destroy}}
   act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: DELETE
       path: processes/${pid}
@@ -467,6 +508,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: kind, equals: process.destroy}
         - {path: target_id, equals: '${pid}'}
@@ -543,6 +591,7 @@ cases:
       save: {id: original}}
   - {events_listen: {follow: process.destroy}}
   act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: DELETE
       path: processes/${pid}
@@ -557,6 +606,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: kind, equals: process.destroy}
         - {path: target_id, equals: '${pid}'}
@@ -778,6 +834,7 @@ cases:
           {path: other, equals: 1}]}
   - act:
     - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-unexpected-name, kind: clear-unexpected-file}}
+    - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
     - api:
         method: DELETE
         path: processes/${pid}
@@ -792,6 +849,13 @@ cases:
           - {path: data.status, present: true}
           - {path: data.poll_after_seconds, present: true}
           - {path: meta.request_id, present: true}
+    - process_operation_subscription: {operation: '${op}'}
+    - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+    - api:
+        method: GET
+        path: operations/${op}
+        expect:
+          status: 200
           operation:
           - {path: kind, equals: process.destroy}
           - {path: target_id, equals: '${pid}'}
@@ -847,6 +911,7 @@ cases:
           equals: running}]}
   - {events_listen: {follow: process.destroy}}
   act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: DELETE
       path: processes/${pid}
@@ -861,6 +926,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: kind, equals: process.destroy}
         - {path: target_id, equals: '${pid}'}
@@ -1329,6 +1401,7 @@ cases:
         {path: other, equals: 0}]}
   - {events_listen: {follow: process.destroy}}
   act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: DELETE
       path: processes/${pid}
@@ -1343,6 +1416,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: kind, equals: process.destroy}
         - {path: target_id, equals: '${pid}'}
@@ -1419,6 +1499,7 @@ cases:
         - {path: data.poll_after_seconds, present: true}
         - {path: meta.request_id, present: true}
   - {process_stop_hold: {'on': app-dev, process: '${pid}', name: proof-cancel, action: wait}}
+  - process_operation_subscription: {operation: '${op}'}
   - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-cancel-held-blocked, expect: {status: 409, code: operation.target_busy,
         request: none, request_id: true}}
   - api: {method: POST, path: 'operations/${op}/cancel', body: {}, expect: {status: 200}}
@@ -1468,9 +1549,12 @@ cases:
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       save: {data.target_id: pid}
   - {events_listen: {follow: process.destroy}}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - {process_unread_reply: {'on': app-dev, process: '${pid}', name: proof-destroy-replay, method: DELETE, key: prep-drop-destroy}}
   - process_destroy_facts: {process: '${pid}', expect: [{path: operations, equals: 1}], save: {operation_id: original_operation}}
   act:
+  - process_operation_subscription: {operation: '${original_operation}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
   - api:
       method: DELETE
       path: processes/${pid}
