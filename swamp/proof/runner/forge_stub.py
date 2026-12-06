@@ -9,6 +9,7 @@ import hashlib
 import http.server
 import json
 import os
+import select
 import socketserver
 import subprocess
 import sys
@@ -58,11 +59,15 @@ def observe_gate(settings, route):
     if settings.get('hold') != route:
         return
     gate = os.path.join(STATE, 'observe-gate')
-    with open(gate + '.entered', 'w'):
-        pass
-    until = time.monotonic() + 55
-    while not os.path.exists(gate + '.release') and time.monotonic() < until:
-        time.sleep(0.05)
+    release = os.open(gate + '.release', os.O_RDWR | os.O_NONBLOCK)
+    try:
+        with open(gate + '.entered', 'w'):
+            pass
+        ready, _, _ = select.select([release], [], [], 55)
+        if ready:
+            os.read(release, 1)
+    finally:
+        os.close(release)
 
 
 def blob_sha(content):

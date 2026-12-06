@@ -46,7 +46,7 @@ def hour(run, attempt=0):
 
 def stub(run, state):
     hold = 'commit' if run.observe_shape.startswith('capacity-') else 'pull'
-    command = f'rm -f {GATE}.entered {GATE}.release && cat > {DETECT_STATE}/observe-pull.json'
+    command = f'rm -f {GATE}.entered {GATE}.release && mkfifo {GATE}.release && cat > {DETECT_STATE}/observe-pull.json'
     done = run.fleet.sh('gateway', command, stdin_text=json.dumps({'state': state, 'hold': hold}))
     if done.returncode:
         raise Infra('could not set the fixture forge result')
@@ -132,7 +132,7 @@ def event(name, channel, op, status=None):
 @registry.step('observe_settle', ('act', 'expect'), set(), {'error', 'state', 'number', 'finish', 'blocked', 'resume', 'published', 'reads'},
                lock='global')
 def settle(run, args):
-    released = run.fleet.sh('gateway', f'touch {GATE}.release')
+    released = run.fleet.sh('gateway', f"timeout 5 sh -c 'printf x > {GATE}.release'")
     if released.returncode:
         raise Infra('could not release the held forge read')
     op = run.names['observe']
