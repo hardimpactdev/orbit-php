@@ -125,19 +125,15 @@ cases:
 - id: reserved-finalize
   batch: reserved-finalize
   covers: []
-  summary: Create a real Conn reservation and wait for readiness without reading its pairing.
+  summary: Reserve a clone of a Project with no managed database or Route and wait without reading its pairing.
   timeout: 1800
   setup:
+  - use: clone
   - api:
       method: GET
-      path: projects
+      path: instances/${instance}
       expect: {status: 200}
-      save: {'data[slug=webtest].id': project}
-  - api:
-      method: POST
-      path: extensions/conn/enable
-      body: {}
-      expect: {status: 200}
+      save: {data.project.id: project}
   - use: app-dev-caller
   - use: ai-router
   - api:
