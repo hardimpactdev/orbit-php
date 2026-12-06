@@ -11,6 +11,7 @@ use App\Domain\Settings\SettingScopeType;
 use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Tasks\TaskGroupStatus;
 use App\Domain\Tasks\TaskMode;
+use App\Domain\Tasks\TaskStatus;
 use App\Models\Operation;
 use App\Models\Project;
 use App\Models\Setting;
@@ -91,6 +92,8 @@ function seed(Project $project, string $shape): int
         'project' => ['projectId' => $project->id, 'repository' => $project->repositoryUrl(), 'defaultBranch' => $project->default_branch,
             'check' => $project->task_check], 'targets' => [], 'source_commit' => str_repeat('a', 40)];
     if ($shape === 'merged-pr') {
+        // The published group already finished its work before this observation.
+        $group->tasks()->update(['status' => TaskStatus::Completed, 'settled_at' => now()]);
         foreach ([
             'check' => ['outcome' => 'passed'],
             'publish' => ['pull_request_url' => $url],
@@ -145,7 +148,7 @@ function guard(Project $project): array
 function moveInput(Project $project, int $group, string $mode): array
 {
     if ($mode === 'state-moved') {
-        Task::query()->findOrFail($group)->forceFill(['watched_pr_state' => 'closed'])->saveQuietly();
+        Task::topLevel()->where('project_id', $project->id)->findOrFail($group)->forceFill(['watched_pr_state' => 'closed'])->saveQuietly();
     } elseif ($mode === 'settings-changed') {
         $project->forceFill(['task_check' => 'composer check -- changed'])->saveQuietly();
     } else {
