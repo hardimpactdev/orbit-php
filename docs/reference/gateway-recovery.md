@@ -497,6 +497,10 @@ The fleet pass validates the serving Conn host release catalog before admitting 
 
 During the verified release fleet pass, each eligible Node (with the serving Gateway Node last) runs delivery and then the same full `node.converge` that [`orbit node:converge NODE`](/cli/node/converge) starts, once per pass. The converge's own [phase digests](/reference/node-provisioning#skip-a-phase-whose-input-did-not-change) decide which phases run, so a change to a phase such as Tools reaches every Node after the release without a manual converge. Only a converge admitted after the Node's last delivery counts. A Node whose agent holds no verifier converges only when its release inputs changed, which its admission refuses. Once all Nodes are `current`, `phases.fleet.status` becomes `current` and default refresh and seed publication may advance.
 
+A converge that leaves containers in `t3_restart_deferred` keeps that Node pending. The pass starts another converge after the retry interval. The Node stores the first deferral with its converge state. If converge still reports a deferral after one hour, the pass marks the Node failed with `node.converge_deferred`. Doctor names each container whose Conn Server run is still open.
+
+Each later release pass tries one converge even after the deadline. When the run has ended, converge restarts the server and clears the deferral. You can also run [`orbit node:converge NODE`](/cli/node/converge) after the run ends.
+
 `ORBIT_FLEET_ROLLOUT` defaults to `true`. `ORBIT_FLEET_ROLLOUT_ORDER` accepts a comma-separated list of workload Node names to visit first.
 
 A failed delivery stops the pass and raises `rollout_halted`. A failed Node converge marks that Node `failed` (with the converge's error code) and continues to the next Node so the phase ends `failed` and retries on the next pass.
