@@ -30,6 +30,10 @@ pub struct RouteSite {
     pub certificate_scope: Option<String>,
     pub public_listener: bool,
     pub unavailable: bool,
+    /// This site serves the Route on its Cluster Router, including a shared Ingress.
+    pub cluster_router: bool,
+    /// A second placement that can serve traffic during a Router or Route move.
+    pub secondary: bool,
     pub upstreams: Vec<String>,
     pub local_unix_upstream: Option<String>,
     pub local_http_upstream: Option<String>,

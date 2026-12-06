@@ -18,6 +18,8 @@ Migrated Schedule log reads use the native vault key: `nckrtl-process-command-as
 
 Recorded reads such as [`node:metrics`](/cli/node/metrics) do not use command steps. The Gateway reads its saved observation and agent state without creating an Operation, starting a workflow, or asking Swamp to collect a fresh sample.
 
+Database Server creation uses the [signed executor plan](/reference/gateway-engine#managed-database-server-provisioning). The Gateway refuses pending legacy create starts before submitting a Swamp run.
+
 Reconciliation checks recorded engine ownership before it selects a native result. [Operations that only store an exporter preference](/reference/gateway-engine#preference-only-metrics-exporter-operations-in-the-development-spike) recover a pending engine start without reading workflow history.
 
 ## Secret inputs

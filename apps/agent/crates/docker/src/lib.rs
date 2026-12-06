@@ -33,7 +33,7 @@ mod volume;
 mod tests;
 
 pub use api::NodeSystem;
-pub use configured::{container_configured_create, container_configured_health};
+pub use configured::{container_configured_create, container_configured_health, database_acl_restart, database_acl_volume};
 pub use container::{
     container_ensure, container_read, container_read_owned, container_read_presence, container_restart, container_signal, Attempt,
     Container, Restart,
@@ -70,6 +70,7 @@ impl Failure {
 #[must_use]
 pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
     &[
+        (7, "docker.container.configured.create", &["docker.container.configured_database"]),
         (7, "docker.promtool.validate", &["docker.promtool.validate_rules"]),
         // `docker.container.ensure` takes `parity` and its `image`: the container branch of `process.ensure_state`.
         (

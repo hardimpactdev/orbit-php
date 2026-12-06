@@ -70,11 +70,12 @@ fn extension(kind: &str) -> Option<&'static Extension> {
     }
 }
 
-/// External SQL and SQLite skip the managed server's container inspect.
+/// Choose the steps for the admitted target or database driver.
 fn steps_for(def: &Definition, intent: &Value) -> &'static [StepDefinition] {
     match def.kind {
         super::read::KIND => super::read::steps(intent),
         super::write::KIND => super::write::steps(intent),
+        super::server_create::KIND => super::server_create::steps(intent),
         _ => def.steps,
     }
 }
@@ -393,13 +394,13 @@ fn mutates(kind: &str, action: Action) -> bool {
         || (kind == super::user_create::KIND && action == Action::DatabaseRoleEnsure)
 }
 
-/// Whether the Operation's status also broadcasts on private-orbit, as PHP does for these endpoints.
 /// Kinds whose updates PHP also broadcast on `private-orbit`, not only on their own channel.
 fn fleet_broadcast(kind: &str) -> bool {
     kind == super::create::worker::KIND
         || kind == super::destroy::KIND
         || kind == super::import::KIND
         || kind == super::read::KIND
+        || kind == super::server_create::KIND
         || kind == super::write::KIND
         || kind == super::user_create::KIND
 }
@@ -586,8 +587,8 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         _ if def.kind == super::user_create::KIND => {
             super::user_create::order_secret(run.spec.action, &run.intent).await?
         }
-        Action::ValkeyAclFileCreate | Action::ValkeyEndpointAuthenticate => {
-            super::server_create::order_secret(&run.intent).await?
+        _ if def.kind == super::server_create::KIND => {
+            super::server_create::order_secret(run.spec.name, &run.intent).await?
         }
         Action::ValkeyAclUserEnsure => {
             super::server_close::order_secret(run.spec.action, &run.intent).await?
@@ -1106,6 +1107,9 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
             )
             .await?;
             return tx.commit().await;
+        }
+        if def.kind == super::server_create::KIND {
+            super::server_create::pin_image(&mut tx, id, &name, &run.intent, &proof).await?;
         }
         settle_step(&mut tx, &run, Some(&proof), None).await?;
         if run.final_step {

@@ -7,6 +7,7 @@ namespace App\Infrastructure\Caddy\Build;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\RoutePublicationHolds;
 use App\Domain\Shared\ResourceOperationException;
+use App\Infrastructure\Processes\CommandDeadline;
 use App\Models\Node;
 use App\Models\Operation;
 use Illuminate\Support\Sleep;
@@ -52,9 +53,18 @@ final readonly class NodeCaddyBuilder implements NodeCaddyBuilds
                 throw new NodeCaddyBuildException($current->name, 'render', implode(' ', $caddyfile->problems));
             }
 
+            $deadline = app(CommandDeadline::class);
+            if ($deadline->isBounded() && $this->liveRevision($current, $caddyfile)) {
+                return NodeCaddyBuildResult::Unchanged;
+            }
+
             try {
                 $id = $this->publication->admit($current, 'Node Caddy build', 'gateway');
             } catch (ResourceOperationException $exception) {
+                if ($deadline->isBounded() && $deadline->causedTimeout($exception)) {
+                    throw $exception;
+                }
+
                 throw new NodeCaddyBuildException($current->name, 'admission', $exception->errorCode.': '.$exception->getMessage());
             }
 
@@ -62,9 +72,31 @@ final readonly class NodeCaddyBuilder implements NodeCaddyBuilds
         });
     }
 
+    private function liveRevision(Node $node, NodeCaddyfile $caddyfile): bool
+    {
+        $latest = Operation::query()->where('kind', 'route.caddy_converge')->where('node_id', $node->id)->latest('id')->first();
+        if (! $latest instanceof Operation) {
+            return false;
+        }
+
+        if (! $latest->status->terminal()) {
+            $this->outcome($node, $latest->id);
+            $latest->refresh();
+            $caddyfile = $this->renderer->render($node->refresh());
+            if (! $caddyfile->buildable()) {
+                throw new NodeCaddyBuildException($node->name, 'render', implode(' ', $caddyfile->problems));
+            }
+        }
+
+        return $latest->status === OperationStatus::Succeeded
+            && ($latest->result['version'] ?? null) === $caddyfile->version
+            && app(NodeCaddyLiveReader::class)->read($node) === $caddyfile->content;
+    }
+
     private function outcome(Node $node, int $id): NodeCaddyBuildResult
     {
         $deadline = now()->addSeconds(self::WaitSeconds);
+        $command = app(CommandDeadline::class);
         while (true) {
             $operation = Operation::query()->find($id);
             if ($operation instanceof Operation && $operation->status->terminal()) {
@@ -82,7 +114,10 @@ final readonly class NodeCaddyBuilder implements NodeCaddyBuilds
             if (now()->greaterThanOrEqualTo($deadline)) {
                 throw new NodeCaddyBuildPending($node->name, $id);
             }
-            Sleep::for(self::PollMilliseconds)->milliseconds();
+            $poll = $command->isBounded()
+                ? (int) floor($command->cap(self::PollMilliseconds / 1000) * 1000)
+                : self::PollMilliseconds;
+            Sleep::for($poll)->milliseconds();
         }
     }
 
