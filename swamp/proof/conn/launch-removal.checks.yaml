@@ -32,6 +32,24 @@ cases:
       - mcp_list:
           has: [conn-reservation-create, instance-create]
           none: [conn-launch-list, conn-launch-create, conn-launch-show, conn-launch-cancel, conn-launch-retry]
+      # Reservation admission requires an applied model guard. No model request is made.
+      - api: {method: POST, path: extensions/ai-router/enable, body: {}, expect: {status: 200}}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: launch-removal-proof, driver: redis, host: 10.45.0.2, port: 6399, database: "0"}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: ai-router
+          body: {node_id: "${app-dev.id}", cache_connection: launch-removal-proof, cliproxy_url: "http://10.45.0.2:8317", cliproxy_management_key: launch-removal-inert-key}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: ai-router/task-guard
+          body: {}
+          key: launch-removal-proof-guard
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       - api:
           method: POST
           path: "conn/projects/${project_id}/reservations"
