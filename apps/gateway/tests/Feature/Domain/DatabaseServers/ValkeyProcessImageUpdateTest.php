@@ -2,23 +2,16 @@
 
 declare(strict_types=1);
 
-use App\Actions\DatabaseServers\CreateDatabaseServerAction;
-use App\Data\DatabaseServers\CreateDatabaseServerData;
-use App\Domain\DatabaseConnections\DatabaseDriver;
-use App\Domain\DatabaseServers\DatabaseServerCommands;
-use App\Domain\DatabaseServers\DatabaseServerCreateProjection;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Processes\ProcessTargetResolver;
 use App\Infrastructure\Processes\DockerProcessRenderer;
 use App\Infrastructure\Swamp\SwampDispatch;
-use App\Models\DatabaseExecutionIntent;
 use App\Models\DatabaseServer;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Process;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
-use Symfony\Component\Process\Process as ShellProcess;
 
 uses(LazilyRefreshDatabase::class);
 
@@ -91,6 +84,10 @@ it('returns 409 without mutation for every other Valkey Process update', functio
     expect($server->refresh()->getAttributes())->toBe($serverBefore);
     expect(Operation::query()->count())->toBe(0);
 })->with([
+    'one-character tag' => [['image' => 'valkey/valkey:8']],
+    '128-character tag' => [['image' => 'valkey/valkey:'.str_repeat('a', 128)]],
+    'leading whitespace' => [['image' => ' valkey/valkey:8.2']],
+    'trailing whitespace' => [['image' => 'valkey/valkey:8.2 ']],
     'another repository' => [['image' => 'redis:8.2']],
     'repository prefix' => [['image' => 'valkey/valkey-other:8.2']],
     'registry prefix' => [['image' => 'docker.io/valkey/valkey:8.2']],
@@ -148,93 +145,22 @@ it('validates malformed requests before the Valkey ownership guard with HTTP 422
     'internal whitespace' => [['image' => 'valkey/valkey:8 .2'], 'image'],
 ]);
 
-it('renders the ACL command, mounts and health probe from the stored Process during server repair', function (): void {
+it('renders the stored Valkey image with its ACL command, mount and health probe', function (): void {
     $server = valkeyImageUpdateServer();
     // Historical state from before direct updates were disabled.
     $process = $server->process;
     $process->update(['runtime_config' => [...$process->runtime_config, 'image' => 'valkey/valkey:8.2']]);
-    $healthcheck = ['--health-cmd', 'valkey-cli PING', '--health-interval', '2s', '--health-timeout', '5s',
-        '--health-retries', '3', '--health-start-period', '300s'];
-    $expectedCommand = ['valkey-server', '--appendonly', 'yes', '--dir', '/data', '--aclfile', '/data/users.acl'];
+    $target = app(ProcessTargetResolver::class)->forInstallation($process);
+    $definition = app(DockerProcessRenderer::class)->containerInput($process, $target);
 
-    $repair = app(CreateDatabaseServerAction::class)->execute(new CreateDatabaseServerData(
-        $server->slug, $server->node_id, DatabaseDriver::Redis, $server->tag, $server->port,
-    ));
-    $intent = DatabaseExecutionIntent::recorded($repair->input['intent_id'])->payload['admission']['input'];
-    $commands = app(DatabaseServerCommands::class)->render($intent);
-
-    expect($intent['created'])->toBeFalse()
-        ->and($intent['container_input']['image'])->toBe('valkey/valkey:8.2')
-        ->and($intent['container_input']['healthcheck_arguments'])->toBe($healthcheck)
-        ->and($intent['container_input']['mounts'])->toBe([['source' => 'orbit-database-data', 'target' => '/data', 'read_only' => false]]);
-    expect(array_slice($commands['start'], -8))->toBe(['valkey/valkey:8.2', ...$expectedCommand]);
-    expect(array_slice($commands['scrub'], -8))->toBe(['valkey/valkey:8.2', ...$expectedCommand]);
-    expect(array_slice($commands['start'], array_search('--health-cmd', $commands['start'], true), 10))->toBe($healthcheck);
-    expect(array_slice($commands['scrub'], array_search('--health-cmd', $commands['scrub'], true), 10))->toBe($healthcheck);
-    expect($commands['wait'])->toBe(['timeout', '60', 'sh', '-c',
-        'until [ "$(docker inspect --format "{{.State.Health.Status}}" "$1")" = healthy ]; do sleep 1; done',
-        'sh', $intent['container']]);
-    $repair->forceFill(['state' => [...$repair->state, 'swamp_run_id' => 'valkey-repair']])->save();
-    app(DatabaseServerCreateProjection::class)->apply($repair, [
-        'status' => 'succeeded', 'run_id' => 'valkey-repair',
-        'started_at' => now()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
-        'result' => ['steps' => ['Check the admin login' => ['stdout' => "PONG\n"]]],
-    ]);
-
-    expect($repair->refresh()->status->value)->toBe('succeeded');
-    expect($server->refresh()->status->value)->toBe('active');
-    expect($server->process->status->value)->toBe('active');
-    expect($server->process->runtime_config['image'])->toBe('valkey/valkey:8.2');
-    expect($server->tag)->toBe('8.1');
+    expect($definition['image'])->toBe('valkey/valkey:8.2')
+        ->and($definition['command'])->toBe(['valkey-server', '--appendonly', 'yes', '--dir', '/data', '--aclfile', '/data/users.acl'])
+        ->and($definition['mounts'])->toBe([['source' => 'orbit-database-data', 'target' => '/data', 'read_only' => false]])
+        ->and($definition['healthcheck_arguments'])->toBe([
+            '--health-cmd', 'valkey-cli PING', '--health-interval', '2s', '--health-timeout', '5s',
+            '--health-retries', '3', '--health-start-period', '300s',
+        ]);
 });
-
-it('keeps the updated MySQL image through repair with or without an existing container', function (int $inspectStatus, array $startedCommand): void {
-    $server = valkeyImageUpdateServer('mysql');
-    $process = $server->process;
-    $process->update(['runtime_config' => [...$process->runtime_config, 'image' => 'mysql:8.4.6']]);
-    $folder = sys_get_temp_dir().'/mysql-repair-'.bin2hex(random_bytes(5));
-    mkdir($folder);
-    file_put_contents($folder.'/docker', <<<'SH'
-#!/bin/sh
-if [ "$1" = container ] && [ "$2" = inspect ]; then
-    exit "$ORBIT_TEST_CONTAINER_INSPECT_STATUS"
-fi
-[ "$1" = run ] || exit 99
-printf '%s\n' "$@"
-SH);
-    chmod($folder.'/docker', 0o755);
-
-    $repair = app(CreateDatabaseServerAction::class)->execute(new CreateDatabaseServerData(
-        $server->slug, $server->node_id, DatabaseDriver::Mysql, $server->tag, $server->port,
-    ));
-    $intent = DatabaseExecutionIntent::recorded($repair->input['intent_id'])->payload['admission']['input'];
-    $commands = app(DatabaseServerCommands::class)->render($intent);
-    $start = new ShellProcess($commands['start'], env: [
-        'PATH' => $folder.':'.getenv('PATH'),
-        'ORBIT_TEST_CONTAINER_INSPECT_STATUS' => (string) $inspectStatus,
-    ]);
-    $start->mustRun();
-
-    expect($intent['created'])->toBeFalse()
-        ->and($intent['initialize'])->toBeFalse()
-        ->and($intent['container_input']['image'])->toBe('mysql:8.4.6');
-    expect(array_slice($commands['start'], -2))->toBe(['mysql:8.4.6', 'mysqld']);
-    expect(array_slice($commands['scrub'], -2))->toBe(['mysql:8.4.6', 'mysqld']);
-    expect(array_slice(array_filter(explode("\n", trim($start->getOutput()))), -2))->toBe($startedCommand);
-    $repair->forceFill(['state' => [...$repair->state, 'swamp_run_id' => 'mysql-repair']])->save();
-    app(DatabaseServerCreateProjection::class)->apply($repair, [
-        'status' => 'succeeded', 'run_id' => 'mysql-repair',
-        'started_at' => now()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
-        'result' => ['steps' => ['Check the admin login' => ['stdout' => "1\n"]]],
-    ]);
-
-    expect($repair->refresh()->status->value)->toBe('succeeded');
-    expect($server->refresh()->process->runtime_config['image'])->toBe('mysql:8.4.6');
-    expect($server->tag)->toBe('8.4');
-})->with([
-    'container present' => [0, []],
-    'container missing' => [1, ['mysql:8.4.6', 'mysqld']],
-]);
 
 it('keeps ordinary Docker definitions free of Database server health options', function (): void {
     $server = valkeyImageUpdateServer();

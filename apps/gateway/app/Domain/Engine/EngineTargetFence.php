@@ -66,6 +66,11 @@ final readonly class EngineTargetFence
     {
         $held = Operation::query()->whereIn('status', OperationStatus::openValues())->where(function (Builder $query) use ($lockKey): void {
             $query->where('lock_key', $lockKey);
+            if (str_starts_with($lockKey, 'process:')) {
+                $query->orWhere(fn (Builder $server) => $server->where('kind', 'database_server.create')
+                    ->where('state->engine->owner', 'rust')
+                    ->where('input->process_id', (int) substr($lockKey, strlen('process:'))));
+            }
             if (str_starts_with($lockKey, 'schedule:')) {
                 $query->orWhere(fn (Builder $parent) => $parent->where('kind', RustScheduleInstall::Kind)
                     ->where('state->engine->owner', 'rust')

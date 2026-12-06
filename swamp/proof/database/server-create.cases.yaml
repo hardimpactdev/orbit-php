@@ -1,0 +1,422 @@
+command: database:server:create
+chart: database/server-create
+target: app-dev
+sources: [gateway]
+rust_families: [database_server]
+parallel: 1
+
+cases:
+  - id: mysql-create
+    batch: database
+    covers: [main]
+    summary: Initialize MySQL and attest the password-free replacement on the same volume.
+    setup:
+      - events_listen: &listen {operation_kind: database_server.create}
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-my
+          body: {slug: proof-dbsc-my, node_id: "${app-dev.id}", driver: mysql, tag: "8.4", port: 23306}
+          save: {data.id: op}
+          expect: &created
+            status: 202
+            json: [{path: data.kind, equals: database_server.create}]
+            operation: &succeeded
+              - {path: status, equals: succeeded}
+              - {path: kind, equals: database_server.create}
+              - {path: result.backend, equals: active}
+    expect:
+      - server_create_facts:
+          slug: proof-dbsc-my
+          operation: "${op}"
+          expect: &sql_facts
+            - {path: engine_owner, equals: rust}
+            - {path: native_run, equals: true}
+            - {path: status, equals: active}
+            - {path: process_status, equals: active}
+            - {path: healthy, equals: true}
+            - {path: owned, equals: true}
+            - {path: dedicated, equals: true}
+            - {path: pinned, equals: true}
+            - {path: private_ports, equals: true}
+            - {path: safe_records, equals: true}
+            - {path: password_env_absent, equals: true}
+            - {path: admin_login, equals: true}
+            - {path: wrong_password_refused, equals: true}
+      - events: &success_events
+          has:
+            - event: operation.created
+              where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}]
+            - event: operation.updated
+              where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]
+            - event: operation.updated
+              where: [{path: channel, equals: "private-operation.${op}"}, {path: data.data.status, equals: succeeded}]
+            - event: activity.created
+              where: [{path: data.data.command, equals: "database:server:create"}]
+            - event: activity.updated
+              where: [{path: data.data.command, equals: "database:server:create"}, {path: data.data.status, equals: succeeded}]
+
+  - id: pgsql-create
+    batch: database
+    covers: [main]
+    summary: Create PostgreSQL through MCP, requiring TCP admin authentication and preserving local peer auth.
+    setup:
+      - events_listen: *listen
+    act:
+      - mcp:
+          tool: database-server-create
+          arguments: {slug: proof-dbsc-pg, node_id: "${app-dev.id}", driver: pgsql, tag: "18", port: 25432, Idempotency-Key: proof-dbsc-pg}
+          is_error: false
+          save: {operation.id: op}
+          expect:
+            json: [{path: operation.kind, equals: database_server.create}]
+            operation: *succeeded
+    expect:
+      - server_create_facts: {slug: proof-dbsc-pg, operation: "${op}", expect: *sql_facts}
+      - server_create_facts: {slug: proof-dbsc-pg, expect: [{path: pg_peer, equals: true}]}
+      - events: *success_events
+
+  - id: valkey-create
+    batch: database
+    covers: [main]
+    summary: Create authenticated Valkey with a dedicated volume and an ACL that contains only hashes.
+    setup:
+      - events_listen: *listen
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-vk
+          body: {slug: proof-dbsc-vk, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26379}
+          save: {data.id: op}
+          expect: *created
+    expect:
+      - server_create_facts:
+          slug: proof-dbsc-vk
+          operation: "${op}"
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: status, equals: active}
+            - {path: process_status, equals: active}
+            - {path: healthy, equals: true}
+            - {path: owned, equals: true}
+            - {path: dedicated, equals: true}
+            - {path: pinned, equals: true}
+            - {path: acl_hash_only, equals: true}
+            - {path: safe_records, equals: true}
+      - server_create_valkey: {slug: proof-dbsc-vk, check: login}
+      - events: *success_events
+
+  - id: valkey-repair
+    batch: database
+    covers: [main]
+    summary: Reconcile labelled outside ACL drift live and keep an existing authorized client connected.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-repair-fixture
+          body: &repair {slug: proof-dbsc-repair, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26380}
+          expect: *created
+      - server_create_valkey: {slug: proof-dbsc-repair, check: plant-and-hold}
+      - server_create_facts:
+          slug: proof-dbsc-repair
+          save: {server: server, run_id: run, started_at: started, volume: volume}
+          expect: [{path: drift_saved, equals: true}]
+      - events_listen: *listen
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-repair
+          body: *repair
+          save: {data.id: op}
+          expect: *created
+      - server_create_valkey: {slug: proof-dbsc-repair, check: held-client}
+      - server_create_facts:
+          slug: proof-dbsc-repair
+          operation: "${op}"
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: drift_saved, equals: false}
+            - {path: server, equals: "${server}"}
+            - {path: run_id, equals: "${run}"}
+            - {path: started_at, equals: "${started}"}
+            - {path: volume, equals: "${volume}"}
+      - server_create_valkey: {slug: proof-dbsc-repair, check: block-reload}
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-repair-fallback
+          body: *repair
+          save: {data.id: fallback}
+          expect: *created
+    expect:
+      - server_create_valkey: {slug: proof-dbsc-repair, check: login}
+      - server_create_facts:
+          slug: proof-dbsc-repair
+          operation: "${fallback}"
+          changed: {started_at: "${started}"}
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: server, equals: "${server}"}
+            - {path: run_id, equals: "${run}"}
+            - {path: volume, equals: "${volume}"}
+            - {path: acl_hash_only, equals: true}
+      - events: *success_events
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${fallback}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${fallback}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: slug-conflict
+    batch: database
+    covers: [main]
+    summary: A different port cannot claim an existing slug.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-slug-fixture
+          body: {slug: proof-dbsc-slug, node_id: "${app-dev.id}", driver: mysql, port: 23307}
+          expect: *created
+      - server_create_counts: &mark {mark: before}
+      - events_listen: *listen
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-slug
+          body: {slug: proof-dbsc-slug, node_id: "${app-dev.id}", driver: mysql, port: 23308}
+          expect: {status: 409, code: database.server_slug_conflict, request: none}
+    expect:
+      - server_create_counts: &unchanged {mark: before, compare: true}
+      - server_create_facts: {slug: proof-dbsc-slug, expect: [{path: status, equals: active}, {path: running, equals: true}]}
+      - events: &no_create
+          has: []
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: database_server.create}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "database:server:create"}]}
+
+  - id: port-in-use
+    batch: database
+    covers: [main]
+    summary: Another Process already holds the requested port.
+    setup:
+      - api: {method: GET, path: database-servers/proof-mysql, expect: {status: 200}}
+      - server_create_counts: *mark
+      - events_listen: *listen
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-port
+          body: {slug: proof-dbsc-port, node_id: "${app-dev.id}", driver: mysql, port: 3306}
+          expect: {status: 409, code: database.server_port_in_use, request: none}
+    expect:
+      - server_create_counts: *unchanged
+      - server_create_facts: {slug: proof-dbsc-port, expect: &absent [{path: recorded, equals: false}, {path: process_count, equals: 0}, {path: volume_present, equals: false}]}
+      - events: *no_create
+
+  - id: removing
+    batch: database
+    covers: [main]
+    summary: Refuse creation while a labelled historical removal is unresolved.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-removing-fixture
+          body: &removing {slug: proof-dbsc-removing, node_id: "${app-dev.id}", driver: mysql, port: 23309}
+          expect: *created
+      - server_create_case_input: {slug: proof-dbsc-removing, state: removing}
+      - server_create_counts: *mark
+      - events_listen: *listen
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-removing
+          body: *removing
+          expect: {status: 409, code: database.server_removing, request: none}
+    expect:
+      - server_create_counts: *unchanged
+      - server_create_facts: {slug: proof-dbsc-removing, expect: [{path: status, equals: removing}, {path: running, equals: true}]}
+      - events: *no_create
+
+  - id: executor-unavailable
+    batch: database
+    covers: [main]
+    summary: Missing sealed recipient refuses HTTP and MCP without recording work.
+    setup:
+      - database_recipient_clear: {on: app-dev}
+      - server_create_counts: *mark
+      - events_listen: *listen
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-nokey-http
+          body: {slug: proof-dbsc-nokey, node_id: "${app-dev.id}", driver: mysql, port: 23315}
+          expect: {status: 409, code: database.executor_unavailable, request: none, request_id: true}
+      - mcp:
+          tool: database-server-create
+          arguments: {slug: proof-dbsc-nokey-mcp, node_id: "${app-dev.id}", driver: redis, Idempotency-Key: proof-dbsc-nokey-mcp}
+          is_error: true
+          expect: {code: database.executor_unavailable, request: none}
+    expect:
+      - server_create_counts: *unchanged
+      - server_create_facts: {slug: proof-dbsc-nokey, expect: *absent}
+      - server_create_facts: {slug: proof-dbsc-nokey-mcp, expect: *absent}
+      - events: *no_create
+
+  - id: idempotency-replay
+    batch: database
+    covers: [main]
+    summary: The same key and body replay the original Operation without another lifecycle.
+    setup:
+      - api: &replay
+          method: POST
+          path: database-servers
+          key: proof-dbsc-replay
+          body: {slug: proof-dbsc-replay, node_id: "${app-dev.id}", driver: mysql, port: 23310}
+          save: {data.id: op}
+          expect: *created
+      - server_create_counts: *mark
+      - events_listen: *listen
+    act:
+      - api:
+          <<: *replay
+          save: {}
+          expect: {status: 202, json: [{path: data.id, equals: "${op}"}], request: none}
+    expect:
+      - server_create_counts: *unchanged
+      - server_create_facts: {slug: proof-dbsc-replay, operation: "${op}", expect: *sql_facts}
+      - events: *no_create
+
+  - id: idempotency-conflict
+    batch: database
+    covers: [main]
+    summary: Changing the body under the same key cannot replace the original Operation.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-key-change
+          body: {slug: proof-dbsc-key-change, node_id: "${app-dev.id}", driver: mysql, port: 23311}
+          expect: *created
+      - server_create_counts: *mark
+      - events_listen: *listen
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-key-change
+          body: {slug: proof-dbsc-key-change, node_id: "${app-dev.id}", driver: mysql, port: 23312}
+          expect: {status: 409, code: operation.idempotency_conflict, request: none}
+    expect:
+      - server_create_counts: *unchanged
+      - events: *no_create
+
+  - id: retry-after-start-failure
+    batch: database
+    covers: [main]
+    timeout: 240
+    summary: An outside listener prevents the first start. The next create uses the same server, Process, volume and pinned image.
+    setup:
+      - events_listen: *listen
+      - server_create_start_fault: {slug: proof-dbsc-failed, port: 23314, save: {operation: first}}
+      - server_create_facts:
+          slug: proof-dbsc-failed
+          save: {server: server, process: process, image: image}
+          expect: [{path: status, equals: failed}, {path: volume_present, equals: true}, {path: running, equals: false}]
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-failed-retry
+          body: {slug: proof-dbsc-failed, node_id: "${app-dev.id}", driver: mysql, tag: "8.4", port: 23314}
+          save: {data.id: op}
+          expect: *created
+    expect:
+      - server_create_facts: {slug: proof-dbsc-failed, operation: "${op}", expect: *sql_facts}
+      - server_create_facts:
+          slug: proof-dbsc-failed
+          expect: [{path: server, equals: "${server}"}, {path: process, equals: "${process}"}, {path: image, equals: "${image}"}]
+      - events: *success_events
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${first}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${first}"}, {path: data.data.status, equals: failed}]}
+
+  - id: pending-busy
+    batch: database
+    covers: [main]
+    summary: A real accepted create holds the fence while the Docker daemon is paused.
+    setup:
+      - events_listen: *listen
+      - service: {on: app-dev, name: docker.service, state: pause}
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-pending-first
+          body: &pending {slug: proof-dbsc-pending, node_id: "${app-dev.id}", driver: mysql, port: 23313}
+          save: {data.id: op}
+          expect: {status: 202}
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-pending-second
+          body: *pending
+          expect: {status: 409, code: operation.target_busy, request: none}
+      - service: {on: app-dev, name: docker.service, state: resume}
+    expect:
+      - api:
+          method: GET
+          path: "operations/${op}"
+          expect: {status: 200, operation: *succeeded}
+      - server_create_facts: {slug: proof-dbsc-pending, operation: "${op}", expect: *sql_facts}
+      - events: *success_events
+
+  - id: validation-order
+    batch: database
+    covers: [main]
+    summary: Empty request errors follow the published field order.
+    setup:
+      - server_create_counts: *mark
+      - events_listen: *listen
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          body: {}
+          expect:
+            status: 422
+            code: validation.failed
+            request: none
+            json:
+              - {path: "error.details.slug[0]", equals: "The slug field is required."}
+              - {path: "error.details.node_id[0]", equals: "The node id field is required."}
+    expect:
+      - server_create_counts: *unchanged
+      - events: *no_create
+
+  - id: pgsql-bad-tag
+    batch: database
+    covers: [main]
+    summary: PostgreSQL accepts major 18 tags only.
+    setup:
+      - server_create_counts: *mark
+      - events_listen: *listen
+    act:
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-pg-bad-tag
+          body: {slug: proof-dbsc-pg-bad-tag, node_id: "${app-dev.id}", driver: pgsql, tag: "16"}
+          expect: {status: 422, code: validation.failed, request: none}
+    expect:
+      - server_create_counts: *unchanged
+      - events: *no_create
