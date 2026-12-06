@@ -6,7 +6,7 @@
       "files": {
         "/etc/wireguard/wg-nested.key": "operator-private-key",
         "/run/orbit-club/swamp-club-api-key": "club-key-value-that-never-leaves-the-file",
-        "/var/lib/orbit/fleet-refresh.json": "{\"code\":\"0260324f1c5ffa66e0849bd1b30673a9f34d06989500327f22cb400fd02241a4\",\"converge_app_dev\":\"80858608972adf2940de56f9ee322b00ebc4b4721655f568ad9f161f057d72e2\",\"converge_app_prod\":\"f6da32f96a0ecec92d5f76dc9502cbc581d74840ca8c0c67597e87c68ea46d64\",\"converge_gateway\":\"99c83bd60cba2b2450d7479647cd4347dd5e316dd20a137c4f1fc49799cbb605\",\"converged_app_dev\":\"@CONVERGED@\",\"converged_app_prod\":\"@CONVERGED@\",\"converged_gateway\":\"@CONVERGED@\",\"grants\":\"b5e9a012d24574b20f4e70a9ea870edeaa41c90fc7dd2f4ea2c0ee0bdb7759fa\",\"host\":\"da165d5ea0a0ac475aa8949c0c4210c244a75aab5427abad9f7b18c216ae082c\",\"rules\":\"5754a5161e518699faf8bc973b18e92189d21b25ed578a56ac10cf1a0e91f84e\",\"tokens\":\"@TOKENS@\"}"
+        "/var/lib/orbit/fleet-refresh.json": "{\"code\":\"0260324f1c5ffa66e0849bd1b30673a9f34d06989500327f22cb400fd02241a4\",\"converge_app_dev\":\"3706382d983c34edf0a829285eea621e2270f6c29ae41dbeb8b23e3593cbcb39\",\"converge_app_prod\":\"f54f94464db6f795f17ff9e173155d6235a2032e0bf02a615b71921485b30aa2\",\"converge_gateway\":\"4e3fffc55d51645583d4fe56d3ab71deb6c5bde6789a91d77b1510a68edf0136\",\"converged_app_dev\":\"@CONVERGED@\",\"converged_app_prod\":\"@CONVERGED@\",\"converged_gateway\":\"@CONVERGED@\",\"grants\":\"b5e9a012d24574b20f4e70a9ea870edeaa41c90fc7dd2f4ea2c0ee0bdb7759fa\",\"host\":\"da165d5ea0a0ac475aa8949c0c4210c244a75aab5427abad9f7b18c216ae082c\",\"rules\":\"5754a5161e518699faf8bc973b18e92189d21b25ed578a56ac10cf1a0e91f84e\",\"tokens\":\"@TOKENS@\"}"
       },
       "tunnelBoot": {
         "script": "#!/bin/sh\n# Managed by Orbit: the operator tunnel to this Instance's nested fleet, at each boot.\nset -eu\nip link show wg-nested >/dev/null 2>&1 || ip link add wg-nested type wireguard\nwg set wg-nested private-key /etc/wireguard/wg-nested.key listen-port 51821 peer HUBKEYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= endpoint 10.232.2.11:51820 allowed-ips 10.45.0.0/24 persistent-keepalive 25\nip address replace 10.45.0.10/24 dev wg-nested\nip link set wg-nested up\nresolvectl dns wg-nested 10.45.0.1\nresolvectl domain wg-nested ~nested-dev ~nested-prod\n",
@@ -525,9 +525,9 @@
   "records": {
     "default": {
       "code": "0260324f1c5ffa66e0849bd1b30673a9f34d06989500327f22cb400fd02241a4",
-      "converge_app_dev": "588f1a196875d49f1e64708b8feadb2806713501bd976c7fea5be1ef1b04aa14",
-      "converge_app_prod": "41ea4f2df94ca0a9ac51f48a1d7fdd0488cfcb366befcb947f136178d42fe694",
-      "converge_gateway": "1c99be7ca3ce86a998d0a0d561319dc3a8986a64ccc5721771aebcdf14a58738",
+      "converge_app_dev": "3706382d983c34edf0a829285eea621e2270f6c29ae41dbeb8b23e3593cbcb39",
+      "converge_app_prod": "f54f94464db6f795f17ff9e173155d6235a2032e0bf02a615b71921485b30aa2",
+      "converge_gateway": "4e3fffc55d51645583d4fe56d3ab71deb6c5bde6789a91d77b1510a68edf0136",
       "converged_app_dev": "@CONVERGED@",
       "converged_app_prod": "@CONVERGED@",
       "converged_gateway": "@CONVERGED@",
@@ -538,9 +538,9 @@
     },
     "code": {
       "code": "7d8659a12b3665484999e2bec8e78ab05f8487edb8b5d1b29d49e2aef3776f1a",
-      "converge_app_dev": "80858608972adf2940de56f9ee322b00ebc4b4721655f568ad9f161f057d72e2",
-      "converge_app_prod": "f6da32f96a0ecec92d5f76dc9502cbc581d74840ca8c0c67597e87c68ea46d64",
-      "converge_gateway": "99c83bd60cba2b2450d7479647cd4347dd5e316dd20a137c4f1fc49799cbb605",
+      "converge_app_dev": "3706382d983c34edf0a829285eea621e2270f6c29ae41dbeb8b23e3593cbcb39",
+      "converge_app_prod": "f54f94464db6f795f17ff9e173155d6235a2032e0bf02a615b71921485b30aa2",
+      "converge_gateway": "4e3fffc55d51645583d4fe56d3ab71deb6c5bde6789a91d77b1510a68edf0136",
       "converged_app_dev": "@CONVERGED@",
       "converged_app_prod": "@CONVERGED@",
       "converged_gateway": "@CONVERGED@",
@@ -551,9 +551,9 @@
     },
     "swamp": {
       "code": "0260324f1c5ffa66e0849bd1b30673a9f34d06989500327f22cb400fd02241a4",
-      "converge_app_dev": "b26288eb55b133e2bef74f8d184b5d4e5eb44c4725a03eeedbc966ba94c01599",
-      "converge_app_prod": "9c86950959c25364091b93fcf7dd6c4148424d44bf5576d901ff392bbf5ce69a",
-      "converge_gateway": "9064ce8c48bddfae3945cd4ba955d140219e8db7d02ef412628b44fa498d8287",
+      "converge_app_dev": "e6310af2f484d5e46b969721c5b09215c4cf23690ad726c6586b429a90495c1d",
+      "converge_app_prod": "e738a3301a6add1cfae2e42e98d857f154932da80e7cdd4605c85d6f37775820",
+      "converge_gateway": "800a1dd7ed73e74320462bf7215437fd41afa2978d38875e206138841c084b82",
       "converged_app_dev": "@CONVERGED@",
       "converged_app_prod": "@CONVERGED@",
       "converged_gateway": "@CONVERGED@",
@@ -564,9 +564,9 @@
     },
     "agent": {
       "code": "85739e596b3f7e518947df628ef8e05d87f3191ad0f4154b67f5b91c8cea1533",
-      "converge_app_dev": "80858608972adf2940de56f9ee322b00ebc4b4721655f568ad9f161f057d72e2",
-      "converge_app_prod": "f6da32f96a0ecec92d5f76dc9502cbc581d74840ca8c0c67597e87c68ea46d64",
-      "converge_gateway": "99c83bd60cba2b2450d7479647cd4347dd5e316dd20a137c4f1fc49799cbb605",
+      "converge_app_dev": "3706382d983c34edf0a829285eea621e2270f6c29ae41dbeb8b23e3593cbcb39",
+      "converge_app_prod": "f54f94464db6f795f17ff9e173155d6235a2032e0bf02a615b71921485b30aa2",
+      "converge_gateway": "4e3fffc55d51645583d4fe56d3ab71deb6c5bde6789a91d77b1510a68edf0136",
       "converged_app_dev": "@CONVERGED@",
       "converged_app_prod": "@CONVERGED@",
       "converged_gateway": "@CONVERGED@",
