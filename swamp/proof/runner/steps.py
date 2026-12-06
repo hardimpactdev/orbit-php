@@ -1365,7 +1365,7 @@ fi"""
 def detect_fixture(run, args):
     """Setup for the inspection cases. Product paths: the `project` family and the project.detect engine kind on the nested Gateway
     (base selection, as metrics_fixture selects its family), the forge origins through `php artisan gateway:forges`, and maintenance
-    turned on through POST projects/{id}/maintenance/enable. Case inputs (labelled in the cases file): the stub forge and registry
+    turned on through POST projects/{id}/maintenance/enable, and the tasks extension through POST extensions/tasks/enable. Case inputs (labelled in the cases file): the stub forge and registry
     (`head`, `releases`), Orbit's GitHub App as the stub knows it (unless `credentials: false`), and the fixture Project row of the
     checked-in policy (ID 900001, a repository no real Project can match). Saves `project`."""
     changed = fleet_module.database_environment(('project',))
@@ -1381,6 +1381,13 @@ def detect_fixture(run, args):
         run.detect_forges = True
     detect_helper(run, {'project': {'id': DETECT_PROJECT, 'repository': DETECT_REPOSITORY, 'branch': 'main', 'check': 'composer check'}},
                   'detect_fixture project')
+    # An open inspection creates task groups, which the tasks extension must allow (product setup, through the API).
+    if not getattr(run, 'detect_tasks', False):
+        answer = run.fleet.api({'method': 'POST', 'path': '/api/v1/extensions/tasks/enable', 'body': None,
+                                'headers': {}, 'follow': None, 'seconds': 30})
+        if answer.get('status') != 200:
+            raise Infra(f"detect_fixture: tasks extension enable answered {answer.get('status')}")
+        run.detect_tasks = True
     answer = run.fleet.api({'method': 'POST', 'path': f'/api/v1/projects/{DETECT_PROJECT}/maintenance/enable', 'body': None,
                             'headers': {}, 'follow': None, 'seconds': 30})
     if answer.get('status') != 200:
