@@ -305,6 +305,8 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `unregister_route_checkout` | setup | Create a public Laravel Project. Prepare an older host checkout from its source for Route publication. |
 | `unregister_route_cluster_activate` | setup | Activate the fixture Cluster and record the HTTP status and error code. |
 | `unregister_route_site_facts` | setup, expect | Check the fixture hostname in the Caddyfile and the loaded config. |
+| `unregister_route_lan_facts` | setup, expect | Read the exact Router-to-workload TCP allowance from the Node's ruleset. |
+| `unregister_route_update_open` | setup | Check that the competing Route update is still open. |
 | `unregister_route_history`, `unregister_foreign_caddy_revision` | setup | Model a prior Route placement or publication failure, or edit the Caddyfile outside Orbit after publication. |
 | `unregister_checkout_kept` | expect | The checkout still has the same file hashes. |
 | `unregister_timer` | setup | Installs a seeded legacy timer through the Schedule API and captures its fire using the timer host's scoped Run authority. If the first fire is missing, it replays the invocation key from that host against the nested Gateway and records the HTTP status and error code. |

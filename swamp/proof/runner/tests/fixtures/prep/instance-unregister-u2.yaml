@@ -183,6 +183,12 @@ cases:
       - use: {fixture: private-checkout, domain: u2-lan.u2proof}
       - use: {fixture: sibling, domain: u2-lan-sibling.u2proof}
       - unregister_route_site_facts: {'on': app-prod, domain: u2-lan-sibling.u2proof, expect: [{path: configured, equals: true}]}
+      - api:
+          method: GET
+          path: nodes/${app-prod.id}
+          expect: {status: 200}
+          save: {data.lan_ip: router_lan}
+      - unregister_route_lan_facts: {'on': app-dev, source: '${router_lan}', present: true}
     act: []
     expect: []
 
@@ -237,10 +243,7 @@ cases:
           body: {domain: u2-busy-replacement.proof.test}
           save: {data.id: held}
           expect: {status: 202}
-      - api:
-          method: GET
-          path: operations/${held}
-          expect: {status: 200, json: [{path: data.kind, equals: route.update}]}
+      - unregister_route_update_open: {operation: '${held}'}
     act:
       - service: {'on': app-dev, name: orbit-executor, state: resume}
     expect: []

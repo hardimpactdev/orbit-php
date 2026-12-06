@@ -1,4 +1,5 @@
 """Route fixture preparation for unregister's routed checkout cases."""
+import ipaddress
 import json
 import re
 import secrets
@@ -153,3 +154,53 @@ def unregister_foreign_caddy_revision(run, args):
         printf '\\n# Outside edit for unregister proof\\n' >> "$file"
     ''', domain)
     return []
+
+
+LAN_RULE = r"""
+import json
+import subprocess
+import sys
+
+source = sys.argv[1]
+rules = json.loads(subprocess.check_output(['nft', '-j', 'list', 'ruleset'], text=True))['nftables']
+count = 0
+for entry in rules:
+    expressions = (entry.get('rule') or {}).get('expr', [])
+    matches = [expr['match'] for expr in expressions if 'match' in expr and expr['match'].get('op') == '==']
+    left = {tuple(sorted(entry['left']['payload'].items())): entry['right']
+            for entry in matches if isinstance(entry.get('left'), dict) and 'payload' in entry['left']}
+    address = left.get((('field', 'saddr'), ('protocol', 'ip')))
+    port = left.get((('field', 'dport'), ('protocol', 'tcp')))
+    same_source = address == source or address == {'prefix': {'addr': source, 'len': 32}}
+    if same_source and port == 443 and any('accept' in expr for expr in expressions):
+        count += 1
+print(count)
+"""
+
+
+@registry.step('unregister_route_lan_facts', ('setup', 'expect'), {'on', 'source', 'present'}, set(), lock='read', names_node=True)
+def unregister_route_lan_facts(run, args):
+    """Read the real ruleset for the exact Router-to-workload TCP 443 allowance."""
+    try:
+        source = str(ipaddress.IPv4Address(str(args['source'])))
+    except ipaddress.AddressValueError:
+        raise steps.Infra('unregister Route LAN fixture needs the recorded IPv4 Router address') from None
+    node = steps.nodes_of(run, 'unregister_route_lan_facts', args['on'])[0]
+    done = run.fleet.sh(node, shlex.join(['python3', '-I', '-c', LAN_RULE, source]))
+    if done.returncode or not done.stdout.strip().isdigit():
+        raise steps.Infra(f'unregister Route LAN rules on {node} were unreadable')
+    count = int(done.stdout)
+    run.evidence_text(f'unregister-route-lan-{node}.json', json.dumps({'source': source, 'port': 443, 'count': count}))
+    return [] if (count > 0) is args['present'] else [f'unregister Route LAN rule presence on {node}: observed {count}']
+
+
+@registry.step('unregister_route_update_open', ('setup',), {'operation'}, set(), lock='read')
+def unregister_route_update_open(run, args):
+    """Confirm the real competing update is open before the case starts unregister."""
+    operation = fixture_id(args['operation'])
+    answer = run.fleet.api({'method': 'GET', 'path': f'/api/v1/operations/{operation}',
+                            'headers': {}, 'body': None, 'follow': None, 'seconds': 30})
+    row = (answer.get('body') or {}).get('data') or {}
+    if answer.get('status') == 200 and row.get('kind') == 'route.update' and row.get('status') in ('queued', 'waiting', 'running'):
+        return []
+    return [f'unregister Route update was not open: HTTP {answer.get("status")} state {row.get("status")}']

@@ -66,6 +66,25 @@ class UnregisterU2FixtureTest(unittest.TestCase):
         guest.assert_called_with(run, 'finish-checkout', instance=21, commit=commit)
         self.assertEqual(run.names['target_path'], path)
 
+    def test_route_busy_fixture_requires_an_open_update(self):
+        run = SimpleNamespace(fleet=SimpleNamespace(api=Mock(side_effect=[
+            {'status': 200, 'body': {'data': {'kind': 'route.update', 'status': 'running'}}},
+            {'status': 200, 'body': {'data': {'kind': 'route.update', 'status': 'succeeded'}}},
+        ])))
+        self.assertEqual(fixtures.unregister_route_update_open(run, {'operation': 7}), [])
+        self.assertEqual(fixtures.unregister_route_update_open(run, {'operation': 7}),
+                         ['unregister Route update was not open: HTTP 200 state succeeded'])
+
+    def test_lan_fixture_checks_the_exact_router_address(self):
+        result = subprocess.CompletedProcess(['nft'], 0, '1\n', '')
+        run = SimpleNamespace(fleet=SimpleNamespace(sh=Mock(return_value=result)), evidence_text=Mock())
+        with patch.object(fixtures.steps, 'nodes_of', return_value=['app-dev']):
+            self.assertEqual(fixtures.unregister_route_lan_facts(run, {
+                'on': 'app-dev', 'source': '10.23.2.3', 'present': True,
+            }), [])
+        self.assertEqual(json.loads(run.evidence_text.call_args.args[1]),
+                         {'source': '10.23.2.3', 'port': 443, 'count': 1})
+
 
 if __name__ == '__main__':
     unittest.main()
