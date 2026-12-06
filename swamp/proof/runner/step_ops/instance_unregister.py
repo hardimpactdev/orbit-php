@@ -106,19 +106,6 @@ def unregister_timer(run, args):
     fire_file = '/home/orbit/' + name + '.fires'
     command = 'echo fired >>' + fire_file
     schedule = guest(run, 'legacy-timer', node=node_id, name=name, calendar=calendar, command=command)['id']
-    # Case input: retained HTTP timers need an explicit access grant to their serving Node.
-    label = 'timer caller access'
-    access, _ = steps.reply_call(run, label, {'as': node},
-                                 {'method': 'GET', 'path': f'/api/v1/schedules/{schedule}', 'body': None,
-                                  'ca': '/etc/orbit/agent/ca.pem'})
-    body = access.get('body')
-    error = body.get('error') if isinstance(body, dict) else None
-    if access['status'] == 403 and isinstance(error, dict) and error.get('code') == 'node_access.required':
-        failures = steps.api(run, {'method': 'PUT', 'path': f'nodes/{node_id}/access/{node_id}', 'expect': {'status': 200}})
-    else:
-        failures = steps.check_reply(run, label, {'expect': {'status': 200}}, access, body)
-    if failures:
-        return failures
     failures = steps.api(run, {
         'method': 'POST', 'path': 'schedules', 'key': name,
         'body': {'target_type': 'node', 'target_id': node_id, 'name': name, 'calendar': calendar,

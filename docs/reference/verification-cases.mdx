@@ -288,7 +288,7 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | --- | --- | --- |
 | `unregister_checkout` | setup | A labelled legacy host checkout. Saves file hashes and can omit the commit from the record while retaining Git metadata. |
 | `unregister_checkout_kept` | expect | The checkout still has the same file hashes. |
-| `unregister_timer` | setup | Checks the timer host's access to its own Schedule and supplies a missing self grant through the Node access API. Installs the seeded legacy timer through the Schedule API and captures its fire on the recorded host. If the first fire is missing, it replays the invocation key from that host against the nested Gateway and records the HTTP status and error code. |
+| `unregister_timer` | setup | Installs a seeded legacy timer through the Schedule API and captures its fire using the timer host's scoped Run authority. If the first fire is missing, it replays the invocation key from that host against the nested Gateway and records the HTTP status and error code. |
 | `unregister_timer_check` | expect | The timer is absent from the manager and disk, or retains its digest after refusal. |
 | `unregister_cron_fire` | setup, expect | A cron fire before unregister, then no new fire and retained history after the next due time. |
 | `unregister_docker_id` | setup | The immutable ID returned by Docker for the named Process. |
