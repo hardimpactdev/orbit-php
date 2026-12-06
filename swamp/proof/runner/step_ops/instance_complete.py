@@ -8,7 +8,6 @@ from steps import Infra, check_json, fleet_module, json_value
 
 from step_ops.process_destroy import gateway_rows, process_id
 
-
 ALLOW_NESTED_PROJECT = r"""
 require 'vendor/autoload.php';
 $app = require 'bootstrap/app.php';
