@@ -72,7 +72,8 @@ def instance_completion_facts(run, args):
     if type(wait) is not int or not 0 <= wait <= 120:
         raise Infra('instance_completion_facts: wait must be an integer from 0 to 120')
     end = time.monotonic() + wait
-    while True:
+
+    def read_facts():
         rows = gateway_rows(run, f"""
             SELECT o.id, substr(o.kind, 10) AS kind, o.status, o.error_code,
                    json_extract(o.state,'$.engine.owner') AS engine_owner
@@ -81,11 +82,14 @@ def instance_completion_facts(run, args):
             AND o.kind IN ('instance.create','instance.finalize','instance.complete','instance.fleet')
             ORDER BY o.id
         """)
-        facts = {row['kind']: row for row in rows}
-        failures = check_json(facts, args.get('expect') or [])
-        if not failures or time.monotonic() >= end:
-            break
+        return {row['kind']: row for row in rows}
+
+    facts = read_facts()
+    failures = check_json(facts, args.get('expect') or [])
+    while failures and time.monotonic() < end:
         run.sleep(0.5)
+        facts = read_facts()
+        failures = check_json(facts, args.get('expect') or [])
     if not failures:
         for path, variable in (args.get('save') or {}).items():
             run.names[variable] = json_value(facts, path)
@@ -129,11 +133,13 @@ def conn_reservation_ready_fixture(run, args):
     if type(seconds) is not int or not 1 <= seconds <= 600:
         raise Infra('conn_reservation_ready_fixture: expected seconds from 1 to 600')
     end = time.monotonic() + seconds
-    while True:
+    state = None
+    while time.monotonic() < end:
         rows = gateway_rows(run, f"SELECT state FROM conn_reservations WHERE id='{reservation}'")
         state = rows[0]['state'] if rows else None
         if state == 'ready':
             return []
-        if state != 'preparing' or time.monotonic() >= end:
-            return [f'Conn reservation expected ready, got {state!r}']
+        if state != 'preparing':
+            break
         run.sleep(1)
+    return [f'Conn reservation expected ready, got {state!r}']

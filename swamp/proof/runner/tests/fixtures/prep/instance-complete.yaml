@@ -133,11 +133,13 @@ cases:
   summary: Admit a Process definition, database server and new Route on the public clone request.
   timeout: 1800
   setup:
+  - use: webtest-default
   - api:
-      method: GET
-      path: projects
-      expect: {status: 200}
-      save: {'data[slug=webtest].id': project}
+      method: POST
+      path: database-connections
+      body: {instance_id: '${instance}', slug: prep-complete-default-db, server: proof-pgsql}
+      key: prep-complete-default-db
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
   - api:
       method: POST
       path: projects/${project}/process-definitions
