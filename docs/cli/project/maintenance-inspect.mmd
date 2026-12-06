@@ -1,6 +1,6 @@
 sequenceDiagram
   %% Target design: ADR 0244 task, ADR 0271 (Gateway state machine), docs/reference/projects.md#maintenance and docs/reference/gateway-engine.md#projectdetect.
-  %% Engine flow (phase 1): Rust admission records the inspection and the Gateway's own Rust plan reads GitHub and the registries. No Swamp path: a Gateway that cannot run the plan refuses with 409 project.executor_unavailable before anything is recorded. Opening a group (--open) is slice B and refused until then.
+  %% Engine flow (phase 1): Rust admission records the inspection and the Gateway's own Rust plan reads GitHub and the registries. No Swamp path: a Gateway that cannot run the plan refuses with 409 project.executor_unavailable before anything is recorded. With --open, settlement admits one maintenance group in the same transaction, and the Gateway's minute sweep starts its provision.
   %% status: draft
   %% command: project:maintenance:inspect
   %% kind: project.detect
@@ -19,11 +19,12 @@ sequenceDiagram
   %%> - syntax: `project:maintenance:inspect <project> [--open] [--idempotency-key=KEY]`
   %%> Input:
   %%> - the Project, required
-  %%> - `--open`, optional: refused with `project.open_unavailable` (409, nothing recorded) until opening groups moves to the Rust plan
+  %%> - `--open`, optional: admit one update group for the eligible updates; its provision starts within about 1 minute
   %%> - `--idempotency-key`, optional: reuse a key to retry the same start
   %%> Who can call it:
   %%> - the `orbit` CLI and the MCP tool send the same request
-  %%> - the hourly `maintenance-projects` Schedule admits the same kind without `--open`, for each opted-in Project; a refused inspection does not stop the routines and observations of the same fire
+  %%> - the hourly `maintenance-projects` Schedule admits the same kind with `--open`, for each opted-in Project
+  %%> - a refused inspection does not stop the routines and observations of the same fire
   Note over GW: Admit the inspection<br/>task #5150 · engine owner rust
   %%> Requirements:
   %%> - your Node has an access grant to the Gateway
@@ -64,8 +65,28 @@ sequenceDiagram
     %%> - checks that the task is still running and not cancelled
     %%> - stores the blob SHAs, the package list and the findings for Project 4, and the facts just read
     %%> Result:
-    %%> - nothing is created; the result counts the targets and blocked findings
+    %%> - without `--open`, nothing is created; the result counts the targets and blocked findings
     %%> - task #5150 succeeds
+    opt --open and at least one target
+      Note over GW: Admit the update group<br/>same transaction · group #812
+      %%> Plan before the write:
+      %%> - the request's key is `batch-` and the SHA-256 of the Project, commit and targets
+      %%> - groups of Project 4 whose brief carries `Swamp schedule: <key>` match the batch
+      %%> - more than one match fails the task with `project.maintenance_ambiguous`; nothing is written, not even the inspection
+      %%> Blocked:
+      %%> - Project settings changed since admission: `admission_blocked: project_settings_changed`
+      %%> - another unfinished group of Project 4: `admission_blocked: project_has_unfinished_work`
+      %%> - the inspection is still stored, and task #5150 succeeds
+      %%> Admitted:
+      %%> - no match: group #812 in `todo`, `external`, with one work row holding the deliverables
+      %%> - a match that is completed, cancelled or already admitted is reported unchanged
+      %%> - a matching backlog group in Orbit's exact shape is admitted, and an earlier backlog refusal clears
+      %%> - a matching backlog group with another shape stays in backlog and asks for assistance with `project.maintenance_shape_changed`
+      %%> Records:
+      %%> - group #812 gets `maintenance` with `stage: provision` and `admission_pending: true`; nothing is provisioned yet
+      %%> - the result lists `requests` and `admitted_group_ids: [812]`, and the task's state records `maintenance_group_id`
+      %%> - `task_group.created`, or `task_group.updated` for a reused group, goes to the dashboard
+    end
   else a read fails
     GH--xGW: token refused or error
     %%> When:
@@ -75,6 +96,19 @@ sequenceDiagram
     %%> - task #5150 fails with `project.scan_failed` (or the code above); the stored inspection stays
     %%> Retry:
     %%> - run the command again with a new key, or wait for the next hourly Schedule fire
+  end
+  opt a group waits for its provision
+    Note over GW: Start the provision<br/>admit-pending · every minute
+    %%> What it does:
+    %%> - `project:maintenance:admit-pending` runs every minute while the tasks extension is on
+    %%> - it picks `todo` groups with `admission_pending`, no assistance, no hold and no capacity wait
+    %%> - it starts `tasks.provision` under the key `maintenance:812:provision`, as caller `project-maintenance`
+    %%> Result:
+    %%> - started: the group records the provision's `operation_id`, and `admission_pending` turns false
+    %%> - no capacity: the group stays pending with its `capacity_wait_reason`; the hourly observe retries it
+    %%> - any other refusal: the group asks for assistance
+    %%> Latency:
+    %%> - provision starts about 1 minute after admission
   end
   loop every 2 s until terminal
     CLI->>GW: operation:show #5150

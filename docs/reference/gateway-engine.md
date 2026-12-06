@@ -280,9 +280,8 @@ For a routine, Rust records the Operation and native workflow start together, an
 
 ### project.detect
 
-An inspection runs in the Gateway's own Rust plan, with no Swamp run and no executor order. Rust admission records it on the Gateway Node with a 900-second budget and publishes its start. PHP admits the hourly Schedule's inspections the same way, never with `open`.
+An inspection runs in the Gateway's own Rust plan, with no Swamp run and no executor order. Rust admission records it on the Gateway Node with a 900-second budget and publishes its start. PHP admits the hourly Schedule's inspections the same way, with `open`.
 
-- **`open` refused:** `open=true` answers `project.open_unavailable`. Nothing is recorded.
 - **No worker refused:** an engine worker that cannot run `project.detect` gives `project.executor_unavailable`. Invalid [forge origins](/reference/gateway-environment#forge-and-registry-origins) give the same code. Nothing is recorded.
 
 The run reads and settles like this:
@@ -294,6 +293,16 @@ The run reads and settles like this:
 - **One short transaction:** settlement checks that the Operation still runs and is not cancelled. It writes `project_inspections` and the facts it fetched, then settles.
 - **Kept parts:** a part whose step did not run keeps its stored value.
 - **Run failures:** `project.maintenance_not_configured`, `operation.github_token_unavailable` and `project.scan_failed`. A run past its budget fails with `operation.timed_out`.
+
+With `open`, settlement also admits the batch's maintenance group. It plans the admission before the write, inside the same `engine::WRITER` transaction:
+
+- **Request:** the run's targets build one package `create_group` request. Its key, brief, deliverables and `maintenance` equal the ones the TypeScript library builds.
+- **Reads:** the plan reads the Project row, its top-level groups and their tasks. It makes no forge or registry read under the lock.
+- **Ambiguous:** more than one group of the batch fails the Operation with `project.maintenance_ambiguous`. Nothing is written.
+- **Blocked:** changed Project settings or another unfinished group give `admission_blocked`. The inspection is written, and the Operation succeeds.
+- **Create:** with no match, it inserts the group and its work row with every model default set. It records `task_group.created`.
+- **Reuse:** a backlog group of the batch in Orbit's exact shape is admitted. Any other shape asks for assistance with `project.maintenance_shape_changed`.
+- **Pending provision:** an admitted group gets `admission_pending: true`. Rust starts no provision. The PHP [admit-pending sweep](/reference/projects#maintenance) starts it within about 1 minute.
 
 A run that a worker loses still ends:
 

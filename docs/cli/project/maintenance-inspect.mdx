@@ -4,7 +4,7 @@ sidebarTitle: "project:maintenance:inspect"
 description: "Inspect a Project's default branch for dependency updates and advisories, without a clone."
 ---
 
-Inspect the default branch of a Project with [dependency maintenance](/reference/projects#maintenance) on. The Gateway reads the blob SHAs of its manifests and lockfiles, reads again only the files that changed, and compares the installed packages with Packagist, npm and their advisories. It stores what it found for the Project and creates nothing. The hourly maintenance Schedule inspects each opted-in Project the same way.
+Inspect the default branch of a Project with [dependency maintenance](/reference/projects#maintenance) on. The Gateway reads the blob SHAs of its manifests and lockfiles, reads again only the files that changed, and compares the installed packages with Packagist, npm and their advisories. It stores what it found for the Project. Without `--open` it creates nothing. The hourly maintenance Schedule inspects each opted-in Project the same way, with `--open`.
 
 ```bash
 orbit project:maintenance:inspect <project> [--open] [--idempotency-key=KEY] [--json]
@@ -17,19 +17,28 @@ orbit project:maintenance:inspect 46
 
 | Option | Meaning |
 | --- | --- |
-| `--open` | Open the update task group for the eligible updates. Refused for now with `project.open_unavailable` (409); nothing is recorded. |
+| `--open` | Admit one update task group for the eligible updates. Its provision starts within about 1 minute. |
 | `--idempotency-key=KEY` | Reuse a key to retry this operation start. |
 
 The task result names the inspected commit, how many sources changed, and how many targets and blocked findings the inspection holds. A failed inspection leaves the stored one as it was.
 
+With `--open`, the result also lists `requests` and `admitted_group_ids`:
+
+- **New batch:** the Gateway creates one `external` group in `todo`, with one work row that holds the deliverables.
+- **Same batch again:** the group whose brief carries the batch's `Swamp schedule:` line is reused. No second group is created.
+- **Ended group:** a completed or cancelled group of the batch is reported and stays as it is.
+- **Provision:** the group waits with `maintenance.admission_pending`. The Gateway's [admit-pending sweep](/reference/projects#maintenance) starts its provision within about 1 minute.
+- **Changed backlog group:** a reused backlog group that is not exactly Orbit's shape stays in backlog. It asks for assistance with `project.maintenance_shape_changed`.
+- **Other work:** another unfinished group of the Project blocks admission. The result has `admission_blocked: project_has_unfinished_work`, and the task still succeeds.
+
 | Code | Status | When |
 | --- | --- | --- |
 | `project.maintenance_disabled` | 409 | Maintenance is off for the Project. Nothing is recorded. |
-| `project.open_unavailable` | 409 | `--open` was passed. Nothing is recorded. |
 | `project.executor_unavailable` | 409 | The Gateway's engine worker cannot run the inspection now, or its [forge origins](/reference/gateway-environment#forge-and-registry-origins) are invalid. Nothing is recorded. |
 | `project.maintenance_not_configured` | task fails | The checked-in policy (`projects.json`) does not name the Project with its repository, branch and check. |
 | `operation.github_token_unavailable` | task fails | The Gateway has no GitHub App credentials, or the App cannot mint a read token for the repository. |
 | `project.scan_failed` | task fails | A forge or registry read failed, a lockfile could not be read, or the Git tree is too large for one answer. |
+| `project.maintenance_ambiguous` | task fails | With `--open`, more than one group matches the batch. Nothing is written: no inspection, no facts and no group. |
 
 ## How it works
 

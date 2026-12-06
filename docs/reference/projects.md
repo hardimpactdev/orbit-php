@@ -246,6 +246,32 @@ With `project.observe` and `tasks.maintenance_finish` enabled for the developmen
 
 Each weekly routine admits at most one maintenance task per Project. Orbit uses the Monday UTC date to identify the weekly slot. A completed group carrying that schedule key fulfills the slot, including groups with an older brief format. Manual routine requests require an idempotency key. Scheduled maintenance tasks write structured briefs matching the [Todo brief contract](/reference/tasks#todo-brief-contract), and the maintenance projection checks that contract when computing whether a `backlog` task is `ready`. If a maintenance task cannot leave `backlog`, Orbit records an assistance request explaining why; fix the task and rerun `project-maintenance-routine` in the same week to resume it.
 
+### Admitted maintenance groups
+
+An inspection with `open` admits one maintenance group for its batch. The [Rust plan](/reference/gateway-engine#projectdetect) admits it with `maintenance.admission_pending` and starts nothing.
+
+The `project:maintenance:admit-pending` sweep starts the provision. It runs every minute while the tasks extension is on. It picks top-level groups with these properties:
+
+- the status is `todo`;
+- `maintenance.admission_pending` is true;
+- no assistance request is open;
+- no execution hold is active;
+- no `capacity_wait_reason` is set.
+
+The sweep starts `tasks.provision` under the key `maintenance:<group>:provision`, as caller `project-maintenance`.
+
+- **Started:** the group records the provision's `operation_id`. Its `admission_pending` turns false.
+- **No capacity:** `tasks.capacity_unavailable` or `tasks.node_full` keeps the group pending, with its reason. The sweep then skips it, and the hourly observe retries it.
+- **Other refusal:** the group asks for assistance.
+
+A reused backlog group is admitted only in Orbit's exact shape:
+
+- its brief equals the request's brief;
+- it has no subtasks;
+- its one work row has the request's deliverables.
+
+Any other shape stays in backlog. It asks for assistance with `project.maintenance_shape_changed`. Restore Orbit's task or cancel it.
+
 ### Registry facts cache
 
 The `project_registry_facts` table holds the registry facts of the inspection: one row per package, shared by every Project and reused for a day. No Project owns a row, and an inspection never deletes one.
