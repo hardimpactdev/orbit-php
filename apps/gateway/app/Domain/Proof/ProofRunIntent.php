@@ -246,15 +246,24 @@ final readonly class ProofRunIntent
         if ($current->created_at?->lt(now()->subSeconds(self::WaitSeconds))) {
             throw new ResourceOperationException('proof.capacity_timeout', 'The two-hour admission budget expired before a proof place was claimed.', 409);
         }
-        if (($working = ProofRunSettlement::workingProof()) !== null) {
-            $waitStep = "Waiting for proof Operation {$working->id} to finish.";
-            throw new TaskCapacityException(TaskWait::Capacity, $waitStep);
-        }
+        self::waitForWorkingProof($waitStep);
         if (self::waitsForAdmission($proof->id)) {
             throw new TaskCapacityException(TaskWait::Capacity, 'Waiting behind an earlier proof.');
         }
 
         return $current;
+    }
+
+    /**
+     * Refuses admission while another proof holds the single proof place, with the step and reason that name it. Call it in a write
+     * transaction: a refusal rolls back the stale-child warning of ProofRunSettlement::workingProof().
+     */
+    private static function waitForWorkingProof(string &$waitStep): void
+    {
+        if (($working = ProofRunSettlement::workingProof()) !== null) {
+            $waitStep = "Waiting for proof Operation {$working->id} to finish.";
+            throw new TaskCapacityException(TaskWait::Capacity, $waitStep);
+        }
     }
 
     /**
@@ -299,6 +308,10 @@ final readonly class ProofRunIntent
         // A proof with no free place or no Node task capacity waits BEFORE fallible source reads; the transaction counts again under the Node lock.
         $initialPlaces = $this->capPlacesByNodeCapacity($copies->places($project, $placeRead));
         if ($initialPlaces === []) {
+            // It waits either way. While a proof works, that proof is the wait to report, whatever the place count (docs/cli/proof/run.mmd).
+            DB::transaction(static function () use (&$waitStep): void {
+                self::waitForWorkingProof($waitStep);
+            });
             throw new TaskCapacityException(TaskWait::Capacity, 'Waiting for a free CI place on a CI Node.');
         }
         $candidateNodeIds = array_keys($initialPlaces);

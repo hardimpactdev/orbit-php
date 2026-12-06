@@ -377,6 +377,34 @@ describe('proof:run in copies: admission', function (): void {
         'memory short of one copy peak: it waits' => [3, 0, 0, 0],
     ]);
 
+    it('names the working proof as the wait of a proof with no free CI place, and of the proofs queued behind it', function (): void {
+        $working = copyProofAdmitted();
+        // Every place is busy now: the working proof's copies hold two, a runner the third.
+        copyProofCiNode(Node::query()->where('name', 'beast')->firstOrFail(), 3, busy: 1);
+        $waiting = copyProofAdmitted();
+        $queued = copyProofAdmitted();
+        $step = "Waiting for proof Operation {$working->id} to finish.";
+
+        expect($working->status)->toBe(OperationStatus::Running);
+        foreach ([$waiting, $queued] as $proof) {
+            expect($proof->status)->toBe(OperationStatus::Waiting)->and($proof->current_step)->toBe($step)
+                ->and($proof->state['capacity_wait_reason'])->toBe($step)->and($proof->input['runs'])->toBe([]);
+        }
+        expect(copyProofRuns()->pluck('parent_operation_id')->unique()->all())->toBe([$working->id]);
+    });
+
+    it('waits for a free CI place, with that step and reason, while no proof works', function (): void {
+        copyProofCiNode(Node::query()->where('name', 'beast')->firstOrFail(), 3, busy: 3);
+        $first = copyProofAdmitted();
+        $queued = copyProofAdmitted();
+
+        foreach ([$first, $queued] as $proof) {
+            expect($proof->status)->toBe(OperationStatus::Waiting)->and($proof->current_step)->toBe('Wait for a free CI place')
+                ->and($proof->state['capacity_wait_reason'])->toBe('Waiting for a free CI place on a CI Node.');
+        }
+        expect(copyProofRuns())->toHaveCount(0);
+    });
+
     it('counts the proof copies already on the Node, and no task copy, against its places', function (): void {
         copyProofCiNode(Node::query()->where('name', 'beast')->firstOrFail(), 2);
         copyProofOtherCopies(3);
