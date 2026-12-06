@@ -48,7 +48,7 @@ const QUERY_SECONDS: u64 = 10;
 /// A local container whose init has been verified, with the descriptors of its `/proc` folder and of its root.
 pub(crate) struct Guest {
     pub(crate) pid: u32,
-    process: OwnedFd,
+    pub(crate) process: OwnedFd,
     root: OwnedFd,
     /// The init's UTS namespace, opened through `process` at the verification and never again by its pid.
     uts: OwnedFd,
@@ -155,7 +155,11 @@ impl At {
 
     pub(crate) fn guest_with(&self, system: &impl System, query: impl Fn(&[String]) -> Result<String, String>) -> Result<Guest, String> {
         let name = self.name();
-        let info: Value = serde_json::from_str(&query(&self.info())?).map_err(|error| format!("{name}: {error}"))?;
+        let info: Value = serde_json::from_str(&query(&self.info())?)
+            .map_err(|error| format!("{name}: {error}"))?;
+        if !self.matches_identity(&info) {
+            return Err(format!("{name}: the admitted guest changed"));
+        }
         match info.get("type").and_then(Value::as_str) {
             Some("container") => {}
             other => return Err(format!("{name} is not a container: {}", other.unwrap_or("no type"))),

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Failure, Ids, System, bounded, fs, invalid, lock, parse, strings};
+use crate::{bounded, fs, invalid, lock, parse, Failure, Ids, System};
 
 const FAILED: &str = "incus.bridge_endpoint_failed";
 const UNRESOLVED: &str = "incus.bridge_endpoint_unresolved";
@@ -23,6 +23,7 @@ struct Input {
     lock_path: String,
     record_directory: String,
     endpoint: Endpoint,
+    interface: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -80,13 +81,7 @@ pub fn bridge_endpoint_ensure(system: &impl System, raw: &Value) -> Result<Value
             }
         })?;
     let target = if input.endpoint.docker {
-        let nat = system.exec_bounded(5, &strings(&["/usr/sbin/iptables-save", "-t", "nat"]), 1024 * 1024)
-            .map_err(|_| failed())?;
-        if nat.code != Some(0) {
-            return Err(failed());
-        }
-        let nat = std::str::from_utf8(&nat.stdout).map_err(|_| failed())?;
-        resolve(nat, input.endpoint).ok_or_else(|| Failure::new(UNRESOLVED, "the admitted port has no unique Docker translation"))?
+        translation(input.endpoint, input.interface.as_deref())?
     } else {
         Address { host: input.endpoint.host, port: input.endpoint.port }
     };
@@ -139,25 +134,25 @@ fn valid_generation(stamp: u64) -> bool {
     (1_000_000_000_000_000..10_000_000_000_000_000).contains(&stamp)
 }
 
-fn resolve(nat: &str, endpoint: Endpoint) -> Option<Address> {
-    let port = endpoint.port.to_string();
-    let host = format!("{}/32", endpoint.host);
-    let mut found = None;
-    for line in nat.lines().filter(|line| line.starts_with("-A DOCKER ")) {
-        let words: Vec<_> = line.split_ascii_whitespace().collect();
-        let value = |flag| words.windows(2).find_map(|pair| (pair[0] == flag).then_some(pair[1]));
-        if value("-p") != Some("tcp") || value("--dport") != Some(port.as_str()) || value("-j") != Some("DNAT")
-            || value("-d").is_some_and(|address| address != "0.0.0.0/0" && address != host)
-        {
-            continue;
-        }
-        let (host, port) = value("--to-destination")?.split_once(':')?;
-        let address = Address { host: host.parse().ok()?, port: port.parse().ok()? };
-        if address.port == 0 || found.replace(address).is_some() {
-            return None;
-        }
-    }
-    found
+#[cfg(target_os = "linux")]
+fn translation(endpoint: Endpoint, interface: Option<&str>) -> Result<Address, Failure> {
+    orbit_executor_firewall::netread::docker_dnat(endpoint.host, endpoint.port, interface)
+        .map_err(|_| Failure::new(FAILED, "cannot read the live Docker translations"))?
+        .map(|(host, port)| Address { host, port })
+        .ok_or_else(|| {
+            Failure::new(
+                UNRESOLVED,
+                "the admitted port has no unique Docker translation",
+            )
+        })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn translation(_: Endpoint, _: Option<&str>) -> Result<Address, Failure> {
+    Err(Failure::new(
+        UNRESOLVED,
+        "the host has no Linux Docker translations",
+    ))
 }
 
 fn render(rows: &[Value], input: &Input, target: Address) -> (Option<Vec<Value>>, bool) {
@@ -228,15 +223,6 @@ mod tests {
         serde_json::from_value(json!({"project":"default","acl":"sample", "source":"10.253.0.0/24",
             "generation_prefix":"endpoint:", "lock_path":"/tmp/writer", "record_directory":"/tmp/records",
             "endpoint":{"host":"10.253.0.1","port":1025,"docker":true,"admitted_at":1_800_000_000_000_100_u64}})).unwrap()
-    }
-
-    #[test]
-    fn resolves_only_a_unique_exact_tcp_publication() {
-        let input = input();
-        let line = "-A DOCKER -d 10.253.0.1/32 -p tcp -m tcp --dport 1025 -j DNAT --to-destination 172.25.0.4:1025";
-        assert_eq!(resolve(line, input.endpoint).map(|address| (address.host.to_string(), address.port)), Some(("172.25.0.4".into(), 1025)));
-        assert!(resolve(&format!("{line}\n{line}"), input.endpoint).is_none());
-        assert!(resolve(&line.replace(" -p tcp ", " -p udp "), input.endpoint).is_none());
     }
 
     #[test]

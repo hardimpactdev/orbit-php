@@ -256,7 +256,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `http.probe` | One HTTP answer, read with a bounded wait and a typed expectation, on the Node or in one Incus instance's network namespace (feature `http.probe.at`) | Built | The Caddy read-back of `route.withdraw_site`; the readiness waits of `instance.t3` and `instance.fleet_ready` |
 | `incus.acl.ensure` | One network ACL | Built; [the incus family](#the-incus-family) | The rest of `instance.clone`, `instance.copy_volume`, `instance.spare_volume`, their removal in `instance.destroy` |
 | `incus.acl.read` | One network ACL: its owner, description, configuration, rules, users and ETag, or its absence, read only | Built; [its contract](#incusaclread) | The read a flow takes before it writes that ACL |
-| `incus.bridge_endpoint.ensure` | One network ACL endpoint and its confirmed generation record | Built | Shared bridge endpoint admission |
+| `incus.bridge_endpoint.ensure` | One network ACL endpoint and its confirmed generation record | Built | Shared bridge endpoint admission. Resolves exact IPv4 Docker TCP DNAT through nfnetlink on Nodes using iptables-nft. |
 | `incus.config.ensure` | Sets the given keys on one existing instance and does not clear omitted keys | Built; [its contract](#incusconfigensure) | The `environment.NO_PROXY` and `environment.no_proxy` keys `instance.node_service_detach` sets on a running instance |
 | `incus.device.ensure` | One device of one Incus instance | Built; [the incus family](#the-incus-family) | The rest of `instance.clone`, `instance.copy_volume`, `instance.spare_volume`, their removal in `instance.destroy` |
 | `incus.image.read` | One local container image alias and its full fingerprint | Built; [its contract](#incus-image-launch) | Read the image identity before checkout migration |
@@ -731,6 +731,9 @@ Each targets the Node; `file.ensure`, `file.read`, `account.read`, `file.line.en
 | `json.ensure` | Path, owner and mode, and `keys`: each a `pointer` with `state` `present` and a `value`, or `absent`; optionally `at` (feature `json.ensure_at`) | Sets or removes each key, writes a changed file as `file.ensure` does, and reads it back. See below. |
 | `laravel.config.cache` | Guest `at`, or without `at` on the Node (feature `laravel.config.cache_node`), absolute `application` and `php` paths, non-root `user`, and `timeout_seconds` from 1 to 120 | Refreshes an existing `bootstrap/cache/config.php` with `artisan config:cache --no-interaction` as that account. A missing cache returns zero changes. An unsuccessful refresh fails with `laravel.config_cache_failed`. |
 | `laravel.config.clear` | Guest `at`, absolute `application` and `php` paths, non-root `user`, and `timeout_seconds` from 1 to 30 | Runs `artisan config:clear` as that account with its supplementary groups. Skips missing executables or artisan files. Reports zero changes and omits command output. |
+
+A guest `at.identity` supplies the Incus UUID and `last_used_at` captured at admission. Guarded file, dotenv and account reads verify that identity through Incus REST and use the pinned guest root. Mail's guest systemd orders use fixed `systemctl` over the Incus exec API. Host systemd orders use D-Bus. For a pinned guest, `laravel.config.clear` checks the paths through the guest root and uses fixed `runuser` over Incus exec to start Artisan with the verified account’s supplementary groups.
+
 | `machine.boot.read` | No fields | Reads `/proc/sys/kernel/random/boot_id` and answers `{"boot_id"}`. Changes nothing. See [The machine boot id](#the-machine-boot-id). |
 | `machine.kernel.read` | No fields | Reads `/proc/sys/kernel/osrelease` and answers `{"release"}`. Changes nothing. |
 | `machine.reboot` | `marker`, one absolute path | Writes the order's `operation` value and the current boot id, syncs that file, then runs `/usr/bin/systemctl reboot` once for that step. See [The machine boot id](#the-machine-boot-id). |
@@ -1190,6 +1193,8 @@ So `archive.pack` meets the [five conditions](#what-a-primitive-may-be). It is o
 | `cgroup.busy.read` | `{"path"}`, one absolute cgroup path | `busy` for a listed process that is still a member on a second read; `idle` for none; `absent` for a path that is not a cgroup |
 | `tcp.listen.read` | Exactly one of `{"port"}` (1 to 65535) and `{"address"}` (`127.0.0.1:80` or `[::1]:80`) | `listening` with at most 32 `{"address","port"}` listeners a live process still holds; `idle` for none confirmed; `absent` when the TCP tables cannot be read |
 | `user.tty.read` | Exactly one of `{"session"}` (1 to 4194304) and `{"tty"}` (`pts/<n>`, `tty<n>`, `ttyS<n>`, `tty` or `console`) | `active` for a process that still has that session or controlling terminal on a second read; `idle` for none; `absent` when `/proc` cannot be read |
+
+With `at`, `tcp.listen.read` reads the pinned guest init's IPv4 and IPv6 TCP tables and socket descriptors. Each returned row includes `init_owned` and separate sockets remain separate rows, even when they share an address. This lets the Gateway detect another listener alongside a systemd-owned socket.
 
 Any other input answers `host.input_invalid` before a descriptor opens. A read that cannot finish answers `cgroup.busy.read_failed`, `tcp.listen.read_failed` or `user.tty.read_failed`.
 
@@ -2404,6 +2409,9 @@ An executor with the `host` family reports these features (`orbit_executor_host:
 | `dotenv.ensure_at` | `dotenv.ensure` | `at`: one file of at most 1 MiB; owner from the open file; the original stays linked until verified |
 | `dotenv.ensure_guest_report` | `dotenv.ensure` | `content`: a private blob of rendered lines, with a receipt of key names and status |
 | `dotenv.ensure_guest_literal` | `dotenv.ensure` | `literal_exchange`: exact alternatives for one dotenv key after a safe assignment prefix |
+| `dotenv.ensure_guest_revision` | `dotenv.ensure` | Guest literal exchange with `preview: true`, or a guarded edit with `from_sha256`. Preview reports the render revisions for the Gateway’s internal journal. |
+| `account.read_guest_memberships` | `account.read` | `memberships: true` reads the guest’s supplemental group names from bounded account files. |
+| `tcp.listen.read_guest_init` | `tcp.listen.read` | The guest TCP tables and init’s socket descriptors identify each listener and whether init holds it. |
 | `systemd.unit.read_guest_processes` | `systemd.unit.read` | `processes: true` with local `at` returns facts for one active invocation |
 | `systemd.unit.read_guest_runtime` | `systemd.unit.read` | `runtime: true` with `at` returns the unit runtime properties from one bounded guest call, including `active_state` and `job`. |
 | `systemd.unit.read_guest_active_services` | `systemd.unit.read` | `active_services: "prefix-*.service"` with `at` returns up to 64 sorted names of loaded active services. Budget is 1–10 seconds. |

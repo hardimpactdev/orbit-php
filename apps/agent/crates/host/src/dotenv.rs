@@ -63,6 +63,9 @@ struct ParityInput {
     path: String,
     content: Option<BlobRef>,
     literal_exchange: Option<LiteralExchange>,
+    #[serde(default)]
+    preview: bool,
+    from_sha256: Option<String>,
 }
 
 #[derive(Default, Serialize)]
@@ -190,7 +193,19 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
         }
     }
 
-    let failed = || Failure::new("env.configuration_invalid", "cannot safely edit the named guest dotenv file");
+    let revision = input.from_sha256.as_deref();
+    if (input.preview || revision.is_some()) && input.literal_exchange.is_none()
+        || input.preview && revision.is_some()
+        || revision.is_some_and(|digest| !crate::DIGEST.is_match(digest))
+    {
+        return Err(invalid("literal exchange preview or revision"));
+    }
+    let failed = || {
+        Failure::new(
+            "env.configuration_invalid",
+            "cannot safely edit the named guest dotenv file",
+        )
+    };
     let query = |argv: &[String]| At::query_local(system, std::time::Duration::from_secs(10), argv);
     let guest = at.guest_with(system, query).map_err(|_| failed())?;
     let still = || at.still_with(&guest, query).map_err(|_| failed());
@@ -198,6 +213,9 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
     let entry = guest
         .entry_across_mounts(&input.path)
         .map_err(|_| failed())?;
+    if revision.is_some() && entry.is_none() {
+        return Err(failed());
+    }
     let regular = if let Some(entry) = entry {
         let stat = rustix::fs::fstat(&entry).map_err(|_| failed())?;
         rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
@@ -210,12 +228,19 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
         };
     };
     if !regular {
+        if revision.is_some() {
+            return Err(failed());
+        }
         still()?;
         return if input.literal_exchange.is_some() { Ok(json!({"status": "left_as_written", "lines": []})) } else { Err(failed()) };
     }
     let folder = guest.folder(parent).map_err(|_| failed())?.ok_or_else(failed)?;
     let held = hold(system, &guest, &folder, leaf, &input.path).map_err(|_| failed())?;
-    let (content, report) = if let Some(pairs) = pairs {
+    let before = (input.preview || revision.is_some()).then(|| crate::sha256(&held.bytes));
+    if revision.is_some_and(|expected| before.as_deref() != Some(expected)) {
+        return Err(failed());
+    }
+    let (content, mut report) = if let Some(pairs) = pairs {
         let mut changes = KeyChanges::default();
         let content = edited_keys(&held.bytes, &pairs, &mut changes)
             .map_err(|detail| Failure::new("env.configuration_invalid", detail))?;
@@ -225,6 +250,12 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
         let literal = input.literal_exchange.as_ref().ok_or_else(failed)?;
         literal_edit(&held.bytes, literal)
     };
+    if input.preview {
+        report["before_sha256"] = json!(before);
+        report["after_sha256"] = json!(crate::sha256(content.as_deref().unwrap_or(&held.bytes)));
+        still()?;
+        return Ok(report);
+    }
     if let Some(content) = content {
         let name = crate::guest::temporary(leaf);
         still()?;

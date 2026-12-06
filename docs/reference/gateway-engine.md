@@ -1311,6 +1311,13 @@ When step 3 or 4 fails, retire stops the candidate's consumer and starts the pre
 
 A Gateway can serve from containers while its inventory lacks `engine: "container"`. Its next release stops the host consumer and disables it. A later `gateway` role converge then removes the host unit ([install](#install)). A Node reboot starts the consumer only in live, because only live has `boot.autostart`. The reboot check (`FleetReboot::gatewayUnits`) expects it in live only when both hold: the bus is configured and the inventory records `engine: "container"`.
 
+### Development mail update
+
+`instance.mail_update` takes the Instance hold and checks live Incus identity and executor capability before recording the Operation. Its signed orders over NATS check the guest and the Docker publication, then converge the bridge ACL, guest ACL and systemd socket pairs before the dotenv edit. A missing executor returns `instance.executor_unavailable` without creating an Operation.
+
+The worker records the dotenv pre- and post-edit revisions in a root-owned refresh obligation. A retry rereads the file and uses the committed revision to resume account verification, cache clearing and fenced PHP restarts. Terminal results contain mail status, ports and line numbers. [Mail update](/cli/instance/mail-update)
+
+
 ## Authentication
 
 Nodes hold no NATS credentials. The bus admits each Node by its WireGuard address, matching the Gateway API trust boundary.

@@ -155,10 +155,13 @@ pub fn unit_ensure_answer(system: &impl System, input: &serde_json::Value) -> Re
         return Err(invalid("try_restart"));
     }
     if let Some(identity) = input.expected_identity.as_ref() {
-        let withdraw = matches!(input.state, Some(State::Stopped)) && input.try_restart.is_none();
+        let activity = input.state.is_some() && input.try_restart.is_none();
         let restart = input.state.is_none() && input.try_restart == Some(true);
-        if (!withdraw && !restart) || at.is_some() || input.strict || input.enabled != Some(false)
-            || input.report.is_some() || input.final_stop.is_some() || input.preserve_enabled
+        let allowed = match at {
+            Some(at) => at.pinned() && input.strict && activity,
+            None => !input.strict && (input.state == Some(State::Stopped) || restart),
+        };
+        if !allowed || input.enabled != Some(false) || input.report.is_some() || input.final_stop.is_some() || input.preserve_enabled
             || !identity.fragment_path.starts_with('/') || !bounded(&identity.fragment_path)
             || identity.drop_in_paths.len() > 4096 || identity.drop_in_paths.contains(['\n', '\r', '\0'])
         {
@@ -327,6 +330,8 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
         }
         return Err(Failure::new("unit.missing", format!("{} load state {}", input.unit, before.load)));
     }
+    check_identity(input, &|args| systemctl(args, "unit.apply_failed").map_err(|error| error.detail))
+        .map_err(|detail| Failure::new("unit.apply_failed", detail))?;
     let file = input.enabled.filter(|_| !input.preserve_enabled).map(|enabled| if enabled { "enabled" } else { "disabled" });
     let active = input.state.map(|state| if state == State::Running { "active" } else { "inactive" });
     if let Some(file) = file.filter(|file| before.file != *file) {
@@ -446,6 +451,7 @@ impl<S: System> UnitCommands<'_, S> {
     fn run(&self, argv: &[String], code: &'static str) -> Result<crate::Exit, Failure> {
         let limit = Duration::from_millis(self.input.budget_ms);
         match self.at {
+            Some(at) if at.pinned() => at.run_rest(self.system, limit, argv, "/", 8192),
             Some(at) => self.system.run_for(limit, &at.exec(limit, argv)),
             // On the Node the call goes to systemd's D-Bus API; a blocking start, stop or try-restart waits for its job.
             None => self.system.unit_bus().systemctl(argv, limit),
@@ -686,9 +692,19 @@ pub fn manager_ensure(system: &impl System, input: &serde_json::Value) -> Result
         answered(system.unit_bus().systemctl(&strings(argv), limit).map_err(|error| Failure::new("manager.ensure_failed", error))?)
     };
     if let Some(at) = at {
-        let state = At::query_local(system, limit, &at.state()).map_err(|error| Failure::new("manager.ensure_failed", error))?;
-        at.running(&state).map_err(|error| Failure::new("manager.ensure_failed", error))?;
-        execute(&at.exec_local(limit, &strings(&[SYSTEMCTL, "daemon-reload"])))?;
+        let state = At::query_local(system, limit, &at.state())
+            .map_err(|error| Failure::new("manager.ensure_failed", error))?;
+        at.running(&state)
+            .map_err(|error| Failure::new("manager.ensure_failed", error))?;
+        let argv = strings(&[SYSTEMCTL, "daemon-reload"]);
+        if at.pinned() {
+            answered(
+                at.run_rest(system, limit, &argv, "/", 8192)
+                    .map_err(|error| Failure::new("manager.ensure_failed", error))?,
+            )?;
+        } else {
+            execute(&at.exec_local(limit, &argv))?;
+        }
         return Ok(1);
     }
     if input.force {

@@ -81,6 +81,8 @@ final readonly class RouteRustFamily
             'firewall:deny' => ['firewall', 'firewall.deny'],
             'firewall:remove' => ['firewall', 'firewall.remove'],
 
+            'instance:mail:update' => ['instance', 'instance.mail_update'],
+
             'project:maintenance:inspect' => ['project', 'project.detect'],
             'project:maintenance:routine' => ['project', 'project.routine'],
             'project:pr-merge' => ['project', 'project.pr_merge'],

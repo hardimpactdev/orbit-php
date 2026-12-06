@@ -634,7 +634,8 @@ async fn advance_with_transport(
             let spec = |step: &StepRow| &plan["steps"][&step.name];
             // A handoff check's planner also cleans up when the run stops: it stops a unit that may still run and clears the scratch.
             let rollback = (row.kind == "instance.rollback" && !plan["intent"].is_null())
-                || (row.kind == "tasks.check" && plan["dynamic"] == true);
+                || (matches!(row.kind.as_str(), "tasks.check" | "instance.mail_update")
+                    && plan["dynamic"] == true);
             let cleanup = |step: &StepRow| {
                 if rollback && spec(step)["rollback_recovery"] == true {
                     return true;

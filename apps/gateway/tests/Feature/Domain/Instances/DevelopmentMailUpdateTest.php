@@ -11,12 +11,7 @@ use App\Domain\Instances\Environment\InstanceEnvironmentStore;
 use App\Domain\Instances\InstanceContainer;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\DirectOperation;
-use App\Domain\Operations\OperationStore;
-use App\Domain\Processes\VpDevPreset;
 use App\Domain\Projects\ProjectEnvironmentTemplateRefresh;
-use App\Domain\Projects\ProjectType;
-use App\Domain\Shared\ResourceOperationException;
-use App\Infrastructure\Processes\SystemdProcessRenderer;
 use App\Models\Instance;
 use App\Models\Node;
 use App\Models\Operation;
@@ -110,23 +105,19 @@ it('uses the stored Instance value before the Project template without rewriting
         ->and(app(InstanceEnvironmentStore::class)->values($clone)['MAIL_MAILER'])->toBe('log');
 })->with(['bare' => '', 'double' => '"', 'single' => "'"]);
 
-it('admits a scoped secret-free Operation through the authenticated API', function (): void {
+it('refuses HTTP and MCP when the Rust family is disabled, without a Swamp binding or Operation', function (): void {
     [$instance] = mailUpdateFixture();
     $instance->node->accessibleNodes()->syncWithoutDetaching([$instance->node_id]);
-    $this->withServerVariables(['REMOTE_ADDR' => $instance->node->wireguard_ip])
-        ->postJson('/api/v1/instances/'.$instance->id.'/mail')
-        ->assertAccepted()->assertJsonPath('data.kind', DevelopmentMailUpdate::Kind);
-    $operation = Operation::query()->where('kind', DevelopmentMailUpdate::Kind)->sole();
-    $control = containerDefaultNode('control', '10.44.0.209', false);
-    $control->roles()->create(['role' => RoleName::Swamp, 'status' => 'active']);
-    $input = app(DevelopmentMailUpdate::class)->input($operation);
-    expect($operation->lock_key)->toBe(OperationStore::lockKey('instance', $instance->id))
-        ->and($input['intent']['container'])->toBe($operation->input['container'])
-        ->and($operation->input['container']['mail']['port'])->toBe(1025)
-        ->and($operation->input['container']['mail_units'])->toHaveCount(4)
-        ->and($input)->not->toHaveKey('execution_secrets')
-        ->and(app(DirectOperation::class)->workflowInputs($operation)['execution_secrets'])->toEqual((object) [])
-        ->and($input['intent'])->toHaveKey('ssh_execution');
+    $caller = $this->withServerVariables(['REMOTE_ADDR' => $instance->node->wireguard_ip]);
+    $caller->postJson('/api/v1/instances/'.$instance->id.'/mail')
+        ->assertConflict()->assertJsonPath('error.code', 'instance.executor_unavailable');
+    $reply = $caller->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
+        'params' => ['name' => 'instance-mail-update', 'arguments' => ['instance' => $instance->id]]])
+        ->assertOk()->assertJsonPath('result.isError', true);
+    expect(json_encode($reply->json('result'), JSON_THROW_ON_ERROR))->toContain('instance.executor_unavailable')
+        ->and(Operation::query()->where('kind', DevelopmentMailUpdate::Kind)->exists())->toBeFalse()
+        ->and(app(DirectOperation::class)->receiptOnly(DevelopmentMailUpdate::Kind))->toBeTrue()
+        ->and(app(DirectOperation::class)->definition(DevelopmentMailUpdate::Kind))->toBeNull();
 });
 
 it('requires the caller Node access edge', function (): void {
@@ -136,57 +127,6 @@ it('requires the caller Node access edge', function (): void {
         ->postJson('/api/v1/instances/'.$instance->id.'/mail')->assertForbidden()->assertJsonPath('error.code', 'node_access.required');
     expect(Operation::query()->where('kind', DevelopmentMailUpdate::Kind)->exists())->toBeFalse();
 });
-
-it('selects FrankenPHP and PHP worker kinds and excludes unrelated active Processes', function (): void {
-    [$instance] = mailUpdateFixture();
-    $instance->project->update(['type' => ProjectType::LaravelApp, 'php_version' => '8.5']);
-    $processes = [];
-    foreach ([['queue', ['php', 'artisan', 'queue:work']], ['horizon', ['php', 'artisan', 'horizon']],
-        ['javascript', ['node', 'watch.js']], ['php-other', ['php', 'custom.php']],
-        ['name-is-not-kind', ['node', 'artisan', 'queue:work']], ['queue-stopped', ['php', 'artisan', 'queue:work']]] as [$name, $command]) {
-        $processes[$name] = $instance->processes()->create(['name' => $name, 'runtime' => 'systemd', 'runtime_config' => ['command' => $command],
-            'status' => 'active', 'desired_state' => 'running', 'working_directory' => '/srv/workspace']);
-    }
-    $processes['queue-stopped']->update(['desired_state' => 'stopped']);
-    $instance->update(['vite_port' => 5173]);
-    $processes['vp-dev'] = $instance->processes()->create(['name' => 'vite', 'runtime' => 'systemd',
-        'runtime_config' => ['preset' => 'vp-dev', 'command' => VpDevPreset::command(5173)],
-        'status' => 'active', 'desired_state' => 'running', 'working_directory' => $instance->checkout_path]);
-    $operation = app(DevelopmentMailUpdate::class)->start($instance, null, null);
-    $units = $operation->input['mail_refresh']['units'];
-    expect($units)->toHaveCount(3)->toContain(InstanceContainer::FrankenPhpUnit);
-    foreach ($processes as $name => $process) {
-        $unit = app(SystemdProcessRenderer::class)->unitName($process);
-        if (in_array($name, ['queue', 'horizon'], true)) {
-            expect($units)->toContain($unit);
-        } else {
-            expect($units)->not->toContain($unit);
-        }
-    }
-});
-
-it('refuses unsupported or busy placement before starting work', function (string $case, string $code): void {
-    [$instance, $mailpit] = mailUpdateFixture();
-    match ($case) {
-        'checkout' => $instance->runtime()->delete(),
-        'production' => $instance->node->roles()->update(['role' => RoleName::AppProd]),
-        'no mailpit' => $mailpit->delete(),
-        'stopped' => $instance->runtime()->update(['power_state' => 'stopped']),
-        'lifecycle' => $instance->update(['status' => 'checkout_prepared']),
-        'process' => Operation::query()->create(['kind' => 'process.restart', 'target_type' => 'process',
-            'target_id' => $instance->processes()->create(['name' => 'worker', 'runtime' => 'systemd', 'runtime_config' => ['command' => ['true']], 'status' => 'active'])->id,
-            'status' => 'running', 'input' => [], 'state' => []]),
-        default => Operation::query()->create(['kind' => $case, 'target_type' => 'instance', 'target_id' => $instance->id,
-            'node_id' => $instance->node_id, 'lock_key' => OperationStore::lockKey('instance', $instance->id), 'status' => 'running', 'input' => [], 'state' => []]),
-    };
-    expect(fn () => app(DevelopmentMailUpdate::class)->start($instance, null, null))->toThrow(
-        fn (ResourceOperationException $error) => expect($error->errorCode)->toBe($code));
-    expect(Operation::query()->where('kind', DevelopmentMailUpdate::Kind)->count())->toBe(0);
-})->with([
-    ['checkout', 'operation.kind_unavailable'], ['production', 'instance.host_unavailable'], ['no mailpit', 'instance.host_unavailable'],
-    ['stopped', 'process.target_inactive'], ['lifecycle', 'instance.lifecycle_busy'], ['process', 'instance.lifecycle_busy'],
-    ['instance.deploy', 'operation.target_busy'], ['instance.migrate', 'operation.target_busy'], ['instance.destroy', 'operation.target_busy'],
-]);
 
 it('holds Gateway release idle until mail work settles', function (): void {
     Sleep::fake(syncWithCarbon: true);
@@ -202,11 +142,16 @@ it('projects each public mailer outcome and the successful conflict skip without
     $store = app(InstanceEnvironmentStore::class);
     $store->seedForCreate($instance, ['DB_HOST' => 'stored-hand-choice', 'MAIL_MAILER' => 'log']);
     $stored = $store->values($instance);
-    $operation = app(DevelopmentMailUpdate::class)->start($instance, null, null);
-    $operation->forceFill(['status' => 'running', 'state' => ['swamp_run_id' => 'mail-update-proof']])->save();
-    $data = ['status' => 'succeeded', 'run_id' => 'mail-update-proof', 'started_at' => now()->toIso8601String(),
-        'finished_at' => now()->toIso8601String(), 'result' => $result];
-    expect(app(DevelopmentMailUpdate::class)->apply($operation, $data)->result)->toBe($result)
+    $operation = Operation::query()->create(['kind' => DevelopmentMailUpdate::Kind, 'target_type' => 'instance',
+        'target_id' => $instance->id, 'node_id' => $instance->node_id, 'status' => 'running',
+        'input' => ['container' => ['project' => 'orbit-instances-nested']], 'state' => []]);
+    $operation->forceFill(['state' => ['swamp_run_id' => 'engine-'.$operation->id, 'engine' => [
+        'owner' => 'rust', 'started_ms' => 1000, 'finished_ms' => 1300,
+        'receipt_plan' => ['kind' => DevelopmentMailUpdate::Kind, 'dynamic' => true],
+        'receipt_outcome' => ['status' => 'succeeded'], 'receipt_result' => $result,
+    ]]])->save();
+    app(DevelopmentMailUpdate::class)->applyReceipt($operation);
+    expect($operation->refresh()->result)->toBe($result)
         ->and($store->values($instance))->toBe($stored);
 })->with([
     [['mail' => ['status' => 'applied', 'ports' => [1025, 2525]], 'mailer' => ['status' => 'changed', 'lines' => [2]]]],

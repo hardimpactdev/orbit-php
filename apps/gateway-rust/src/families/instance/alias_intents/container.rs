@@ -1381,6 +1381,28 @@ fn trust_module_entry(recipe: &Value) -> laravel::Result<Value> {
     Err(crate::engine::fail("engine.instance_plan_mismatch"))
 }
 
+pub(crate) fn mail_intent(
+    name: &str,
+    project: &str,
+    bridge: &str,
+    endpoint: &MailEndpoint,
+    root: Option<&str>,
+    version: Option<&str>,
+    units: Vec<String>,
+) -> laravel::Result<Value> {
+    let (php, _) = php_runtime_settings(version, &instance_recipe()?);
+    let admitted_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_micros() as u64);
+    Ok(json!({"container":{
+        "name":name,"project":project,"acl":name,"network":NETWORK,"bridge_cidr":bridge,
+        "bridge_admitted_at":admitted_at,"mail":{"host":endpoint.host,"port":endpoint.port,"docker":endpoint.docker},
+        "mail_units":mail_units_for(endpoint),"nested_fleet":project == NESTED_PROJECT,
+        "app_account":{"path":"/usr/local/libexec/orbit-app-user",
+            "content":APP_USER_SWAP_TEMPLATE.replace("@nested-app-guard@", NESTED_APP_GUARD)},
+    }, "mail_refresh":{"application":application_directory(WORKSPACE,root),"php":php,"units":units}}))
+}
+
 fn mail_units_for(endpoint: &MailEndpoint) -> Vec<Value> {
     let mut files = Vec::with_capacity(4);
     for port in [1025_i64, 2525] {

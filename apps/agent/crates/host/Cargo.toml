@@ -46,3 +46,6 @@ rustix = { version = "1", features = ["fs", "process", "system", "thread"] }
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+orbit-executor-firewall = { path = "../firewall" }

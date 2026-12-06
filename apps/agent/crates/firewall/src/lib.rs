@@ -12,6 +12,7 @@
 //! exact comment ([`owned`]). The executor refuses it on a Node whose backend flag says `nft`.
 
 #[cfg(target_os = "linux")]
+mod dnat;
 pub mod kernel;
 pub mod netread;
 pub mod nft;

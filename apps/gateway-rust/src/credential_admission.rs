@@ -56,6 +56,9 @@ pub(crate) enum Operation {
     AnalyticsDisable {
         instance: i64,
     },
+    InstanceMailUpdate {
+        instance: i64,
+    },
     MetricsCredentialReset {},
     CaddyContributions {
         node: i64,
@@ -263,6 +266,16 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                 .await
             }
             Operation::AnalyticsDisable { .. } => Ok(invalid()),
+            Operation::InstanceMailUpdate { instance } if instance > 0 => {
+                crate::families::instance::mail_update::admit::commit(
+                    &request.request_id,
+                    request.caller,
+                    request.replay,
+                    instance,
+                )
+                .await
+            }
+            Operation::InstanceMailUpdate { .. } => Ok(invalid()),
             Operation::MetricsCredentialReset {} => {
                 metrics_credential_admission::commit(&request.request_id, request.replay).await
             }

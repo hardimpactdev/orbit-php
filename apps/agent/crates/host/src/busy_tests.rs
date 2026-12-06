@@ -217,6 +217,7 @@ fn a_listener_a_process_still_holds_is_reported() {
         answer,
         TcpListen::Listening {
             listeners: vec![Listener {
+                init_owned: None,
                 address: "127.0.0.1".to_owned(),
                 port: 80
             }]
@@ -241,6 +242,7 @@ fn an_ipv6_listener_a_process_still_holds_is_reported() {
         answer,
         TcpListen::Listening {
             listeners: vec![Listener {
+                init_owned: None,
                 address: "::1".to_owned(),
                 port: 80
             }]

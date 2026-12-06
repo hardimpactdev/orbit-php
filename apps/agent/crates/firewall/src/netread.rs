@@ -718,6 +718,35 @@ mod kernel {
         ruleset_digest(&messages).map_err(|e| read(&e))
     }
 
+    /// Read one exact IPv4 TCP DNAT in Docker's iptables-nft chain. Missing or multiple matches
+    /// return no translation.
+    ///
+    /// # Errors
+    ///
+    /// A failed kernel rule dump.
+    pub fn docker_dnat(
+        host: std::net::Ipv4Addr,
+        port: u16,
+        interface: Option<&str>,
+    ) -> Result<Option<(std::net::Ipv4Addr, u16)>, Failure> {
+        let request = nft::dump_request(nft::MSG_GETRULE, 2, seq(), Some("nat"), None);
+        let answers = dump(NETLINK_NETFILTER, &request)
+            .map_err(|error| failed("nft.read_failed", error))?
+            .unwrap_or_default();
+        let mut matches = answers.iter().filter_map(|(kind, bytes)| {
+            if kind & 0xff != nft::MSG_NEWRULE || bytes.first() != Some(&2) {
+                return None;
+            }
+            crate::dnat::published_rule(bytes.get(4..)?, (host, port), interface)
+        });
+        let result = matches.next();
+        Ok(if matches.next().is_some() {
+            None
+        } else {
+            result
+        })
+    }
+
     fn route_dump(kind: u16, header: &[u8]) -> Result<Vec<Payload>, Failure> {
         let mut w = Writer::new();
         w.begin(kind, nl::F_REQUEST | nl::F_DUMP, seq(), header);
@@ -782,7 +811,7 @@ mod kernel {
 }
 
 #[cfg(target_os = "linux")]
-pub use kernel::{device_read, link_read, ruleset_read};
+pub use kernel::{device_read, docker_dnat, link_read, ruleset_read};
 
 #[cfg(test)]
 mod tests {

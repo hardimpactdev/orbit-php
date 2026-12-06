@@ -76,6 +76,9 @@ pub struct Listener {
     pub address: String,
     /// The local port.
     pub port: u16,
+    /// Whether the guest's init holds this socket. Node reads omit this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub init_owned: Option<bool>,
 }
 
 /// Whether one session or one tty is active.
@@ -238,7 +241,11 @@ pub fn tcp_listen_read(
     let listeners = found
         .into_iter()
         .take(MAX_LISTENERS)
-        .map(|(address, port)| Listener { address, port })
+        .map(|(address, port)| Listener {
+            address,
+            port,
+            init_owned: None,
+        })
         .collect();
     Ok(TcpListen::Listening { listeners })
 }
@@ -298,46 +305,53 @@ fn queued_response(rows: &str, port: u16) -> Option<bool> {
     Some(pending)
 }
 
-fn guest_listeners(system: &impl System, at: &crate::at::At, asked: &Asked) -> Result<TcpListen, Failure> {
-    let limit = std::time::Duration::from_secs(3);
+fn guest_listeners(
+    system: &impl System,
+    at: &crate::at::At,
+    asked: &Asked,
+) -> Result<TcpListen, Failure> {
     let failed = || Failure::new(TCP_FAILED, "cannot read the named guest port's listeners");
-    at.running(&crate::at::At::query_local(system, limit, &at.state()).map_err(|_| failed())?).map_err(|_| failed())?;
-    let port = match asked { Asked::Port(port) | Asked::Address(_, port) => port };
-    let argv = crate::strings(&["/usr/bin/ss", "-H", "-ltn", &format!("sport = :{port}")]);
-    let output = system.exec_bounded(3, &at.exec_local(limit, &argv), 8192).map_err(|_| failed())?;
-    if output.code != Some(0) {
+    let guest = at.guest(system).map_err(|_| failed())?;
+    guest.network(system).map_err(|_| failed())?;
+    let net = open_dir(&guest.process, "net")
+        .map_err(|_| failed())?
+        .ok_or_else(failed)?;
+    let tcp = text_file(&net, "tcp", TCP_BYTES, TCP_FAILED)?.ok_or_else(failed)?;
+    let tcp6 = text_file(&net, "tcp6", TCP_BYTES, TCP_FAILED)?;
+    let mut listeners = Vec::new();
+    for text in [Some(tcp), tcp6].into_iter().flatten() {
+        let parsed = parse_table(&text, asked);
+        if parsed.truncated {
+            return Err(failed());
+        }
+        listeners.extend(parsed.rows);
+    }
+    if listeners.len() > MAX_LISTENERS {
         return Err(failed());
     }
-    let output = std::str::from_utf8(&output.stdout).map_err(|_| failed())?;
-    let mut listeners = BTreeSet::new();
-    for (index, line) in output.lines().enumerate() {
-        if index >= MAX_LISTENERS {
-            return Err(failed());
-        }
-        let mut fields = line.split_ascii_whitespace();
-        if fields.next() != Some("LISTEN") {
-            return Err(failed());
-        }
-        let local = fields.nth(2).ok_or_else(failed)?;
-        let address = if local == format!("*:{port}") {
-            None
-        } else {
-            let (address, actual) = parse_address(local).ok_or_else(failed)?;
-            if actual != *port {
-                return Err(failed());
-            }
-            Some(address)
-        };
-        if matches!(asked, Asked::Address(expected, _) if Some(*expected) != address) {
-            continue;
-        }
-        listeners.insert(address.map_or_else(|| "*".to_owned(), |address| address.to_string()));
+    let wanted = listeners.iter().map(|row| row.inode).collect();
+    let (held, capped) = socket_fds(&guest.process, &wanted)?;
+    if capped {
+        return Err(failed());
     }
+    at.still(system, &guest).map_err(|_| failed())?;
     if listeners.is_empty() {
         return Ok(TcpListen::Idle);
     }
+    listeners.sort_by(|left, right| {
+        left.address
+            .cmp(&right.address)
+            .then(left.inode.cmp(&right.inode))
+    });
     Ok(TcpListen::Listening {
-        listeners: listeners.into_iter().map(|address| Listener { address, port: *port }).collect(),
+        listeners: listeners
+            .into_iter()
+            .map(|row| Listener {
+                address: row.address,
+                port: row.port,
+                init_owned: Some(held.contains(&row.inode)),
+            })
+            .collect(),
     })
 }
 
@@ -775,7 +789,14 @@ fn sockets(proc: &OwnedFd, pid: u32, wanted: &BTreeSet<u64>) -> Result<(Vec<u64>
     let Some(dir) = open_dir(proc, &name).map_err(|error| failed(TCP_FAILED, &error))? else {
         return Ok((Vec::new(), false));
     };
-    let Some(fds) = open_dir(&dir, "fd").map_err(|error| failed(TCP_FAILED, &error))? else {
+    socket_fds(&dir, wanted)
+}
+
+fn socket_fds(process: &OwnedFd, wanted: &BTreeSet<u64>) -> Result<(Vec<u64>, bool), Failure> {
+    if wanted.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let Some(fds) = open_dir(process, "fd").map_err(|error| failed(TCP_FAILED, &error))? else {
         return Ok((Vec::new(), false));
     };
     let (names, capped) = fd_names(&fds)?;
