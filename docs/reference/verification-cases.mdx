@@ -297,6 +297,7 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `process_env_plant` | `setup`, `act` | Add an empty older digest or labelled foreign entry to a proof Process directory. |
 | `process_image_fixture_facts` | `setup`, `expect` | Observe whether the named image references are in the Node's local cache. |
 | `process_runtime_facts` | `setup`, `act`, `expect` | Read allowlisted systemd invocation or Docker identity, volume and health facts. |
+| `process_operation_subscription` | `act` | Wait up to 15 seconds for Reverb to acknowledge the named Operation’s private channel before resuming execution. |
 | `process_unread_reply` | `setup`, `act` | Send a keyed proof request and withhold the response from the case. |
 | `process_unit_start_fault` | `setup`, `act` | Add or remove a labelled failing systemd start drop-in. |
 | `process_update_facts` | `setup`, `act`, `expect` | Read Process recovery fields and count recorded updates without returning its configuration. |

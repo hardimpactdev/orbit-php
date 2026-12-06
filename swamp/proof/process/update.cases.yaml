@@ -1198,6 +1198,8 @@ cases:
       save: {invocation: old}
   - events_listen: {follow: process.update}
   act:
+  # Keep the start event queued until Reverb acknowledges the private subscription.
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: PATCH
       path: processes/${pid}
@@ -1215,6 +1217,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: data.input.environment, absent: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: status, equals: failed}
         - {path: error_code, equals: operation.native_failed}
@@ -1298,6 +1307,8 @@ cases:
       save: {invocation: old}
   - events_listen: {follow: process.update}
   act:
+  # Keep the start event queued until Reverb acknowledges the private subscription.
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
       method: PATCH
       path: processes/${pid}
@@ -1314,6 +1325,13 @@ cases:
         - {path: data.status, present: true}
         - {path: data.poll_after_seconds, present: true}
         - {path: data.input.environment, absent: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
         operation:
         - {path: status, equals: failed}
         - {path: error_code, equals: process.unit_foreign}
