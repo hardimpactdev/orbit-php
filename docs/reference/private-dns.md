@@ -67,6 +67,8 @@ Orbit resolves the `vpn` and `gateway` holders from `active` or `provisioning` N
 
 ## Cluster Router addresses
 
+[Cluster activation](/cli/cluster/activate) keeps the old Route placement serving while private DNS answers expire. If activation reaches its deadline during this grace period, a repeat uses the saved DNS move time and withdraws the old placement after grace.
+
 The listener selects the Cluster Router's LAN address for a query when:
 
 - The Cluster is active and its Router has a `lan_ip`.
