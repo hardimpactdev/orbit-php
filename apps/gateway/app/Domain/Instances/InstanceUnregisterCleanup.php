@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Domain\Instances;
 
+use App\Domain\Executor\ExecutorOrderSigner;
 use App\Domain\Hibernation\RuntimeHibernation;
 use App\Domain\Processes\ProcessLifecycleInput;
 use App\Domain\Processes\ProcessRuntime;
+use App\Domain\Processes\ProcessRuntimeDigest;
 use App\Domain\Schedules\ScheduleTrigger;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Engine\EngineBus;
@@ -19,6 +21,7 @@ use App\Models\Schedule;
 use App\Support\ValidatedData;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
+use RuntimeException;
 
 /** Plans host cleanup from a locked Instance inventory and signed, read-only executor observations. */
 final readonly class InstanceUnregisterCleanup
@@ -32,6 +35,10 @@ final readonly class InstanceUnregisterCleanup
         'systemd.unit.ensure_preserve_enabled', 'systemd.manager.ensure_force'];
 
     private const array DockerLabels = ['orbit.managed', 'orbit.container.kind', 'orbit.process.id'];
+
+    private const int EnvironmentRange = 32768;
+
+    private const int MaximumSealedFile = 1048576;
 
     public function __construct(private EngineBus $bus, private RustReceiptPlan $receipts) {}
 
@@ -73,10 +80,8 @@ final readonly class InstanceUnregisterCleanup
             $id = $process->id;
             $item = ['node' => $instance->node_id, 'environment' => '/etc/orbit/processes/'.$id, 'process' => $id];
             if ($process->runtime === ProcessRuntime::Docker) {
-                $environment = ValidatedData::object($process->runtime_config['environment'] ?? []);
-                $bytes = app(ProcessLifecycleInput::class)->dockerEnvironment($environment);
                 $items['process-'.$id] = [...$item, 'docker' => app(DockerProcessRenderer::class)->containerName($process),
-                    'environment_digest' => hash('sha256', $bytes)];
+                    'environment_digest' => hash('sha256', self::dockerEnvironment($process))];
                 continue;
             }
             $unit = app(SystemdProcessRenderer::class)->unitName($process);
@@ -202,10 +207,9 @@ final readonly class InstanceUnregisterCleanup
         foreach ($files as $path => $marker) {
             $facts = $live[$path];
             $revision = $this->fileRevision($facts, $marker !== null);
-            if ($revision !== null && $environment !== null && str_starts_with($path, $environment.'/')
-                && (basename($path) !== $revision['sha256'].'.env' || $revision['uid'] !== 0 || $revision['mode'] !== '0600'
-                    || $docker !== null && $revision['sha256'] !== $item['environment_digest'])) {
-                throw self::conflict();
+            if ($revision !== null && $environment !== null && str_starts_with($path, $environment.'/')) {
+                $this->checkEnvironmentFile($node, ValidatedData::integer($item['process']), $path, $revision,
+                    $docker === null ? null : ValidatedData::string($item['environment_digest']));
             }
             if ($revision !== null && $original !== null && (ValidatedData::object($original['files'] ?? null)[$path] ?? null) !== $revision) {
                 throw self::conflict();
@@ -315,6 +319,76 @@ final readonly class InstanceUnregisterCleanup
         }
 
         return ['sha256' => $facts['sha256'], 'uid' => $facts['uid'], 'gid' => $facts['gid'], 'mode' => $facts['mode']];
+    }
+
+    /** @param array{sha256:string,uid:int,gid:int,mode:string} $revision */
+    private function checkEnvironmentFile(int $node, int $process, string $path, array $revision, ?string $dockerDigest): void
+    {
+        if ($revision['uid'] !== 0 || $revision['mode'] !== '0600' || ($dockerDigest !== null && $revision['sha256'] !== $dockerDigest)) {
+            throw self::conflict();
+        }
+        if (basename($path) === $revision['sha256'].'.env') {
+            return;
+        }
+        if ($dockerDigest !== null) {
+            // Docker's recorded environment already binds the on-disk bytes by their SHA-256.
+            $record = Process::query()->find($process) ?? throw self::conflict();
+            $bytes = self::dockerEnvironment($record);
+        } else {
+            // Older systemd revisions can still be present. Read the observed revision without sending clear bytes.
+            $bytes = $this->readSealedEnvironment($node, $path, $revision);
+        }
+        if (hash('sha256', $bytes) !== $revision['sha256'] || ProcessRuntimeDigest::environmentPath($process, $bytes) !== $path) {
+            throw self::conflict();
+        }
+    }
+
+    private static function dockerEnvironment(Process $process): string
+    {
+        return app(ProcessLifecycleInput::class)->dockerEnvironment(ValidatedData::object($process->runtime_config['environment'] ?? []));
+    }
+
+    /** @param array{sha256:string,uid:int,gid:int,mode:string} $revision */
+    private function readSealedEnvironment(int $node, string $path, array $revision): string
+    {
+        if (! $this->bus->supportsNodePlan($node, ['file.read'], ['file.read_sealed_guard'])) {
+            throw self::unavailable();
+        }
+        $signer = ExecutorOrderSigner::fromConfig();
+        $input = ['path' => $path, 'guard' => ['uid' => 0, 'max_size' => self::MaximumSealedFile], 'seal_to' => $signer->sealRecipient()];
+        $range = static fn (int $offset): array => ['file.read', [...$input, 'content' => ['offset' => $offset, 'length' => self::EnvironmentRange]]];
+        $first = $this->read($node, ['first' => $range(0)])['first'];
+        $size = $first['size'] ?? null;
+        if (! is_int($size) || $size < 0 || $size > self::MaximumSealedFile) {
+            throw self::conflict();
+        }
+        $remaining = [];
+        for ($offset = self::EnvironmentRange; $offset < $size; $offset += self::EnvironmentRange) {
+            $remaining['range-'.$offset] = $range($offset);
+        }
+        $ranges = $remaining === [] ? [$first] : [$first, ...array_values($this->read($node, $remaining))];
+        $bytes = '';
+        foreach ($ranges as $index => $reply) {
+            $offset = $index * self::EnvironmentRange;
+            $length = min(self::EnvironmentRange, $size - $offset);
+            $sealed = data_get($reply, 'content.sealed');
+            if ($this->fileRevision($reply, marked: false) !== $revision || ($reply['size'] ?? null) !== $size
+                || data_get($reply, 'content.offset') !== $offset || data_get($reply, 'content.length') !== $length
+                || ! is_string($sealed) || data_get($reply, 'content.base64') !== null) {
+                throw self::conflict();
+            }
+            try {
+                $part = $signer->open($sealed);
+            } catch (RuntimeException) {
+                throw self::conflict();
+            }
+            if (strlen($part) !== $length) {
+                throw self::conflict();
+            }
+            $bytes .= $part;
+        }
+
+        return $bytes;
     }
 
     /** @param array<string,mixed> $facts */

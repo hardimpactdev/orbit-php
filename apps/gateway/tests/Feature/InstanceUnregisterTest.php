@@ -17,6 +17,8 @@ use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\RoutePublicationHolds;
+use App\Domain\Processes\ProcessLifecycleInput;
+use App\Domain\Processes\ProcessRuntimeDigest;
 use App\Domain\RemotePrograms\ProgramResult;
 use App\Domain\RemotePrograms\RemoteProgramRunner;
 use App\Domain\Routes\RouteStatus;
@@ -367,6 +369,90 @@ describe('a successful unregister', function (): void {
                 ->and($steps["process-{$this->process->id}-verify-unit-0"]['expect'])->toMatchArray(['unit_drop_in_paths' => '']);
         }
     })->with(['type-wide drop-in' => [false], 'foreign unit-specific drop-in' => [true]]);
+
+    it('checks keyed and legacy Process environment filenames against the observed bytes', function (string $runtime, string $filename): void {
+        $this->route->targets()->delete();
+        $this->route->delete();
+        $this->schedule->delete();
+        $this->node->accessibleNodes()->attach($this->node);
+        $process = $this->process->id;
+        $environment = ['PROOF_ENV' => 'proof-value'];
+        $this->process->update(['runtime' => $runtime, 'runtime_config' => ['environment' => $environment]]);
+        $docker = $runtime === 'docker';
+        $content = $docker ? app(ProcessLifecycleInput::class)->dockerEnvironment($environment)
+            : '# Orbit Process '.$process."\n".str_repeat("PROOF_ENV=\"proof-value\"\n", 1500);
+        $digest = hash('sha256', $content);
+        $folder = '/etc/orbit/processes/'.$process;
+        $path = match ($filename) {
+            'keyed' => ProcessRuntimeDigest::environmentPath($process, $content),
+            'legacy' => $folder.'/'.$digest.'.env',
+            default => ProcessRuntimeDigest::environmentPath($process, $content."changed\n"),
+        };
+        $revision = ['sha256' => $digest, 'uid' => 0, 'gid' => 0, 'mode' => '0600'];
+        $sealed = new ArrayObject;
+        $this->mock(NodeReadBus::class)->shouldReceive('readAll')->andReturnUsing(
+            static fn (int $node, array $orders): array => array_map(
+                static function (SignedExecutorOrder $order) use ($node, $process, $path, $folder, $revision, $content, $sealed, $docker): array {
+                    $body = json_decode(base64_decode(explode('.', $order->wire)[0]), true, flags: JSON_THROW_ON_ERROR);
+                    $input = $body['input'];
+                    $facts = match (true) {
+                        $body['action'] === 'systemd.unit.read' => ['load_state' => 'not-found', 'fragment_path' => '',
+                            'unit_file_state' => '', 'unit_drop_in_paths' => ''],
+                        $body['action'] === 'docker.container.read' => ['id' => str_repeat('b', 64), 'labels' => [
+                            'orbit.managed' => 'true', 'orbit.container.kind' => 'process', 'orbit.process.id' => (string) $process,
+                        ]],
+                        $input['path'] === $folder => ['state' => 'present', 'type' => 'directory', 'uid' => 0,
+                            'listing' => ['state' => 'names', 'names' => [basename($path)], 'truncated' => false]],
+                        $input['path'] === $path => ['state' => 'present', 'type' => 'file', 'owner_matches' => true, ...$revision],
+                        $input['path'] === '/' => ['state' => 'present', 'type' => 'directory'],
+                        default => ['state' => 'absent'],
+                    };
+                    if (isset($input['seal_to'])) {
+                        expect($input['path'])->toBe($path)
+                            ->and($input['guard']['uid'])->toBe(0);
+                        $offset = $input['content']['offset'];
+                        $sealed->append($offset);
+                        $range = substr($content, $offset, $input['content']['length']);
+                        unset($facts['owner_matches']);
+                        $facts['size'] = strlen($content);
+                        $facts['content'] = ['offset' => $offset, 'length' => strlen($range),
+                            'sealed' => base64_encode(sodium_crypto_box_seal($range, base64_decode($input['seal_to'])))];
+                    } elseif (($input['path'] ?? null) === $path) {
+                        // A systemd receipt still needs the Process marker in addition to the name.
+                        expect($input['owner_line'] ?? null)->toBe($docker ? null : '# Orbit Process '.$process);
+                    }
+
+                    return ['status' => 'output', 'action' => $body['action'], 'operation' => $order->operation,
+                        'target' => (string) $node, 'stdout' => json_encode($facts, JSON_THROW_ON_ERROR)];
+                }, $orders,
+            ),
+        );
+        $response = withUnregisterExecutor($this->root.'/worker.sqlite',
+            ['file.read', 'file.ensure', 'systemd.unit.read', 'systemd.unit.ensure', 'systemd.manager.ensure', 'docker.container.ensure', 'docker.container.read'],
+            ['file.read_root', 'file.ensure.path_guard', 'file.ensure.absent_link_revision', 'file.read.owner_line', 'file.read_entries',
+                'systemd.unit.read_effective', 'systemd.unit.read_unit_drop_ins', 'systemd.unit.strict_parity', 'systemd.unit.ensure_reset_failed',
+                'systemd.unit.ensure_preserve_enabled', 'systemd.manager.ensure_force', 'docker.container.expected_id',
+                'docker.container.stop_expected', 'docker.container.read_presence', ...($docker || $filename === 'legacy' ? [] : ['file.read_sealed_guard'])],
+            fn () => $this->withServerVariables(['REMOTE_ADDR' => $this->node->wireguard_ip])
+                ->postJson("/api/v1/instances/{$this->instance->id}/unregister"));
+        expect($sealed->getArrayCopy())->toBe($docker || $filename === 'legacy' ? [] : [0, 32768]);
+        if ($filename === 'foreign') {
+            $response->assertConflict()->assertJsonPath('error.code', 'instance.removal_conflict');
+            expect($this->instance->fresh()->status)->toBe(InstanceState::Active)
+                ->and(InstanceRemoval::query()->count())->toBe(0)
+                ->and(Operation::query()->count())->toBe(0);
+
+            return;
+        }
+
+        $response->assertStatus(202);
+        $operation = Operation::query()->findOrFail($response->json('data.id'));
+        $steps = data_get($operation->state, 'engine.receipt_plan.steps');
+        expect(data_get($operation->state, 'engine.owner'))->toBe('rust')
+            ->and($steps['process-'.$process.'-remove-file-'.($docker ? 1 : 2)]['input'])->toMatchArray([
+                'path' => $path, 'state' => 'absent', 'from_revision' => $revision,
+            ]);
+    })->with(['systemd', 'docker'])->with(['keyed', 'legacy', 'foreign']);
 
     it('refuses a routed checkout without a starting commit before removing its Schedule trigger', function (): void {
         $this->instance->forceFill(['starting_commit' => null])->save();
