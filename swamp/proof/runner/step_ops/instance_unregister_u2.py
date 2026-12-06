@@ -1,0 +1,155 @@
+"""Route fixture preparation for unregister's routed checkout cases."""
+import json
+import re
+import secrets
+import shlex
+
+import api_call
+import fleet
+import registry
+import steps
+
+from step_ops.instance_unregister import guest, hashes, host
+
+SOURCE = 'https://github.com:443/laravel/react-starter-kit.git'
+BRANCH = 'main'
+
+
+def fixture_id(value):
+    if type(value) is int and value > 0:
+        return value
+    if isinstance(value, str) and re.fullmatch(r'[1-9][0-9]{0,17}', value):
+        return int(value)
+    raise steps.Infra('expected a positive fixture ID')
+
+
+@registry.step('unregister_route_checkout', ('setup',), {'name', 'save'}, set(), lock='global',
+               binds=lambda args: (args['save'], args['save'] + '_path'))
+def unregister_route_checkout(run, args):
+    """Plant an older checkout record against a public Laravel Project created through the API."""
+    label = args['name']
+    if not isinstance(label, str) or not re.fullmatch(r'[a-z]{1,24}', label):
+        raise steps.Infra('unregister_route_checkout needs a lowercase fixture label')
+    if not hasattr(run, 'unregister_route_project'):
+        answer = run.fleet.api({
+            'method': 'POST', 'path': '/api/v1/projects', 'headers': {}, 'follow': None, 'seconds': 60,
+            'body': {'slug': 'proof-env-' + secrets.token_hex(4), 'type': 'laravel-app',
+                     'repository_url': SOURCE, 'default_branch': BRANCH, 'root': 'public'},
+        })
+        if answer.get('status') != 201:
+            raise steps.Infra(f'unregister route Project admission answered {answer.get("status")}')
+        run.unregister_route_project = fixture_id(answer['body']['data']['id'])
+    run.env_project = run.unregister_route_project
+    name = args['save']
+    failures = steps.env_host_fixture(run, {'name': label, 'save': name, 'laravel': True})
+    if failures:
+        return failures
+    instance = fixture_id(run.names[name])
+    facts = guest(run, 'checkout', instance=instance)
+    path = facts['checkout']
+    if not re.fullmatch(r'/home/orbit/proof-env-[a-f0-9]{8}-' + label, path) or facts['repository'] != SOURCE:
+        raise steps.Infra('unregister_route_checkout requires its disposable checkout and public Project')
+    commit = host(run, 'app-dev', '''
+        runuser -u orbit -- git clone --quiet --single-branch --branch "$3" -- "$2" "$1"
+        runuser -u orbit -- git -C "$1" rev-parse HEAD
+    ''', path, SOURCE, BRANCH, timeout=120)
+    guest(run, 'finish-checkout', instance=instance, commit=commit)
+    run.names[name + '_path'] = path
+    run.unregister_hashes = getattr(run, 'unregister_hashes', {})
+    run.unregister_hashes[path] = hashes(run, path)
+    return []
+
+
+@registry.step('unregister_route_cluster_activate', ('setup',), {'cluster'}, set(), lock='global')
+def unregister_route_cluster_activate(run, args):
+    """Use the product activation path and keep only its status and diagnostic code."""
+    cluster = fixture_id(args['cluster'])
+    status, _, reply, seconds = api_call.curl(f'https://{fleet.NESTED_GATEWAY}', fleet.outer_ca(),
+                                            'POST', f'/api/v1/clusters/{cluster}/activate', timeout=240)
+    code = (api_call.parse(reply) or {}).get('error', {}).get('code')
+    run.evidence_text('unregister-cluster-activate.json', json.dumps({'status': status, 'code': code, 'seconds': seconds}))
+    if status == 0:
+        raise steps.Infra('blocked: cluster activate (no HTTP response within 240 s)')
+    return [] if status == 200 else [f'Cluster activate returned HTTP {status} {code}']
+
+
+ROUTE_FACTS = r"""
+import json
+import pathlib
+import subprocess
+import sys
+
+domain = sys.argv[1]
+config = pathlib.Path('/etc/caddy/Caddyfile')
+body = config.read_text() if config.is_file() else ''
+admin = subprocess.run(['curl', '--noproxy', '*', '--silent', '--fail', '--max-time', '4',
+                        'http://127.0.0.1:2019/config/'], capture_output=True, text=True)
+print(json.dumps({'configured': domain in body, 'load_readable': admin.returncode == 0,
+                  'loaded': '"' + domain + '"' in admin.stdout}))
+"""
+
+
+@registry.step('unregister_route_site_facts', ('setup', 'expect'), {'on', 'domain', 'expect'}, set(), lock='read', names_node=True)
+def unregister_route_site_facts(run, args):
+    """Record the exact disposable hostname's presence in Caddy's file and loaded config."""
+    domain = args['domain']
+    if not isinstance(domain, str) or not re.fullmatch(r'u2-[a-z0-9-]+[.][a-z0-9.-]+', domain):
+        raise steps.Infra('unregister_route_site_facts requires a fixture hostname')
+    node = steps.nodes_of(run, 'unregister_route_site_facts', args['on'])[0]
+    done = run.fleet.sh(node, shlex.join(['python3', '-I', '-c', ROUTE_FACTS, domain]))
+    if done.returncode:
+        raise steps.Infra(f'unregister route readback on {node} failed (exit {done.returncode})')
+    facts = json.loads(done.stdout)
+    run.evidence_text(f'unregister-site-{node}-{domain}.json', json.dumps(facts))
+    return steps.check_json(facts, args['expect'])
+
+
+@registry.step('unregister_route_history', ('setup',), {'route', 'checkout', 'case'}, {'other_node', 'sibling'}, lock='global')
+def unregister_route_history(run, args):
+    """Model a partial publication or old placement only on a product-created proof Route."""
+    route = fixture_id(args['route'])
+    checkout = fixture_id(args['checkout'])
+    case = args['case']
+    owned = f"""
+        WHERE id={route} AND domain GLOB 'u2-*' AND kind='app' AND status='active'
+        AND EXISTS (SELECT 1 FROM route_targets WHERE route_id={route} AND instance_id={checkout})
+        AND (SELECT count(*) FROM route_targets WHERE route_id={route})=1
+    """
+    if case == 'failed-publication':
+        sql = "UPDATE routes SET status='failed',sites_published=0,failed_step='probe',error_code='route.probe_failed'"
+        sql += owned + ' RETURNING id'
+    elif case == 'retained-placement':
+        other_node = fixture_id(args['other_node'])
+        sql = f'UPDATE routes SET transition_node_id={other_node}' + owned + ' RETURNING id'
+    elif case == 'shared-target':
+        sibling = fixture_id(args['sibling'])
+        sql = f"""
+            INSERT INTO route_targets (route_id, instance_id, position)
+            SELECT id, {sibling}, 1 FROM routes {owned}
+              AND EXISTS (SELECT 1 FROM instances
+                  WHERE id={sibling} AND project_id=routes.project_id AND name GLOB 'proof-env-*')
+            RETURNING route_id AS id
+        """
+    else:
+        raise steps.Infra('unknown unregister Route history input')
+    command = ['runuser', '-u', 'orbit', '--', 'sqlite3', '-json', '/home/orbit/.orbit/gateway.sqlite']
+    done = run.fleet.sh('gateway', shlex.join(command), stdin_text=sql, timeout=15)
+    if done.returncode or json.loads(done.stdout or '[]') != [{'id': route}]:
+        raise steps.Infra('unregister Route history expected its one active product Route')
+    return []
+
+
+@registry.step('unregister_foreign_caddy_revision', ('setup',), {'on', 'domain'}, set(), lock='global', names_node=True)
+def unregister_foreign_caddy_revision(run, args):
+    """Label an outside edit after the exact Route is visible in the product Caddyfile."""
+    domain = args['domain']
+    if not isinstance(domain, str) or not re.fullmatch(r'u2-[a-z0-9-]+[.][a-z0-9.-]+', domain):
+        raise steps.Infra('unregister_foreign_caddy_revision requires a fixture hostname')
+    node = steps.nodes_of(run, 'unregister_foreign_caddy_revision', args['on'])[0]
+    host(run, node, '''
+        file=/etc/caddy/Caddyfile
+        test -f "$file" && test ! -L "$file"
+        grep -Fq -- "$1" "$file"
+        printf '\\n# Outside edit for unregister proof\\n' >> "$file"
+    ''', domain)
+    return []

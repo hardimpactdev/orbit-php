@@ -1,0 +1,71 @@
+"""Tests for the routed unregister fixtures."""
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'runner'))
+sys.path.insert(0, str(ROOT.parent / 'tools/swamp-proof-guest'))
+
+import spec
+import steps
+from step_ops import instance_unregister_u2 as fixtures
+
+
+class UnregisterU2FixtureTest(unittest.TestCase):
+    def test_plan_covers_every_routed_fixture(self):
+        path = ROOT / 'runner/tests/fixtures/prep/instance-unregister-u2.yaml'
+        cases = spec.load(path, ROOT / 'batches.yaml')
+        self.assertEqual(len(cases.cases), 14)
+        self.assertTrue(all(case.setup for case in cases.cases))
+        self.assertFalse(cases.waiting)
+
+    def test_cluster_activate_records_the_timeout_without_reply_body(self):
+        run = SimpleNamespace(evidence_text=Mock())
+        with (
+            patch.object(fixtures.fleet, 'outer_ca', return_value='/tmp/proof-ca'),
+            patch.object(fixtures.api_call, 'curl', return_value=(0, None, '', 240.0)) as call,
+            self.assertRaisesRegex(steps.Infra, 'blocked: cluster activate'),
+        ):
+            fixtures.unregister_route_cluster_activate(run, {'cluster': 9})
+        self.assertEqual(call.call_args.args[2:], ('POST', '/api/v1/clusters/9/activate'))
+        evidence = json.loads(run.evidence_text.call_args.args[1])
+        self.assertEqual(evidence, {'status': 0, 'code': None, 'seconds': 240.0})
+
+    def test_history_updates_only_the_product_route_and_its_checkout(self):
+        answer = subprocess.CompletedProcess(['sqlite3'], 0, '[{"id":42}]', '')
+        run = SimpleNamespace(fleet=SimpleNamespace(sh=Mock(return_value=answer)))
+        self.assertEqual(fixtures.unregister_route_history(run, {
+            'route': 42, 'checkout': 21, 'case': 'retained-placement', 'other_node': 4,
+        }), [])
+        sql = run.fleet.sh.call_args.kwargs['stdin_text']
+        self.assertIn('transition_node_id=4', sql)
+        self.assertIn("id=42 AND domain GLOB 'u2-*'", sql)
+        self.assertIn('route_id=42 AND instance_id=21', sql)
+        self.assertIn('count(*) FROM route_targets WHERE route_id=42)=1', sql)
+
+    def test_checkout_uses_public_project_and_records_the_observed_commit(self):
+        project = {'status': 201, 'body': {'data': {'id': 42}}}
+        run = SimpleNamespace(fleet=SimpleNamespace(api=Mock(return_value=project)), names={'target': 21})
+        path = '/home/orbit/proof-env-ab1234cd-main'
+        commit = 'a' * 40
+        readback = {'checkout': path, 'repository': fixtures.SOURCE}
+        with (
+            patch.object(fixtures.steps, 'env_host_fixture', return_value=[]),
+            patch.object(fixtures, 'guest', side_effect=[readback, {}]) as guest,
+            patch.object(fixtures, 'host', return_value=commit),
+            patch.object(fixtures, 'hashes', return_value='digest'),
+        ):
+            self.assertEqual(fixtures.unregister_route_checkout(run, {'name': 'main', 'save': 'target'}), [])
+        self.assertEqual(run.env_project, 42)
+        self.assertEqual(run.fleet.api.call_args.args[0]['body']['root'], 'public')
+        guest.assert_called_with(run, 'finish-checkout', instance=21, commit=commit)
+        self.assertEqual(run.names['target_path'], path)
+
+
+if __name__ == '__main__':
+    unittest.main()
