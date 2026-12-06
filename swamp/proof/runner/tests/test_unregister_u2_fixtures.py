@@ -59,6 +59,16 @@ class UnregisterU2FixtureTest(unittest.TestCase):
         self.assertIn('route_id=42 AND instance_id=21', sql)
         self.assertIn('count(*) FROM route_targets WHERE route_id=42)=1', sql)
 
+    def test_public_history_requires_the_owned_private_cluster_route(self):
+        answer = subprocess.CompletedProcess(['sqlite3'], 0, '[{"id":42}]', '')
+        run = SimpleNamespace(fleet=SimpleNamespace(sh=Mock(return_value=answer)))
+        self.assertEqual(fixtures.unregister_route_history(run, {
+            'route': 42, 'checkout': 21, 'case': 'public-ingress',
+        }), [])
+        sql = run.fleet.sh.call_args.kwargs['stdin_text']
+        self.assertIn("SET publication='public',replacement_step='public-activated'", sql)
+        self.assertIn("AND publication='private' AND cluster_id IS NOT NULL AND node_id IS NULL", sql)
+
     def test_checkout_uses_public_project_and_records_the_observed_commit(self):
         project = {'status': 201, 'body': {'data': {'id': 42}}}
         run = SimpleNamespace(fleet=SimpleNamespace(api=Mock(return_value=project)), names={'target': 21})

@@ -155,6 +155,9 @@ def unregister_route_history(run, args):
     elif case == 'retained-placement':
         other_node = fixture_id(args['other_node'])
         sql = f'UPDATE routes SET transition_node_id={other_node}' + owned + ' RETURNING id'
+    elif case == 'public-ingress':
+        sql = "UPDATE routes SET publication='public',replacement_step='public-activated'"
+        sql += owned + " AND publication='private' AND cluster_id IS NOT NULL AND node_id IS NULL RETURNING id"
     elif case == 'shared-target':
         sibling = fixture_id(args['sibling'])
         sql = f"""

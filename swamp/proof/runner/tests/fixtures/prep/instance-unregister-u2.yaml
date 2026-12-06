@@ -56,7 +56,8 @@ fixtures:
           save: {data.target_id: sibling_route}
           expect: {status: 202, operation: [{path: status, equals: succeeded}]}
   cluster-members:
-    params: {}
+    params:
+      router: {type: string, default: '${app-prod.id}'}
     steps:
       - api:
           method: POST
@@ -74,7 +75,7 @@ fixtures:
           expect: {status: 200}
       - api:
           method: PUT
-          path: clusters/${cluster}/router/${app-prod.id}
+          path: clusters/${cluster}/router/${router}
           key: u2-cluster-router
           expect: {status: 202, operation: [{path: status, equals: succeeded}]}
 
@@ -200,9 +201,9 @@ cases:
   - id: ingress-public
     batch: ingress-public
     covers: []
-    summary: Assign the product Cluster Ingress and publish a public Route.
+    summary: Converge the Ingress for an older public app-dev Route attachment.
     setup:
-      - use: cluster-members
+      - use: {fixture: cluster-members, router: '${app-dev.id}'}
       - api:
           method: POST
           path: nodes/${app-prod.id}/roles
@@ -210,14 +211,15 @@ cases:
           body: {role: ingress}
           expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       - unregister_route_cluster_activate: {cluster: '${cluster}'}
-      - unregister_route_checkout: {name: ingress, save: checkout}
+      - use: {fixture: private-checkout, domain: u2-public.proof.test}
+      - unregister_route_history: {route: '${route}', checkout: '${checkout}', case: public-ingress}
       - api:
           method: POST
-          path: routes
-          key: u2-public-route
-          body: {instance_id: '${checkout}', domain: u2-public.proof.test, publication: public}
-          save: {data.target_id: route}
+          path: nodes/${app-prod.id}/converge
+          key: u2-public-ingress-converge
+          body: {}
           expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_route_site_facts: {'on': app-prod, domain: u2-public.proof.test, expect: [{path: configured, equals: true}]}
     act: []
     expect: []
 
