@@ -543,7 +543,11 @@ impl Client {
             socket: BufReader::new(socket),
             deadline,
         };
-        client.command(&["AUTH", user, password])?.ok()?;
+        let authentication = client.command(&["AUTH", user, password])?;
+        if matches!(authentication, Resp::WrongPassword) {
+            return Err(Failure::new("valkey.authentication_refused", "the Valkey login was refused"));
+        }
+        authentication.ok()?;
         let who = client.command(&["ACL", "WHOAMI"])?;
         if who.text()? != user {
             return Err(failed());
@@ -592,6 +596,7 @@ enum Resp {
     Pong,
     NoAuth,
     UnsupportedAclLoad,
+    WrongPassword,
     CommandError,
     Text(String),
     Integer(i64),
@@ -656,6 +661,7 @@ fn response(reader: &mut impl Read, depth: u8) -> Result<Resp, Failure> {
         b'-' if line.starts_with("NOAUTH ") => Ok(Resp::NoAuth),
         b'-' if line.starts_with("ERR Unknown subcommand or wrong number of arguments for 'LOAD'") =>
             Ok(Resp::UnsupportedAclLoad),
+        b'-' if line.starts_with("WRONGPASS ") => Ok(Resp::WrongPassword),
         b'-' => Ok(Resp::CommandError),
         b':' => line.parse().map(Resp::Integer).map_err(|_| failed()),
         b'$' => {

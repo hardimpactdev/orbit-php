@@ -6,28 +6,28 @@ sequenceDiagram
   %% lane GW icon=gateway pill=intent tone=blue
   %% lane N icon=server pill=executes tone=amber
   participant CLI as CLI / MCP
-  participant GW as Gateway<br/>Rust admission and worker
+  participant GW as Gateway<br/>Rust worker
   participant N as Target Node<br/>Orbit executor
-  CLI->>GW: POST /api/v1/database-servers
-  Note over GW: Validate request and qualify executor
+  CLI->>GW: POST database server
+  Note over GW: Validate and qualify<br/>Node executor and recipient
   %%> Checks the active Linux Node, private ports, server slug and live executor capability.
   %%> Refuses with database.executor_unavailable before recording anything when the capability or recipient is missing.
-  Note over GW: Reserve Server, Process and Operation
+  Note over GW: Reserve Server and Process<br/>Record Operation
   %%> The server fence protects the durable server credential and volume across retries.
   GW-->>CLI: HTTP 202 and Operation ID
   %%> Poll the Operation or follow its events until it settles.
-  GW->>N: Signed pull order over NATS
+  GW->>N: Pull image over NATS
   N-->>GW: Pinned image receipt
   alt Valkey
-    GW->>N: Prepare ACL, start exact run and verify health
-    GW->>N: Apply saved ACL with ACL LOAD
+    GW->>N: Prepare ACL and start<br/>Verify exact run health
+    GW->>N: Apply ACL with ACL LOAD
     %%> Restart the attested container only when its configuration cannot reload the managed file.
-    GW->>N: Verify NOAUTH when closed and authenticated PING
+    GW->>N: Verify endpoint access<br/>NOAUTH and admin PING
   else MySQL or PostgreSQL
-    GW->>N: Start with sealed first-start environment if needed
-    GW->>N: Check health and admin TCP login
-    GW->>N: Recreate without password environment on the same volume
-    GW->>N: Recheck health and admin TCP login
+    GW->>N: Start with sealed env<br/>Only when initialization is due
+    GW->>N: Check health and login<br/>Admin TCP probe
+    GW->>N: Recreate on same volume<br/>Remove startup password
+    GW->>N: Recheck health and login
   end
   N-->>GW: Signed exact-run receipts
   GW-->>CLI: Terminal Operation

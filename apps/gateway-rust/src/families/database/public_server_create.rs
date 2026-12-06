@@ -448,6 +448,24 @@ pub(crate) async fn commit(
         Ok(row) => row,
         Err(answer) => return Ok(answer),
     };
+    if !created {
+        let encrypted = tx
+            .query("select root_password from database_servers where id=?")
+            .bind(server_id)
+            .scalar::<String>()
+            .await?;
+        if !encrypted.as_deref().is_some_and(|value| {
+            laravel::crypt::decrypt_string(value).is_ok_and(|password| {
+                !password.is_empty() && password.len() <= 1024 && !password.contains('\0')
+            })
+        }) {
+            return Ok(reject(
+                StatusCode::CONFLICT,
+                "database.credentials_unavailable",
+                "The Gateway could not decrypt the database credentials.",
+            ));
+        }
+    }
     let fence = format!("database_server:{server_id}");
     if tx.query("select id from operations where lock_key=? or (status in ('queued','running','waiting')
         and (lock_key in (?,?) or (target_type='database_server' and target_id=?))) limit 1")
@@ -564,10 +582,12 @@ pub(crate) async fn commit(
         .bind(COMMAND).bind(properties.to_string()).bind(id).bind(COMMAND)
         .bind(caller).bind(caller).bind(input.node_id).bind(server_id).bind(&now).bind(&now)
         .insert_returning_id().await?.ok_or_else(server_create::intent_invalid)?;
+    firewall_notices::worker_activity(&mut tx, activity, true).await?;
     tx.query("update activity_log set status='succeeded',duration_ms=0 where id=?")
         .bind(activity)
         .statement()
         .await?;
+    firewall_notices::worker_activity(&mut tx, activity, false).await?;
     firewall_notices::operation(&mut tx, operation, true, true).await?;
     let data = firewall::operation_data(&mut tx, operation, false).await?;
     tx.commit().await?;

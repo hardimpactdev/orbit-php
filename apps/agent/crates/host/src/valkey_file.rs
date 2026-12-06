@@ -124,7 +124,7 @@ fn publish(
             file.take(LIMIT)
                 .read_to_string(&mut existing)
                 .map_err(|_| failed())?;
-            if *existing == text {
+            if *existing == text && meta.mode() & 0o777 == 0o600 {
                 return check_identity();
             }
             (Uid::from_raw(meta.uid()), Gid::from_raw(meta.gid()))
@@ -205,11 +205,17 @@ pub fn valkey_acl_file_ensure(order: &VerifiedOrder, key: &Path) -> Result<Value
         return Ok(json!({"prepared":true}));
     };
 
+    publish(&target, &text, attest_path)?;
     let live = run.attest(|socket, deadline| {
-        let mut client = Client::authenticate(socket, deadline, "default", &password)?;
+        let mut client = match Client::authenticate(socket, deadline, "default", &password) {
+            Ok(client) => client,
+            Err(error) if error.code == "valkey.authentication_refused" => {
+                return Ok(json!({"restart":true}));
+            }
+            Err(error) => return Err(error),
+        };
         let configured = client.command(&["CONFIG", "GET", "aclfile"])?.array()?;
         let path = config_value(&configured, "aclfile")?;
-        publish(&target, &text, attest_path)?;
         if path != PATH && path != NAME {
             return Ok(json!({"restart":true}));
         }
@@ -259,16 +265,23 @@ pub fn valkey_acl_file_ensure(order: &VerifiedOrder, key: &Path) -> Result<Value
             port: run.port,
             endpoint: run.endpoint,
         };
-        return new_run.attest(|socket, deadline| {
-            let mut client = Client::authenticate(socket, deadline, "default", &password)?;
-            verify_users(
-                &mut client,
-                &password,
-                &credentials.users,
-                input.default_open,
-            )?;
-            Ok(json!({"restarted":true}))
-        });
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let verified = new_run.attest(|socket, deadline| {
+                let mut client = Client::authenticate(socket, deadline, "default", &password)?;
+                verify_users(
+                    &mut client,
+                    &password,
+                    &credentials.users,
+                    input.default_open,
+                )?;
+                Ok(json!({"restarted":true}))
+            });
+            if verified.is_ok() || Instant::now() >= deadline {
+                return verified;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
     Ok(live)
 }

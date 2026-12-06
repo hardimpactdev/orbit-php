@@ -618,10 +618,12 @@ it('refuses database server create before writes on every PHP fallback route', f
     $tool = ['name' => 'database-server-create', 'arguments' => $body];
     foreach (['/mcp', '/mcp/search'] as $endpoint) {
         $params = $endpoint === '/mcp' ? $tool : ['name' => 'execute_tools', 'arguments' => ['calls' => [$tool]]];
-        $this->postJson('https://gateway.orbit'.$endpoint, [
+        $response = $this->postJson('https://gateway.orbit'.$endpoint, [
             'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => $params,
-        ], ['X-Orbit-Ingress-Peer' => $this->caller->wireguard_ip])
-            ->assertOk()->assertSee('database.executor_unavailable', false);
+        ], ['X-Orbit-Ingress-Peer' => $this->caller->wireguard_ip])->assertOk();
+        $content = $response->baseResponse instanceof Symfony\Component\HttpFoundation\StreamedResponse
+            ? $response->streamedContent() : $response->getContent();
+        expect($content)->toContain('database.executor_unavailable');
     }
 
     expect(DatabaseServer::query()->count())->toBe(0)

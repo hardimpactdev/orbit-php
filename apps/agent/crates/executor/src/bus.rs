@@ -949,6 +949,7 @@ mod tests {
             "git.worktree.stashes_except",
         ]),
         ("docker", &[
+            "docker.container.configured_database",
             "docker.promtool.validate_rules",
             "docker.container.parity",
             "docker.container.parity_expected_id",

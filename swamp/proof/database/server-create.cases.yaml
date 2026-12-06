@@ -133,9 +133,7 @@ cases:
           body: *repair
           save: {data.id: op}
           expect: *created
-    expect:
       - server_create_valkey: {slug: proof-dbsc-repair, check: held-client}
-      - server_create_valkey: {slug: proof-dbsc-repair, check: login}
       - server_create_facts:
           slug: proof-dbsc-repair
           operation: "${op}"
@@ -146,7 +144,31 @@ cases:
             - {path: run_id, equals: "${run}"}
             - {path: started_at, equals: "${started}"}
             - {path: volume, equals: "${volume}"}
+      - server_create_valkey: {slug: proof-dbsc-repair, check: block-reload}
+      - api:
+          method: POST
+          path: database-servers
+          key: proof-dbsc-repair-fallback
+          body: *repair
+          save: {data.id: fallback}
+          expect: *created
+    expect:
+      - server_create_valkey: {slug: proof-dbsc-repair, check: login}
+      - server_create_facts:
+          slug: proof-dbsc-repair
+          operation: "${fallback}"
+          changed: {started_at: "${started}"}
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: server, equals: "${server}"}
+            - {path: run_id, equals: "${run}"}
+            - {path: volume, equals: "${volume}"}
+            - {path: acl_hash_only, equals: true}
       - events: *success_events
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${fallback}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${fallback}"}, {path: data.data.status, equals: succeeded}]}
 
   - id: slug-conflict
     batch: database

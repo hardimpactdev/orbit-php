@@ -93,7 +93,7 @@ def start_fault(run, args):
     return []
 
 
-@registry.step("server_create_facts", ("setup", "expect"), {"slug", "expect"}, {"operation", "save"}, lock="global")
+@registry.step("server_create_facts", ("setup", "act", "expect"), {"slug", "expect"}, {"operation", "save", "changed"}, lock="global")
 def server_create_facts(run, args):
     """Read the recorded server and Process, exact Docker run and live admin login. No password reaches the runner."""
     record = json.loads(gateway_php(run, r"""
@@ -157,7 +157,11 @@ echo json_encode([
     run.evidence_text(f"database-server-{args['slug']}-{args.get('operation', 'record')}.json", json.dumps(record, indent=2))
     for key, name in (args.get("save") or {}).items():
         run.names[name] = record[key]
-    return check_json(record, args["expect"])
+    failures = check_json(record, args["expect"])
+    for key, previous in (args.get("changed") or {}).items():
+        if record.get(key) == previous:
+            failures.append(f"database server fact {key} remained unchanged")
+    return failures
 
 
 DOCKER_FACTS = r"""
@@ -221,6 +225,14 @@ if (!str_starts_with(sendProof($stream, 'PING'), '-NOAUTH')
     || sendProof($stream, 'AUTH', 'default', (string) $server->root_password) !== '+OK'
     || sendProof($stream, 'PING') !== '+PONG') { exit(4); }
 if ($argv[2] === 'probe') { echo 'ok'; return; }
+if ($argv[2] === 'block-reload') {
+    // Labelled outside input. Valkey still serves, but the recorded credential cannot send ACL LOAD.
+    $outside = hash('sha256', random_bytes(32));
+    if (sendProof($stream, 'ACL', 'SETUSER', 'default', 'resetpass', '#'.$outside) !== '+OK'
+        || sendProof($stream, 'ACL', 'SAVE') !== '+OK') { exit(4); }
+    echo 'ok';
+    return;
+}
 if (sendProof($stream, 'ACL', 'SETUSER', 'proof-outside-drift', 'off') !== '+OK'
     || sendProof($stream, 'ACL', 'SAVE') !== '+OK') { exit(4); }
 $id = sendProof($stream, 'CLIENT', 'ID');
@@ -232,17 +244,18 @@ while (!file_exists($argv[3].'.check') && microtime(true) < $until) {
 }
 if (!file_exists($argv[3].'.check') || sendProof($stream, 'PING') !== '+PONG'
     || sendProof($stream, 'CLIENT', 'ID') !== $id
-    || sendProof($stream, 'ACL', 'GETUSER', 'proof-outside-drift') !== '*-1') { exit(4); }
+    || !in_array(sendProof($stream, 'ACL', 'GETUSER', 'proof-outside-drift'), ['*-1', '$-1'], true)) { exit(4); }
 file_put_contents($argv[3].'.result', $id);
 """
 
 
-@registry.step("server_create_valkey", ("setup", "expect"), {"slug", "check"}, set(), lock="global")
+@registry.step("server_create_valkey", ("setup", "act", "expect"), {"slug", "check"}, set(), lock="global")
 def server_create_valkey(run, args):
     """Read NOAUTH and authenticated PING, or test a labelled drift and a client held across a repeat create."""
     check = args["check"]
-    if check == "login":
-        return [] if gateway_php(run, VALKEY_CLIENT, args["slug"], "probe") == "ok" else ["Valkey login failed"]
+    if check in {"login", "block-reload"}:
+        mode = "probe" if check == "login" else check
+        return [] if gateway_php(run, VALKEY_CLIENT, args["slug"], mode) == "ok" else [f"Valkey {check} failed"]
     mark = f"/tmp/orbit-dbserver-{args['slug']}-{run.evidence.name}"
     if check == "plant-and-hold":
         program = (

@@ -301,7 +301,12 @@ pub fn database_acl_volume(
             return Err(stale());
         }
         docker.exact_running_pid(id, started_at)?;
-    } else if found.is_some() {
+    } else if found.as_ref().is_some_and(|found| {
+        !matches!(
+            found["State"]["Status"].as_str(),
+            Some("created" | "exited")
+        )
+    }) {
         return Ok(None);
     }
     Ok(Some(path))
