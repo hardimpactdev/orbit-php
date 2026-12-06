@@ -233,26 +233,10 @@ cases:
 - id: nested-fleet
   batch: nested-fleet
   covers: []
-  summary: Create through the product nested-fleet Project setting and observe the nested image.
+  summary: Converge nested hosting and create a fresh nested-fleet default and clone.
   timeout: 1800
   setup:
-  - api:
-      method: GET
-      path: projects
-      expect: {status: 200}
-      save: {'data[slug=webtest].id': project}
-  - api:
-      method: PATCH
-      path: projects/${project}
-      body: {nested_fleet: true}
-      expect: {status: 200}
-  - api:
-      method: POST
-      path: instances
-      body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-complete-fleet}
-      key: prep-nested-fleet-2
-      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
-      save: {data.target_id: instance}
+  - nested_completion_fixture: {save: {instance: instance}}
   - instance_guest_facts: {instance: '${instance}', expect: [{path: nested, equals: true}]}
   act: []
   expect:

@@ -159,6 +159,24 @@ class PrepFixtureTest(unittest.TestCase):
         self.assertIn('FROM conn_environments WHERE instance_id=41', rows.call_args.args[1])
         self.assertEqual(rows.call_count, 2)
 
+    def test_nested_completion_fixture_converges_before_creating_the_default_and_copy(self):
+        run = fake_run(done())
+        lane = Mock()
+        lane.prefix = 'proof-clones-ab1234cd'
+        lane.gateway_app = '/home/orbit/orbit/apps/gateway'
+        lane.node_id = 3
+        lane.api.side_effect = [(201, {'id': 42}, None), (200, {}, None)]
+        lane.admitted.return_value = {'id': 43}
+        lane.instance.side_effect = [44, 45]
+        with patch('conn_renew.RenewLane', return_value=lane):
+            self.assertEqual(instance_complete.nested_completion_fixture(run, {'save': {'instance': 'instance'}}), [])
+        self.assertEqual(run.names['instance'], 45)
+        self.assertEqual(lane.api.call_args.args, ('PATCH', 'nodes/3', {'nested_fleet': True}))
+        lane.admitted.assert_called_once_with('POST', 'nodes/3/converge', {'full': True}, 'nested-completion-host')
+        self.assertEqual([call.args for call in lane.instance.call_args_list], [('default',), ('proof-complete-fleet',)])
+        self.assertEqual(lane.instance.call_args_list[0].kwargs, {'seed': True})
+        self.assertIn('UpdateProjectAction', run.fleet.sh.call_args.args[1])
+
     def test_completion_facts_saves_link_without_payload(self):
         run = fake_run()
         with patch.object(instance_complete, 'gateway_rows', return_value=[{'id': 42, 'kind': 'complete', 'status': 'succeeded'}]):

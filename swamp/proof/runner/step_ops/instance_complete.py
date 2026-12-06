@@ -1,11 +1,68 @@
 """Completion link readback and the historical source-resolved retry fixture."""
 import re
+import shlex
 import time
 
 import registry
-from steps import Infra, check_json, json_value
+from steps import Infra, check_json, fleet_module, json_value
 
 from step_ops.process_destroy import gateway_rows, process_id
+
+
+ALLOW_NESTED_PROJECT = r"""
+require 'vendor/autoload.php';
+$app = require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$project = App\Models\Project::query()->findOrFail((int) $argv[1]);
+if (! preg_match('/\Aproof-clones-[0-9a-f]{8}\z/', $project->slug)) {
+    exit(1);
+}
+// Labelled case input: the operator allow-list entry in this PHP process only.
+config(['instances.nested_fleet_projects' => [$project->id]]);
+$updated = app(App\Actions\Projects\UpdateProjectAction::class)->execute(
+    $project,
+    new App\Data\Projects\UpdateProjectData(
+        typeProvided: false, type: null, slugProvided: false, slug: null, repositoryUrlProvided: false,
+        repositoryUrl: null, defaultBranchProvided: false, defaultBranch: null, rootProvided: false, root: null,
+        nestedFleetProvided: true, nestedFleet: true,
+    ),
+);
+exit($updated->nested_fleet ? 0 : 1);
+"""
+
+
+@registry.step('nested_completion_fixture', ('setup',), {'save'}, lock='global')
+def nested_completion_fixture(run, args):
+    """Create a fresh trial Project, converge its host, and create its nested default and clone."""
+    from clone_lifecycle import anonymous_origin, require
+    from conn_renew import RenewLane
+
+    save = args['save']
+    if not isinstance(save, dict) or set(save) != {'instance'} or not isinstance(save['instance'], str):
+        raise Infra('nested_completion_fixture: save maps instance to a variable')
+    lane = RenewLane(run, fleet_module)
+    run.clone_lane = lane
+    lane.enable_conn()
+    code, project, _ = lane.api('POST', 'projects', {
+        'slug': lane.prefix, 'type': 'laravel-package', 'root': '.',
+        'repository_url': anonymous_origin('https://github.com/laravel/serializable-closure.git'),
+        'default_branch': '2.x',
+    })
+    require(code == 201, f'nested completion fixture Project admission returned HTTP {code}')
+    lane.project = process_id(project['id'])
+    # Apply the product action with the trial input, on a fresh Project with no Instances.
+    command = ['php', '-d', 'display_errors=0', '-r', ALLOW_NESTED_PROJECT, str(lane.project)]
+    call = f'cd {shlex.quote(lane.gateway_app)} && exec runuser -u orbit -- {shlex.join(command)}'
+    enabled = run.fleet.sh('gateway', call, timeout=30)
+    require(enabled.returncode == 0, 'nested completion fixture Project enablement failed')
+    code, _, _ = lane.api('PATCH', f'nodes/{lane.node_id}', {'nested_fleet': True})
+    require(code == 200, f'nested completion fixture host setting returned HTTP {code}')
+    converge = lane.admitted('POST', f'nodes/{lane.node_id}/converge', {'full': True}, 'nested-completion-host')
+    lane.terminal(process_id(converge['id']), seconds=600)
+    lane.default = lane.instance('default', seed=True)
+    instance = lane.instance('proof-complete-fleet')
+    run.names[save['instance']] = instance
+    return []
 
 
 @registry.step('instance_completion_facts', ('setup', 'expect'), {'instance'}, {'expect', 'save', 'wait'}, lock='read')
