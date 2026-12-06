@@ -7,7 +7,15 @@ import shlex
 import registry
 from clone_lifecycle import anonymous_origin, wait_for
 from route_lifecycle import RouteLane
-from steps import SHIM_DIR, Infra, fleet_module, install_shim, remove_shim, restore_caddy, ufw_rows
+from steps import (
+    SHIM_DIR,
+    Infra,
+    fleet_module,
+    install_shim,
+    remove_shim,
+    restore_caddy,
+    ufw_rows,
+)
 
 ROUTER = 'app-prod'
 SQLITE = '/home/orbit/.orbit/gateway.sqlite'
@@ -52,7 +60,6 @@ def shell(fleet, node, command):
     if done.returncode:
         raise Infra(f'{node}: Cluster activation fixture failed: {done.stderr.strip()}')
     return done.stdout
-
 
 
 def succeeded(answer, label):

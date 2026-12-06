@@ -12,7 +12,7 @@ sequenceDiagram
   participant N as Router<br/>Workload
   participant D as VPN Node<br/>private DNS
   C->>G: Activate Cluster
-  Note over G: 45 s work · 8 s cleanup<br/>1 s to finalize Activity · 1 s for response
+  Note over G: 45 s work · 8 s cleanup<br/>1 s Activity · 1 s response
   G->>G: Lock Cluster<br/>Check Routes
   G->>N: Expand Router LAN ingress
   G->>D: Publish DNS selection
