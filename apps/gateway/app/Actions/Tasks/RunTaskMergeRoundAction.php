@@ -108,6 +108,10 @@ final readonly class RunTaskMergeRoundAction
         $prefix = self::prefix($group, $publish);
         $last = Operation::query()->where('target_type', OperationKinds::TaskGroupTarget)->where('target_id', $group->id)
             ->where('id', '>', $publish->id)->orderByDesc('id')->first();
+        // The base sync that the round's own handoff check admitted (TaskCheckBase::admit) is part of that check: the round reads the check.
+        if ($last instanceof Operation && ($check = self::checkOfBase($last, $prefix)) instanceof Operation) {
+            $last = $check;
+        }
         if ($last instanceof Operation && ! str_starts_with((string) $last->idempotency_key, $prefix)) {
             return self::result($group, $publish, null, 'yielded', null, $last->id);
         }
@@ -241,6 +245,13 @@ final readonly class RunTaskMergeRoundAction
         }
 
         return self::result($group, $publish, $step, $operation->wasRecentlyCreated ? 'admitted' : 'replayed', null, $operation->id);
+    }
+
+    /** The round's own handoff check whose base sync is `$operation`, or null. */
+    private static function checkOfBase(Operation $operation, string $prefix): ?Operation
+    {
+        return $operation->kind !== OperationKinds::TasksSync ? null : Operation::query()->where('kind', OperationKinds::TasksCheck)
+            ->where('idempotency_key', $prefix.'check')->where('result->base_operation_id', $operation->id)->first();
     }
 
     /** @return Result */

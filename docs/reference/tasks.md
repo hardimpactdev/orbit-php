@@ -188,7 +188,7 @@ Task copies never receive GitHub tokens or CLIProxyAPI real keys. Model calls go
 
 ## Execution ownership
 
-Swamp workflows own turn execution, check execution, retries, and publication; the Gateway validates admission, records receipts, and projects terminal results.
+Swamp workflows own turn execution, retries, and publication. The Node's executor runs checks as Rust receipt plans. The Gateway validates admission, records receipts, and projects terminal results.
 
 ### Copy turn agents
 

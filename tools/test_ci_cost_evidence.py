@@ -31,16 +31,16 @@ class FixtureCostEvidenceTest(unittest.TestCase):
                 self.assertEqual(entry['cost'], sum(entry['case_costs'].values()))
                 self.assertEqual(units.units_for(entry, budget), [(file, entry['cost'])])
                 self.assertLessEqual(entry['cost'] + budget['slice_startup_seconds'], 90)
-        self.assertEqual(len(seen), 73)
-        self.assertEqual(len(set(seen)), 73)
+        self.assertEqual(len(seen), 52)
+        self.assertEqual(len(set(seen)), 52)
         publish = fixtures['swamp/tests/task_copy_publish_test.py']
         current = units.collect(publish['file'])
         self.assertEqual(publish['cases'], current['cases'])
-        self.assertEqual(len(current['cases']), 29)
+        self.assertEqual(len(current['cases']), 28)
         self.assertFalse(set(seen) & set(current['cases']))
         self.assertLessEqual(publish['cost'] + budget['slice_startup_seconds'], 90)
         harness = runpy.run_path(str(ROOT / 'swamp/tests/_support/task_instance_workspace.py'))
-        for name in ('WorkspaceHarness', 'CheckHarness'):
+        for name in ('WorkspaceHarness',):
             self.assertEqual(unittest.defaultTestLoader.getTestCaseNames(harness[name]), [])
 
     def test_registered_python_fixture_runs_without_a_gate_listing(self):
