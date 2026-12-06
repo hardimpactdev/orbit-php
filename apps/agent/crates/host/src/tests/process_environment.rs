@@ -86,15 +86,21 @@ fn prune_removes_abandoned_sealed_writer_files_in_both_modes() {
     // The writer can stop after writing just part of the Process marker.
     fs::write(&scratch, "# Orbit Process ").unwrap();
     let update = json!({"process_id": 23, "keep_digest": DIGEST_A});
-    {
-        let writer = fs::File::open(&folder).unwrap();
-        writer.try_lock().unwrap();
+    let inherited_writer = {
+        let mut writer = crate::conditional::Entry::at(
+            fs::File::open(&folder).unwrap(),
+            std::ffi::OsStr::new("entry"),
+        );
+        writer.lock_folder().unwrap();
+        // A fork can retain the writer's open file description after the writer returns.
+        let inherited = writer.folder.try_clone().unwrap();
         assert_eq!(
             process_environment_prune(&fake, &update).unwrap_err().code,
             "file.ensure_failed"
         );
         assert!(scratch.exists());
-    }
+        inherited
+    };
 
     assert_eq!(
         process_environment_prune(&fake, &update).unwrap(),
@@ -103,6 +109,7 @@ fn prune_removes_abandoned_sealed_writer_files_in_both_modes() {
             removed_directory: false,
         }
     );
+    drop(inherited_writer);
     assert!(kept.is_file());
     assert!(!scratch.exists());
 

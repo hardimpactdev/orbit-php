@@ -1,6 +1,6 @@
 //! Prune environment files from one Process directory without traversing links.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io::Read as _;
 use std::os::fd::{AsFd, AsRawFd as _};
@@ -70,14 +70,14 @@ pub fn process_environment_prune(
         }
     };
     let leaf = entry.path.file_name().ok_or_else(invalid_entry)?;
-    let folder = match open_directory(&entry.folder, leaf) {
-        Ok(folder) => File::from(folder),
+    let mut folder = match open_directory(&entry.folder, leaf) {
+        Ok(folder) => Entry::at(File::from(folder), OsStr::new(".")),
         Err(Errno::NOENT) => return Ok(PrunedEnvironment::default()),
         Err(error) => return Err(folder_error(error)),
     };
-    // Share the sealed writer's directory lock so its active scratch file cannot be pruned.
-    folder.try_lock().map_err(failed)?;
-    prune(&entry, &folder, &input, system.root_ids())
+    // Share the sealed writer's lock and explicitly release it even if a fork inherited the descriptor.
+    folder.lock_folder().map_err(failed)?;
+    prune(&entry, &folder.folder, &input, system.root_ids())
 }
 
 fn prune(
