@@ -188,16 +188,22 @@ final readonly class UpdateClusterAction
             throw $exception;
         }
 
-        if ($selectionChanging) {
-            $this->dnsSelection()->prune(clusterIds: [$clusterId]);
-        }
-
-        if ($convergeState) {
-            $this->lanIngress()->prune(clusterIds: [$clusterId]);
-        }
-
         if ($activation) {
-            app(CommandDeadline::class)->cap(1.0);
+            $deadline = app(CommandDeadline::class);
+            $deadline->cap(1.0);
+            $deadline->cleanup(function () use ($clusterId, $deadline): void {
+                $this->dnsSelection()->prune(clusterIds: [$clusterId]);
+                $this->lanIngress()->prune(clusterIds: [$clusterId]);
+                $deadline->cap(1.0);
+            });
+        } else {
+            if ($selectionChanging) {
+                $this->dnsSelection()->prune(clusterIds: [$clusterId]);
+            }
+
+            if ($stateChanging) {
+                $this->lanIngress()->prune(clusterIds: [$clusterId]);
+            }
         }
 
         return $updated;

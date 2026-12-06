@@ -209,6 +209,12 @@ final class CommandDeadline
 
         try {
             return $operation();
+        } catch (Throwable $exception) {
+            if ($this->remaining() <= 0.001 && ! ($exception instanceof ResourceOperationException && $exception->errorCode === 'command.deadline_exceeded')) {
+                throw $this->exceeded($exception);
+            }
+
+            throw $exception;
         } finally {
             $this->expiresAt = $end;
             $this->cleaning = false;

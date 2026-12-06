@@ -9,7 +9,7 @@ sequenceDiagram
   %% lane D icon=server pill=target tone=purple
   participant C as Caller<br/>CLI · MCP · HTTP
   participant G as Gateway<br/>Laravel API
-  participant N as Router · workload
+  participant N as Router<br/>Workload
   participant D as VPN Node<br/>private DNS
   C->>G: Activate Cluster
   Note over G: 45 s work · 8 s cleanup<br/>2 s for response

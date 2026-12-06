@@ -70,8 +70,9 @@ it('reconciles an active Cluster after a timeout during prune', function (): voi
     $attempt = 0;
     $this->dns->shouldReceive('prune')->twice()->andReturnUsing(function () use (&$attempt): void {
         if (++$attempt === 1) {
-            expect($this->cluster->refresh()->state)->toBe(ClusterState::Active);
-            $this->clock->now += 45.0;
+            expect($this->cluster->refresh()->state)->toBe(ClusterState::Active)
+                ->and($this->deadline->cap(55))->toBe(8.0);
+            $this->clock->now += 8.0;
             $this->deadline->cap(1.0);
         }
     });
