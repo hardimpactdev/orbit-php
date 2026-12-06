@@ -105,7 +105,6 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 | `POST /api/v1/conn/environments/{environment}/pairings/revoke` | conn | Direct private /conn/pairing-revoke | Environment and pairing selection, credential/authority, PHP projection | Rust private revocation provider | L |
 | `POST /api/v1/conn/environments/{environment}/sessions/cleanup` | conn | Direct private /conn/gateway-sessions-revoke | Identify obsolete sessions, caller grant and Admin credential | Rust bulk provider and terminal result | L |
 | `GET /api/v1/conn/environments/{environment}/session` | conn | PHP session and hold admission | Environment access and credential identity; session response rules | Private session-hold link/redeem are providers. Public session read needs parity | L |
-| `POST /api/v1/conn/nodes/{node}/t3-restart` | conn | PHP fan-out | Resolve target Node environments; per-environment access and binding | Rust can execute the individual admitted restart | L |
 | `POST /api/v1/doctor` | doctor | Fixture private /api/v1/private/doctor/role → from_gateway | Doctor parameter/role and Node selection, permission, validated plan and Activity | Private doctor role handler. No live PHP substitution found at this ref | L |
 | `GET /api/v1/ci/runners` | ci | Fixture private /api/v1/private/ci/runners → from_gateway | Role/target/CI allowlists, inspection plan, Activity | Private runners handler. No live PHP substitution found | M |
 | `GET /api/v1/extensions` | extension | Fixture public path → from_gateway | Extension registry, Gateway access and Activity | Rust reads provided SQLite registry. Public parity remains | M |
@@ -139,7 +138,6 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 
 | Public endpoint | Family | Current mechanism | PHP work for Rust to take over | Existing Rust and remaining work | Size |
 | --- | --- | --- | --- | --- | --- |
-| `POST /api/v1/conn/instances/{instance}/t3-restart` | conn | PHP admission → worker/provider | Extension and environment/caller visibility, server identity, credentials or sealed envelopes | Rust scoped provider or receipt plan | L |
 | `POST /api/v1/conn/environments/{environment}/renew` | conn | PHP admission → worker/provider | Extension and environment/caller visibility, server identity, credentials or sealed envelopes | Rust scoped provider or receipt plan | L |
 
 ### Tool worker-backed endpoints

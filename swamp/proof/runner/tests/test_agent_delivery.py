@@ -46,7 +46,7 @@ class Machine:
         (self.root / 'checkout/apps/agent/source-paths.json').write_text(json.dumps(SOURCE_PATHS))
         (self.root / 'home').mkdir()
 
-    def must(self, argv, what, timeout=120):
+    def must(self, argv, what, timeout=120, **kwargs):
         self.calls.append(list(argv))
         if argv[0].endswith('scripts/source-commit'):
             return completed(0, self.source_commit + '\n')
@@ -210,7 +210,7 @@ class InstallExecutorsTest(unittest.TestCase):
     def install(self, running):
         calls = []
 
-        def must(argv, what, timeout=120):
+        def must(argv, what, timeout=120, **kwargs):
             calls.append(list(argv))
             return completed(0, running[argv[2]] if argv[:2] == ['incus', 'exec'] else '')
         intents = {'gateway': self.intent(), 'app-dev': self.intent(), 'app-prod': None}

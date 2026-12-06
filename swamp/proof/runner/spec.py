@@ -244,7 +244,9 @@ def bound_names(steps, extra):
         if step.name == 'env_prod_fixture':
             names.add(step.args['save'] + '.home')
         if step.name == 'renew_fixture':
-            names.update(('env', 'instance'))
+            names.update(('env', 'instance', 'sibling_instance'))
+        if step.name == 'conn_restart_history':
+            names.add('historical_restart')
         if step.name == 'dump_file' and step.args.get('save'):
             names.add(step.args['save'])
         if step.name == 'production_release':

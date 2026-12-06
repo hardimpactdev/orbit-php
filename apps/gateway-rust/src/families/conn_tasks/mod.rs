@@ -7,7 +7,6 @@ pub(crate) mod conn;
 pub(crate) use conn::thread_refresh::before_sleep as refresh_conn_threads_before_sleep;
 mod conn_launch_receipts;
 mod environment_renew;
-pub(crate) mod environment_restart;
 pub(crate) mod executor;
 pub(crate) mod project;
 mod task_copy_completion;

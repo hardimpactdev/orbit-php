@@ -381,9 +381,6 @@
   "operation-metrics-disable": {
    "Check it is gone": "read-only"
   },
-  "operation-metrics-exporter-enable": {
-   "Check the endpoints": "read-only"
-  },
   "operation-node-add": {
    "Check the Node state": "read-only",
    "Inspect the Mac tunnel": "read-only",
@@ -392,10 +389,6 @@
    "Read the host key": "idempotent",
    "Read the platform": "read-only",
    "Verify managed access": "read-only"
-  },
-  "operation-node-agent-rekey": {
-   "Check the Node agent": "read-only",
-   "Check the new key": "read-only"
   },
   "operation-node-remove": {
    "Check removed directories": "idempotent",
@@ -417,10 +410,6 @@
   "operation-process-upgrade": {
    "Read the installed release": "read-only",
    "Verify it runs": "read-only",
-   "result": "read-only",
-   "cleanup": "idempotent"
-  },
-  "operation-conn-environment-restart": {
    "result": "read-only",
    "cleanup": "idempotent"
   },

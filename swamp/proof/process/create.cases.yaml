@@ -346,6 +346,102 @@ cases:
             - {path: env_has, equals: true}
       - path_facts: {on: app-dev, path: "/etc/orbit/processes/${pid}", expect: [{path: type, equals: absent}]}
 
+  - id: docker-historical-spec
+    batch: process-create-docker
+    covers: [main, admitted, docker, environment]
+    summary: A Docker Process with its historical SHA-256 label keeps the same container through start, stop and restart.
+      An intentional update writes the keyed label, and replay leaves that container in place.
+    setup:
+      - api:
+          method: POST
+          path: processes
+          key: pc-docker-historical-create
+          body: {target_type: node, target_id: "${app-dev.id}", name: pc-docker-historical, runtime: docker, image: "busybox:1.36",
+                 command: [sleep, infinity], environment: {PC_PROOF_VALUE: historical-fixture}, restart_policy: unless-stopped, start: false}
+          save: {data.target_id: pid}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      # Historical input: replace the proof container with the definition a pre-HMAC Gateway would have installed.
+      - historical_process_plant: {process: "${pid}", save: {spec: historical_spec}}
+      - container_facts:
+          on: app-dev
+          name: "orbit-process-${pid}-pc-docker-historical"
+          spec: "${historical_spec}"
+          save: {id: historical_id}
+          expect: [{path: status, equals: exited}, {path: spec_matches, equals: true}]
+    stages:
+      - act:
+          - api:
+              method: POST
+              path: "processes/${pid}/start"
+              key: pc-docker-historical-start
+              expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        expect:
+          - container_facts:
+              on: app-dev
+              name: "orbit-process-${pid}-pc-docker-historical"
+              spec: "${historical_spec}"
+              expect: [{path: id, equals: "${historical_id}"}, {path: spec_matches, equals: true}, {path: status, equals: running}]
+      - act:
+          - api:
+              method: POST
+              path: "processes/${pid}/stop"
+              key: pc-docker-historical-stop
+              expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        expect:
+          - container_facts:
+              on: app-dev
+              name: "orbit-process-${pid}-pc-docker-historical"
+              spec: "${historical_spec}"
+              expect: [{path: id, equals: "${historical_id}"}, {path: spec_matches, equals: true}, {path: status, equals: exited}]
+      - act:
+          - api:
+              method: POST
+              path: "processes/${pid}/restart"
+              key: pc-docker-historical-restart
+              expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        expect:
+          - container_facts:
+              on: app-dev
+              name: "orbit-process-${pid}-pc-docker-historical"
+              spec: "${historical_spec}"
+              expect: [{path: id, equals: "${historical_id}"}, {path: spec_matches, equals: true}, {path: status, equals: running}]
+      - act:
+          - api:
+              method: PATCH
+              path: "processes/${pid}"
+              key: pc-docker-historical-update
+              body: {command: [sleep, "86400"]}
+              save: {data.id: update_op, data.input.spec: keyed_spec}
+              expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        expect:
+          - container_facts:
+              on: app-dev
+              name: "orbit-process-${pid}-pc-docker-historical"
+              spec: "${historical_spec}"
+              expect: [{path: spec_matches, equals: false}]
+          - container_facts:
+              on: app-dev
+              name: "orbit-process-${pid}-pc-docker-historical"
+              spec: "${keyed_spec}"
+              save: {id: updated_id}
+              expect: [{path: spec_matches, equals: true}, {path: status, equals: running}]
+      - act:
+          - api:
+              method: PATCH
+              path: "processes/${pid}"
+              key: pc-docker-historical-update
+              body: {command: [sleep, "86400"]}
+              expect:
+                status: 202
+                json: [{path: data.id, equals: "${update_op}"}]
+                operation: [{path: status, equals: succeeded}]
+        expect:
+          - container_facts:
+              on: app-dev
+              name: "orbit-process-${pid}-pc-docker-historical"
+              spec: "${keyed_spec}"
+              expect: [{path: id, equals: "${updated_id}"}, {path: spec_matches, equals: true}, {path: status, equals: running}]
+
   - id: docker-foreign
     batch: process-create-docker
     covers: [refused, foreign, docker]

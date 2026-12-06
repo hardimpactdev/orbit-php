@@ -9,6 +9,7 @@ use App\Domain\Operations\OperationStatus;
 use App\Domain\Releases\ReleaseAlertStep;
 use App\Domain\Releases\ReleaseAlertWebhook;
 use App\Infrastructure\AgentView\WebSocketClient;
+use App\Infrastructure\Swamp\SwampCommandStep;
 use App\Infrastructure\Swamp\SwampConnection;
 use App\Jobs\Operations\ReconcileSwampOperations;
 use App\Jobs\Operations\SendOperationOverdueAlert;
@@ -204,6 +205,28 @@ it('keeps admission timeout behavior without an execution overdue alert', functi
     expect($current->status)->toBe(OperationStatus::Failed)->and($current->error_code)->toBe('operation.timed_out')
         ->and($current->state)->not->toHaveKey('overdue_since');
     expect(Activity::query()->where('command', 'operation:overdue-alert')->count())->toBe(0);
+});
+
+it('expires a Rust environment import whose engine deadline is overdue', function (): void {
+    $this->freezeTime();
+    Queue::fake();
+    $startedAt = now()->subHours(6);
+    $operation = overdueReportingOperation();
+    $operation->update([
+        'kind' => 'instance.env_import', 'target_type' => 'instance', 'lock_key' => 'instance:42',
+        'input' => ['instance_id' => 42], 'started_at' => $startedAt, 'current_step' => 'read-env',
+        'state' => ['swamp_run_id' => 'engine-'.$operation->id, 'engine' => [
+            'owner' => 'rust', 'instance_plan' => 'instance.env_import.host',
+            'started_ms' => $startedAt->getTimestampMs(), 'deadline_ms' => $startedAt->copy()->addMinute()->getTimestampMs(),
+            'budget_seconds' => 60,
+        ]],
+    ]);
+
+    (new ReconcileSwampOperations)->settleOne($operation->id, app(SwampCommandStep::class), app(ExpireOperationAction::class));
+
+    expect($operation->refresh()->status)->toBe(OperationStatus::Failed)
+        ->and($operation->error_code)->toBe('operation.timed_out')
+        ->and($operation->cancel_requested_at)->not->toBeNull();
 });
 
 it('keeps the native task timeout floor after a quick success', function (string $kind): void {

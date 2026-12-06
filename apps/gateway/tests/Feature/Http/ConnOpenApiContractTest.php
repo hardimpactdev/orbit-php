@@ -777,8 +777,6 @@ describe('Conn OpenAPI contract', function (): void {
         assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/instances/{$createdCloneId}/destroy", ['acknowledge_unsaved' => true], ['Idempotency-Key' => (string) Str::uuid()]), 'POST', '/api/v1/conn/instances/{instance_id}/destroy', 202, $covered);
 
         // 33-34. T3 restarts: instance, node
-        assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/instances/{$defaultInstance->id}/t3-restart"), 'POST', '/api/v1/conn/instances/{instance}/t3-restart', 200, $covered);
-        assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/nodes/{$host->id}/t3-restart"), 'POST', '/api/v1/conn/nodes/{node}/t3-restart', 200, $covered);
 
         // 35-36. Conn operations: show, cancel
         $connOp = Operation::query()->create([
@@ -1086,4 +1084,11 @@ describe('Conn OpenAPI contract', function (): void {
             ->and(array_keys($tools['conn-managed-ack']['input_schema']['properties']))
             ->toBe(['environment_id', 'generation', 'revision', 'kind', 'notice_received_at', 'fenced_at', 'handlers_closed_at', 'recovered_at']);
     });
+});
+
+it('omits the retired T3 restart routes from OpenAPI', function (): void {
+    $paths = openapi_document()['paths'];
+    expect(array_keys($paths))
+        ->not->toContain('/api/v1/conn/instances/{instance}/t3-restart')
+        ->not->toContain('/api/v1/conn/nodes/{node}/t3-restart');
 });

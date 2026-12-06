@@ -283,7 +283,6 @@ swamp/tests/swamp_worker_renewal_test.ts
 swamp/tests/t3_copy_rpc_test.ts
 swamp/tests/worker_query_test.ts
 swamp/tests/workflow_absent_secrets_test.ts
-swamp/tests/workflow_conn_environment_restart_test.ts
 swamp/tests/workflow_engine_order_test.ts
 swamp/tests/workflow_engine_semantics_native_test.ts
 swamp/tests/workflow_expression_ends_test.ts

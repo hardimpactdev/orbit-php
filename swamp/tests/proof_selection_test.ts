@@ -17,7 +17,6 @@ const UNCOVERED_COMMANDS = new Set<string>([
     "node:access:add",
     "node:access:remove",
     "node:add",
-    "node:remove",
     "node:role:relocate",
     "node:wireguard-key",
 ]);

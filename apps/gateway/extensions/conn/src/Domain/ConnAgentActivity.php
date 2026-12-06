@@ -98,9 +98,8 @@ final readonly class ConnAgentActivity implements InstanceAgentActivity
     }
 
     /**
-     * Whether a restart of the server would cut work ([Restart for the machine name](/reference/conn#restart-for-the-machine-name)): a run
-     * that works by this class's rule, or any pending runtime request, blocking or not, because T3 ends every pending request when it
-     * stops. Null when the shell cannot be read.
+     * A running turn or any pending runtime request blocks a server restart. T3 ends every pending request when it stops.
+     * Returns null when the shell cannot be read.
      *
      * @param  array<array-key, mixed>  $shell
      */

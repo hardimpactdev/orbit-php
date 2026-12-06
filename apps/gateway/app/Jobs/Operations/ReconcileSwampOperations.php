@@ -133,8 +133,8 @@ final class ReconcileSwampOperations implements ShouldBeUnique, ShouldQueue
     }
 
     /**
-     * The kinds a pass reads: every direct declaration, the receipt-only kinds that run only as a Rust receipt plan, and the
-     * firewall engine kinds.
+     * The kinds a pass reads: direct declarations, Gateway jobs with historical Swamp runs, Rust receipt plans, and the firewall
+     * engine kinds.
      *
      * @return list<string>
      */
@@ -142,7 +142,7 @@ final class ReconcileSwampOperations implements ShouldBeUnique, ShouldQueue
     {
         $direct = app(DirectOperation::class);
 
-        return array_values(array_unique([...array_keys($direct->definitions()), ...$direct->receiptKinds(), ...array_keys(FirewallEngineFlow::Binding)]));
+        return array_values(array_unique([...array_keys($direct->definitions()), ...$direct->historicalKinds(), ...$direct->receiptKinds(), ...array_keys(FirewallEngineFlow::Binding)]));
     }
 
     /**

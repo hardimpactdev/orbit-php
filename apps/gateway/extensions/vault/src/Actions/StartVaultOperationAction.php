@@ -48,6 +48,10 @@ final readonly class StartVaultOperationAction
 
         IntegrationAvailability::assertKind('vault.'.$action);
 
+        if ($action === 'setup' && ! $local) {
+            throw new VaultException('vault.executor_unavailable', 'The Gateway executor cannot set up Vault.', 409);
+        }
+
         try {
             return DB::transaction(function () use ($nodeId, $action, $configuration, $trigger, $local): Operation {
                 if ($action === 'teardown' && ($configuration['keep_items'] ?? false) === true) {
@@ -61,13 +65,16 @@ final readonly class StartVaultOperationAction
                     return $operation;
                 }
                 $kind = 'vault.'.$action;
+                $lock = OperationStore::lockKey('vault', $nodeId);
+                if ($action === 'setup') {
+                    return $this->admitLocal($kind, $nodeId, $lock, $this->setupIntent($configuration), $configuration, $trigger);
+                }
+
                 $input = match ($action) {
                     'sync' => $this->syncInput($configuration),
-                    'setup' => $this->setupInput($configuration),
                     'teardown' => $this->teardownInput($configuration),
                     default => throw new VaultException('vault.action_invalid', 'Unknown Vault action.', 422),
                 };
-                $lock = OperationStore::lockKey('vault', $nodeId);
                 if ($local && in_array($kind, RustLocalOperation::VaultKinds, true)) {
                     return $this->admitLocal($kind, $nodeId, $lock, $input['intent'], $configuration, $trigger);
                 }
@@ -76,9 +83,6 @@ final readonly class StartVaultOperationAction
                     $reference = ValidatedData::object(ValidatedData::object($operation->input['execution_secrets'])['configuration']);
                     app(SwampCommandStep::class)->executionCopy(ValidatedData::string($reference['vault']),
                         ValidatedData::string($reference['key']), json_encode($configuration, JSON_THROW_ON_ERROR));
-                    if ($action === 'setup') {
-                        $this->secrets->store($operation, [...$configuration, 'ca_file' => rtrim(Config::string('orbit.home'), '/').'/ca/root.pem']);
-                    }
                 }
 
                 return $operation;
@@ -111,17 +115,16 @@ final readonly class StartVaultOperationAction
     }
 
     /** @param array<string,mixed> $configuration
-     * @return array{intent: array<string,mixed>, execution_secrets: array{configuration: array{vault: string, key: string}}}
+     * @return array<string,mixed>
      */
-    private function setupInput(#[SensitiveParameter] array $configuration): array
+    private function setupIntent(#[SensitiveParameter] array $configuration): array
     {
         $intent = Arr::only($configuration, ['url', 'client_id', 'organization', 'collection', 'published']);
         if (is_array($configuration['previous'] ?? null)) {
             $intent['previous'] = $configuration['previous'];
         }
-        $intent['ca_file'] = '/usr/local/share/ca-certificates/orbit-root.crt';
 
-        return ['intent' => $intent, 'execution_secrets' => ['configuration' => ['vault' => 'orbit-control-inputs', 'key' => 'vault-setup-'.Str::uuid()]]];
+        return $intent;
     }
 
     /** @param array<string,mixed> $configuration

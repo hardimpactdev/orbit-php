@@ -27,6 +27,7 @@ use Illuminate\Support\Carbon;
  * @property string $kind
  * @property string|null $idempotency_key Never prune a keyed operation when ADR 0218 adds retention.
  * @property string|null $idempotency_fingerprint
+ * @property string|null $idempotency_secret_verifier
  * @property string $target_type
  * @property int $target_id
  * @property int|null $node_id
@@ -59,6 +60,10 @@ final class Operation extends Model
 {
     /** @var list<string> */
     #[\Override]
+    protected $hidden = ['idempotency_secret_verifier'];
+
+    /** @var list<string> */
+    #[\Override]
     protected $fillable = [
         'kind',
         'operation_version',
@@ -66,6 +71,7 @@ final class Operation extends Model
         'child_versions',
         'idempotency_key',
         'idempotency_fingerprint',
+        'idempotency_secret_verifier',
         'target_type',
         'target_id',
         'node_id',
@@ -172,6 +178,7 @@ final class Operation extends Model
     protected function casts(): array
     {
         return [
+            'idempotency_secret_verifier' => 'encrypted',
             'target_id' => 'integer',
             'node_id' => 'integer',
             'input' => 'array',

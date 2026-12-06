@@ -6,7 +6,9 @@ namespace App\Providers\Domains;
 
 use App\Console\Commands\CheckOperationCleanupCommand;
 use App\Console\Commands\RepairOperationFenceCommand;
+use App\Domain\Operations\CoreReceiptProjections;
 use App\Domain\Operations\DirectOperation;
+use App\Domain\Operations\DirectReceiptContribution;
 use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Operations\OperationKinds;
 use App\Infrastructure\AgentView\StreamWebSocketClient;
@@ -32,6 +34,7 @@ final class OperationsServiceProvider extends ServiceProvider
     {
         $this->app->singleton(OperationKinds::class);
         $this->app->singleton(SwampHandshakes::class, static fn (): SwampHandshakes => new SwampHandshakes(SwampHandshakes::path(Config::string('orbit.home'))));
+        $this->app->tag(CoreReceiptProjections::class, DirectReceiptContribution::class);
         $this->app->singleton(DirectOperation::class);
         $this->app->scoped(OperationIdempotency::class);
         $this->app->singleton(SwampRunSubscriber::class, static fn ($app): SwampRunSubscriber => new SwampRunSubscriber(

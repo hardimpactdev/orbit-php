@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The prompt driver and the ufw shim loop by nature, so they live with the guest programs, outside the Swamp-shape
 # rules for step code.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools/swamp-proof-guest'))
+import fleet_diagnostics  # noqa: E402
 import terminal  # noqa: E402
 
 # The candidate CLI of the checkout this runner runs from, with the profile `nested` that the fleet start adds on the outer machine.
@@ -37,6 +38,8 @@ PROFILE = 'nested'
 ROLES = ('gateway', 'app-dev', 'app-prod')
 SKIPPED_INTERFACES = ('lo', 'orbit', 'docker0')
 GUEST_PREFIX = 'nested-'
+GATEWAY_GUEST = GUEST_PREFIX + 'gateway'
+RECORD_PREPARATION = __name__ == '__main__' and '--record-output' in sys.argv[1:]
 CLI_SECONDS = 240
 COPY_OPERATION_SECONDS = 600
 # The commands whose CLI waits for an Operation that installs software on a Node. In a copy the fleet's host shares its disk and its package
@@ -64,7 +67,14 @@ def long_operation(args):
 
 
 class FleetError(Exception):
-    pass
+    def __init__(self, message, *, returncode=None):
+        super().__init__(message)
+        self.returncode = returncode
+
+
+def preparation_event(**event):
+    if __name__ == '__main__':
+        print('orbit-proof: ' + json.dumps(event), file=sys.stderr, flush=True)
 
 
 # The agent the nested Nodes run, executor included (docs/cli/proof/proof.mdx#the-agent-under-test). The nested Gateway gives its Nodes
@@ -199,7 +209,7 @@ def place_delivery(manifest, folder, guests):
         if key.endswith('linux-x86_64'):
             for guest in guests:
                 Fleet.must(['incus', 'file', 'push', '--create-dirs', '--mode', '0644', str(folder / artifact['path']),
-                            f'{guest}{GUEST_DELIVERY}/{artifact["path"]}'], f'cannot give {guest} the agent delivery')
+                            f'{guest}{GUEST_DELIVERY}/{artifact["path"]}'], f'cannot give {guest} the agent delivery', hosts=guest)
     manifest = guest_manifest(manifest)
     body = json.dumps(manifest, indent=2) + '\n'
     if AGENT_DELIVERY.is_file() and AGENT_DELIVERY.read_text() == body:
@@ -215,11 +225,11 @@ def executor_order(request, what):
     """One call of tools/swamp-proof-guest/executor-order.php in the nested Gateway, as its managed user: its JSON answer."""
     command = ['incus', 'exec', GUEST_PREFIX + 'gateway', '--', 'runuser', '-u', 'orbit', '--', 'env', 'HOME=' + NODE_HOME,
                'ORBIT_HOME=' + NODE_HOME + '/.orbit', 'php', NODE_CHECKOUT + '/tools/swamp-proof-guest/executor-order.php']
+    done = Fleet.must(command, what, timeout=60, stdin_text=json.dumps(request))
     try:
-        done = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True, timeout=60)
         return json.loads(done.stdout)
-    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
-        raise FleetError(f'{what}: {type(error).__name__}') from error
+    except ValueError:
+        raise FleetError(f'{what} [{GATEWAY_GUEST}]: exit 0, expected the executor helper JSON') from None
 
 
 def executor_intents(node_ids):
@@ -247,14 +257,17 @@ def install_executors(fleet, manifest, controller, collections, phases=None):
     planned = {GUEST_PREFIX + role: intent for role, intent in intents.items() if intent is not None}
     for host, intent in planned.items():
         if intent.get('skip') is not None or intent.get('plan_error') is not None or intent.get('sha256') != want:
-            raise FleetError(f'{host}: the planned executor is not the delivery: {intent.get("skip") or intent.get("plan_error") or intent.get("sha256")}')
+            condition = ('the plan skips the install' if intent.get('skip') is not None else
+                         'the install plan was refused' if intent.get('plan_error') is not None else 'the planned digest differs')
+            raise FleetError(f'{host}: the planned executor is not the delivery: {condition}')
     if not planned:
         raise FleetError('no nested Node runs an executor family')
     if phases:
         phases.lap('executor_plan')
     Fleet.must(['env', 'ANSIBLE_CONFIG=' + str(CHECKOUT / 'swamp/ansible/ansible.cfg'), 'ANSIBLE_COLLECTIONS_PATH=' + str(collections),
                 str(controller / 'ansible-playbook'), '-i', ','.join(planned) + ',', '-e', json.dumps({'proof_executor_intents': planned}),
-                str(CHECKOUT / 'swamp/ansible/proof-executors.yml')], 'cannot install the delivery executor on the proof fleet', timeout=240)
+                str(CHECKOUT / 'swamp/ansible/proof-executors.yml')], 'proof-executors.yml: cannot install the delivery executor on the proof fleet',
+               timeout=240, hosts=', '.join(planned), play=True)
     if phases:
         phases.lap('executors_play')
     digests = {}
@@ -265,7 +278,7 @@ def install_executors(fleet, manifest, controller, collections, phases=None):
         done = Fleet.must(['incus', 'exec', host, '--', 'sh', '-c', script], f'{host}: cannot read the running executor')
         found = done.stdout.split()
         if found != [want, want]:
-            raise FleetError(f'{host}: the installed and running executor are not the delivery: {found} != {want}')
+            raise FleetError(f'{host}: verify the installed and running executor: exit 0, expected both digests to match the delivery')
         digests[role] = want
     if phases:
         phases.lap('executors_verify')
@@ -369,14 +382,12 @@ class Fleet:
         """One public HTTP or MCP request to the nested Gateway as the operator, and the Operation it started when `request` asks to follow
         one (tools/swamp-proof-guest/api_call.py, whose wait for the Operation lives outside the step code)."""
         payload = {'url': f'https://{NESTED_GATEWAY}', 'ca': outer_ca(), **request}
-        done = subprocess.run([sys.executable, '-I', str(CHECKOUT / 'tools/swamp-proof-guest/api_call.py')], input=json.dumps(payload),
-                              capture_output=True, text=True, timeout=timeout, stdin=None)
-        if done.returncode:
-            raise FleetError(f"{request['method']} {request['path']}: {(done.stderr or done.stdout).strip()[-300:]}")
+        done = self.must([sys.executable, '-I', str(CHECKOUT / 'tools/swamp-proof-guest/api_call.py')],
+                         f"{request['method']} {request['path']}", timeout=timeout, hosts=GATEWAY_GUEST, stdin_text=json.dumps(payload))
         try:
             return json.loads(done.stdout)
         except ValueError as error:
-            raise FleetError(f"{request['method']} {request['path']}: the request helper printed no JSON") from error
+            raise FleetError(f"{request['method']} {request['path']} [{GATEWAY_GUEST}]: exit 0, the request helper printed no JSON") from error
 
     def incus_exec(self, node, argv, timeout=60):
         """A program as orbit with its primary and supplementary groups (work opens the checkout)."""
@@ -432,14 +443,37 @@ class Fleet:
             raise FleetError(f'{node}: the tested CLI cannot add the profile {PROFILE}: exit {added.returncode}, {(added.stderr or added.stdout).strip()[-200:]}')
 
     @staticmethod
-    def must(argv, what, timeout=120):
+    def must(argv, what, timeout=120, *, hosts=None, play=False, stdin_text=None, accepted=(0,)):
+        if hosts is None:
+            hosts = argv[2] if argv[:2] == ['incus', 'exec'] else 'proof controller'
+        step = f'{what} [{hosts}]'
+        preparation_event(step=step)
         try:
-            done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=stdin_text,
+                                  stdin=None if stdin_text is not None else subprocess.DEVNULL)
         except subprocess.TimeoutExpired as error:
-            raise FleetError(f'{what}: timed out after {timeout} seconds') from error
-        if done.returncode != 0:
-            raise FleetError(f'{what}: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-200:]}')
+            summary = f'{step}: timed out after {timeout} seconds, exit unavailable'
+            if RECORD_PREPARATION:
+                preparation_event(output=summary + Fleet.command_output(error.stdout, error.stderr, play, full=True))
+            raise FleetError(summary + Fleet.command_output(error.stdout, error.stderr, play)) from None
+        except OSError as error:
+            raise FleetError(f'{step}: could not start ({error.strerror or type(error).__name__}), exit unavailable') from None
+        cause = f'timed out, exit {done.returncode}' if done.returncode == 124 else f'exit {done.returncode}'
+        if RECORD_PREPARATION:
+            detail = Fleet.command_output(done.stdout, done.stderr, play, full=True)
+            preparation_event(output=f'{step}: {cause}{detail}')
+        if accepted is not None and done.returncode not in accepted:
+            detail = Fleet.command_output(done.stdout, done.stderr, play)
+            raise FleetError(f'{step}: {cause}{detail}', returncode=done.returncode)
         return done
+
+    @staticmethod
+    def command_output(stdout, stderr, play, *, full=False):
+        if play:
+            detail = fleet_diagnostics.ansible_output(stdout, stderr, CHECKOUT / 'swamp/ansible', full=full)
+        else:
+            detail = fleet_diagnostics.command_tail(stdout, stderr)
+        return f'\n{detail}' if detail else ''
 
     def cli_background(self, args):
         """Start the CLI in its own session and return a handle. The Gateway keeps the Operation when the handle stops the CLI."""
@@ -541,10 +575,11 @@ class NodeBackground(Background):
 
 
 def incus_guests():
-    listed = subprocess.run(['incus', 'list', '--format', 'json'], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    if listed.returncode:
-        raise FleetError('incus list failed: ' + listed.stderr.strip()[-200:])
-    return json.loads(listed.stdout)
+    listed = Fleet.must(['incus', 'list', '--format', 'json'], 'list the nested Incus guests', timeout=60)
+    try:
+        return json.loads(listed.stdout)
+    except ValueError:
+        raise FleetError('list the nested Incus guests [proof controller]: exit 0, expected the Incus inventory JSON') from None
 
 
 def bridge_address(guest, family='inet'):
@@ -565,11 +600,13 @@ def discover(guests=None, node_ids=None):
     ids = node_ids if node_ids is not None else listed_node_ids()
     for role in ROLES:
         guest = running.get(GUEST_PREFIX + role)
-        if guest is None or role not in ids:
-            raise FleetError(f'nested node missing: {role}')
+        if guest is None:
+            raise FleetError(f'discover the fleet [{GUEST_PREFIX + role}]: the nested guest is not running')
+        if role not in ids:
+            raise FleetError(f'discover the fleet [{GUEST_PREFIX + role}]: the nested Gateway has no Node record')
         bridge = bridge_address(guest)
         if bridge is None:
-            raise FleetError(f'{role}: no bridge address')
+            raise FleetError(f'discover the fleet [{GUEST_PREFIX + role}]: no bridge address')
         nodes[role] = {'instance': guest['name'], 'node_id': ids[role], 'bridge': bridge}
         if bridge6 := bridge_address(guest, 'inet6'):  # set by the batch setup `ipv6_addresses`, which runs in another process
             nodes[role]['bridge6'] = bridge6
@@ -582,31 +619,32 @@ NODE_IDS_PHP = 'echo json_encode(App\\Models\\Node::query()->pluck("id", "name")
 def listed_node_ids():
     """The Node IDs by name, read from the nested Gateway's own database as its managed user: one read-only Laravel call, as the
     fingerprint's counts are read. Never the orbit CLI: the proof's own mechanics do not run through the command line under test."""
-    done = subprocess.run(['incus', 'exec', GUEST_PREFIX + 'gateway', '--cwd', NODE_HOME, '--env', 'HOME=' + NODE_HOME, '--', 'runuser', '-u', 'orbit', '--',
-                           'php', NODE_CHECKOUT + '/apps/gateway/artisan', 'tinker', '--execute', NODE_IDS_PHP],
-                          capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    done = Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--cwd', NODE_HOME, '--env', 'HOME=' + NODE_HOME, '--', 'runuser', '-u', 'orbit', '--',
+                       'php', NODE_CHECKOUT + '/apps/gateway/artisan', 'tinker', '--execute', NODE_IDS_PHP],
+                      'cannot read the Node IDs of the nested Gateway', timeout=60)
     lines = [line for line in done.stdout.splitlines() if line.startswith('{')]
     try:
-        ids = json.loads(lines[-1]) if done.returncode == 0 and lines else None
+        ids = json.loads(lines[-1]) if lines else None
     except ValueError:
         ids = None
     if not isinstance(ids, dict) or not all(isinstance(value, int) for value in ids.values()):
-        raise FleetError(f'cannot read the Node IDs of the nested Gateway: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-200:]}')
+        raise FleetError(f'cannot read the Node IDs of the nested Gateway [{GATEWAY_GUEST}]: exit 0, expected the Node IDs JSON')
     return ids
 
 
 def proof_controller():
     """The task image's pinned Ansible controller and collections paths, as the shape gate gives them. No observer is built here.
     A tool that is missing is a `FleetError` that names the path, and not a bare `[Errno 2]`."""
+    preparation_event(step='prepare the pinned Ansible tools [proof controller]')
     shape = runpy.run_path(str(CHECKOUT / 'bin/swamp-shape-gate'))
     tools = shape['default_tools']()
     pinned = shape['SYSTEM_TOOLS'] / shape['venv_name']()
     try:
         controller = shape['tool_path'](tools)
     except (OSError, subprocess.CalledProcessError) as error:
-        # The caller keeps only the end of a message, so the path that an operator must fill comes last.
-        raise FleetError(f'cannot prepare the proof controller: building the Ansible tools in {tools} failed ({str(error)[-60:]}); '
-                         f'the pinned tools are not in {pinned}') from error
+        status = f'exit {error.returncode}' if isinstance(error, subprocess.CalledProcessError) else 'exit unavailable'
+        raise FleetError(f'cannot prepare the proof controller: building the Ansible tools in {tools} failed ({status}); '
+                         f'the pinned tools are not in {pinned}') from None
     for program in ('ansible-galaxy', 'ansible-playbook'):
         if not os.access(controller / program, os.X_OK):
             raise FleetError(f'cannot prepare the proof controller: {controller / program} is missing or not executable')
@@ -637,7 +675,7 @@ def bus_preflight():
 
 def check_bus(bus):
     if not isinstance(bus, dict) or not isinstance(bus.get('engine'), bool):
-        raise FleetError(f'cannot read the machine bus of the nested Gateway: {bus!r:.120}')
+        raise FleetError(f'cannot read the machine bus of the nested Gateway [{GATEWAY_GUEST}]: expected the machine bus state')
     if bus['engine'] and not bus.get('url'):
         raise FleetError('the nested Gateway runs the engine but gives no machine bus URL for the executor install (no Gateway Node with a '
                          'WireGuard address): its executors could take no engine order')
@@ -657,7 +695,7 @@ def prepare_observers():
                 'ANSIBLE_CONFIG=' + NODE_CHECKOUT + '/swamp/ansible/ansible.cfg',
                 '/opt/orbit/ansible/venv/bin/ansible-playbook', '-i', 'localhost,', '-e', '@/opt/orbit/bootstrap/control.yml',
                 NODE_CHECKOUT + '/swamp/ansible/proof-gateway.yml'],
-               'cannot prepare the nested Gateway prerequisites from the tested checkout', timeout=190)
+               'proof-gateway.yml: cannot prepare the nested Gateway prerequisites from the tested checkout', timeout=190, play=True)
     phases.lap('gateway_play')
     if changed:
         Fleet.must(['incus', 'exec', GUEST_PREFIX + 'gateway', '--', 'systemctl', 'restart', 'orbit-gateway-horizon.service'],
@@ -673,7 +711,8 @@ def prepare_observers():
                 str(controller / 'ansible-playbook'), '-i', ','.join(GUEST_PREFIX + role for role in ROLES) + ',',
                 '-e', json.dumps({'proof_observer_release': candidate}),
                 str(CHECKOUT / 'swamp/ansible/proof-observers.yml')],
-               'cannot prepare the candidate observers on the proof fleet', timeout=280)
+               'proof-observers.yml: cannot prepare the candidate observers on the proof fleet',
+               timeout=280, hosts=', '.join(GUEST_PREFIX + role for role in ROLES), play=True)
     phases.lap('observers_play')
     fleet = discover()
     phases.lap('discover')
@@ -718,14 +757,11 @@ def database_facts(request, what):
     """One call of tools/swamp-proof-guest/database-facts.php in the nested Gateway, as its managed user: its JSON answer."""
     command = ['incus', 'exec', GUEST_PREFIX + 'gateway', '--', 'sh', '-c',
                f'cd {NODE_CHECKOUT}/apps/gateway && exec runuser -u orbit -- env HOME={NODE_HOME} php {DATABASE_FACTS}']
+    done = Fleet.must(command, what, timeout=90, stdin_text=json.dumps(request))
     try:
-        done = subprocess.run(command, input=json.dumps(request), capture_output=True, text=True, timeout=90)
-        lines = done.stdout.strip().splitlines()
-        if done.returncode or not lines:
-            raise FleetError(f'{what}: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-200:]}')
-        return json.loads(lines[-1])
-    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
-        raise FleetError(f'{what}: {type(error).__name__}') from error
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise FleetError(f'{what} [{GATEWAY_GUEST}]: exit 0, expected the database facts JSON') from None
 
 
 def database_recipient(fleet, node=DATABASE_NODE):
@@ -739,11 +775,16 @@ def database_enroll(fleet, node=DATABASE_NODE):
     if database_recipient(fleet, node):
         return
     node_id = fleet.nodes[node]['node_id']
-    done = fleet.cli(['node:converge', str(node_id), '--base'])
+    step = f'enroll the database recipient [{GUEST_PREFIX + node}]'
+    preparation_event(step=step)
+    try:
+        done = fleet.cli(['node:converge', str(node_id), '--base'])
+    except subprocess.TimeoutExpired as error:
+        raise FleetError(f'{step}: timed out after {error.timeout} seconds, exit unavailable') from None
     status = done['json'].get('status') if isinstance(done.get('json'), dict) else None
     if done['rc'] or status != 'succeeded':
-        raise FleetError(f'{node}: the converge that enrolls the database recipient did not succeed: rc {done["rc"]}, '
-                         f'{status}, {(done["stderr"] or done["stdout"]).strip()[-300:]}')
+        detail = Fleet.command_output(done['stdout'], done['stderr'], play=False)
+        raise FleetError(f'{step}: the converge did not succeed, exit {done["rc"]}{detail}')
     if not database_recipient(fleet, node):
         raise FleetError(f'{node}: the converge succeeded but the Gateway records no database recipient')
 
@@ -764,13 +805,9 @@ printf 'ORBIT_RUST_FAMILIES=%s\n' "$families" >> "$env.next"
 chown --reference="$env" "$env.next"; chmod --reference="$env" "$env.next"
 cat "$env.next" > "$env"; rm -f "$env.next"
 """
-    done = subprocess.run(['incus', 'exec', GUEST_PREFIX + 'gateway', '--', 'sh', '-c', script, 'sh', env, *families],
-                          capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    if done.returncode == 3:
-        return False
-    if done.returncode:
-        raise FleetError(f'cannot select the {families[0]} family on the nested Gateway: {(done.stderr or done.stdout).strip()[-200:]}')
-    return True
+    done = Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--', 'sh', '-c', script, 'sh', env, *families],
+                      f'cannot select the {families[0]} family on the nested Gateway', timeout=60, accepted=(0, 3))
+    return done.returncode == 0
 
 
 def engine_kinds_environment(kinds):
@@ -866,7 +903,7 @@ def database_servers(fleet):
         row = held.get(slug)
         if row is not None:
             if row.get('driver') != driver or row.get('node_id') != node_id or row.get('status') != 'active':
-                raise FleetError(f'the database fixture server {slug} is not an active {driver} server on {DATABASE_NODE}: {row!r:.200}')
+                raise FleetError(f'the database fixture server {slug} [{GATEWAY_GUEST}] is not an active {driver} server on {DATABASE_NODE}')
             continue
         made = fleet.api({'method': 'POST', 'path': '/api/v1/database-servers', 'body': {'slug': slug, 'node_id': node_id, 'driver': driver},
                           'headers': {}, 'follow': 'data.id', 'seconds': DATABASE_SECONDS}, timeout=DATABASE_SECONDS + 30)
@@ -880,8 +917,8 @@ def rust_families_ready():
     """Whether the nested Gateway's `.env` selects every family of `RUST_FAMILIES`. A base prepared before a family joined the list
     lacks it, and its stamps still hold, so this is read on its own."""
     env = NODE_CHECKOUT + '/apps/gateway/.env'
-    done = subprocess.run(['incus', 'exec', GUEST_PREFIX + 'gateway', '--', 'sed', '-n', 's/^ORBIT_RUST_FAMILIES=//p', env],
-                          capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    done = Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--', 'sed', '-n', 's/^ORBIT_RUST_FAMILIES=//p', env],
+                      'read the selected Rust families', timeout=60, accepted=None)
     lines = done.stdout.strip().splitlines()
     selected = set(lines[-1].split(',')) if done.returncode == 0 and lines else set()
     return set(RUST_FAMILIES) <= selected
@@ -1090,21 +1127,16 @@ def write_stamps(inputs, agent):
         stamp = {'schema': SETUP_SCHEMA, 'inputs': inputs, 'state': found['state'], 'agent': agent}
         folder = SETUP_STAMP.rsplit('/', 1)[0]
         script = f'set -e; mkdir -p {folder}; cat > {SETUP_STAMP}.next; chmod 0644 {SETUP_STAMP}.next; mv -f {SETUP_STAMP}.next {SETUP_STAMP}'
-        try:
-            done = subprocess.run(['incus', 'exec', guest, '--', 'sh', '-c', script], input=json.dumps(stamp) + '\n', capture_output=True,
-                                  text=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise FleetError(f'{guest}: cannot write its setup stamp: {type(error).__name__}') from error
-        if done.returncode != 0:
-            raise FleetError(f'{guest}: cannot write its setup stamp: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-200:]}')
+        Fleet.must(['incus', 'exec', guest, '--', 'sh', '-c', script], 'cannot write its setup stamp',
+                   timeout=60, stdin_text=json.dumps(stamp) + '\n')
     return {guest: found['state'] for guest, found in states.items()}
 
 
 def observers_ready(candidate):
     """The nested Gateway has the reports of the pinned observers (proof-observer-facts.php `ready`, one read)."""
     tag = f"{candidate['version']}+{candidate['artifacts']['linux-x86_64']['sha256'][:16]}"
-    done = subprocess.run(['incus', 'exec', GUEST_PREFIX + 'gateway', '--', 'timeout', '10', 'php', NODE_CHECKOUT + '/swamp/ansible/proof-observer-facts.php',
-                           'ready', tag], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    done = Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--', 'timeout', '10', 'php', NODE_CHECKOUT + '/swamp/ansible/proof-observer-facts.php',
+                       'ready', tag], 'check reports from the pinned observers', timeout=30, accepted=None)
     return done.returncode == 0
 
 
@@ -1180,6 +1212,7 @@ def prepare_fleet(mode='full'):
             fleet.setup = {'phases': phases.secs, 'base': 'used'}
             return fleet
         except BaseMiss as miss:
+            preparation_event(base_miss=str(miss))
             fleet = prepare_observers()
             fleet.setup = {'phases': {**{f'base_{name}': secs for name, secs in phases.secs.items()}, **fleet.setup['phases']},
                            'base': f'miss: {miss}'}
@@ -1201,10 +1234,49 @@ def prepare_fleet(mode='full'):
     return fleet
 
 
-def prepare(mode='full'):
+def prepare(mode='full', *, evidence=None):
     # One subprocess gives controller bootstrap, downloads and report readiness a single hard deadline.
-    done = Fleet.must(['timeout', '330', sys.executable, str(Path(__file__).resolve()), *(['--' + mode] if mode != 'full' else [])],
-                      'cannot prepare the proof fleet', timeout=340)
+    command = ['timeout', '330', sys.executable, str(Path(__file__).resolve())]
+    if mode != 'full':
+        command.append('--' + mode)
+    if evidence is not None:
+        command.append('--record-output')
+    step = f'cannot prepare the proof fleet ({mode})'
+    stderr, outcome = None, f'Preparation completed ({mode}), exit 0'
+    try:
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=340, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as error:
+            stderr = error.stderr
+            last = fleet_diagnostics.events(stderr).get('step', 'starting the proof controller')
+            raise FleetError(f'{step}: timed out after 340 seconds, exit unavailable; last step: {last}') from None
+        except OSError as error:
+            raise FleetError(f'{step} [proof controller]: could not start ({error.strerror or type(error).__name__}), exit unavailable') from None
+        stderr = done.stderr
+        return prepared_fleet(done, step)
+    except FleetError as error:
+        outcome = str(error)
+        raise
+    finally:
+        if evidence is not None:
+            try:
+                fleet_diagnostics.write_log(evidence, stderr, outcome)
+            except OSError as error:
+                print(f'proof fleet setup log could not be written ({type(error).__name__})', file=sys.stderr)
+
+
+def prepared_fleet(done, step):
+    if done.returncode:
+        events = fleet_diagnostics.events(done.stderr)
+        if done.returncode == 124:
+            cause = 'timed out after 330 seconds'
+        else:
+            cause = events.get('failure') or f"preparation subprocess stopped ({events.get('unexpected', 'no reported error')})"
+        if 'failure' not in events:
+            cause += '; last step: ' + events.get('step', 'starting the proof controller')
+        if 'base_miss' in events:
+            cause += '\nProof-ready base missed: ' + events['base_miss']
+        raise FleetError(f'{step}: exit {done.returncode}, {cause}', returncode=done.returncode)
     try:
         prepared = json.loads(done.stdout)
         fleet = Fleet(prepared['nodes'])
@@ -1213,8 +1285,7 @@ def prepare(mode='full'):
         fleet.setup = prepared.get('setup')
         return fleet
     except (ValueError, TypeError, KeyError) as error:
-        # Stray text comes before the fleet's line, so the start of the output names it.
-        raise FleetError('cannot prepare the proof fleet: its output is not the fleet: ' + done.stdout.strip()[:200]) from error
+        raise FleetError(f'{step} [proof controller]: exit 0, expected the fleet JSON ({type(error).__name__})') from None
 
 
 def from_environment():
@@ -1231,8 +1302,11 @@ if __name__ == '__main__':
         prepared = prepare_fleet(sys.argv[1][2:] if len(sys.argv) > 1 and sys.argv[1] in ('--base', '--stamp', '--check') else 'full')
         print(json.dumps({'nodes': prepared.nodes, 'agent': prepared.agent, 'executor': prepared.executor, 'setup': prepared.setup}))
     except BaseMiss as miss:
-        print(f'stale: {miss}', file=sys.stderr)
+        preparation_event(failure=f'stale: {miss}')
         sys.exit(4)
+    except FleetError as error:
+        preparation_event(failure=str(error))
+        sys.exit(1)
     except Exception as error:
-        print(str(error), file=sys.stderr)
+        preparation_event(unexpected=type(error).__name__)
         sys.exit(1)

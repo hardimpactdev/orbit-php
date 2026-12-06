@@ -364,7 +364,7 @@ Conn destroy commits its removal and queues the Operation before the start worke
 
 ## Conn environment restart
 
-The development receipt plan for `conn.environment_restart` binds to the admitted Instance lock. It reads the container state, machine-info digest and invocation-bound service membership before publishing the guarded restart. A missing receipt keeps the order identity and lock for recovery. After a confirmed replacement invocation, the engine schedules up to 21 signed label reads and PHP projects the terminal result through the existing Conn contract. [Conn restart](/reference/conn#restart-for-the-machine-name)
+Read completed `conn.environment_restart` records through the generic Operation API. [T3 machine-name restarts](/reference/old-paths#t3-machine-name-restarts)
 
 ## PostgreSQL reader creation in the development spike
 

@@ -33,6 +33,8 @@ return [
             'journal_mode' => 'WAL',
             'synchronous' => 'NORMAL',
             'transaction_mode' => 'IMMEDIATE',
+            // Failed writes can include an entire Process environment in their SQL bindings.
+            'mask_bindings_in_exception_messages' => true,
         ],
     ],
 

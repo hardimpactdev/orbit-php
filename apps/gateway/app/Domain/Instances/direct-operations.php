@@ -9,7 +9,6 @@ use App\Domain\Instances\Deployment\ProductionContainerRelease;
 use App\Domain\Instances\DevelopmentInstanceCreateProjection;
 use App\Domain\Instances\DevelopmentInstanceDestroyProjection;
 use App\Domain\Instances\Environment\ContainerConnectionEnvironment;
-use App\Domain\Instances\Environment\NativeInstanceEnvironmentImportProjection;
 use App\Domain\Instances\InstanceCloneProjection;
 use App\Domain\Instances\InstanceCompleteProjection;
 use App\Domain\Instances\InstanceGitHubReadTokens;
@@ -71,12 +70,6 @@ return [
             ['vault' => 'orbit-control-inputs', 'key_pattern' => '^route-[a-f0-9]{16}-(?:forward|restore)-route_material_[0-9]+$'],
             // The owned server database and Valkey user: the same copies as database:create.
             ['vault' => 'orbit-control-inputs', 'key_pattern' => '^database-create-intent-[1-9][0-9]*$'], ['vault' => 'orbit-control-inputs', 'key_pattern' => '^database-create-owner-[1-9][0-9]*$']]],
-    'instance.env_import' => ['workflow' => 'operation-instance-env-import', 'workflow_inputs' => true,
-        'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^instance-env-import\.content\.[1-9][0-9]*$']],
-        'terminal_result' => ['job' => 'import', 'step' => 'Read .env into the vault', 'native' => true,
-            'captures' => ['size' => ['job' => 'import', 'step' => 'Read .env into the vault', 'field' => 'size'],
-                'sha256' => ['job' => 'import', 'step' => 'Read .env into the vault', 'field' => 'sha256']]],
-        'projection' => NativeInstanceEnvironmentImportProjection::class],
     // env:sync on a container: only the attached connections' keys, in place, from the same vault key family as the host sync.
     'instance.connection_environment' => ['workflow' => 'operation-instance-connection-environment', 'workflow_inputs' => true,
         'projection' => ContainerConnectionEnvironment::class, 'terminal_result' => ['job' => 'environment', 'step' => 'result'],

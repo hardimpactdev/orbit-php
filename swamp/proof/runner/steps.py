@@ -3,6 +3,7 @@
 A step that cannot run raises `Infra`. A failure of a `setup` step makes the case `unrun`; in `act` and `expect` it fails the case.
 """
 import base64
+import errno
 import importlib
 import json
 import math
@@ -751,13 +752,25 @@ RELAY = '/usr/local/libexec/orbit-executor'
 # How each caller reaches the executor's socket on the Node. Only `relay` is an allowed caller from a shell: the observer is the other.
 EXECUTOR_CALLERS = {
     'relay': f'sudo -n -u orbit-executor-relay {RELAY} relay',
-    'other_user': f'runuser -u nobody -- {RELAY} relay',
     'root_outside_observer': f'{RELAY} relay',
     'relay_other_program': ("runuser -u orbit-executor-relay -- python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); "
                             's.connect("/run/orbit-executor.sock"); s.sendall(sys.stdin.buffer.read() + b"\\n"); s.shutdown(socket.SHUT_WR); '
                             "sys.stdout.write(s.recv(65536).decode())'"),
 }
 
+
+# Report the kernel's connect result before the relay can wrap it as a generic I/O error.
+EXECUTOR_SOCKET_PROBE = shlex.join(['runuser', '-u', 'nobody', '--', 'python3', '-c', """
+import socket
+
+with socket.socket(socket.AF_UNIX) as connection:
+    try:
+        connection.connect('/run/orbit-executor.sock')
+    except OSError as error:
+        print(error.errno)
+    else:
+        print(0)
+"""])
 
 EXECUTOR_JOURNAL = '/var/lib/orbit/executor/journal'
 # A proof.noop finishes in milliseconds once the observer hands it over: after the last publish the step waits this long, once,
@@ -895,12 +908,22 @@ def first_result(line):
     return {key: value for key, value in (line or {}).items() if key not in ('repeat', 'node_clock_ms')}
 
 
-@registry.step('executor_power', ('act', 'expect'), {'on', 'instance', 'operation'}, {'action'})
+@registry.step('executor_power', ('act', 'expect'), {'on', 'instance', 'operation'}, {'action', 'vite_port'})
 def executor_power(run, args):
     """One signed sleep/discard on a durable proof Operation, with an independent read of its on-Node receipt.
-    A real clone fixture with T3/Vite is required by the case; it is not created or reset by this step."""
+    When given a Vite port, confirm the clone's T3 service is active and Vite serves its client before sending the order."""
     node = nodes_of(run, 'executor_power', args['on'])[0]
     action = args.get('action', 'sleep')
+    if 'vite_port' in args:
+        instance, port = int(args['instance']), int(args['vite_port'])
+        command = shlex.join(['incus', '--project', 'orbit-instances', 'exec', f'instance-{instance}', '--',
+                              'sh', '-ec', 'systemctl is-active --quiet t3 && exec curl "$@"', 'sh',
+                              '--noproxy', '*', '--fail', '--silent', '--show-error', '--max-time', '2', '--retry', '5',
+                              '--retry-connrefused', '--retry-max-time', '15', '--output', '/dev/null',
+                              f'http://127.0.0.1:{port}/@vite/client'])
+        ready = run.fleet.sh(node, command, timeout=30)
+        if ready.returncode:
+            raise Infra(f'executor power: T3 or Vite is not ready in Instance {instance}: {ready.stderr.strip()[-200:]}')
     answer = executor_guest(run, {'mode': 'power', 'node': run.fleet.nodes[node]['node_id'],
                                  'instance': args['instance'], 'action': action})
     line = answer.get('line') or {}
@@ -917,7 +940,8 @@ def executor_power(run, args):
     if action == 'sleep':
         read = run.fleet.sh(node, f'cat {base}/receipt.json')
         if read.returncode:
-            raise Infra('executor power: no readable sleep receipt')
+            reason = line.get('code') or answer.get('status')
+            raise Infra(f'executor power: no readable sleep receipt for Operation {operation} ({reason})')
         receipt = json.loads(read.stdout)
         answer['receipt'] = receipt
         if receipt.get('sleep') != 'frozen' or receipt.get('plan') != 'ready' or receipt.get('residual_anon_bytes', 1 << 63) > 32 << 20:
@@ -966,6 +990,16 @@ def executor_order(run, args):
     `refused_caller` with the executor's logged refusal code (an empty reply), or `connect: denied` for a user the socket's mode
     refuses."""
     node = nodes_of(run, 'executor_order', args['on'])[0]
+    caller = args.get('as', 'relay')
+    expect = args['expect']
+    if caller == 'other_user' and expect == {'connect': 'denied'}:
+        done = run.fleet.sh(node, EXECUTOR_SOCKET_PROBE)
+        run.evidence_text(f'executor-{caller}-{args["operation"]}.txt', done.stdout + done.stderr)
+        if done.returncode == 0 and done.stdout.strip() == str(errno.EACCES):
+            return []
+        return [f'executor {node} {caller}: expected connect EACCES, got exit {done.returncode}, errno {done.stdout.strip()!r}']
+    if caller not in EXECUTOR_CALLERS:
+        raise Infra(f'executor_order: unknown caller or expectation for {caller}')
     node_id = run.fleet.nodes[node]['node_id']
     payload = {'mode': 'order', 'node': node_id, 'operation': args['operation']}
     if 'nonce' in args:
@@ -973,16 +1007,9 @@ def executor_order(run, args):
     signed = executor_guest(run, payload)
     if 'save' in args:
         run.names[args['save']] = signed['nonce']
-    caller = args.get('as', 'relay')
-    if caller not in EXECUTOR_CALLERS:
-        raise Infra(f'executor_order: unknown caller {caller}')
     since = run.fleet.sh(node, 'date -u +%Y-%m-%dT%H:%M:%S').stdout.strip()
     done = run.fleet.sh(node, EXECUTOR_CALLERS[caller], stdin_text=signed['order'])
     run.evidence_text(f'executor-{caller}-{args["operation"]}.txt', done.stdout + done.stderr)
-    expect = args['expect']
-    if 'connect' in expect:
-        refused = done.returncode != 0 and 'ermission denied' in done.stderr
-        return [] if refused else [f'executor {node} {caller}: connect not denied: exit {done.returncode} {done.stderr[-200:]}']
     if 'refused_caller' in expect:
         failures = [] if done.stdout.strip() == '' else [f'executor {node} {caller}: a refused caller got a reply: {done.stdout[-200:]}']
         log = run.fleet.sh(node, shlex.join(['journalctl', '-u', 'orbit-executor.service', '--since', since, '--no-pager', '-o', 'cat']))
@@ -1088,7 +1115,8 @@ def take_baseline(run, steps):
 def ufw_concurrency(run, args):
     root = Path(__file__).resolve().parents[3]
     guest = root / 'tools/swamp-proof-guest/ufw_concurrency.py'
-    manifest = json.loads((root / 'apps/gateway/resources/agent/frozen-manifest.json').read_text())
+    # Converge installs the proof's candidate delivery, which may be a build of the checkout.
+    manifest, _, _ = fleet_module.candidate_delivery()
     digest = manifest['artifacts']['linux-x86_64']['sha256']
     done = run.fleet.sh(args['on'], f'python3 - {shlex.quote(digest)}', timeout=175, stdin_text=guest.read_text())
     run.evidence_text('ufw-concurrency.txt', done.stdout + done.stderr)
@@ -1262,7 +1290,7 @@ def route_fixture(run, args):
 
 
 # conn:environment:renew: a clone whose create registered its server (names `env`, `instance`), and the facts a renewal changes.
-@registry.step('renew_fixture', ('setup',), {'repository', 'branch'}, set(), lock='global')
+@registry.step('renew_fixture', ('setup',), {'repository', 'branch'}, {'sibling'}, lock='global')
 def renew_fixture(run, args):
     """conn:environment:renew's fixture (tools/swamp-proof-guest/conn_renew.py): a clone whose create registered its container server
     with the Gateway, and the names `env` (its environment id) and `instance`."""
@@ -1290,6 +1318,22 @@ def renew_facts(run, args):
     for path, name in (args.get('save') or {}).items():
         run.names[name] = json_value(facts, path)
     return [f'renew_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
+
+
+@registry.step('conn_restart_history', ('setup',), set(), set())
+def conn_restart_history(run, args):
+    """Case input: a completed restart from before the routes were retired."""
+    run.names['historical_restart'] = run.clone_lane.plant_restart_history()
+    return []
+
+
+@registry.step('conn_restart_facts', ('setup', 'expect'), set(), {'expect', 'save'})
+def conn_restart_facts(run, args):
+    """The registered fixture server's live invocation and the restart Operations and orders on its Node."""
+    facts = run.clone_lane.restart_facts()
+    for path, name in (args.get('save') or {}).items():
+        run.names[name] = json_value(facts, path)
+    return [f'conn_restart_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
 
 
 def clone_step(method):
@@ -1706,27 +1750,47 @@ def api(run, args):
     return failures
 
 
-@registry.step('mcp', ('act',), {'tool'}, {'arguments', 'expect', 'save', 'is_error'})
+@registry.step('mcp', ('act',), {'tool'}, {'arguments', 'expect', 'save', 'is_error', 'rpc_error'})
 def mcp(run, args):
     """One MCP tools/call as the operator. The assertions read the document the tool answered with (an Operation start answers
-    {operation, poll}); `is_error` checks the tool's isError."""
+    {operation, poll}); `is_error` checks the tool's isError. `rpc_error` asserts a JSON-RPC error before tool execution."""
     label = f"mcp {args['tool']}"
     node = (args.get('arguments') or {}).get('node')
-    node_id = node if type(node) is int else None
+    node_id = node if type(node) is int and 'rpc_error' not in args else None
     body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': str(args['tool']), 'arguments': args.get('arguments') or {}}}
     answer, before = reply_call(run, label, args, {'method': 'POST', 'path': '/mcp', 'body': body, 'headers': {}}, node_id, 'operation.id')
     reply = answer.get('body') if isinstance(answer.get('body'), dict) else {}
     failures = []
-    if answer['status'] != 200 or 'result' not in reply:
-        failures.append(f"{label}: HTTP {answer['status']}, expected a JSON-RPC result")
-    if 'is_error' in args and bool((reply.get('result') or {}).get('isError')) != bool(args['is_error']):
-        failures.append(f"{label}: isError {(reply.get('result') or {}).get('isError')!r}, expected {args['is_error']!r}")
-    # The tool's reply carries the API's HTTP status only in its document: `status` is checked against the JSON-RPC reply's 200 above.
-    tool_args = {**args, 'expect': {key: value for key, value in (args.get('expect') or {}).items() if key != 'status'}}
-    failures += check_reply(run, label, tool_args, answer, answer.get('tool'))
+    if 'rpc_error' in args:
+        status = (args.get('expect') or {}).get('status', 400)
+        if answer['status'] != status or 'error' not in reply or 'result' in reply:
+            failures.append(f"{label}: HTTP {answer['status']}, expected a JSON-RPC error with HTTP {status}")
+        failures += [f'{label}: {failure}' for failure in check_json(reply.get('error') or {}, args['rpc_error'])]
+    else:
+        if answer['status'] != 200 or 'result' not in reply:
+            failures.append(f"{label}: HTTP {answer['status']}, expected a JSON-RPC result")
+        if 'is_error' in args and bool((reply.get('result') or {}).get('isError')) != bool(args['is_error']):
+            failures.append(f"{label}: isError {(reply.get('result') or {}).get('isError')!r}, expected {args['is_error']!r}")
+        # A tool result carries its own API status. The transport status was checked above.
+        tool_args = {**args, 'expect': {key: value for key, value in (args.get('expect') or {}).items() if key != 'status'}}
+        failures += check_reply(run, label, tool_args, answer, answer.get('tool'))
     if before is not None and newest_operation(run, node_id) > before:
         failures.append(f'{label}: started an Operation, expected no request')
     return failures
+
+
+@registry.step('mcp_list', ('act',), {'has', 'none'}, set())
+def mcp_list(run, args):
+    """List the Gateway's MCP catalogue and check present and absent tool names."""
+    body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}
+    answer, _ = reply_call(run, 'mcp tools/list', {}, {'method': 'POST', 'path': '/mcp', 'body': body, 'headers': {}})
+    result = (answer.get('body') or {}).get('result') or {}
+    tools = result.get('tools')
+    if answer['status'] != 200 or not isinstance(tools, list) or result.get('nextCursor'):
+        return ['mcp tools/list: expected the complete tool catalogue']
+    names = {tool['name'] for tool in tools}
+    return ([f'mcp tools/list: {name} is missing' for name in args['has'] if name not in names]
+            + [f'mcp tools/list: {name} is still listed' for name in args['none'] if name in names])
 
 
 @registry.step('events_listen', ('setup',), set(), set())
@@ -1869,17 +1933,18 @@ def unit_plant(run, args):
 
 # process:create's Process containers: `container_facts` reads one by name (labels and environment names only, never a value);
 # `container_plant` replaces it with an unlabelled one (a labelled case input). `path_facts` reads one path's type, mode and owner.
-@registry.step('container_facts', ('setup', 'expect'), {'on', 'name'}, {'expect', 'env_name'})
+@registry.step('container_facts', ('setup', 'expect'), {'on', 'name'}, {'expect', 'env_name', 'spec', 'save'})
 def container_facts(run, args):
     """One Docker container on a Node, by its exact name: `container` (present or absent), and when present its `status`, the
-    `image` it was made from, `pinned` (that image is `repository@sha256:`), `restart_policy`, `restarts`, Orbit's labels under
+    `id`, `image` it was made from, `pinned` (that image is `repository@sha256:`), `restart_policy`, `restarts`, Orbit's labels under
     `labels` (`managed`, `kind`, `process_id`, `spec_set`), and `env_has`: whether its environment names `env_name`. Only names
-    are read from the environment, never a value. `expect` checks paths of those facts."""
+    are read from the environment, never a value. `spec_matches` compares the label with `spec` when given.
+    `expect` checks facts and `save` binds them."""
     node = nodes_of(run, 'container_facts', args['on'])[0]
     name = str(args['name'])
     if not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{0,200}', name):
         raise Infra(f'container_facts: not a container name: {name}')
-    template = ('Status={{.State.Status}}\nImage={{.Config.Image}}\nRestarts={{.RestartCount}}\n'
+    template = ('Id={{.Id}}\nStatus={{.State.Status}}\nImage={{.Config.Image}}\nRestarts={{.RestartCount}}\n'
                 'RestartPolicy={{.HostConfig.RestartPolicy.Name}}\nManaged={{index .Config.Labels "orbit.managed"}}\n'
                 'Kind={{index .Config.Labels "orbit.container.kind"}}\nProcessId={{index .Config.Labels "orbit.process.id"}}\n'
                 'Spec={{index .Config.Labels "orbit.process.spec"}}')
@@ -1899,14 +1964,19 @@ def container_facts(run, args):
     facts = {'container': raw.get('Container')}
     if facts['container'] == 'present':
         image = raw.get('Image') or ''
-        facts.update({'status': raw.get('Status'), 'image': image, 'pinned': re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', image) is not None,
+        facts.update({'id': raw.get('Id'), 'status': raw.get('Status'), 'image': image, 'pinned': re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', image) is not None,
                       'restart_policy': raw.get('RestartPolicy'), 'restarts': int(raw.get('Restarts') or 0),
                       # A Process id label compares as the number a saved `${pid}` is.
                       'labels': {'managed': label('Managed'), 'kind': label('Kind'),
                                  'process_id': int(label('ProcessId')) if label('ProcessId').isdigit() else label('ProcessId'),
                                  'spec_set': label('Spec') != ''},
                       'env_has': str(args.get('env_name') or '') in names})
-    run.evidence_text(f'container-{name}.json', json.dumps(facts, indent=2))
+        if 'spec' in args:
+            facts['spec_matches'] = label('Spec') == args['spec']
+    for key, binding in (args.get('save') or {}).items():
+        run.names[binding] = json_value(facts, key)
+    evidence = f'container-{name}-{len(run.log)}.json' if 'spec' in args else f'container-{name}.json'
+    run.evidence_text(evidence, json.dumps(facts, indent=2))
     return [f'container_facts {name}: {failure}' for failure in check_json(facts, args.get('expect') or [])]
 
 
@@ -1922,6 +1992,42 @@ def container_plant(run, args):
               'docker run -d --name "$1" --entrypoint sleep "$image" infinity >/dev/null')
     done = run.fleet.sh(node, shlex.join(['sh', '-c', script, 'sh', name]), timeout=120)
     return [] if done.returncode == 0 else [f'container_plant {node} {name}: {done.stderr.strip()[-200:]}']
+
+
+@registry.step('historical_process_plant', ('setup',), {'process', 'save'}, set())
+def historical_process_plant(run, args):
+    """Historical case input: replace the proof's stopped app-dev container with its pre-HMAC definition and bind its spec."""
+    process = str(args['process'])
+    if not re.fullmatch(r'[1-9][0-9]*', process):
+        raise Infra('historical_process_plant needs the proof Process ID')
+    checkout = fleet_module.NODE_CHECKOUT
+    command = (f'cd {checkout}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
+               + shlex.join(['php', f'{checkout}/tools/swamp-proof-guest/historical-process-spec.php', process]))
+    digest = run.fleet.sh('gateway', command)
+    spec = digest.stdout.strip()
+    if digest.returncode or not re.fullmatch(r'[0-9a-f]{64}', spec):
+        raise Infra('historical_process_plant could not render the fixture label')
+
+    name = f'orbit-process-{process}-pc-docker-historical'
+    script = (
+        'set -eu; '
+        'test "$(docker container inspect -f "$4" -- "$1")" = "$2"; '
+        'test "$(docker container inspect -f "{{.State.Status}}" -- "$1")" = exited; '
+        'image=$(docker container inspect -f "{{.Config.Image}}" -- "$1"); '
+        'docker rm -- "$1" >/dev/null; '
+        'export PC_PROOF_VALUE=historical-fixture; '
+        'docker run --detach --name "$1" --restart unless-stopped --env PC_PROOF_VALUE '
+        '--label orbit.managed=true --label orbit.container.kind=process '
+        '--label "orbit.process.id=$2" --label "orbit.process.spec=$3" "$image" sleep infinity >/dev/null; '
+        'docker stop --time 1 "$1" >/dev/null'
+    )
+    owner = '{{index .Config.Labels "orbit.process.id"}}'
+    done = run.fleet.sh('app-dev', shlex.join(['sh', '-c', script, 'sh', name, process, spec, owner]))
+    if done.returncode:
+        raise Infra('historical_process_plant could not replace the stopped fixture container')
+    run.names[args['save']['spec']] = spec
+    run.evidence_text('historical-process-input.json', json.dumps({'process': int(process), 'digest': 'sha256'}))
+    return []
 
 
 @registry.step('path_facts', ('setup', 'expect'), {'on', 'path'}, {'expect', 'save'})

@@ -42,7 +42,28 @@ const initialize = (
     "db",
     phase,
 ];
-export function plan(raw: unknown, rawRunId: string) {
+// Compare the previous label on the Node so the unkeyed digest stays on protected stdin.
+const inspect = `set -eu
+before=$1 after=$2 legacy=$3
+shift 3
+observed=$("$@")
+previous=
+if [ "$legacy" = true ]; then IFS= read -r previous; fi
+{
+  IFS= read -r managed
+  IFS= read -r kind
+  IFS= read -r id
+  IFS= read -r spec
+  IFS= read -r state
+} <<ORBIT_OBSERVED
+$observed
+ORBIT_OBSERVED
+if [ "$spec" != "$before" ] && [ "$spec" != "$after" ]; then
+  if [ -n "$previous" ] && [ "$spec" = "$previous" ]; then spec=$before; else spec=invalid; fi
+fi
+printf '%s\\n' "$managed" "$kind" "$id" "$spec" "$state"`;
+
+export function plan(raw: unknown, rawRunId: string, legacy = false) {
     const i = Input.parse(raw), runId = RunId.parse(rawRunId);
     if (
         i.before.process_id !== i.process_id ||
@@ -86,6 +107,25 @@ export function plan(raw: unknown, rawRunId: string) {
         control,
         before: intent(i.before),
         after: intent(i.after),
+        inspect_argv: [
+            "/bin/sh",
+            "-c",
+            inspect,
+            "analytics-inspect",
+            i.before.spec,
+            i.after.spec,
+            String(legacy),
+            "/usr/bin/docker",
+            "--host=unix:///var/run/docker.sock",
+            "container",
+            "inspect",
+            "--format",
+            '{{ index .Config.Labels "orbit.managed" }}{{ printf "\\n" }}' +
+            '{{ index .Config.Labels "orbit.container.kind" }}{{ printf "\\n" }}' +
+            '{{ index .Config.Labels "orbit.process.id" }}{{ printf "\\n" }}' +
+            '{{ index .Config.Labels "orbit.process.spec" }}{{ printf "\\n" }}{{ .State.Status }}',
+            i.before.container,
+        ],
         createdb_argv: initialize(i.after, runId, "createdb"),
         migrate_argv: initialize(i.after, runId, "migrate"),
     };
@@ -114,9 +154,17 @@ export const behavior = {
         plan: {
             description:
                 "Validate captured public runtime and render the initialization commands",
-            arguments: z.object({ intent: Input, run_id: RunId }),
+            arguments: z.object({
+                intent: Input,
+                run_id: RunId,
+                legacy: z.boolean().optional(),
+            }),
             execute: async (
-                args: { intent: z.infer<typeof Input>; run_id: string },
+                args: {
+                    intent: z.infer<typeof Input>;
+                    run_id: string;
+                    legacy?: boolean;
+                },
                 ctx: {
                     writeResource(
                         s: string,
@@ -125,7 +173,7 @@ export const behavior = {
                     ): Promise<unknown>;
                 },
             ) => {
-                const v = plan(args.intent, args.run_id);
+                const v = plan(args.intent, args.run_id, args.legacy);
                 await ctx.writeResource("metadata", "metadata", v);
                 return v;
             },

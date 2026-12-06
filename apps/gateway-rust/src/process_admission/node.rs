@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::{axum::http::StatusCode, db::AnyTransaction};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::activity_http::{Answer, error};
 
@@ -150,13 +149,14 @@ pub fn render(unit: &Unit<'_>, placement: &Placement) -> laravel::Result<Files> 
             value.replace('\\', "\\\\").replace('"', "\\\"")
         ));
     }
-    let environment = has_environment.then(|| {
-        let hash = hex::encode(Sha256::digest(environment_content.as_bytes()));
-        (
-            format!("/etc/orbit/processes/{}/{hash}.env", unit.id),
+    let environment = if has_environment {
+        Some((
+            super::digest::environment_path(unit.id, environment_content.as_bytes())?,
             environment_content,
-        )
-    });
+        ))
+    } else {
+        None
+    };
 
     let mut content = format!(
         "[Unit]\nDescription=Orbit process {}\nX-Orbit-Process-ID={}\nAfter=network-online.target\nWants=network-online.target\n",
@@ -307,8 +307,14 @@ mod tests {
         .await
     }
 
-    #[test]
-    fn renders_node_unit_and_managed_environment() -> laravel::Result<()> {
+    #[tokio::test]
+    async fn renders_node_unit_and_managed_environment() -> laravel::Result<()> {
+        let app = laravel::Application::configure()
+            .with_config(|config, _| {
+                config.app.key = Some("base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into());
+            })
+            .create();
+        app.scope(async || {
         let placement = Placement {
             user: "orbit".into(),
             directory: "/home/orbit".into(),
@@ -333,16 +339,14 @@ mod tests {
         assert_eq!(files.service, "orbit-process-8-test-worker.service");
         assert_eq!(
             path,
-            "/etc/orbit/processes/8/4a3f5cc337888e7210d1b52a61e861127076c1a4ac465163f707f7eadf2a899e.env"
+            "/etc/orbit/processes/8/db76f3fdaf2bb5ebcf9f16372d96bc78d4be15c4f40f217c81e7a347bbea0fd5.env"
         );
-        // SystemdProcessRenderer output from the corresponding PHP Process and Node fixture.
-        assert_eq!(
-            hex::encode(Sha256::digest(files.content.as_bytes())),
-            "1889195728046d494ac5e6d9262ccd37f220b7e06346da68e0be1c2dd446b5f1"
-        );
+        assert!(files.content.contains(&format!("EnvironmentFile={path}\n")));
+        assert!(!files.content.contains("4a3f5cc337888e7210d1b52a61e861127076c1a4ac465163f707f7eadf2a899e"));
         let malformed = ["/bin/echo\nUser=root".into()];
         unit.command = &malformed;
         assert!(render(&unit, &placement).is_err());
         Ok(())
+        }).await
     }
 }

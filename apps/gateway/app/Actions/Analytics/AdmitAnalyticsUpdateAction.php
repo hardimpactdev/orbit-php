@@ -4,33 +4,26 @@ declare(strict_types=1);
 
 namespace App\Actions\Analytics;
 
-use App\Actions\Operations\StartOperationAction;
 use App\Domain\Analytics\AnalyticsRoleSettingsRepository;
 use App\Domain\Analytics\PlausibleProcess;
 use App\Domain\Analytics\RustAnalyticsUpdate;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\OperationIdempotency;
-use App\Domain\Operations\OperationStore;
 use App\Domain\Processes\DesiredProcessState;
-use App\Domain\Processes\ProcessLifecycleInput;
 use App\Domain\Processes\ProcessRuntime;
 use App\Domain\Processes\ProcessTargetResolver;
 use App\Domain\Shared\LifecycleStatus;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Processes\DockerProcessRenderer;
-use App\Infrastructure\Swamp\SwampCommandStep;
-use App\Infrastructure\Swamp\SwampSshExecutionInput;
 use App\Models\Node;
 use App\Models\NodeRole;
 use App\Models\Operation;
 use App\Models\Process;
-use App\Support\ValidatedData;
 use Illuminate\Support\Facades\DB;
 
 final readonly class AdmitAnalyticsUpdateAction
 {
     public function __construct(
-        private StartOperationAction $operations,
         private DockerProcessRenderer $docker,
         private ProcessTargetResolver $targets,
         private AnalyticsRoleSettingsRepository $settings,
@@ -61,9 +54,6 @@ final readonly class AdmitAnalyticsUpdateAction
         }
         RustAnalyticsUpdate::assertAvailable($node->id, $process->id);
         $target = $this->targets->forInstallation($process);
-        $environment = ValidatedData::stringMap($process->runtime_config['environment'] ?? []);
-        ksort($environment);
-        $environmentContent = app(ProcessLifecycleInput::class)->dockerEnvironment($environment);
         $before = $this->docker->containerInput($process, $target);
         unset($before['environment']);
         $before += ['process_id' => $process->id, 'container' => $this->docker->containerName($process),
@@ -82,17 +72,11 @@ final readonly class AdmitAnalyticsUpdateAction
             'health_url' => 'http://'.$target->node->wireguard_ip.':'.PlausibleProcess::PORT.'/api/health',
             'previous_version' => $this->settings->version($node)];
         $rust = app(RustAnalyticsUpdate::class);
-        if (($plan = $rust->plan($target->node, $input)) !== null) {
-            return $rust->admit($node, $process, $input, $plan);
-        }
-        $operation = $this->operations->execute(RustAnalyticsUpdate::Kind, 'node', $node->id, $node->id,
-            [...$input, 'ssh_execution' => app(SwampSshExecutionInput::class)->forNode($target->node)],
-            'operator', request()->attributes->getString('orbit.request_id'), lockKey: OperationStore::lockKey('process', $process->id));
-        if ($operation->wasRecentlyCreated) {
-            $reference = app(SwampCommandStep::class)->executionCopy('orbit-control-inputs', 'process-create-operation-'.$operation->id, $environmentContent);
-            $operation->update(['input' => [...$operation->input, 'execution_secrets' => ['environment' => $reference]]]);
+        $plan = $rust->plan($target->node, $input);
+        if ($plan === null) {
+            throw new ResourceOperationException('analytics.executor_unavailable', 'The Gateway executor cannot run this analytics update.', 409);
         }
 
-        return $operation;
+        return $rust->admit($node, $process, $input, $plan);
     }
 }

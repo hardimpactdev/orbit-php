@@ -85,11 +85,11 @@ To prevent ClickHouse's default system log tables and background merges from exh
 
 The Gateway pins the version's image by its index digest. A version the registry lacks is `analytics.version_unknown`. A registry that cannot be reached or answers an error is `analytics.registry_unavailable`. While an earlier update's `migrate` still runs on the Node, the update is refused with `analytics.migration_running` (409).
 
-The analytics Node's executor then runs `createdb` and `migrate`, moves the running container aside, starts the new one and checks `/api/health`. A Node whose executor cannot run the update is refused with `analytics.executor_unavailable` (409) before anything is recorded. Converge it with `orbit node:converge <node> --base`.
+The analytics Node's executor then runs `createdb` and `migrate`, moves the running container aside, starts the new one and checks `/api/health`. Orbit returns `analytics.executor_unavailable` (409) before recording anything if the Node cannot run the update or the Gateway cannot select a Rust plan. If the Node lacks executor support, converge it with `orbit node:converge <node> --base`. If the Gateway does not route the `analytics` family to Rust, include `analytics` in `ORBIT_RUST_FAMILIES`.
 
 The registry lookup honours the `HTTPS_PROXY` and `NO_PROXY` of the Gateway's `/etc/environment`, and only that lookup does; without them it connects directly.
 
-If the new container or its health fails, Orbit removes the container it made, puts the previous container back and checks it again; the version pin stays unchanged and database migrations are not reversed. On success the Process stores the pinned `repository@digest` image. An update to the version that already runs only checks health. A run interrupted after the move is settled by the next update, which restores or keeps the healthy container first. See [`analytics.update`](/reference/gateway-engine#analyticsupdate).
+If the new container or its health fails, Orbit removes the container it made, puts the previous container back and checks it again; the version pin stays unchanged and database migrations are not reversed. On success the Process stores the pinned `repository@digest` image. An update to the version that already runs only checks health once the container uses a keyed Process spec label. The first update with an older label refreshes it. A run interrupted after the move is settled by the next update, which restores or keeps the healthy container first. See [`analytics.update`](/reference/gateway-engine#analyticsupdate).
 
 ### Remove the role
 
