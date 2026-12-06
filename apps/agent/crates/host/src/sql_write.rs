@@ -116,7 +116,11 @@ fn run_write(
         || Instant::now() + Duration::from_secs(39),
         |run| run.deadline,
     );
-    let submit_by = TokioInstant::from_std(deadline - Duration::from_secs(1));
+    let submit_by = TokioInstant::from_std(
+        deadline
+            .checked_sub(Duration::from_secs(1))
+            .ok_or_else(sql_read::query_failed)?,
+    );
     let mysql = matches!(driver, Driver::Mysql);
     let finish_by = if mysql {
         deadline + MYSQL_DRAIN

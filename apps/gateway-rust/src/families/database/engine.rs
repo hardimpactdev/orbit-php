@@ -396,7 +396,8 @@ fn can_stop_before_send(run: &Run) -> bool {
 }
 
 fn write_drain_deadline(run: &Run) -> i64 {
-    run.ready_ms.saturating_add(run.spec.budget_ms.saturating_mul(2))
+    run.ready_ms
+        .saturating_add(run.spec.budget_ms.saturating_mul(2))
 }
 
 fn next(run: &Run, now: i64, deadline: bool) -> Next {
@@ -640,7 +641,11 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
     .await
 }
 
-async fn record_write_drain(tx: &mut AnyTransaction<'_>, run: &Run, at: i64) -> laravel::Result<()> {
+async fn record_write_drain(
+    tx: &mut AnyTransaction<'_>,
+    run: &Run,
+    at: i64,
+) -> laravel::Result<()> {
     tx.query("update operation_engine_steps set resend_at_ms=?,updated_at=? where id=?")
         .bind(at)
         .bind(bus::now())
@@ -922,7 +927,11 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
         let proof = match outcome {
             orbit_nats::machine::Outcome::Failed { code, .. } => {
                 if run.spec.action == Action::DatabaseSqlWrite
-                    && matches!(code.as_str(), orbit_executor_core::executor::RUN_INTERRUPTED | super::write::DRAIN_UNCONFIRMED)
+                    && matches!(
+                        code.as_str(),
+                        orbit_executor_core::executor::RUN_INTERRUPTED
+                            | super::write::DRAIN_UNCONFIRMED
+                    )
                 {
                     let at = write_drain_deadline(&run);
                     if bus::now_ms() >= at {
