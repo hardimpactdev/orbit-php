@@ -18,9 +18,10 @@ use App\Domain\Instances\InstanceLifecycleInput;
 use App\Domain\Instances\InstanceRemovalKind;
 use App\Domain\Instances\InstanceRemovalStatus;
 use App\Domain\Instances\InstanceSourceLayout;
+use App\Domain\Instances\InstanceUnregisterCleanup;
 use App\Domain\Instances\InstanceState;
-use App\Domain\Instances\RustInstanceAdmission;
 use App\Domain\Instances\RustInstanceDestroy;
+use App\Domain\Instances\RustInstanceUnregister;
 use App\Domain\Nodes\Storage\CheckoutRemovalBoundary;
 use App\Domain\Nodes\Storage\ManagedCheckoutOverlap;
 use App\Domain\Nodes\Storage\ProtectedPathCatalog;
@@ -110,6 +111,14 @@ final readonly class StartInstanceDestroyAction
      */
     public function admit(Instance $instance, array $snapshot, string $kind, ?string $caller, ?string $requestId, ?int $completion = null, ?Closure $within = null, bool $removeSchedulesAtStart = false): Operation
     {
+        if ($kind === StartInstanceUnregisterAction::Kind) {
+            if (($rust = app(RustInstanceUnregister::class)->admit($instance, $snapshot, $caller, $requestId)) !== null) {
+                return $rust;
+            }
+            if ($instance->status === InstanceState::Active && $instance->starting_commit === null) {
+                throw InstanceUnregisterCleanup::unverifiedCheckout();
+            }
+        }
         [$prepared] = app(DirectInstanceDestroyIntent::class)->prepare($snapshot);
         // A replication slot makes the drop fail after the fence closed the database; refuse before any effect, also with --force.
         app(InstanceDestroyReplicationSlots::class)->assertNone($prepared);
@@ -159,11 +168,6 @@ final readonly class StartInstanceDestroyAction
         }
         $input['run_budget_seconds'] = $this->budget($input);
 
-        if ($kind === StartInstanceUnregisterAction::Kind
-            && ($rust = app(RustInstanceAdmission::class)->unregister($instance, $input, $caller, $requestId)) !== null) {
-            return $rust;
-        }
-
         if ($kind === InstanceDestroyEngineFlow::Kind && app(RustInstanceDestroy::class)->requested($input)) {
             $input['rust_destroy'] = RustInstanceDestroy::Plan;
         }
@@ -177,7 +181,7 @@ final readonly class StartInstanceDestroyAction
     }
 
     /** A copy's sync holds the Instance from its admission until it ends: no removal is admitted beside it, on either engine. */
-    private static function refuseWhileSyncHolds(Instance $instance): void
+    public static function refuseWhileSyncHolds(Instance $instance): void
     {
         if (Operation::query()->where('kind', TaskSyncEngineFlow::Kind)->whereNotIn('status', OperationStatus::terminalValues())
             ->where('lock_key', OperationStore::lockKey('instance', $instance->id))->exists()) {

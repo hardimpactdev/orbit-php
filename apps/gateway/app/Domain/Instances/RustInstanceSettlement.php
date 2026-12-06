@@ -44,6 +44,9 @@ final readonly class RustInstanceSettlement
                 return;
             }
             $engine = ValidatedData::object($operation->state['engine'] ?? []);
+            if ($kind === 'instance.unregister' && isset($engine['receipt_plan'])) {
+                return;
+            }
             $started = $engine['started_ms'] ?? null;
             $finished = $engine['finished_ms'] ?? null;
             if ($finished === null) {

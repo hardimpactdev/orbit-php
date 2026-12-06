@@ -151,6 +151,8 @@ The Gateway stores only the latest run timestamp and status (`last_run_at`, `las
 
 `schedule:destroy` marks the Schedule `removing`, removes its trigger, workflow, and command vault key (or systemd timer files for Node timers), and deletes the record. Any fire already in progress finishes cleanly. If publishing fails, the Schedule stays `removing` so you can repeat `schedule:destroy`.
 
+When unregister removes an Instance without a Route, cron cleanup uses the same trigger, workflow and command-reference removal. It starts after the Gateway checks all participating Nodes. A Node timer belongs to the Schedule's recorded `host_node_id`, which can differ from the Instance's current Node. Signed executor orders check each present file for the Schedule UUID and check the matching boot link. They withdraw the timer, let an in-flight service finish, remove the verified files and confirm both units are absent from the manager. A retry skips confirmed work. The Schedule's previous fire Operations stay in history.
+
 ## Error codes
 
 Malformed input returns `validation.failed` (422).

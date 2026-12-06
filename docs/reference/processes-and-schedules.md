@@ -16,6 +16,9 @@ covers:
 
 A Process is a long-running systemd service or Docker container that Orbit manages for one owner: an Instance or a managed Node. A Project can also declare Process and Schedule definitions that Orbit copies into new Instances. [`process`](/cli/process) lists the CLI commands, and [Schedules](/reference/schedules) covers scheduled jobs.
 
+
+Unregistering a checkout without a Route holds its Process records through cleanup. The executor checks the unit's Process marker and the boot link, or checks the container's Process labels and immutable Docker ID. If cleanup fails, the same removal retains the Process records and confirmed progress for retry. [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout)
+
 ## Owners
 
 Each Process belongs to either an Instance or a Node:

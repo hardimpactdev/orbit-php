@@ -104,3 +104,5 @@ CI runs `bin/mcp-tools --check` and verifies every public API route has a matchi
 ## Why it works this way
 
 Generating tools from `docs/openapi.json` keeps over a hundred endpoints in sync with validation and descriptions automatically. Dispatching through Laravel's HTTP kernel reuses WireGuard identity, grants, redaction, and Activity without duplicating security logic, while keeping the server stateless avoids tying up PHP-FPM workers with long-lived SSE notification streams.
+
+Use the bodyless `instance-unregister` tool with the numeric `instance` ID. It returns an Operation and polling instructions. A retry with a new `Idempotency-Key` resumes a failed checkout removal. The original key replays the original Operation. [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout)

@@ -5,10 +5,11 @@ declare(strict_types=1);
 // Test support of the proof runner (swamp/proof/runner/steps.py `events_listen` and `events`), never installed in a release. Runs inside
 // the nested Gateway, as its managed user, from the Gateway app:
 //
-//   php reverb-capture.php <capture file> <gateway url> <peer address> <Reverb address> <CA file> [follow kind]
+//   php reverb-capture.php <capture file> <gateway url> <peer address> <Reverb address> <CA file> [operation kind]
 //
 // It joins the nested fleet's Reverb as the Node at <peer address>, subscribes to private-orbit, touches <capture file>.ready once the
 // subscription holds, and appends one JSON line to <capture file> for every application event: {received_ms, channel, event, data}.
+// When an operation kind is supplied, it also joins the private channel of each new matching Operation.
 // It runs until it is killed. When it ends on its own (Reverb disconnected or refused, the Gateway did not answer), it writes the reason
 // to <capture file>.closed first, so the runner can tell a dead listener from an event that never came. The runner reads the files;
 // this program asserts nothing.
@@ -52,13 +53,14 @@ try {
     throw $exception;
 }
 
-function capture(string $capture, string $gateway, string $peer, string $reverbAddress, string $ca, ?string $follow): never
+function capture(string $capture, string $gateway, string $peer, string $reverbAddress, string $ca, ?string $operationKind): never
 {
     $realtime = gatewayRequest($gateway, $peer, 'realtime', $ca)['data'];
     $host = (string) parse_url($realtime['url'], PHP_URL_HOST);
     $ws = new StreamWebSocketClient;
     $ws->connect(new WebSocketEndpoint($reverbAddress, 443, $host, '/app/'.rawurlencode($realtime['key']).'?protocol=7&client=orbit-proof&version=1', $ca), 10);
     $socket = null;
+    $subscribed = [];
     while ($ws->isConnected()) {
         foreach ($ws->receive(0.2) as $frame) {
             $event = $frame['event'];
@@ -78,13 +80,16 @@ function capture(string $capture, string $gateway, string $peer, string $reverbA
                 throw new RuntimeException('Reverb refused the subscription');
             } elseif (isset($frame['channel']) && ! str_starts_with($event, 'pusher')) {
                 $data = is_string($frame['data']) ? json_decode($frame['data'], true) : $frame['data'];
-                if ($follow !== null && isset($socket) && $event === 'operation.created'
-                    && ($data['data']['kind'] ?? null) === $follow && is_int($data['id'] ?? null)) {
-                    subscribe($ws, $gateway, $peer, $ca, $socket, 'private-operation.'.$data['id']);
-                }
                 file_put_contents($capture, json_encode([
                     'received_ms' => (int) (microtime(true) * 1000), 'channel' => $frame['channel'], 'event' => $event, 'data' => $data,
                 ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n", FILE_APPEND | LOCK_EX);
+                $id = $data['id'] ?? null;
+                if ($operationKind !== null && $event === 'operation.created' && $frame['channel'] === 'private-orbit'
+                    && ($data['data']['kind'] ?? null) === $operationKind && is_int($id) && $socket !== null && ! isset($subscribed[$id])) {
+                    $channel = 'private-operation.'.$id;
+                    subscribe($ws, $gateway, $peer, $ca, $socket, $channel);
+                    $subscribed[$id] = true;
+                }
             }
         }
     }

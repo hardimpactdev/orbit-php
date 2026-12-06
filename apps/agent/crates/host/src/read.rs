@@ -194,6 +194,20 @@ pub enum Read {
         #[serde(skip_serializing_if = "Option::is_none")]
         listing: Option<Listing>,
     },
+    /// The revision of a Node file and whether its exact ownership marker matches.
+    #[serde(rename = "present")]
+    OwnerLine {
+        /// Digest of the bytes checked for the marker.
+        sha256: String,
+        /// Numeric owner.
+        uid: u32,
+        /// Numeric group.
+        gid: u32,
+        /// Octal permission bits.
+        mode: String,
+        /// Whether the file holds exactly one marker of the requested kind.
+        owner_matches: bool,
+    },
     /// With `filesystem: true`: the type of the file system that holds the path, from `fstatfs`, such as `tmpfs`, or the
     /// magic number in hex for a type without a name here.
     #[serde(rename = "present")]
@@ -280,6 +294,12 @@ pub fn file_read(system: &impl System, input: &serde_json::Value) -> Result<Read
             return Err(fail());
         }
         return Ok(Read::Resolved { resolved_path });
+    }
+    if input.get("owner_line").is_some() {
+        if at.is_some() {
+            return Err(invalid("owner_line requires a Node path"));
+        }
+        return read_owner_line(system, &input);
     }
     if input.get("dotenv_keys").is_some() {
         #[derive(Deserialize)]
@@ -428,6 +448,57 @@ pub fn file_read(system: &impl System, input: &serde_json::Value) -> Result<Read
         None => read_node(system, &input.path, range.as_ref(), guard.as_ref(), false).map_err(sealed_failure("the Node read"))?,
     };
     seal(read, &key).map_err(sealed_failure("the seal"))
+}
+
+fn read_owner_line(system: &impl System, input: &serde_json::Value) -> Result<Read, Failure> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        path: String,
+        owner_line: String,
+    }
+    let Request { path, owner_line } = parse(input)?;
+    if !crate::bounded(&path) || owner_line.is_empty() || owner_line.len() > 128
+        || owner_line.chars().any(char::is_control)
+    {
+        return Err(invalid("owner_line requires a bounded path and one line"));
+    }
+    let failed = || Failure::new("file.read_guard_unmet", "the ownership marker could not be verified");
+    let entry = match crate::conditional::Entry::open(system, &path) {
+        Ok(entry) => entry,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Read::Absent),
+        Err(_) => return Err(failed()),
+    };
+    let Some((file, observed)) = crate::conditional::regular(&entry.path).map_err(|_| failed())? else {
+        return Ok(Read::Absent);
+    };
+    if observed.nlink() != 1 {
+        return Err(failed());
+    }
+    let file = stdfs::File::options()
+        .read(true)
+        .custom_flags(NOATIME)
+        .open(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .map_err(|_| failed())?;
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(SEALED_BOUND).map_err(|_| failed())?;
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| failed())?;
+    if bytes.len() > SEALED_BOUND || !stdfs::symlink_metadata(&entry.path)
+        .is_ok_and(|live| crate::conditional::same_revision(&observed, &live))
+    {
+        return Err(failed());
+    }
+    let key = owner_line.split_once('=').map_or(owner_line.as_str(), |(key, _)| key);
+    let lines = bytes.split(|byte| *byte == b'\n');
+    let mut claims = lines.filter(|line| line.starts_with(key.as_bytes()));
+    let owner_matches = claims.next() == Some(owner_line.as_bytes()) && claims.next().is_none();
+    Ok(Read::OwnerLine {
+        sha256: crate::sha256(&bytes),
+        uid: observed.uid(),
+        gid: observed.gid(),
+        mode: format!("{:04o}", observed.mode() & 0o7777),
+        owner_matches,
+    })
 }
 
 /// `bytes` from its first byte that is neither a space nor a tab.

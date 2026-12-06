@@ -779,6 +779,10 @@ With `state: "reverted"` and an absolute `unless_path` (feature `resolved.link.e
 
 On the Node, `file.read` runs no command. With `at`, the Node runs `incus file pull` ([file.read inside an instance](#fileread-inside-an-instance)).
 
+`owner_line` (feature `file.read.owner_line`) reads a bounded Node file through a parent with no symlinks. It answers the file revision and whether exactly one line of the requested marker kind matches. No file bytes appear in the answer. Unregister uses it to establish the ownership of a scheduled unit, script or callback, or a Process unit and its managed environment files.
+
+An absence order with `from_link: {sha256, uid, gid}` (feature `file.ensure.absent_link_revision`) removes the symlink only if its stored target and numeric owner match the observation. It never follows the link. An already absent path succeeds, and a replaced link or a regular file refuses. Pass the digest of the stored target text, including any relative components, as read by `file.read`.
+
 `resolve: true` (feature `file.read_resolve`) reads one existing host path without other options. It follows each symlink component and returns `{"state":"present","resolved_path":"/absolute/path"}`. An unresolved component fails the read.
 
 `ipv4.route.ensure` takes the bridge's `interface`, IPv4 `address` and `ifindex` for `bridge`, or the peer's `interface`, `ifindex` and `namespace` pin for `namespace_veth`. The latter requires the same owner as the pin. The route has numeric protocol 242 and a 32-bit metric derived from the supplied 64-digit lowercase hexadecimal owner. The action refuses competing routes at the same destination or a mismatched route's properties. A retried order can observe its exact existing route or confirm its absence. Keep the namespace and peer in place until their route and address cleanup settles.
@@ -2343,6 +2347,7 @@ An executor with the `host` family reports these features (`orbit_executor_host:
 | `file.ensure.link_guard` | `file.ensure` | `guard: {link_sha256, lock}` replaces an owned host symlink under the named publication lock. The old target must match the digest. The desired target is a no-op. |
 | `systemd.unit.read_at` | `systemd.unit.read` | `at`: the unit inside one running Incus instance, read as root through `incus exec` |
 | `systemd.unit.read_effective` | `systemd.unit.read` | `effective: true` reads one service, socket or timer's loaded paths, listener, running state and invocation |
+| `systemd.unit.read_unit_drop_ins` | `systemd.unit.read` | Effective reads include `unit_drop_in_paths`, which excludes type-wide drop-ins such as `service.d/` and keeps unit, template and prefix drop-ins. `drop_in_paths` reports every effective drop-in. |
 | `tcp.listen.read_at` | `tcp.listen.read` | `at` reads matching TCP listeners inside one running local guest |
 | `systemd.unit.restart_at` | `systemd.unit.restart` | `at`: the unit inside one running Incus instance, restarted as root through `incus exec` |
 | `systemd.unit.restart_reset_failed` | `systemd.unit.restart` | `reset_failed: true`: a `failed` unit is reset before its restart |
