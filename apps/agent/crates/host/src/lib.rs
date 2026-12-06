@@ -59,6 +59,8 @@ mod guest_conn_project;
 mod guest_conn_transport;
 mod guest_file_move;
 mod guest_check;
+mod guest_stage;
+pub use guest_stage::{guest_dir_stage, guest_file_write};
 pub use guest_check::{guest_output_read, guest_path_clear, guest_receipt_read};
 mod guest_dotenv_merge;
 mod guest_task;

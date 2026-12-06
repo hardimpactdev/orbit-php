@@ -270,7 +270,7 @@ Only the redacted tail reaches the Gateway, and the scratch is cleared after the
 - A command that ends without an exit code fails with `tasks.workspace_phase_failed`. A timeout, a signal and an out-of-memory kill end that way. The part table so far is kept.
 - A cancel stops the unit.
 
-A handoff check still runs through Swamp. So do setup steps, command deliverables, and a check command over 1,024 bytes or with a line break.
+A command over 1,024 bytes or with a line break runs from a script file the account writes in the scratch (`<unit>.sh`), with `/bin/bash -l`. Setup steps never reach a copy's check: the copy's seed ran them.
 
 ### Check an external group
 
@@ -308,7 +308,15 @@ The Project command and each command deliverable run in their own units, as in t
 
 Only a passed check is committed (`git.commit`) and pinned at `refs/orbit/check-operations/<operation>`. A failed check makes no commit. A cancel of a waiting check cancels its sync. A cancel or failure during a command stops its unit, and then the scratch is cleared.
 
-Setup steps, hosted CI, `fails_on_base` and commands over 1,024 bytes or with a line break still run through Swamp.
+A command deliverable with `fails_on_base` runs on the start tree first, then on the head:
+
+1. The start tree is exported once into the scratch. After a merge, the start tree is the start with the default head merged in.
+2. A folder for the deliverable is staged from it, with the copy's installed dependencies and the deliverable's `paths`.
+3. The command runs there in its own unit (`tc-b<i>`) for at most 600 s. Then the folder goes, and the head run follows.
+
+The deliverable passes only when the start run ended with an exit code other than 0, 126 or 127, as in Swamp. A start run killed by a signal has no exit code, so it ends the check with `tasks.workspace_phase_failed`; Swamp counted it as a reproduced failure. A missing start commit, an overlay that fails or a missing folder ends the check with `tasks.deliverable_invalid`. A start run without an exit code, or a dependency outside the copy, ends it with `tasks.workspace_phase_failed`. `git archive` leaves out paths that `export-ignore` names.
+
+A hosted CI check of a copy is refused before any row, as before. A handoff without a base, because the Project has no GitHub repository or no valid default branch, binds at admission and checks the tree as it is (`base: none`).
 
 The check's commit phase records the merge facts of the commit it wraps in the check's `merge_facts`. They are:
 

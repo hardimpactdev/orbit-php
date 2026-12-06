@@ -338,6 +338,8 @@ A handoff check is a dynamic plan (`tasks.check.r2`). PHP binds it once the chec
 3. It snapshots the tree, and decides.
 4. Only on a pass, it commits and pins the candidate. Then it clears the scratch.
 
+A `fails_on_base` deliverable first runs on the exported start tree, in a staged folder. A long command first gets its script file.
+
 The planner owns the pass decision and records it, with its reasons, as `engine.receipt_result`. PHP projects that decision and never decides pass again. An appended step keeps its own `budget_ms`. When the run stops, the planner is asked again and only stops a unit that may still run and clears the scratch.
 
 ## Task pull request plans

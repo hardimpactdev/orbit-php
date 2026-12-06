@@ -36,6 +36,12 @@ final readonly class RustTaskCheck
     /** What a handoff check adds: the base merge, the candidate commit and its pin. */
     private const array HandoffActions = ['git.merge', 'git.commit', 'git.ref.ensure'];
 
+    /** What `fails_on_base` and long commands add: the start tree, the staged base folder and the script file. */
+    private const array BaseActions = ['git.tree.export', 'guest.dir.stage', 'guest.file.write'];
+
+    /** The longest a `fails_on_base` run on the start tree takes, as Swamp's guest phase bounded it. */
+    private const int BaseSeconds = 600;
+
     /** The refs that record each check's candidate commit, as Swamp's commit-ref phase names them. */
     public const string CandidateRefs = 'refs/orbit/check-operations/';
 
@@ -51,17 +57,18 @@ final readonly class RustTaskCheck
     {
         $command = $intent['command'];
         if ($intent['phase'] !== TaskCheckKind::Baseline->value || $intent['setup'] !== [] || $intent['deliverables'] !== []
-            || $intent['check_name'] !== null || ! is_int($intent['check_id'])
-            // A longer or multi-line command goes through a script file: not yet on this path.
-            || ($command !== null && (! is_string($command) || $command === '' || strlen($command) > 1024 || preg_match('/[\r\n\0]/', $command) === 1))) {
+            || $intent['check_name'] !== null || ! is_int($intent['check_id']) || ! self::command($command, true)) {
             return null;
         }
+        // A long or multi-line command runs from a file the account writes in the scratch.
+        $long = is_string($command) && ! self::line($command);
         $node = $intent['node_id'];
         $workspace = $intent['workspace'];
         if (! is_int($node) || ! is_array($workspace) || ! is_array($runtime = $workspace['runtime'] ?? null)) {
             return null;
         }
-        if (! $this->plans->available('tasks.check', $node, self::Actions, [...self::Features, ...TaskSyncEngineFlow::GuestFeatures], owned: true)) {
+        if (! $this->plans->available('tasks.check', $node, $long ? [...self::Actions, 'guest.file.write'] : self::Actions,
+            [...self::Features, ...TaskSyncEngineFlow::GuestFeatures], owned: true)) {
             return null;
         }
         $facts = $this->plans->read($node, [
@@ -98,12 +105,19 @@ final readonly class RustTaskCheck
         ];
         $service = [...$runtime, 'generation' => $generation, 'token' => $token, 'unit' => 'tc-p-'.$token.'.service'];
         $invocation = static fn (string $step): array => ['step' => $step, 'field' => 'invocation', 'target' => 'invocation'];
+        if ($long) {
+            $steps['script-project'] = ['action' => 'guest.file.write', 'receipt_expect' => (object) [], 'input' => [
+                ...$agent, 'folder' => $scratch, 'name' => 'project.sh', 'content' => ['blob' => ['content' => $command]]]];
+        }
         if ($command !== null) {
             $steps += [
                 'launch-project' => ['action' => 'systemd.guest_service.start', 'receipt_expect' => (object) [], 'input' => [
                     'service' => $service, 'uid' => $uid, 'gid' => $gid, 'directory' => TaskInstanceWorkspace::Root,
-                    // The agent's own shell opens the output file, never systemd as root; stdin is empty.
-                    'argv' => ['/bin/bash', '-c', 'exec >"$0" 2>&1 </dev/null; exec /bin/bash -lc "$1"', $scratch.'/project.out', $command],
+                    // The agent's own shell opens the output file, never systemd as root; stdin is empty. The output path and the
+                    // command, or its file, are positional arguments of the constant script.
+                    'argv' => $long
+                        ? ['/bin/bash', '-c', 'exec >"$0" 2>&1 </dev/null; exec /bin/bash -l "$1"', $scratch.'/project.out', $scratch.'/project.sh']
+                        : ['/bin/bash', '-c', 'exec >"$0" 2>&1 </dev/null; exec /bin/bash -lc "$1"', $scratch.'/project.out', $command],
                     'seconds' => self::ProjectSeconds, 'environment' => self::environment($intent['ssr_port'] ?? null),
                 ]],
                 'observe-project' => [...$observe('systemd.guest_service.observe', ['service' => $service, 'wait_seconds' => 0]),
@@ -136,15 +150,16 @@ final readonly class RustTaskCheck
 
     /**
      * Whether a handoff check of a copy runs on the executor (`tasks.check.r2`): its base comes from a child `tasks.sync`, and the
-     * planner merges it, runs the Project command and each command deliverable, decides, and commits and pins only a passed check.
-     * Setup steps, hosted CI, `fails_on_base` and commands over 1,024 bytes or with a line break still run through Swamp.
+     * planner merges it, runs the Project command and each command deliverable (a `fails_on_base` one first on the start tree),
+     * decides, and commits and pins only a passed check. A handoff without a base (no GitHub repository or default branch) binds at
+     * admission and checks the tree as it is. Setup steps and hosted CI never reach a copy's check.
      *
      * @param  array<string,mixed>  $intent
      */
     public function handoffSupported(array $intent): bool
     {
         if ($intent['phase'] !== TaskCheckKind::Handoff->value || $intent['setup'] !== [] || $intent['check_name'] !== null
-            || ! is_int($intent['check_id']) || ! is_array($intent['copy_base'] ?? null) || ! self::line($intent['command'], true)) {
+            || ! is_int($intent['check_id']) || ! self::command($intent['command'], true)) {
             return false;
         }
         if (! is_array($intent['deliverables'])) {
@@ -152,13 +167,13 @@ final readonly class RustTaskCheck
         }
         foreach ($intent['deliverables'] as $item) {
             if (! is_array($item) || (($item['type'] ?? null) === 'command'
-                && (($item['fails_on_base'] ?? false) === true || ! self::line($item['command'] ?? null, false)))) {
+                && ! self::command($item['command'] ?? null, false))) {
                 return false;
             }
         }
         $node = $intent['node_id'];
 
-        return is_int($node) && $this->plans->available('tasks.check', $node, [...self::Actions, ...self::HandoffActions],
+        return is_int($node) && $this->plans->available('tasks.check', $node, [...self::Actions, ...self::HandoffActions, ...self::BaseActions],
             [...self::Features, ...TaskSyncEngineFlow::GuestFeatures], owned: true, revision: 2);
     }
 
@@ -185,9 +200,13 @@ final readonly class RustTaskCheck
         foreach ($deliverables as $index => $item) {
             if (is_array($item) && ($item['type'] ?? null) === 'command') {
                 $units['d'.$index] = self::unit($check, 'd'.$index);
+                if (($item['fails_on_base'] ?? false) === true) {
+                    $units['b'.$index] = self::unit($check, 'b'.$index);
+                }
             }
         }
-        $branch = ValidatedData::string(ValidatedData::object($intent['copy_base'])['default_branch'] ?? null);
+        $base = is_array($intent['copy_base'] ?? null) ? $intent['copy_base'] : null;
+        $branch = $base === null ? '' : ValidatedData::string($base['default_branch'] ?? null);
 
         return [
             'at' => ['instance' => $runtime], 'git_at' => ['instance' => $runtime, 'user' => 'agent'], 'uid' => $uid, 'gid' => $gid,
@@ -200,6 +219,7 @@ final readonly class RustTaskCheck
             'default_ref' => 'refs/remotes/origin/'.$branch, 'start' => is_string($intent['base']) ? $intent['base'] : '',
             'recorded_prefix' => self::CandidateRefs, 'pin_ref' => self::CandidateRefs.$operation,
             'handoff_gate' => $intent['handoff_gate'] === true, 'merge' => ($intent['base_state'] ?? null) === 'merged',
+            'base_seconds' => self::BaseSeconds,
         ];
     }
 
@@ -211,10 +231,16 @@ final readonly class RustTaskCheck
         return ['token' => $token, 'unit' => 'tc-'.$suffix.'-'.$token.'.service'];
     }
 
-    private static function line(mixed $command, bool $nullable): bool
+    /** A command that fits one argument: at most 1,024 bytes and one line. */
+    private static function line(string $command): bool
     {
-        return ($nullable && $command === null)
-            || (is_string($command) && $command !== '' && strlen($command) <= 1024 && preg_match('/[\r\n\0]/', $command) !== 1);
+        return strlen($command) <= 1024 && preg_match('/[\r\n\0]/', $command) !== 1;
+    }
+
+    /** A command the executor runs: non-empty, at most 32 KiB, no NUL; a long or multi-line one through its script file. */
+    private static function command(mixed $command, bool $nullable): bool
+    {
+        return ($nullable && $command === null) || (is_string($command) && $command !== '' && strlen($command) <= 32768 && ! str_contains($command, "\0"));
     }
 
     /**
@@ -384,9 +410,14 @@ final readonly class RustTaskCheck
         $tail = static fn (string $unit): string => is_string($output = $receipt('output-'.$unit)['output'] ?? null) ? $output : '';
         $evidence = is_array($decision['evidence'] ?? null) ? $decision['evidence'] : null;
         $commands = [];
+        $baseRuns = [];
         foreach (is_array($evidence['commands'] ?? null) ? $evidence['commands'] : [] as $id => $run) {
             if (is_array($run) && is_int($run['exit_code'] ?? null) && is_string($run['unit'] ?? null)) {
                 $commands[(string) $id] = ['exit_code' => $run['exit_code'], 'output' => $tail($run['unit'])];
+                if (is_string($run['base_unit'] ?? null)) {
+                    $baseRuns[(string) $id] = ['base_started' => $run['base_started'] === true, 'base_exit_code' => is_int($run['base_exit_code'] ?? null) ? $run['base_exit_code'] : null,
+                        'base_output' => $tail($run['base_unit'])];
+                }
             }
         }
         $deliverables = [];
@@ -399,7 +430,12 @@ final readonly class RustTaskCheck
         $failed = array_values(array_filter(is_array($decision['failed_deliverables'] ?? null) ? $decision['failed_deliverables'] : [], 'is_string'));
         $outcome = is_string($decision['outcome'] ?? null) ? $decision['outcome'] : 'failed';
         $cause = $failed === [] ? '' : 'deliverable'.(count($failed) > 1 ? 's ' : ' ').implode(', ', $failed).' did not pass';
-        $evidence = $evidence === null ? null : [...$evidence, 'commands' => $commands];
+        // The evidence keeps each command's exit and output, and for `fails_on_base` its run on the start tree, as Swamp's did.
+        $runs = [];
+        foreach ($commands as $id => $run) {
+            $runs[$id] = [...$run, ...($baseRuns[$id] ?? [])];
+        }
+        $evidence = $evidence === null ? null : [...$evidence, 'commands' => $runs];
 
         return [...$times, 'status' => 'succeeded', 'result' => [...$fields,
             'outcome' => $outcome, 'exit_code' => $decision['exit_code'] ?? null,

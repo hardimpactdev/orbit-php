@@ -434,6 +434,21 @@ it('never passes a handoff check whose planner decided it failed, and names the 
         ->and($result['output'])->toEndWith("    Last lines of test:\n      assertion failed\nTask check FAILED: deliverable test did not pass");
 });
 
+it('keeps a fails_on_base run on the start tree in the evidence of a handoff check', function (): void {
+    $head = str_repeat('a', 40);
+    $operation = executorHandoffCheck(['outcome' => 'passed', 'exit_code' => 0, 'failed_deliverables' => [],
+        'deliverables' => [['id' => 'bug', 'outcome' => 'passed', 'failures' => []]],
+        'head_before' => $head, 'tree_before' => $head, 'head' => $head, 'tree' => $head, 'changed_paths' => [],
+        'evidence' => ['start' => $head, 'diff' => [], 'commands' => ['bug' => ['exit_code' => 0, 'unit' => 'd0', 'base_started' => true, 'base_exit_code' => 1, 'base_unit' => 'b0']]],
+        'handed_off_head' => $head, 'handed_off_tree' => $head, 'commit' => str_repeat('c', 40), 'merge' => null],
+        outputs: ['output-d0' => ['state' => 'present', 'output' => 'ok'], 'output-b0' => ['state' => 'present', 'output' => "1 failed\n"]]);
+
+    app(TaskCheckProjection::class)->applyReceipt($operation);
+
+    expect($operation->refresh()->result['evidence']['commands']['bug'])
+        ->toBe(['exit_code' => 0, 'output' => 'ok', 'base_started' => true, 'base_exit_code' => 1, 'base_output' => "1 failed\n"]);
+});
+
 it('fails a handoff check on a merge conflict with the conflicting paths', function (): void {
     $operation = executorHandoffCheck(['error_code' => 'tasks.check_conflict', 'conflicting_paths' => ['app/A.php'], 'conflicting_more' => 0], 'failed');
 
