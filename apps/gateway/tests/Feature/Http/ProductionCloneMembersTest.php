@@ -169,6 +169,23 @@ it('rolls back member records when the executor cannot run the plan', function (
         ->and(Operation::query()->where('kind', 'instance.clone')->exists())->toBeFalse();
 })->with(['HTTP destination feature' => [false, true], 'MCP destination feature' => [true, true], 'old Rust worker' => [false, false]]);
 
+it('uses Swamp for member clones when Rust admission is switched off', function (string $setting, string|array $value): void {
+    [$candidate, , $body, $plan] = productionCloneMembersFixture();
+    config([$setting => $value]);
+
+    $id = $this->postJson("/api/v1/instances/{$candidate->id}/clone", $body)->assertAccepted()->json('data.id');
+    $operation = Operation::query()->findOrFail($id);
+    expect($plan->count())->toBe(0)
+        ->and($operation->input)->not->toHaveKey('rust_clone')
+        ->and($operation->state)->toHaveKey('swamp_start')
+        ->and($operation->input['members'])->toHaveCount(1)
+        ->and($operation->input['schedule_members'])->toHaveCount(1);
+})->with([
+    'Instance family disabled' => ['orbit.rust_families', ''],
+    'clone receipt plan disabled' => ['orbit.rust_receipt_plans', []],
+    'operator exclusion rollback' => ['orbit.rust_excluded_operations', 'instance.clone'],
+]);
+
 it('keeps the existing Swamp plan when the clone contains a Docker Process', function (): void {
     [$candidate, , $body, $plan] = productionCloneMembersFixture(runtime: 'docker');
     $id = $this->postJson("/api/v1/instances/{$candidate->id}/clone", $body)->assertAccepted()->json('data.id');

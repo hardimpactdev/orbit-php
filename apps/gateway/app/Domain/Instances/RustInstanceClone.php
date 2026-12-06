@@ -37,6 +37,10 @@ final readonly class RustInstanceClone
      */
     public function capture(Instance $candidate, Instance $target, array $input): ?array
     {
+        if (! RustInstanceAdmission::selected('instance:clone')
+            || ! in_array(self::Kind, config()->array('orbit.rust_receipt_plans'), true)) {
+            return null;
+        }
         // Unported source shapes and member runtimes keep their current path.
         if (! ($candidate->placedOnAppDev() || $candidate->placedOnAppProd())
             || isset(ValidatedData::object($input['candidate'])['container'])
@@ -47,9 +51,7 @@ final readonly class RustInstanceClone
             || ($members = $this->members->capture($input)) === null) {
             return null;
         }
-        if ($members === [] && (! RustInstanceAdmission::selected('instance:clone')
-            || ! in_array(self::Kind, config()->array('orbit.rust_receipt_plans'), true)
-            || ! $this->worker->supportsLocalPlan(self::Kind.'.r1'))) {
+        if ($members === [] && ! $this->worker->supportsLocalPlan(self::Kind.'.r1')) {
             return null;
         }
         $candidateApplication = ApplicationDirectory::resolve($candidate->checkout_path, $candidate->root ?? $candidate->project->root);
@@ -66,8 +68,7 @@ final readonly class RustInstanceClone
         if (collect($observations)->except('profile-0')->contains(fn (array $seen): bool => ($seen['state'] ?? null) !== 'absent')) {
             return null;
         }
-        if ($members !== [] && (! in_array(self::Kind, config()->array('orbit.rust_receipt_plans'), true)
-            || ! $this->worker->supportsLocalPlan(self::MemberPlan))) {
+        if ($members !== [] && ! $this->worker->supportsLocalPlan(self::MemberPlan)) {
             throw self::executorUnavailable('The Gateway cannot bind its clone member plan.');
         }
         $context = $this->contexts->resolveForClone($target, true);
