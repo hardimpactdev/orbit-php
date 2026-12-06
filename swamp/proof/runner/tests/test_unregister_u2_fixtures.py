@@ -36,6 +36,17 @@ class UnregisterU2FixtureTest(unittest.TestCase):
         evidence = json.loads(run.evidence_text.call_args.args[1])
         self.assertEqual(evidence, {'status': 0, 'code': None, 'seconds': 240.0})
 
+    def test_cluster_activate_classifies_curl_timeout(self):
+        run = SimpleNamespace(evidence_text=Mock())
+        failure = RuntimeError('curl POST /api/v1/clusters/9/activate: exit 28: no response')
+        with (
+            patch.object(fixtures.fleet, 'outer_ca', return_value='/tmp/proof-ca'),
+            patch.object(fixtures.api_call, 'curl', side_effect=failure),
+            self.assertRaisesRegex(steps.Infra, 'blocked: cluster activate'),
+        ):
+            fixtures.unregister_route_cluster_activate(run, {'cluster': 9})
+        self.assertEqual(json.loads(run.evidence_text.call_args.args[1])['status'], 0)
+
     def test_history_updates_only_the_product_route_and_its_checkout(self):
         answer = subprocess.CompletedProcess(['sqlite3'], 0, '[{"id":42}]', '')
         run = SimpleNamespace(fleet=SimpleNamespace(sh=Mock(return_value=answer)))

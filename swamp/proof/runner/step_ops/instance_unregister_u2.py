@@ -4,6 +4,8 @@ import json
 import re
 import secrets
 import shlex
+import subprocess
+import time
 
 import api_call
 import fleet
@@ -65,8 +67,17 @@ def unregister_route_checkout(run, args):
 def unregister_route_cluster_activate(run, args):
     """Use the product activation path and keep only its status and diagnostic code."""
     cluster = fixture_id(args['cluster'])
-    status, _, reply, seconds = api_call.curl(f'https://{fleet.NESTED_GATEWAY}', fleet.outer_ca(),
-                                            'POST', f'/api/v1/clusters/{cluster}/activate', timeout=240)
+    path = f'/api/v1/clusters/{cluster}/activate'
+    started = time.monotonic()
+    try:
+        status, _, reply, seconds = api_call.curl(f'https://{fleet.NESTED_GATEWAY}', fleet.outer_ca(),
+                                                'POST', path, timeout=240)
+    except subprocess.TimeoutExpired:
+        status, reply, seconds = 0, '', round(time.monotonic() - started, 3)
+    except RuntimeError as error:
+        if not str(error).startswith(f'curl POST {path}: exit 28:'):
+            raise steps.Infra('Cluster activation request failed before a reply') from None
+        status, reply, seconds = 0, '', round(time.monotonic() - started, 3)
     code = (api_call.parse(reply) or {}).get('error', {}).get('code')
     run.evidence_text('unregister-cluster-activate.json', json.dumps({'status': status, 'code': code, 'seconds': seconds}))
     if status == 0:
