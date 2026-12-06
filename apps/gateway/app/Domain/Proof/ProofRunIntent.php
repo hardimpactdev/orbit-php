@@ -306,7 +306,7 @@ final readonly class ProofRunIntent
         $copies = app(ProofCopies::class);
         $placeRead = $copies->read();
         // A proof with no free place or no Node task capacity waits BEFORE fallible source reads; the transaction counts again under the Node lock.
-        $initialPlaces = $this->capPlacesByNodeCapacity($copies->places($project, $placeRead));
+        $initialPlaces = $copies->admissible($project, $placeRead);
         if ($initialPlaces === []) {
             // It waits either way. While a proof works, that proof is the wait to report, whatever the place count (docs/cli/proof/run.mmd).
             DB::transaction(static function () use (&$waitStep): void {
@@ -325,7 +325,7 @@ final readonly class ProofRunIntent
                 $waitStep = ProofCopies::WaitStep;
                 // Counted again under the lock, on the Nodes whose ID map was read, capped by each Node's tasks-in-motion limit.
                 $rawPlaces = array_intersect_key($copies->places($project, $placeRead), $read['hosts']);
-                $places = $this->capPlacesByNodeCapacity($rawPlaces);
+                $places = ProofCopies::capByNodeCapacity($rawPlaces);
                 if ($places === []) {
                     throw new TaskCapacityException(TaskWait::Capacity, 'Waiting for a free CI place on a CI Node.');
                 }
@@ -360,33 +360,6 @@ final readonly class ProofRunIntent
                 $this->recordRuns($proof, $current, $intent, $runs, $batches);
             });
         });
-    }
-
-    /**
-     * @param  array<int, int>  $rawPlaces
-     * @return array<int, int>
-     */
-    private function capPlacesByNodeCapacity(array $rawPlaces): array
-    {
-        if ($rawPlaces === []) {
-            return [];
-        }
-        $warmTakeable = app(ProofWarmPool::class)->takeable();
-        $placeNodes = Node::query()->findMany(array_keys($rawPlaces))->keyBy('id');
-        $places = [];
-        foreach ($rawPlaces as $nodeId => $slots) {
-            $node = $placeNodes->get($nodeId);
-            if (! $node instanceof Node) {
-                continue;
-            }
-            $room = max(0, TaskNodeCapacity::limit($node) - TaskNodeCapacity::inMotion($nodeId)) + ($warmTakeable[$nodeId] ?? 0);
-            $usable = min($slots, $room);
-            if ($usable > 0) {
-                $places[$nodeId] = $usable;
-            }
-        }
-
-        return $places;
     }
 
     private function assertExecutionEnabled(): void

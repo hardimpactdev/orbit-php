@@ -26,14 +26,26 @@ Each CI Node renders one frame displaying:
 
 Below the frames, the view lists running and queued self-hosted jobs. It also shows 48-hour per-runner statistics: job count, failures, median queue wait, median run time, and total busy seconds.
 
+### Free places
+
+A free place is a place that a new proof can take on the Node now. The view counts it as [`proof:run`](/cli/proof/run#the-run) does at admission. The place is unused: no busy runner's job and no proof copy holds it. The Node must also pass each of these limits:
+
+- It holds the proof default's current seed.
+- Its runner state is fresh.
+- Its available memory holds one more copy.
+- It has room under its tasks-in-motion limit (`tasks_max`).
+
+A Node with `tasks_max` 0 therefore shows no free place, whatever its `ci.places`.
+
 ## Where each value comes from
 
-The view combines four read-only sources:
+The view combines five read-only sources:
 
 | Value | Source | Freshness |
 | --- | --- | --- |
 | Runner state, service, busy flag, version | `ci-runner` [state timer](/reference/node-provisioning#runner-state-for-the-runner-view) -> node exporter -> Prometheus -> Gateway | Timer writes every 15s, Prometheus scrapes every 10s, Gateway caches 10s (stale >60s) |
 | Proof copies | Gateway Instance records owned by active [proof](/cli/proof/run) task groups | Live per request |
+| Available memory (for free places) | node exporter `MemAvailable` -> Prometheus -> Gateway | Gateway caches 10s |
 | CPU pressure, memory, disk | Latest [Node agent](/reference/node-agent#facts) metrics snapshot | Reported every 60s (`possibly_outdated` when offline) |
 | Self-hosted Actions jobs | GitHub Actions API via the [GitHub App](/reference/github-app) (`actions: read`, `exclude_pull_requests=true`) | Cached 60s across all viewers |
 

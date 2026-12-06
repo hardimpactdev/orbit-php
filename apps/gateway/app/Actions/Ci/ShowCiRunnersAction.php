@@ -20,13 +20,18 @@ use App\Data\Nodes\NodeCiData;
 use App\Domain\NodeFacts\NodeFactKind;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Nodes\Storage\NodeSettingsNormalizer;
+use App\Domain\Proof\ProofCopies;
 use App\Domain\Proof\ProofCopyHosts;
+use App\Domain\Proof\ProofSettings;
 use App\Domain\Shared\LifecycleStatus;
 use App\Infrastructure\GitHub\GitHubActionsJobs;
 use App\Infrastructure\Metrics\PrometheusCiRunnerStates;
+use App\Infrastructure\Metrics\PrometheusMemAvailable;
 use App\Models\Node;
 use App\Models\NodeFact;
+use App\Models\Project;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * The CI runner view (docs/reference/ci-runner-view.md): each CI Node's places, resources and runners, and the self-hosted jobs of
@@ -34,9 +39,13 @@ use Carbon\CarbonImmutable;
  * snapshot and jobs from GitHub, each through its own cache. A source that cannot answer marks its part and fails nothing.
  *
  * @phpstan-import-type CiNodeRunnerStates from PrometheusCiRunnerStates
+ * @phpstan-import-type ProofPlaceReads from ProofCopies
  */
 final readonly class ShowCiRunnersAction
 {
+    /** The cache key of the Nodes' available memory, which the view reads at most once in PrometheusCiRunnerStates::CacheSeconds. */
+    private const string MemoryCacheKey = 'orbit:ci-runners:memory';
+
     /** A runner state reading older than this is stale. */
     public const int StaleSeconds = 60;
 
@@ -45,6 +54,9 @@ final readonly class ShowCiRunnersAction
 
     public function __construct(
         private PrometheusCiRunnerStates $states,
+        private PrometheusMemAvailable $memory,
+        private ProofCopies $copies,
+        private ProofSettings $proofSettings,
         private GitHubActionsJobs $github,
         private ShowNodeMetricsAction $metrics,
         private NodeSettingsNormalizer $settings,
@@ -57,6 +69,8 @@ final readonly class ShowCiRunnersAction
             ->orderBy('name')->get();
         $jobs = $this->github->read();
         $states = $nodes->isEmpty() ? [] : $this->states->states();
+        // The places a proof can take, counted by proof:run's own rule from the same runner states and the Nodes' available memory.
+        $admissible = $nodes->isEmpty() ? [] : $this->admissible(['states' => $states, 'memory' => $this->memory()]);
         $copies = $this->proofCopies($nodes->map(static fn (Node $node): int => $node->id)->all());
         $facts = NodeFact::query()->whereIn('node_id', $nodes->modelKeys())->where('kind', NodeFactKind::Metrics)->get()->keyBy('node_id');
 
@@ -71,7 +85,7 @@ final readonly class ShowCiRunnersAction
             $views[] = new CiNodeData(
                 node_id: $node->id,
                 node_name: $node->name,
-                places: self::places($node, $this->settings->fromStored($node->settings)?->ci(), $busy, count($own)),
+                places: self::places($node, $this->settings->fromStored($node->settings)?->ci(), $busy, count($own), $admissible[$node->id] ?? 0),
                 proof_copies: $own,
                 resources: $fact instanceof NodeFact ? $this->resources($node, $fact) : null,
                 runner_state: $this->runnerState($state, $now),
@@ -164,11 +178,50 @@ final readonly class ShowCiRunnersAction
         );
     }
 
-    /** The Node's `ci` setting counts its places; ProofCopyHosts holds the rule of the free ones. */
-    private static function places(Node $node, ?NodeCiData $ci, int $busyRunners, int $proofCopies): CiPlacesData
+    /**
+     * The Node's `ci` setting counts its places. Its free places are those a proof can take now: ProofCopyHosts::freePlaces, no more
+     * than proof:run's own count on the Node (`$admissible`), which also needs the default's current seed, a fresh runner state, the
+     * memory for a copy and room under the Node's tasks-in-motion limit.
+     */
+    private static function places(Node $node, ?NodeCiData $ci, int $busyRunners, int $proofCopies, int $admissible): CiPlacesData
     {
         return new CiPlacesData($ci?->places, $ci?->proof_only === true, ProofCopyHosts::runnerJobs($ci, $busyRunners), $proofCopies,
-            $ci === null ? null : ProofCopyHosts::freePlaces($node, $ci, $busyRunners, $proofCopies));
+            $ci === null ? null : min(ProofCopyHosts::freePlaces($node, $ci, $busyRunners, $proofCopies), $admissible));
+    }
+
+    /**
+     * Each Node's available memory, cached like the runner states so that the viewers of the same ten seconds share one read. A failed
+     * read is not cached. proof:run itself reads it uncached.
+     *
+     * @return array<string, int>|null
+     */
+    private function memory(): ?array
+    {
+        $memory = Cache::get(self::MemoryCacheKey);
+        if (is_array($memory)) {
+            /** @var array<string, int> $memory */
+            return $memory;
+        }
+        $memory = $this->memory->bytes();
+        if ($memory !== null) {
+            Cache::put(self::MemoryCacheKey, $memory, PrometheusCiRunnerStates::CacheSeconds);
+        }
+
+        return $memory;
+    }
+
+    /**
+     * The places a new proof can take on each Node (ProofCopies::admissible), none while the proof Project is missing or does not run
+     * its proofs in copies.
+     *
+     * @param  ProofPlaceReads  $read
+     * @return array<int, int>
+     */
+    private function admissible(array $read): array
+    {
+        $project = Project::query()->find($this->proofSettings->projectId());
+
+        return $project instanceof Project && ProofCopies::runs($project) ? $this->copies->admissible($project, $read) : [];
     }
 
     /** @param list<int> $values */

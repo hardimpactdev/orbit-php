@@ -79,6 +79,48 @@ final readonly class ProofCopies
     }
 
     /**
+     * The CI places a proof can take now on each Node, by Node id, Nodes without one left out: the places of places(), each capped by
+     * the Node's tasks-in-motion room (TaskNodeCapacity) plus its takeable warm copies, which already count as in motion. Admission
+     * places one copy in each, and the runner view's `free` shows no more than this (docs/reference/ci-runner-view.md).
+     *
+     * @param  ProofPlaceReads  $read
+     * @return array<int, int>
+     */
+    public function admissible(Project $project, array $read): array
+    {
+        return self::capByNodeCapacity($this->places($project, $read));
+    }
+
+    /**
+     * Caps each Node's places by its tasks-in-motion room plus its takeable warm copies; Nodes left with none are left out.
+     *
+     * @param  array<int, int>  $rawPlaces
+     * @return array<int, int>
+     */
+    public static function capByNodeCapacity(array $rawPlaces): array
+    {
+        if ($rawPlaces === []) {
+            return [];
+        }
+        $warmTakeable = app(ProofWarmPool::class)->takeable();
+        $placeNodes = Node::query()->findMany(array_keys($rawPlaces))->keyBy('id');
+        $places = [];
+        foreach ($rawPlaces as $nodeId => $slots) {
+            $node = $placeNodes->get($nodeId);
+            if (! $node instanceof Node) {
+                continue;
+            }
+            $room = max(0, TaskNodeCapacity::limit($node) - TaskNodeCapacity::inMotion($nodeId)) + ($warmTakeable[$nodeId] ?? 0);
+            $usable = min($slots, $room);
+            if ($usable > 0) {
+                $places[$nodeId] = $usable;
+            }
+        }
+
+        return $places;
+    }
+
+    /**
      * The free CI places for a new copy on each Node, by Node id, Nodes without one left out. A Node counts when it holds the
      * default's current seed: the default's own Node holds it. Its places are its free CI places
      * (ProofCopyHosts::freePlaces), and no more than its available memory holds copy peaks. A Node without a fresh runner state or a

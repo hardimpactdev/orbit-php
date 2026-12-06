@@ -115,8 +115,8 @@ final readonly class ProofCopyHosts
 
     /**
      * The Node's free CI places (docs/cli/proof/run.mdx#the-run): its `ci.places` minus its busy runners minus the proof copies already
-     * on it, of any proof, and the warm copies. A task copy takes no place. None on a Node that takes no proof copies (takesCopies). The runner view shows this
-     * count, and proof:run places one copy in each.
+     * on it, of any proof, and the warm copies. A task copy takes no place. None on a Node that takes no proof copies (takesCopies). proof:run
+     * counts these and then its other limits (ProofCopies::admissible); the runner view shows no more than that count.
      */
     public static function freePlaces(Node $node, NodeCiData $ci, int $busyRunners, int $proofCopies): int
     {
