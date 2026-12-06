@@ -302,24 +302,22 @@ final readonly class RustMetricsExporterRemoval
     private function withdrawRules(Node $member, Node $metrics, array $live, array &$residue): array
     {
         $rules = [
-            $this->firewall->metricsExporter($member, $metrics), $this->firewall->metricsCadvisor($member, $metrics),
-            $this->firewall->metricsService($member, $metrics, 'fpm', true), $this->firewall->metricsService($member, $metrics, 'fpm', false),
-            $this->firewall->metricsService($member, $metrics, 'caddy', true), $this->firewall->metricsService($member, $metrics, 'caddy', false),
+            ...$this->firewall->metricsExporterAllows($member, $metrics),
+            $this->firewall->metricsService($member, $metrics, 'fpm', false),
+            $this->firewall->metricsService($member, $metrics, 'caddy', false),
         ];
         $steps = [];
         $tagged = RouteExecutionProof::objects($live['firewall']['rules']);
         foreach ($rules as $index => $rule) {
-            $shape = $rule->shape;
-            $tuple = ['route' => false, 'action' => $shape->action, 'source' => $shape->source, 'destination' => $shape->destination,
-                'interface_in' => $shape->inInterface, 'port' => $shape->port, 'protocol' => $shape->protocol, 'comment' => $shape->comment];
+            $tuple = $rule->executorTuple();
             foreach ($tagged as $row) {
-                if (($row['comment'] ?? null) !== $shape->comment) {
+                if (($row['comment'] ?? null) !== $rule->shape->comment) {
                     continue;
                 }
                 if (count($row) === count($tuple) && array_all($tuple, static fn (mixed $value, string $key): bool => ($row[$key] ?? null) === $value)) {
                     $steps['withdraw-allow-'.$index] = self::step('ufw.ensure_rule', [...$tuple, 'ensure' => 'absent']);
                 } else {
-                    $residue[] = ['rule' => $shape->comment, 'reason' => 'rule_tuple_differs'];
+                    $residue[] = ['rule' => $rule->shape->comment, 'reason' => 'rule_tuple_differs'];
                 }
             }
         }

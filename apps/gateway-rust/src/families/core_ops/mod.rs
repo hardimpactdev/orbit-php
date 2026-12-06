@@ -1,3 +1,4 @@
+pub(crate) mod analytics_disable;
 pub(crate) mod analytics_http;
 pub(crate) mod analytics_update;
 pub(crate) mod metrics_credential_admission;
@@ -21,7 +22,6 @@ pub(crate) mod schedule_install;
 pub(crate) mod schedule_run;
 mod vault_catalog;
 pub(crate) mod vault_public;
-mod vault_retention;
 pub(crate) mod websocket_admission;
 
 #[cfg(test)]
@@ -38,6 +38,10 @@ use crate::{firewall, firewall_deny, firewall_list, firewall_remove, route_creat
 pub(crate) fn register(routing: &mut Routing) {
     routing.api(|route| {
         route.post("/v1/analytics/update", analytics_http::update);
+        route.delete(
+            "/v1/instances/{instance}/analytics",
+            analytics_disable::disable,
+        );
         route.post("/v1/nodes/{node}/firewall-rules/allow", firewall::allow);
         route.post("/v1/nodes/{node}/firewall-rules/deny", firewall_deny::deny);
         route.post(
@@ -85,15 +89,6 @@ pub(crate) fn trace_websocket_queries() {
     if std::env::var_os("SPIKE_TRACE_WEBSOCKET_ROTATE_SQL").is_some() {
         websocket_admission::trace_rotate_queries();
     }
-}
-
-pub(crate) fn register_analytics_disable(routing: &mut Routing) {
-    routing.api(|route| {
-        route.post(
-            "/v1/analytics-disable-r2",
-            crate::analytics_disable_r2::admit,
-        );
-    });
 }
 
 pub(crate) fn register_vault(routing: &mut Routing) {
@@ -184,7 +179,7 @@ pub(super) const ENGINE_HANDLERS: &[super::EngineHandler] = &[
     super::EngineHandler {
         supports: |kind| {
             matches!(kind, "firewall.allow" | "firewall.deny" | "firewall.remove")
-                || crate::route_engine::for_kind(kind)
+                || crate::route_engine::route_kind(kind)
                 || host_control(kind)
         },
         advance: |id, deadline| Box::pin(crate::engine::advance_core(id, deadline)),

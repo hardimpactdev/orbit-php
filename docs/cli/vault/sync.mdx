@@ -5,10 +5,12 @@ description: "Publish changes now. The run also recreates published items that a
 ---
 
 ```bash
-orbit vault:sync [--idempotency-key=KEY] [--json]
+orbit vault:sync [--confirm-deletes] [--idempotency-key=KEY] [--json]
 ```
 
 Use `--idempotency-key=KEY` to retry the same Operation admission after a lost response.
+
+Use `--confirm-deletes` to apply the removals the last sync held as a mass delete (`vault.mass_delete_held`). It applies only the sources that sync listed. A removal added since is held again.
 
 The output is the [status](/cli/vault/status). The scheduler runs the same reconcile every minute, so this command is needed only to see the result at once. When a change failed, the Gateway returns `vault.sync_failed` and the command exits with a failure.
 

@@ -356,6 +356,7 @@ final readonly class InstanceContainer
         $clone = $runtime->t3_port === null ? null : $this->clone($instance, $runtime, $gateway, $url, $proxy, $ownProxy);
         ['vite' => $vitePort, 'server' => $devServerPort] = app(ContainerProcesses::class)->ports($instance);
         $webConfig = $this->webConfig($instance, $runtime);
+        $innerVolume = $runtime->inner_volume === null ? null : app(NestedFleetInnerVolume::class)->intent($runtime->node_id, $runtime->inner_volume);
 
         return [
             'instance_id' => $instance->id, 'project' => $runtime->incus_project, 'name' => $runtime->container_name,
@@ -372,7 +373,7 @@ final readonly class InstanceContainer
             ...($runtime->incus_project === InstancePlacement::NestedProject
                 ? ['allowed_devices' => $this->allowedDevices($instance, $runtime), 'club_key' => NestedFleetClubKey::intent()] : []),
             // Only a runtime that records an inner volume names it; absent, every step keeps the directory pool of Instance 2454.
-            ...(NestedFleetInnerVolume::intent($runtime) === null ? [] : ['inner_volume' => NestedFleetInnerVolume::intent($runtime)]),
+            ...($innerVolume === null ? [] : ['inner_volume' => $innerVolume]),
             // The proof default's seed that a CI Node holds: its retake keeps it as the base of the next seed copy.
             ...(($base = app(ProofSeeds::class)->base($instance, $runtime)) === null ? [] : ['seed_base' => $base]),
             // The proof default's deployment holds its seed before it retakes it, so no seed copy pushes it meanwhile.

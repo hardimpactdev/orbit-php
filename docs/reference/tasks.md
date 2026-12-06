@@ -451,6 +451,8 @@ Publication targets the Project's default branch and verifies the candidate desc
 
 The optional [signed publication path](/reference/gateway-engine#task-publication-receipt-plan) takes a running copy with a passed check, a stable default head and an existing open draft whose title and normalized body already match. When the checked copy adds docs waiver lines, the same Operation continues through the standard publish workflow before issuing any write grant. Orbit refuses changes under `.github/workflows/` with `tasks.publish_workflow_change` and the changed paths. The push checks the admitted default head. Settlement checks the same draft and its pushed head.
 
+The signed path seals its push grant to the copy Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). A Node without one keeps the standard publish.
+
 ### Published work of a copy
 
 `task-copy-base` reports whether the copy's commits are already included in the updated default branch.

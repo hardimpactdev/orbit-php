@@ -1,17 +1,15 @@
 sequenceDiagram
-  %% Target design: ADR 0244 task, DECISIONS R1 (--keep-items is record-only), R2-R4, swamp-vault-design. Same shape as tool.remove. docs/reference/vaultwarden.md.
-  %% Tightened: flow-tighten 2026-11-02, rule 22 (plain pinned CLI primitives, native fan-out, vault-backed credentials and native end check).
+  %% Target design: ADR 0244 task, DECISIONS R1 (--keep-items is record-only), R2-R4. docs/reference/vaultwarden.md#tear-down.
+  %% Engine flow (phase 1): the Gateway's own Rust engine worker runs the deleting teardown with the pinned Bitwarden CLI (plan vault.teardown.r1); no executor order and no Node target. Without the CLI or the plan, 409 vault.worker_unavailable before anything is recorded. No Swamp path.
   %% status: draft
   %% command: vault:destroy
   %% kind: vault.teardown
   autonumber
   %% lane CLI icon=terminal pill=caller tone=gray
-  %% lane GW icon=gateway pill=intent tone=blue
-  %% lane SW icon=workflow pill=executes tone=green
+  %% lane GW icon=gateway pill=executes tone=blue
   %% lane VW icon=server pill=target tone=purple
   participant CLI as CLI / MCP<br/>orbit · MCP tools
-  participant GW as Gateway<br/>Laravel API
-  participant SW as Swamp<br/>serve on Node 209
+  participant GW as Gateway<br/>Rust engine worker
   participant VW as Vaultwarden<br/>vault.orbit Route
   CLI->>GW: vault:destroy
   %%> Command:
@@ -21,78 +19,55 @@ sequenceDiagram
   %%> - in a terminal the CLI asks a default-No question; without a terminal, or with `--json`, `--yes` is required
   Note over GW: Validate, lock the vault<br/>task #5169 · 14 items
   %%> Requirements:
-  %%> - the `vault` extension is on and Vaultwarden is set up, else `vault.not_configured`
-  %%> - no other setup, sync or destruction runs, else `vault.sync_busy`
-  %%> Decides:
-  %%> - whether the published items must leave Vaultwarden, or only the setup goes
+  %%> - the `vault` extension is on (`extension.disabled`) and Vaultwarden is set up (`vault.not_configured`)
+  %%> - the body is empty, `{}` or `{"keep_items": true|false}` (`validation.failed`)
+  %%> - no other setup, sync or teardown runs (`vault.sync_busy`)
   opt --keep-items
     Note over GW: Delete setup and ledger<br/>R1: no run, items stay
     %%> Result:
-    %%> - the stored account, organization, collection and publishing ledger are deleted
+    %%> - the stored account, organization, collection and publishing ledger are deleted in one transaction
     %%> - the items stay in Vaultwarden; a later setup on the same collection can adopt them
-    %%> - no Swamp run starts (R1); Vaultwarden is not contacted
+    %%> - Vaultwarden is not contacted; the task succeeds at once with `backend: absent`
     GW-->>CLI: Destroyed<br/>items kept in Vaultwarden
     %%> What you get:
-    %%> - the final result at once; the command ends here without the deletion flow below
+    %%> - the final result at once; the command ends here without the flow below
   end
-  GW->>SW: Start run, full intent<br/>operation-vault-teardown
-  %%> When:
-  %%> - without `--keep-items`; the opt-in path above has already returned
+  Note over GW: Check, seal the setup
+  %%> Requirements:
+  %%> - the engine worker advertises `vault.teardown.r1` and runs the pinned CLI; otherwise `vault.worker_unavailable` (409, `details.reason`) before anything is recorded
   %%> What it does:
-  %%> - pushes the account secrets to the Swamp vault as `vault-teardown-5169` after commit (R3), then starts one Swamp run on serve (Node 209)
-  %%> Inputs:
-  %%> - the setup and the ledger of published item IDs and sources, and the vault key names
+  %%> - records the task with the stored setup and the ledger in a snapshot encrypted with the application key
   GW-->>CLI: 202 Accepted<br/>task #5169
   %%> What you get:
-  %%> - the task number, at once
+  %%> - the task, at once
   %%> Next:
   %%> - the CLI follows the task with `operation:show`
-  Note over SW: Prepare public data
-  Note over SW: Create CLI session
-  Note over SW: Prepare session file
-  SW->>VW: Configure the server
-  SW->>VW: Log in
-  SW->>VW: Unlock the vault
-  Note over SW: Resolve the session
-  SW->>VW: Sync the vault
-  SW->>VW: Read organizations
-  Note over SW: Select the organization
-  SW->>VW: Read private inventory
-  Note over SW: inventory
-  SW->>VW: Read private trash
-  Note over SW: trash
-  Note over SW: Select published items
-  SW->>VW: Delete the items
-  SW->>VW: Log out
-  Note over SW: Remove CLI session
-  Note over SW: Confirm teardown
-  %% Organization membership and collection inventory run in parallel.
-  %% Each CLI step is one bounded command; typed methods only shape private data.
-  %% Delete the items fans out over the admitted ledger and skips non-matching IDs and sources.
-  %% All shared-item refusals precede deletion; cleanup also follows skipped dependencies.
+  GW->>VW: Log in, read items<br/>pinned CLI
+  %%> What it checks:
+  %%> - an item Orbit published that also sits in another collection stops the teardown before anything changes (`vault.item_shared`)
+  %%> - an item at a recorded ID with another source or another installation's mark is not Orbit's: it stays and is listed
+  loop each published item, one at a time
+    GW->>VW: Delete permanently<br/>journalled first
+    %%> What it does:
+    %%> - journals the claim with the item's revision, purges it with `--permanent` and confirms it from the reply
+    %%> - an item of Orbit's that is already in the trash is purged too
+  end
+  GW->>VW: Read the collection again
+  %%> What it does:
+  %%> - settles every claim still open from this read; each purged item must be gone from the live list and the trash
   alt every item deleted
-    VW-->>SW: 14 items deleted
-    %%> Returns:
-    %%> - the deleted item IDs
-    SW-->>GW: Run succeeded<br/>terminal event
-    %%> How the Gateway learns it:
-    %%> - its shared run reader sees the terminal event; Swamp never calls the Gateway
-    Note over GW: Delete setup and ledger<br/>task succeeded
+    VW-->>GW: items gone
+    Note over GW: Clear the setup<br/>backend absent
     %%> Result:
-    %%> - the stored account, organization, collection and publishing ledger are deleted
-    %%> - task #5169 succeeds
-  else a step fails
-    VW--xSW: refused or no answer
-    %%> When:
-    %%> - login fails, Vaultwarden is down, an item is shared, or a delete fails
-    SW--xGW: Run failed<br/>error_code, failed step
-    %%> The Gateway reads:
-    %%> - which step failed and its safe error code
-    Note over GW: Keep the setup<br/>ledger minus deleted items
+    %%> - in one transaction: the setup, the ledger and the sync state are deleted, the installation ID stays, the snapshot goes
+    %%> - task #5169 succeeds with `backend: absent` and any item it left alone
+  else an item did not go
+    VW--xGW: refused or no answer
+    Note over GW: Keep the setup<br/>task failed · rerun to retry
     %%> Result:
-    %%> - the setup stays; the ledger drops only the items that were deleted; task #5169 fails
+    %%> - only the deleted items leave the ledger; the setup stays; task #5169 fails with `vault.teardown_failed`
     %%> Retry:
-    %%> - safe: run the same command again; it deletes only what is still there
+    %%> - run the same command again; it deletes what is left
   end
   loop every 2 s until terminal
     CLI->>GW: operation:show #5169

@@ -98,7 +98,7 @@ impl<'a> StoredCatalog<'a> {
         contributions: Contributions,
     ) -> laravel::Result<Self> {
         contributions.check_node(node_id)?;
-        let routes = super::catalog_routes::capture(tx, node_id).await?;
+        let routes = super::catalog_routes::capture_caddy(tx, node_id).await?;
         let mut catalog = Self::from_sources(tx, node_id, config, contributions).await?;
         catalog.routes = routes;
         Ok(catalog)

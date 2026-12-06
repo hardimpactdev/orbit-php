@@ -74,7 +74,7 @@ The private worker advertises Metrics role receipt plans as `metrics.enable.r1` 
 
 The `analytics.enable.r1` plan covers one private tracking host on a stable Router with an existing Plausible site. The worker verifies the site and Stats access, signs the admitted certificate request, and applies the Route publication before checking private TLS. PHP projects the published tracking host while the Operation still owns the Route publication hold.
 
-The opt-in `ai_router.task_guard.r1` plan takes the existing Router fence for a first guard install or a removal without forwarders. It requires the managed WireGuard trust baseline, a distinct enrolled Swamp witness, and an executor recipient from `ORBIT_DATABASE_RECIPIENTS` for install. It binds the witness Node to the TCP observations and the Router to the protected credential, service and firewall steps. The worker checks the local refusal with the task credential and checks the outside source from the admitted witness, without placing the credential in public Operation input or observations.
+The opt-in `ai_router.task_guard.r1` plan takes the existing Router fence for a first guard install or a removal without forwarders. It requires the managed WireGuard trust baseline, a distinct enrolled Swamp witness, and the Router Node's recorded [database recipient key](/reference/executor#the-database-recipient-key) for install. A Node without that key keeps the stock admission. It binds the witness Node to the TCP observations and the Router to the protected credential, service and firewall steps. The worker checks the local refusal with the task credential and checks the outside source from the admitted witness, without placing the credential in public Operation input or observations.
 
 The opt-in `ai_router.model_forwarder.r1` plan uses the same Router fence. First install requires an applied guard generation, an eligible forwarder Node and a distinct outside witness. The worker checks the guard credential slots by digest and installs the forwarder's firewall protections before admitting its source at the guard.
 
@@ -86,9 +86,11 @@ With the `metrics` family selected and a Metrics Node, `metrics.exporter_enable`
 
 The member's steps install the exporter package when it is missing, write the files and units, and apply the PHP pools and the Caddyfile with `config.apply`. They also set the firewall rules. The Metrics Node checks each endpoint with `http.probe`, checks the staged configuration with `docker.promtool.validate`, and rewrites `prometheus.yml` in place (`file.overwrite_in_place`). It then reloads Prometheus with `docker.container.signal` and waits for the target. PHP settles the receipt outcome through `MetricsExporterOperationProjection`. Without a Metrics Node, the kind runs the preference-only local plan, and Swamp never runs it ([Exporter selection](/reference/metrics#exporter-selection)).
 
-The `vault.setup.r1` and `vault.sync.r1` plans require a configured `ORBIT_RUST_VAULT_CLI` and keep the admitted credentials in an encrypted Gateway snapshot. The Vault worker records effect claims before remote writes and settles them. For `vault.setup` it writes the terminal and its projection itself (the encrypted configuration, the cleared verification time or the last error, and the deleted snapshot); for `vault.sync`, PHP projects the result.
+The `vault.setup.r1`, `vault.sync.r1` and `vault.teardown.r1` plans require a configured `ORBIT_RUST_VAULT_CLI` and keep the admitted credentials in an encrypted Gateway snapshot. The Vault worker records effect claims before remote writes and settles them. It writes the terminal and its projection itself, and deletes the snapshot. For `vault.setup` that is the encrypted configuration, and the cleared verification time or the last error. For `vault.sync` it is the ledger with every confirmed write, the sync and verification times, and the last error or the skipped sources.
 
-With `vault` enabled in `ORBIT_RUST_FAMILIES`, the public Vault routes admit setup, sync and teardown through the private worker. Setup is Rust-owned (`vault.setup.r1`): the worker refuses it with `vault.worker_unavailable` (409, `details.reason` `plan_unavailable` or `cli_unavailable`) before recording anything, and otherwise records the Operation with its sealed snapshot and publishes its start, with no Swamp run ([How setup keeps the secrets](/reference/vaultwarden#how-setup-keeps-the-secrets)). An accepted sync or teardown records an encrypted execution snapshot and remains queued until the worker confirms its copy in Swamp; the existing native workflow then performs the remote changes. Keep-items teardown clears the local Vault configuration and ledger without contacting Vaultwarden.
+With `vault` enabled in `ORBIT_RUST_FAMILIES`, the public Vault routes admit setup, sync and teardown through the private worker. Setup is Rust-owned (`vault.setup.r1`): the worker refuses it with `vault.worker_unavailable` (409, `details.reason` `plan_unavailable` or `cli_unavailable`) before recording anything, and otherwise records the Operation with its sealed snapshot and publishes its start, with no Swamp run ([How setup keeps the secrets](/reference/vaultwarden#how-setup-keeps-the-secrets)). Sync is Rust-owned the same way (`vault.sync.r1`), and the scheduler admits its sync through the worker's admission socket.
+
+A deleting teardown is Rust-owned the same way (`vault.teardown.r1`): the worker permanently deletes the published items and clears the setup. Keep-items teardown clears the local Vault configuration and ledger in one transaction, without contacting Vaultwarden.
 
 
 | Step code | Meaning |
@@ -104,6 +106,16 @@ A step that takes its input or expectation from an earlier step (`input_from`, `
 ### Instance sleep
 
 PHP admits `instance.sleep` under the Instance hold for HTTP, MCP, idle sweep and Conn. It checks the owning executor and reads the live Incus project, name and UUID before recording. An unavailable executor returns `409 instance.executor_unavailable`. Rust quiesces container Schedule timers when present and publishes one signed sleep step. The worker correlates the authenticated Node and receipt nonce, and sleep projects the confirmed runtime state from the result. A dropped receipt is recovered through [executor journal read](/reference/executor#executor-journal-read) with the hold still in place.
+
+## analytics.disable
+
+The public Rust listener checks access to the Instance's owning Node and forwards the request to the private worker. The worker rechecks access and returns any authorized keyed replay before planning a new withdrawal. It snapshots tracking Route identities and placements, checks live executor capabilities and takes the Instance analytics fence plus the publication holds in one transaction. With an empty inventory it detaches the binding in the same transaction.
+
+For a withdrawal, the engine uses signed reads to guard whole private DNS and Caddy files. A live file must match the rendered preimage, the desired digest, or trusted evidence for that Node and artifact. Earlier failed Analytics Operations supply evidence only when all their admitted tracking Routes are among this withdrawal's Routes. The engine saves each confirmed write digest in Operation state. A missing receipt leaves the step and publication holds open for recovery.
+
+DNS withdrawal runs before Caddy. After verifying the written DNS files, the Gateway queries each affected VPN resolver for the removed explicit records outside private suffixes and for the expected address of a retained private name. A forwarded refusal with zero answers counts as absence only if that resolver passes the retained-name check.
+
+Each Caddy write waits for its reload and checks the live configuration before the Node can retire a leaf scope. The final transaction rechecks placement and deletes only the admitted tracking Routes and binding. A failed operation retains the records and confirmed artifacts for a later request. Drain running Swamp disable Operations before installing the cutover.
 
 ## analytics.update
 
@@ -1110,7 +1122,7 @@ Add a family to `ORBIT_RUST_FAMILIES` to select the Rust HTTP listener for suppo
 
 For `firewall`, only the public allow, deny and remove POST routes pass through the Unix socket. PHP forwards the request with the original caller's WireGuard address in `X-Orbit-Ingress-Peer`, replacing any client copy. Rust uses the header only on the private listener and performs peer and directed Node access checks, validation, keyed replay and Activity recording.
 
-With direct broadcasting off, PHP’s engine subscriber relays the committed `activity.created` and `activity.updated` notices on `private-orbit`. Rust stages those notices for each command its module declares with `activity_command!` (`activity_hooks` in `firewall_notices.rs`): today the firewall writes, `database:create`, `database:destroy`, `database:import`, the three WebSocket app writes, `websocket:sync`, `vault:setup`, `analytics:update`, `metrics:credentials:reset` and `conn:environment:renew`. PHP serves firewall lists and public Operation reads. PHP also adds `X-Orbit-Cli-Version` to eligible firewall write responses using its cached desired fleet state. A capability lookup that times out or disconnects selects the same Swamp plan as a missing capability report.
+With direct broadcasting off, PHP’s engine subscriber relays the committed `activity.created` and `activity.updated` notices on `private-orbit`. Rust stages those notices for each command its module declares with `activity_command!` (`activity_hooks` in `firewall_notices.rs`): today the firewall writes, `database:create`, `database:destroy`, `database:import`, the three WebSocket app writes, `websocket:sync`, `vault:setup`, `analytics:update`, `instance:analytics:disable`, `metrics:credentials:reset` and `conn:environment:renew`. PHP serves firewall lists and public Operation reads. PHP also adds `X-Orbit-Cli-Version` to eligible firewall write responses using its cached desired fleet state. A capability lookup that times out or disconnects selects the same Swamp plan as a missing capability report.
 
 The subscriber publishes each notice's `orbit` event to the machine bus (NATS `EVENTS`) once, in id order, whatever Reverb does. It deletes a notice only after the serving Reverb also took it. A refused broadcast stays and is sent again, after the notices before it, so an Operation's events keep their order on Reverb. After a refusal only Reverb rests, for 10 seconds; the bus keeps receiving later notices.
 
@@ -1173,6 +1185,8 @@ The manual development host checkout deploy plan can bind a Rust owner with no d
 #### Task publication receipt plan
 
 The optional task copy publication uses the native read provider for the stock copy and dotenv checks. The provider reports the exact start, head, tree and checked object-set digest after scratch cleanup. The Gateway keeps the task-group fence and provider deadline when binding the signed plan. The Node stages a bundle in private scratch and imports the verified candidate. The worker verifies the scope through the branch lease and base observation, then removes the scratch. The Gateway re-reads the open draft and retires the scoped push grant before terminal settlement.
+
+The plan seals the push grant to the Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). A Node without one keeps the stock publish.
 
 #### Process lifecycle receipt plans
 

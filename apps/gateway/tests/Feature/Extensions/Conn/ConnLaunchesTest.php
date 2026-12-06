@@ -74,6 +74,7 @@ use Orbit\Extensions\Conn\Models\ConnEnvironment;
 use Orbit\Extensions\Conn\Models\ConnLaunchIntent;
 use Orbit\Extensions\Conn\Models\ConnProfile;
 use Orbit\Extensions\Conn\Models\ConnThread;
+use Tests\Support\InstancePool;
 use Tests\Support\NatsTestClient;
 
 uses(LazilyRefreshDatabase::class);
@@ -284,6 +285,7 @@ beforeEach(function (): void {
         InstanceSleepFixture::install();
     }
     Queue::fake();
+    InstancePool::answer();
     Http::preventStrayRequests();
     app(ExtensionStore::class)->set('conn', true);
     $this->host = containerDefaultNode('fixture-host');

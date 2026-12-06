@@ -144,6 +144,7 @@ pub async fn local_plans() -> Result<Json<serde_json::Value>, StatusCode> {
         "metrics.disable.r1",
         "vault.setup.r1",
         "vault.sync.r1",
+        "vault.teardown.r1",
         "analytics.update.r1",
         "analytics.enable.r1",
         "ai_router.task_guard.r1",

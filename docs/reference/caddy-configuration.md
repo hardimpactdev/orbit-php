@@ -26,6 +26,8 @@ Every whole-Node build admits that Operation and waits up to 240 seconds. Route 
 - **Pending:** the wait ended before the build did. Its Operation runs on.
 - **Agent:** the frozen agent has no publish command.
 
+A failed Analytics enable can leave a confirmed tracking site on one of its publication Nodes. Whole-Node Caddy builds on that Node keep the site in the shared snapshot until disable withdraws it. A Caddy confirmation alone does not publish private DNS.
+
 ## Native publication
 
 Native publication writes a temporary candidate file (`.orbit-candidate-*`) in `/etc/caddy/` with `root:caddy` ownership and mode `0640`, validates it with `caddy validate` as the `caddy` user, atomically renames it over `/etc/caddy/Caddyfile` (`mv -Tf`), and reloads Caddy.

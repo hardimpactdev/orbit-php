@@ -230,6 +230,7 @@ final readonly class ExecutorOrderSigner
         'tcp.listen.read',
         'tcp.send_queue.read',
         'tls.ensure_csr',
+        'tls.leaf.retire',
         'ufw.ensure_rule',
         'ufw.rule.list',
         'user.tty.read',

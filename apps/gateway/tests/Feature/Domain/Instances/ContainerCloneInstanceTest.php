@@ -67,6 +67,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Orbit\Extensions\Conn\Domain\ConnInstanceLifecycle;
 use Orbit\Extensions\Conn\Models\ConnEnvironment;
+use Tests\Support\InstancePool;
 
 uses(LazilyRefreshDatabase::class);
 
@@ -352,6 +353,7 @@ describe('a clone of the container default', function (): void {
     ]);
 
     it('creates a standalone clone on another active app-dev Node holding the proof default\'s current seed, while still refusing stale seeds and CI-only Nodes', function (): void {
+        InstancePool::answer();
         $beast = containerDefaultNode('beast', '10.44.0.7');
         $beast->update(['settings' => [...$beast->settings, 'nested_fleet' => true]]);
         $project = containerDefaultProject(ProjectType::Monorepo);

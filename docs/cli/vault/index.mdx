@@ -34,6 +34,7 @@ Every command accepts `--json`.
 | `vault.secret_invalid` | A secret file is unreadable or empty. |
 | `vault.url_invalid` | `--url` is not an HTTPS origin. The Gateway also refuses a host outside `.orbit`. |
 | `vault.sync_failed` | `vault:sync` could not make at least one change. |
+| `vault.mass_delete_held` | `vault:sync` held a large removal. Confirm it with `vault:sync --confirm-deletes`, or `confirm_deletes: true` in the API or MCP `vault-sync`. |
 
 [Vaultwarden errors](/reference/vaultwarden#api) lists the Gateway errors.
 

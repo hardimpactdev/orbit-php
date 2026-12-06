@@ -79,16 +79,8 @@ final readonly class VaultRustResultProjection implements DirectOperationProject
             return;
         }
 
-        $intent = ValidatedData::object($operation->input['intent'] ?? []);
-        $entries = $intent['wanted'] ?? null;
-        $wanted = is_array($entries) ? ValidatedData::object($entries[0] ?? []) : [];
-        $change = ValidatedData::object($effects['cipher-edit'] ?? $effects['cipher-create'] ?? []);
-        $cipher = $change['cipher'] ?? null;
-        $sources = $wanted === [] ? [] : [$wanted['source']];
-        $fingerprints = $wanted === [] ? [] : [$wanted['fingerprint']];
-        if (($data['sources'] ?? null) !== $sources || ($data['fingerprints'] ?? null) !== $fingerprints
-            || ($cipher !== null && ($data['cipher_ids'] ?? null) !== [$cipher])) {
-            throw new VaultException('operation.completion_unproven', 'The Vault sync result does not match the admitted item.', 409);
-        }
+        // The Rust worker writes a sync's terminal and ledger itself, checking every row against its confirmed effect
+        // (vault_worker.rs `sync`); PHP never settles one.
+        throw new VaultException('operation.completion_unproven', 'The Rust worker settles Vault syncs itself.', 409);
     }
 }

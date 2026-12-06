@@ -47,7 +47,7 @@ Set `ORBIT_RUST_CONN_OPERATIONS_SOCKET` on both the PHP Gateway and the candidat
 
 Include `tasks.check` in `ORBIT_RUST_RECEIPT_PLANS` to qualify the signed clean-baseline check. The worker and selected Node must advertise the plan and its guest service and Git snapshot features. [Baseline check](/reference/tasks#baseline-check)
 
-Include `tasks.publish` in `ORBIT_RUST_RECEIPT_PLANS` to qualify stable-base publication to a matching draft. Install the `operation-task-publish-read` workflow in the serving Swamp repository. Set `ORBIT_RUST_TASK_PUBLISH_RECIPIENTS` to a JSON object mapping Node IDs to base64 X25519 public keys. Each selected executor needs the corresponding raw private key at `/etc/orbit/executor/database.key` with mode 0600. [Task publication receipt plan](/reference/gateway-engine#task-publication-receipt-plan)
+Include `tasks.publish` in `ORBIT_RUST_RECEIPT_PLANS` to qualify stable-base publication to a matching draft. Install the `operation-task-publish-read` workflow in the serving Swamp repository. The plan seals the push grant to the Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). Each selected executor needs the matching private key at `/etc/orbit/executor/database.key` with mode 0600. A Node without that key keeps the stock publish. [Task publication receipt plan](/reference/gateway-engine#task-publication-receipt-plan)
 
 Set `ORBIT_RUST_TASKS_SYNC=true` with `ORBIT_RUST_ENGINE_SOCKET` to select the Rust worker for eligible signed task-copy syncs. Admission uses the existing engine capability and copy checks. The flag defaults to false. [Task sync engine](/reference/gateway-engine#taskssync)
 

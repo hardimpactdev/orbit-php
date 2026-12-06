@@ -52,7 +52,7 @@ def exporter_disable_facts(run, args):
     return check_json(facts, args['expect'])
 
 
-@registry.step('exporter_disable_input', ('setup', 'act'), {'on', 'input'}, {'source', 'address'})
+@registry.step('exporter_disable_input', ('setup', 'act'), {'on', 'input'}, set())
 def exporter_disable_input(run, args):
     node = nodes_of(run, 'exporter_disable_input', args['on'])[0]
     if args['input'] == 'operator-service':
@@ -62,10 +62,6 @@ mkdir -p /etc/systemd/system/prometheus-node-exporter.service.d &&
 cat > /etc/systemd/system/prometheus-node-exporter.service.d/10-operator.conf &&
 systemctl daemon-reload && systemctl restart prometheus-node-exporter"""
         body = '[Service]\nExecStart=\nExecStart=/usr/bin/prometheus-node-exporter --web.listen-address=127.0.0.1:9100\n'
-    elif args['input'] == 'tagged-legacy-rule':
-        command = shlex.join(['ufw', 'allow', 'in', 'on', 'orbit', 'proto', 'tcp', 'from', args['source'],
-                              'to', args['address'], 'port', '9100', 'comment', 'orbit:metrics-node-exporter'])
-        body = None
     else:
         verbs = {
             'rename-scraper': ['rename', PROMETHEUS, 'proof-hidden-prometheus'],

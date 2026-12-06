@@ -670,7 +670,8 @@ final readonly class ContinueReleaseFleetAction
             if ($row['host'] === 'unchanged') {
                 $row['host'] = 'converged';
             }
-            $deferred = array_values(array_filter(is_array($roleOperation->result['t3_restart_deferred'] ?? null) ? $roleOperation->result['t3_restart_deferred'] : [], is_string(...)));
+            $restartDeferred = $roleOperation->result['conn_server_restart_deferred'] ?? $roleOperation->result['t3_restart_deferred'] ?? [];
+            $deferred = is_array($restartDeferred) ? array_values(array_filter($restartDeferred, is_string(...))) : [];
             if ($deferred !== []) {
                 // An open Conn Server run holds the restart. After one hour from the first deferral the pass stops (NodeConvergeDeferral).
                 $this->pastDeferralDeadline($node, $deferred);
@@ -718,7 +719,7 @@ final readonly class ContinueReleaseFleetAction
     }
 
     /**
-     * A pass stops if its converge still reports a T3 deferral past the deadline. Doctor names the affected containers.
+     * A pass stops if its converge still reports a deferred restart past the deadline. Doctor names the affected containers.
      *
      * @param  list<string>  $containers
      */

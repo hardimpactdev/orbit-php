@@ -11,7 +11,8 @@ use Orbit\Sdk\Requests\Vault\SyncVaultRequest;
 final class SyncVaultCommand extends VaultCommand
 {
     #[\Override]
-    protected $signature = 'vault:sync {--idempotency-key= : Reuse a key to retry this operation start}
+    protected $signature = 'vault:sync {--confirm-deletes : Apply the removals the last sync held as a mass delete}
+        {--idempotency-key= : Reuse a key to retry this operation start}
         {--json : Return machine-readable JSON}';
 
     #[\Override]
@@ -25,6 +26,6 @@ final class SyncVaultCommand extends VaultCommand
             return self::FAILURE;
         }
 
-        return $this->integrationOperation($connector, $repository, new SyncVaultRequest(is_string($this->option('idempotency-key')) ? $this->option('idempotency-key') : null), 'Sync vault');
+        return $this->integrationOperation($connector, $repository, new SyncVaultRequest(is_string($this->option('idempotency-key')) ? $this->option('idempotency-key') : null, $this->option('confirm-deletes') === true), 'Sync vault');
     }
 }

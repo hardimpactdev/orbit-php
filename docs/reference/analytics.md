@@ -7,6 +7,8 @@ covers:
   - swamp/extensions/behaviors/operations/analytics/**
   - apps/cli/app/Commands/Analytics/**
   - apps/cli/app/Commands/Instances/*InstanceAnalyticsCommand.php
+  - apps/gateway/database/migrations/*_create_analytics_confirmed_caddy_view.php
+  - swamp/workflows/workflow-operation-analytics-*-direct.yaml
 ---
 
 # Analytics role
@@ -110,7 +112,9 @@ Tracking Routes mirror the Instance's authoritative Route (Node-scoped, private 
 
 Direct `route:create`, `route:update`, `route:target:set`, `route:target:unset`, `route:converge`, and `route:destroy` refuse `analytics_tracking` Routes (`route.kind_unsupported`, `route.analytics_native_required`, `route.tracking_managed`). Use `orbit instance:analytics:show <instance>` to inspect the CNAME record and script tag, and `orbit instance:analytics:disable <instance> [--yes]` to detach the site and remove tracking Routes while preserving Plausible event history. Disable analytics before destroying an Instance (`analytics.tracking_hosts_exist`).
 
-Disabling an Instance that has a recorded site and no tracking Routes removes the binding in the Gateway and returns an already succeeded Operation. Its result includes the previous site domain and timezone, when recorded.
+Disable runs in the Rust Gateway. It withdraws the DNS records and Caddy sites for every admitted tracking Route, including Routes left after an incomplete publication and Routes with an old placement. Each Node confirms its Caddyfile and reload before retiring its owned tracking certificates. The Gateway deletes the Routes and binding once all Nodes confirm withdrawal. The Plausible site, history, and goals stay available.
+
+Without tracking Routes, disable detaches the binding in the Gateway and returns an already succeeded Operation. Its result includes the previous site domain and timezone when recorded. With tracking Routes, a required Node with an unavailable executor returns `409 analytics.executor_unavailable` before an Operation is created.
 
 ### Tracking Operation errors
 

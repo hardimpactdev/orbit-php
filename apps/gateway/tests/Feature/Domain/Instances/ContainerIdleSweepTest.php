@@ -30,6 +30,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\InstanceSleepFixture;
 use Orbit\Extensions\Conn\Domain\ConnAgentActivity;
+use Tests\Support\InstancePool;
 
 uses(LazilyRefreshDatabase::class);
 require_once __DIR__.'/ContainerInstanceHelpers.php';
@@ -414,6 +415,7 @@ it('keeps a default awake by the same data rules as a clone', function (string $
 })->with([['http', 'http_active'], ['keep_alive', 'keep_alive'], ['node_service', 'node_service'], ['unwatched', 'watch_starting']]);
 
 it('puts a nested-fleet default and a nested-fleet clone to sleep by the same rule', function (): void {
+    InstancePool::answer();
     // A nested-fleet Project's runtimes are placed in the nested Incus project at their reservation.
     $this->default->runtime()->delete();
     $this->default->delete();

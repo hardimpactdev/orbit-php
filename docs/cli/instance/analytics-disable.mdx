@@ -23,7 +23,11 @@ orbit instance:analytics:disable 12 --yes
 
 In a terminal, an omitted Instance is chosen from an interactive list. The CLI asks to confirm with the Instance by name and the effect, that visits stop being counted as soon as the hosts are gone, with No selected. Declining, Ctrl-C or end of input ends with `input.cancelled` and sends no request. A noninteractive or `--json` call without the Instance is refused with `instance.id_invalid`, and one without `--yes` with `input.confirmation_required`; neither sends a request.
 
-The command removes every tracking host of the Instance: the private DNS records outside the TLD first, then the Caddy sites and, on a Router, the tracking certificates. The Plausible site, its history and its goals stay, and the command never calls Plausible. An Instance without tracking hosts is skipped: the command succeeds with `Skipped — nothing to change (analytics.tracking_absent)` and starts no run, and the Gateway records the request as already done. With `--json`, the record is printed and `analytics.tracking_absent` is part of the result. Otherwise the command returns a task ID at once and follows the task with one progress indicator until it ends. A failed step leaves the tracking Routes in place, with the failed step and its error code in `operation:show`. Sections already withdrawn stay withdrawn; run the same command again and it skips what is gone. The caller needs an access grant to the Instance's Node.
+The Gateway returns HTTP 202 with an Operation. Poll that Operation until it ends. Disable removes owned private DNS records, withdraws Caddy sites on each serving Node and retires the tracking certificates after Caddy confirms the hosts are gone. It preserves the Plausible site, history and goals.
+
+With no tracking Routes, the Gateway detaches the binding immediately and returns an already succeeded Operation. The result includes the previous domain and timezone when available. This path can run without an Analytics role or Node executor. With tracking Routes, the Gateway needs a live executor on each publication Node.
+
+A failed withdrawal keeps the tracking Routes and binding so another request can finish the job. A retry accepts already withdrawn artifacts and checks their current digests. The caller needs an access grant to the Instance's Node.
 
 When the task ends, the CLI prints a detail with Instance (by name), Domain, Tracking (`disabled`) and the request ID. With `--json`, stdout holds `instance_id`, `enabled`, `domain`, `dashboard_url`, `hosts`, `snippet` and `request_id`.
 
@@ -40,9 +44,12 @@ When the task ends, the CLI prints a detail with Instance (by name), Domain, Tra
 | `input.cancelled` | You declined, pressed Ctrl-C, the input ended, or you cancelled the list. |
 | `http.404` | The Instance is unknown. |
 | `node_access.required` | The caller has no access grant to the Instance's Node. |
-| `operation.target_busy` | Another analytics or Route change holds the Instance. |
+| `operation.target_busy` | Another Operation holds the Instance analytics or a publication Node. |
+| `analytics.executor_unavailable` | A publication Node cannot run the required executor actions. The Gateway records no Operation. |
+| `analytics.gateway_unavailable` | The Gateway could not reach its Analytics handler. |
 | `analytics.tracking_changed` | The tracking hosts or their placement changed after the request was admitted. |
 | `private_dns.publication_failed` | The private DNS records could not be removed. |
+| `private_dns.resolver_unavailable` | A VPN resolver did not return the expected address for a retained private name. |
 | `route.withdraw_failed` | The Caddy sites or certificates could not be withdrawn. |
 | `route.removal_check_failed` | A tracking site is still loaded after the withdrawal. |
 | `analytics.disable_failed` | The task failed outside a named step. |

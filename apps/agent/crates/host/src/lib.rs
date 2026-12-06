@@ -73,6 +73,7 @@ mod dotenv;
 mod apt;
 mod conditional;
 mod directory;
+mod leaf_retire;
 mod observe;
 mod private_file;
 mod phpactor_index;
@@ -223,6 +224,7 @@ pub use apt::{apt_apply, apt_candidates_install, apt_index_refresh, apt_manager_
 pub use conditional::{file_create_if_absent, file_delete_if_digest, symlink_publish_if_absent};
 mod directory_publish;
 pub use directory_publish::publish_directory;
+pub use leaf_retire::tls_leaf_retire;
 pub use observe::{platform_read, private_dns_query, symlink_digest_read};
 pub use guest_conn_message::{guest_thread_read, guest_thread_recipient, guest_thread_send};
 pub use guest_conn_project::guest_project_inspect;
@@ -594,6 +596,33 @@ pub trait System {
         Box::new(orbit_executor_incus::Local::default())
     }
 
+    /// Look up the uid a config validator or file needs.
+    ///
+    /// # Errors
+    ///
+    /// The account does not exist.
+    fn config_user(&self, name: &str) -> Result<u32, String> {
+        self.user(name)
+    }
+
+    /// Look up the gid a config file needs.
+    ///
+    /// # Errors
+    ///
+    /// The group does not exist.
+    fn config_group(&self, name: &str) -> Result<u32, String> {
+        self.group(name)
+    }
+
+    /// Run one service-owned configuration validator within its deadline.
+    ///
+    /// # Errors
+    ///
+    /// The validator refused the configuration or its deadline elapsed.
+    fn run_config_validation(&self, argv: &[String]) -> Result<String, String> {
+        self.run(60, argv)
+    }
+
     /// The host's systemd for the read primitives, through its D-Bus API on the system bus: no `systemctl` process.
     fn unit_bus(&self) -> Box<dyn UnitBus + '_> {
         Box::new(systemd_bus::SystemdBus::default())
@@ -689,6 +718,20 @@ thread_local! {
 impl System for NodeSystem {
     fn root(&self) -> &Path {
         Path::new("/")
+    }
+
+    fn config_user(&self, name: &str) -> Result<u32, String> {
+        account::native_passwd(name).map_err(|error| error.to_string())?
+            .map(|entry| entry.uid).ok_or_else(|| format!("no user {name}"))
+    }
+
+    fn config_group(&self, name: &str) -> Result<u32, String> {
+        account::native_gid(name).map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("no group {name}"))
+    }
+
+    fn run_config_validation(&self, argv: &[String]) -> Result<String, String> {
+        config::run_validator(argv)
     }
 
     fn http_get(&self, url: &str, limit: Duration) -> Option<Result<(u16, Vec<u8>), String>> {
@@ -1000,7 +1043,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     // `posix.acl.ensure` takes `hard_links: change`: the tree walk changes a plain file of more than one name, as `setfacl -R`.
     (5, "posix.acl.ensure", &["posix.acl.tree_hard_links"]),
     // `config.apply` takes a `sudoers` validator: `visudo -c -f` on the candidate set, before any live write, with no command from the order.
-    (5, "config.apply", &["config.apply_sudoers", "config.caddy_staged_publication", "config.apply_guarded_link"]),
+    (5, "config.apply", &["config.apply_sudoers", "config.caddy_staged_publication", "config.apply_guarded_link", "config.apply_native_reload"]),
     // `systemd.unit.ensure` takes `strict` and its fields `report` and `final_stop`, and an absent `state` with it. A strict
     // order runs the process family's calls, each with its own limit (`strict_parity`), which an executor without it does not.
     (5, "systemd.unit.ensure", &["systemd.unit.strict", "systemd.unit.strict_parity"]),

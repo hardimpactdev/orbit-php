@@ -22,6 +22,8 @@ final readonly class VaultSettings
 
     private const string LastError = 'vault.last_error';
 
+    private const string InstallationId = 'vault.installation_id';
+
     public function __construct(private SettingRepository $settings) {}
 
     public function configuration(): ?VaultConfiguration
@@ -61,6 +63,12 @@ final readonly class VaultSettings
         }
     }
 
+    /** The installation ID the Rust sync marks every item with, made at the first setup or sync and kept across a teardown. */
+    public function installationId(): ?string
+    {
+        return $this->settings->get($this->scope(), self::InstallationId);
+    }
+
     public function lastSyncedAt(): ?string
     {
         return $this->settings->get($this->scope(), self::LastSyncedAt);
@@ -96,6 +104,32 @@ final readonly class VaultSettings
             self::LastError,
             json_encode(['code' => $code, 'message' => $message], JSON_THROW_ON_ERROR),
         );
+    }
+
+    /**
+     * The sources the last sync skipped because Orbit does not own their item alone (`vault.items_skipped`). They stay out of
+     * `pending`, so the scheduler does not retry them every minute; the hourly check runs them again.
+     *
+     * @return list<string>
+     */
+    public function skippedSources(?string $code = null): array
+    {
+        $decoded = json_decode((string) $this->settings->get($this->scope(), self::LastError), true);
+        if (! is_array($decoded) || ($decoded['code'] ?? null) !== 'vault.items_skipped' || ! is_array($decoded['items'] ?? null)) {
+            return [];
+        }
+
+        return array_values(array_filter(array_map(static fn (mixed $item): mixed => is_array($item)
+            && ($code === null || ($item['error_code'] ?? null) === $code) ? ($item['source'] ?? null) : null,
+            $decoded['items']), is_string(...)));
+    }
+
+    /** Records a skipped scheduled sync once: a repeat of the same code and message changes nothing. */
+    public function recordErrorOnce(string $code, string $message): void
+    {
+        if ($this->lastError() !== ['code' => $code, 'message' => $message]) {
+            $this->recordError($code, $message);
+        }
     }
 
     /** @return array{code: string, message: string}|null */
