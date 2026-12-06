@@ -1,7 +1,8 @@
 # Observe is admitted by the hourly maintenance tick. The proof submits the tick's product result to its Gateway projector.
 # detect_fixture uses the gateway:forges and maintenance enable paths. Labelled case inputs include the loopback forge, its synthetic
 # App, the Tasks switch (the fleet has no AI router), the historical groups and earlier routine decision, concurrent changes and
-# the paused worker. The capacity cases run the actual minute sweep, with its scheduled invocation stopped for deterministic timing.
+# the paused worker, missing or mismatched settings and a refused App token. The capacity cases run the actual minute sweep,
+# with its scheduled invocation stopped for deterministic timing.
 command: project:observe
 chart: project/observe
 target: gateway
@@ -20,6 +21,9 @@ batches:
   observe-findings:
     summary: A real inspection wins the revision comparison while Observe is reading the forge.
     budget_seconds: 1500
+  observe-outcomes:
+    summary: Admission and terminal errors, and replay of the hourly request.
+    budget_seconds: 2400
 
 cases:
   - id: merged-pr
@@ -142,7 +146,7 @@ cases:
       - api: {method: POST, path: projects/900001/maintenance/disable, expect: {status: 200}}
       - events_listen: {}
     act:
-      - observe_refusal: {code: project.maintenance_disabled, status: 409, disabled: true}
+      - observe_refusal: {code: project.maintenance_disabled, status: 409, skipped: true}
     expect: []
 
   - id: executor-unavailable
@@ -188,3 +192,71 @@ cases:
       - observe_change: {change: findings-current}
     expect:
       - observe_settle: {state: open, number: 42, published: newer, reads: 1}
+
+  - id: maintenance-unavailable
+    batch: observe-outcomes
+    covers: []
+    timeout: 350
+    summary: Direct admission refuses incomplete maintenance settings and the tick skips the project.
+    setup:
+      - observe_fixture: {shape: maintenance-unavailable}
+      - observe_change: {change: settings-missing}
+      - events_listen: {}
+    act:
+      - observe_refusal: {code: project.maintenance_unavailable, status: 422, skipped: true}
+    expect:
+      - observe_change: {change: restore-settings}
+
+  - id: invalid-tick
+    batch: observe-outcomes
+    covers: []
+    timeout: 350
+    summary: The schedule projector refuses an Observe key that names a different mode.
+    setup:
+      - observe_fixture: {shape: invalid-tick}
+      - events_listen: {}
+    act:
+      - observe_refusal: {code: operation.result_invalid, status: 422, invalid_tick: true}
+    expect: []
+
+  - id: token-unavailable
+    batch: observe-outcomes
+    covers: []
+    timeout: 350
+    summary: A refused repository token fails the Rust Operation before any PR read or project write.
+    setup:
+      - observe_fixture: {shape: token-unavailable, state: token-unavailable}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+    expect:
+      - observe_settle: {error: operation.github_token_unavailable, state: open, number: null, reads: 0, mint_attempts: 1}
+
+  - id: policy-mismatch
+    batch: observe-outcomes
+    covers: []
+    timeout: 350
+    summary: A tick matching current Gateway settings still fails when the Rust policy has a different check.
+    setup:
+      - observe_fixture: {shape: policy-mismatch}
+      - observe_change: {change: settings-changed}
+      - events_listen: {}
+    act:
+      - observe_tick: {unheld: true}
+    expect:
+      - observe_settle: {error: project.maintenance_not_configured, state: open, number: null, reads: 0}
+      - observe_change: {change: restore-settings}
+
+  - id: idempotency
+    batch: observe-outcomes
+    covers: [succeeded]
+    timeout: 350
+    summary: The same tick and admission replay one Operation, and the same key with changed settings refuses.
+    setup:
+      - observe_fixture: {shape: idempotency}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+    expect:
+      - observe_settle: {state: open, number: 42, reads: 1}
+      - observe_replay: {}

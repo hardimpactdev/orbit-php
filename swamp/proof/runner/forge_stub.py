@@ -161,6 +161,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             request = json.loads(body or b'{}')
             if request.get('repositories') != [repository.split('/')[1]]:
                 return self.answer(422, {'message': 'Repository not in installation'})
+            settings = observe_input()
+            if settings.get('state') == 'token-unavailable' and scope == 'contents,pull_requests':
+                observe_gate(settings, 'mint')
+                return self.answer(403, {'message': 'Fixture installation refused the token'})
             token = f'stub-token-{len(TOKENS) + 1}'
             TOKENS[token] = ','.join(sorted(request.get('permissions', {})))
             expires = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600))

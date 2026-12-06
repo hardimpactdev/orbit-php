@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Actions\Tasks\CreateTaskGroupAction;
 use App\Data\Tasks\CreateTaskGroupData;
+use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Projects\ProjectMaintenanceIntent;
 use App\Domain\Projects\ScheduledProjectMaintenance;
@@ -41,7 +42,7 @@ function operations(Project $project): Illuminate\Database\Eloquent\Builder
     return Operation::query()->where('kind', 'project.observe')->where('target_type', 'project')->where('target_id', $project->id);
 }
 
-function tick(Project $project, string $hour, ?int $next): array
+function tick(Project $project, string $hour, ?int $next, bool $invalidKey): array
 {
     $refusals = [];
     Log::listen(static function (MessageLogged $event) use (&$refusals): void {
@@ -53,15 +54,24 @@ function tick(Project $project, string $hour, ?int $next): array
     if ($next !== null) {
         $entries[] = tickEntry(Project::query()->findOrFail($next), $hour);
     }
-    app(ScheduledProjectMaintenance::class)->applyScheduled(
-        ScheduledProjectMaintenance::Workflow,
-        ['id' => 'observe-proof-'.$hour, 'startedAt' => $hour.':40Z', 'status' => 'succeeded'],
-        ['tick_json' => json_encode(['projects' => $entries], JSON_THROW_ON_ERROR)],
-    );
+    $failure = null;
+    $body = $entries;
+    if ($invalidKey) {
+        $body[0]['keys']['observe'] = $project->id.'-detect-'.$hour;
+    }
+    try {
+        app(ScheduledProjectMaintenance::class)->applyScheduled(
+            ScheduledProjectMaintenance::Workflow,
+            ['id' => 'observe-proof-'.$hour, 'startedAt' => $hour.':40Z', 'status' => 'succeeded'],
+            ['tick_json' => json_encode(['projects' => $body], JSON_THROW_ON_ERROR)],
+        );
+    } catch (ResourceOperationException $error) {
+        $failure = ['code' => $error->errorCode, 'status' => $error->status];
+    }
 
     return [
         'id' => operations($project)->where('idempotency_key', 'native-maintenance:'.$entries[0]['keys']['observe'])->value('id'),
-        'refusals' => $refusals, 'terminal' => scheduleState()['terminal'] ?? null,
+        'refusals' => $refusals, 'failure' => $failure, 'terminal' => scheduleState()['terminal'] ?? null,
         'continued' => $next === null ? null : (scheduleState()['admissions'][$next.':routine']['operation_id'] ?? null),
     ];
 }
@@ -134,15 +144,25 @@ function seed(Project $project, string $shape): int
     return $group->id;
 }
 
-function guard(Project $project): array
+function guard(Project $project, ?string $hour): array
 {
+    $start = fn (): Operation => app(ProjectMaintenanceIntent::class)->start($project, 'observe', open: true);
     try {
-        app(ProjectMaintenanceIntent::class)->start($project, 'observe');
+        if ($hour === null) {
+            $operation = $start();
+        } else {
+            // Use the hourly caller's key and request identity to exercise the intent's replay and conflict paths.
+            $key = tickEntry($project, $hour)['keys']['observe'];
+            $identity = ['id' => $project->id, 'repository' => $project->repositoryUrl(),
+                'default_branch' => $project->default_branch, 'check' => $project->task_check];
+            $operation = app(OperationIdempotency::class)->under('project.observe', 'native-maintenance:'.$key,
+                hash('sha256', json_encode([$project->id, 'observe', $key, $identity], JSON_THROW_ON_ERROR)), $start);
+        }
     } catch (ResourceOperationException $error) {
         return ['code' => $error->errorCode, 'status' => $error->status];
     }
 
-    return ['code' => null, 'status' => null];
+    return ['id' => $operation->id];
 }
 
 function moveInput(Project $project, int $group, string $mode): array
@@ -151,8 +171,12 @@ function moveInput(Project $project, int $group, string $mode): array
         Task::topLevel()->where('project_id', $project->id)->findOrFail($group)->forceFill(['watched_pr_state' => 'closed'])->saveQuietly();
     } elseif ($mode === 'settings-changed') {
         $project->forceFill(['task_check' => 'composer check -- changed'])->saveQuietly();
-    } else {
+    } elseif ($mode === 'settings-missing') {
+        $project->forceFill(['task_check' => null])->saveQuietly();
+    } elseif ($mode === 'restore-settings') {
         $project->forceFill(['task_check' => 'composer check'])->saveQuietly();
+    } else {
+        throw new InvalidArgumentException('Unknown Observe fixture change.');
     }
 
     return [];
@@ -189,8 +213,8 @@ try {
     $project = Project::query()->findOrFail(900001);
     $result = match ($request['mode']) {
         'seed' => ['id' => seed($project, $request['shape'])],
-        'tick' => tick($project, $request['hour'], $request['next'] ?? null),
-        'guard' => guard($project),
+        'tick' => tick($project, $request['hour'], $request['next'] ?? null, $request['invalid_key'] ?? false),
+        'guard' => guard($project, $request['hour'] ?? null),
         'move' => moveInput($project, $request['group'], $request['change']),
         'facts' => readFacts($project, $request['group'], $request['operation'] ?? null),
         'sweep' => ['exit' => Artisan::call('project:maintenance:admit-pending'), 'output' => trim(Artisan::output())],

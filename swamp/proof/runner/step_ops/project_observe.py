@@ -21,6 +21,7 @@ GATE = f'{DETECT_STATE}/observe-gate'
 SHAPES = (
     'merged-pr', 'open-pr', 'capacity-pending', 'capacity-resume', 'state-moved', 'settings-changed',
     'too-many', 'foreign-pr', 'maintenance-off', 'executor-unavailable', 'retry-live', 'findings-current',
+    'maintenance-unavailable', 'invalid-tick', 'token-unavailable', 'policy-mismatch', 'idempotency',
 )
 
 
@@ -46,6 +47,8 @@ def hour(run, attempt=0):
 
 def stub(run, state):
     hold = 'commit' if run.observe_shape.startswith('capacity-') else 'pull'
+    if state == 'token-unavailable':
+        hold = 'mint'
     command = f'rm -f {GATE}.entered {GATE}.release && mkfifo {GATE}.release && cat > {DETECT_STATE}/observe-pull.json'
     done = run.fleet.sh('gateway', command, stdin_text=json.dumps({'state': state, 'hold': hold}))
     if done.returncode:
@@ -77,13 +80,18 @@ def fixture(run, args):
     return []
 
 
-@registry.step('observe_tick', ('act',), set(), {'attempt'}, lock='global')
+@registry.step('observe_tick', ('act',), set(), {'attempt', 'unheld'}, lock='global')
 def tick(run, args):
+    run.observe_before = group_facts(run)
     started = guest(run, 'tick', hour=hour(run, int(args.get('attempt', 0))))
     run.evidence_text(f'observe-hour-{run.calls}.json', json.dumps(started, indent=2))
-    if started['id'] is None or started['refusals'] or started['terminal']['status'] != 'recorded':
+    if started['failure'] or started['id'] is None or started['refusals'] or started['terminal']['status'] != 'recorded':
         raise Infra(f'expected an Observe Operation from the tick, got {started}')
     run.names['observe'] = started['id']
+    run.observe_private_listener = None
+    if args.get('unheld'):
+        # Policy mismatch settles before HTTP. Only the fleet channel can subscribe before admission.
+        return []
     held = run.fleet.sh('gateway', f"timeout 25 sh -c 'until test -e {GATE}.entered; do sleep .1; done'", timeout=30)
     if held.returncode:
         current = group_facts(run, started['id'])['operation']
@@ -95,7 +103,7 @@ def tick(run, args):
     return []
 
 
-@registry.step('observe_change', ('act', 'expect'), {'change'}, set(), lock='global')
+@registry.step('observe_change', ('setup', 'act', 'expect'), {'change'}, set(), lock='global')
 def change(run, args):
     mode = args['change']
     if mode == 'findings-current':
@@ -129,12 +137,13 @@ def event(name, channel, op, status=None):
     return {'event': name, 'where': where}
 
 
-@registry.step('observe_settle', ('act', 'expect'), set(), {'error', 'state', 'number', 'finish', 'blocked', 'resume', 'published', 'reads'},
-               lock='global')
+@registry.step('observe_settle', ('act', 'expect'), set(),
+               {'error', 'state', 'number', 'finish', 'blocked', 'resume', 'published', 'reads', 'mint_attempts'}, lock='global')
 def settle(run, args):
-    released = run.fleet.sh('gateway', f"timeout 5 sh -c 'printf x > {GATE}.release'")
-    if released.returncode:
-        raise Infra('could not release the held forge read')
+    if run.observe_private_listener is not None:
+        released = run.fleet.sh('gateway', f"timeout 5 sh -c 'printf x > {GATE}.release'")
+        if released.returncode:
+            raise Infra('could not release the held forge read')
     op = run.names['observe']
     status = 'failed' if args.get('error') else 'succeeded'
     answer = run.fleet.api({'method': 'GET', 'path': f'/api/v1/operations/{op}', 'follow': 'data.id', 'seconds': 70, 'headers': {}})
@@ -157,6 +166,8 @@ def settle(run, args):
             failures.append(f'unexpected admission_blocked: {result.get("admission_blocked")}')
         if result.get('project_id') != DETECT_PROJECT or result.get('requests') != []:
             failures.append('Observe result lost its project identity or returned unexpected requests')
+    elif group != run.observe_before['group'] or facts['inspection'] != run.observe_before['inspection']:
+        failures.append('failed Observe changed its task group or findings')
     if 'state' in args and (group['state'], group['number']) != (args['state'], args.get('number')):
         failures.append(f'the group records {(group["state"], group["number"])}')
     if args.get('finish'):
@@ -175,36 +186,68 @@ def settle(run, args):
         pulls = [row for row in requests if '/pulls/' in row['path']]
         mints = [row for row in requests if row.get('scope') == 'contents,pull_requests' and row['path'].endswith('/access_tokens')]
         run.evidence_text(f'observe-forge-{op}.json', json.dumps(requests, indent=2))
-        if (len(mints) != args['reads'] or len(pulls) != args['reads'] or
+        if (len(mints) != args.get('mint_attempts', args['reads']) or len(pulls) != args['reads'] or
                 any(row['credential'] != 'token' or row['scope'] != 'contents,pull_requests' or
                     row['path'] != '/repos/orbit--proof/detect-fixture/pulls/42' for row in pulls)):
             failures.append('the fixture forge did not receive the exact scoped PR reads')
     fleet_channel = 'private-orbit'
     failures += events(run, {'has': [event('operation.created', fleet_channel, op),
                                      event('operation.updated', fleet_channel, op, status)]})
-    private_channel = f'private-operation.{op}'
-    run.event_listener, run.event_capture = run.observe_private_listener
-    try:
-        failures += events(run, {'has': [event('operation.updated', private_channel, op, status)]})
-    finally:
-        run.event_listener, run.event_capture = run.observe_fleet_listener
+    if run.observe_private_listener is not None:
+        private_channel = f'private-operation.{op}'
+        run.event_listener, run.event_capture = run.observe_private_listener
+        try:
+            failures += events(run, {'has': [event('operation.updated', private_channel, op, status)]})
+        finally:
+            run.event_listener, run.event_capture = run.observe_fleet_listener
     return failures
 
 
-@registry.step('observe_refusal', ('act',), {'code', 'status'}, {'disabled'}, lock='global')
+@registry.step('observe_replay', ('expect',), set(), set(), lock='global')
+def replay(run, args):
+    op = run.names['observe']
+    before = group_facts(run, op)
+    reads = git_reads(run)
+    subscribe_events(run, 'private-orbit')
+    repeated = guest(run, 'tick', hour=hour(run))
+    same = guest(run, 'guard', hour=hour(run))
+    guest(run, 'move', group=run.observe_group, change='settings-changed')
+    try:
+        different = guest(run, 'guard', hour=hour(run))
+    finally:
+        guest(run, 'move', group=run.observe_group, change='restore-settings')
+    run.evidence_text('observe-replay.json', json.dumps({'tick': repeated, 'same': same, 'different': different}, indent=2))
+    failures = []
+    if repeated['failure'] or repeated['refusals'] or repeated['id'] != op or same != {'id': op}:
+        failures.append('the same scheduled key and input did not replay the original Operation')
+    if different != {'code': 'operation.idempotency_conflict', 'status': 409}:
+        failures.append('the same Observe key accepted a different project identity')
+    if before != group_facts(run, op) or reads != git_reads(run):
+        failures.append('the replay or conflict recorded work or called the forge')
+    return failures + events(run, {'has': [], 'none': [event('operation.created', 'private-orbit', op),
+                                                     event('operation.updated', 'private-orbit', op)], 'seconds': 1})
+
+
+@registry.step('observe_refusal', ('act',), {'code', 'status'}, {'skipped', 'invalid_tick'}, lock='global')
 def refusal(run, args):
     before = group_facts(run)
-    direct = guest(run, 'guard')
-    answer = guest(run, 'tick', hour=hour(run), next=run.observe_next)
+    invalid = args.get('invalid_tick', False)
+    direct = None if invalid else guest(run, 'guard')
+    answer = guest(run, 'tick', hour=hour(run), next=run.observe_next, invalid_key=invalid)
     after = group_facts(run)
     run.evidence_text('observe-refusal.json', json.dumps({'direct': direct, 'tick': answer, 'unchanged': before == after}, indent=2))
-    expected = [] if args.get('disabled') else [{'project_id': DETECT_PROJECT, 'mode': 'observe', 'error': args['code']}]
+    expected = [] if invalid or args.get('skipped') else [{'project_id': DETECT_PROJECT, 'mode': 'observe', 'error': args['code']}]
+    error = {'code': args['code'], 'status': args['status']}
     failures = []
-    if direct != {'code': args['code'], 'status': args['status']} or answer['refusals'] != expected:
+    if (answer['failure'] if invalid else direct) != error or answer['refusals'] != expected:
         failures.append('the typed refusal or the tick warning did not match')
     if answer['id'] is not None or before != after or git_reads(run):
         failures.append('the refused observe wrote an Operation, changed its group, or called the forge')
-    if answer['terminal']['status'] != 'recorded' or (run.observe_next is not None and not answer['continued']):
+    terminal = answer['terminal'] or {}
+    if invalid:
+        if terminal.get('run_id') == f'observe-proof-{hour(run)}':
+            failures.append('the invalid tick was recorded')
+    elif answer['failure'] or terminal.get('status') != 'recorded' or (run.observe_next is not None and not answer['continued']):
         failures.append('the tick did not commit or skipped the other project')
     failures += events(run, {'has': [], 'none': [{'event': 'operation.created', 'where': [
         {'path': 'data.data.kind', 'equals': 'project.observe'},
