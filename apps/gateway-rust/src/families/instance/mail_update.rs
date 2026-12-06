@@ -14,7 +14,6 @@ use crate::engine::StepRow;
 use super::{
     Next,
     connection_environment::{bridge_endpoint, refresh_units},
-    node_service_detach::{LXC_CONTENT, LXC_DROPIN},
 };
 
 const FAILED: &str = "instance.mail_update_failed";
@@ -109,14 +108,17 @@ fn skipped(reason: &str) -> Next {
     Next::Finish(json!({"mail": {"status": "skipped", "reason": reason, "ports": PORTS}}))
 }
 
-fn owned_fragment(row: &Value, path: &str, stock_lxc_drop_in: bool) -> bool {
-    row["fragment_path"]
-        .as_str()
-        .is_some_and(|fragment| fragment.is_empty() || fragment == path)
-        && (row["drop_in_paths"] == ""
-            || (stock_lxc_drop_in
-                && path.ends_with(".service")
-                && row["drop_in_paths"] == LXC_DROPIN))
+fn owned_fragment(row: &Value, path: &str) -> bool {
+    row["unit_drop_in_paths"] == ""
+        && matches!(
+            row["unit_file_state"].as_str(),
+            Some("" | "static" | "disabled" | "enabled")
+        )
+        && match row["load_state"].as_str() {
+            Some("loaded") => row["fragment_path"] == path,
+            Some("not-found") => row["fragment_path"] == "",
+            _ => false,
+        }
 }
 
 fn listeners_available(listeners: &Value, unit: &Value, port: u16) -> bool {
@@ -192,21 +194,6 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
         return Err("instance.host_unavailable");
     }
 
-    let Some(drop_in) = observe(steps, "check-container-dropin")? else {
-        return Ok(step(
-            "check-container-dropin",
-            "file.read",
-            json!({"at":at,"path":LXC_DROPIN,"prefix":LXC_CONTENT}),
-            true,
-        ));
-    };
-    let stock_lxc_drop_in = drop_in["type"] == "file"
-        && drop_in["uid"] == 0
-        && drop_in["sha256"] == digest(LXC_CONTENT.as_bytes());
-    if drop_in["state"] != "absent" && !stock_lxc_drop_in {
-        return Ok(skipped("mail_unit_conflict"));
-    }
-
     let mut resources = Vec::new();
     for unit in &container.mail_units {
         let path = format!("/etc/systemd/system/{}", unit.name);
@@ -232,7 +219,7 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
                     true,
                 ));
             };
-            if !owned_fragment(&service, &path, stock_lxc_drop_in) {
+            if !owned_fragment(&service, &path) {
                 return Ok(skipped("mail_unit_conflict"));
             }
         }
@@ -255,7 +242,7 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
             return Ok(step(&key, "systemd.unit.read", effective(&at, &unit), true));
         };
         let path = format!("/etc/systemd/system/{unit}");
-        if !owned_fragment(&row, &path, stock_lxc_drop_in) {
+        if !owned_fragment(&row, &path) {
             return Ok(skipped("mail_unit_conflict"));
         }
         let key = format!("listener-{port}");
@@ -497,14 +484,7 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
             false,
         ));
     }
-    let mailer = match refresh::plan(
-        &container,
-        &at,
-        &directory,
-        &input["mail_refresh"],
-        stock_lxc_drop_in,
-        steps,
-    )? {
+    let mailer = match refresh::plan(&container, &at, &directory, &input["mail_refresh"], steps)? {
         refresh::Refresh::Step(next) => return Ok(next),
         refresh::Refresh::Result(mailer) => mailer,
     };
@@ -526,16 +506,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_service_accepts_only_the_verified_stock_lxc_drop_in() {
+    fn a_service_requires_the_filtered_drop_ins_and_its_own_fragment() {
         let path = "/etc/systemd/system/orbit-mail-1025.service";
-        let mut service = json!({"fragment_path":path,"drop_in_paths":LXC_DROPIN});
-        assert!(owned_fragment(&service, path, true));
-        assert!(!owned_fragment(&service, path, false));
+        let service = json!({"load_state":"loaded","unit_file_state":"disabled","fragment_path":path,
+            "drop_in_paths":"/run/systemd/system/service.d/zzz-lxc-service.conf","unit_drop_in_paths":""});
+        assert!(owned_fragment(&service, path));
 
-        service["drop_in_paths"] = json!(format!(
-            "{LXC_DROPIN} /etc/systemd/system/orbit-mail-1025.service.d/override.conf"
-        ));
-        assert!(!owned_fragment(&service, path, true));
+        for (field, value) in [
+            ("unit_drop_in_paths", json!(null)),
+            (
+                "unit_drop_in_paths",
+                json!("/etc/systemd/system/orbit-mail-1025.service.d/override.conf"),
+            ),
+            (
+                "fragment_path",
+                json!("/run/systemd/system/orbit-mail-1025.service"),
+            ),
+            ("load_state", json!("masked")),
+            ("unit_file_state", json!("linked")),
+        ] {
+            let mut foreign = service.clone();
+            foreign[field] = value;
+            assert!(!owned_fragment(&foreign, path), "{field}");
+        }
     }
 
     #[test]

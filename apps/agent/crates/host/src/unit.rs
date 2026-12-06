@@ -311,6 +311,8 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
         changes += 1;
         before = shown(&systemctl, input, at, "unit.apply_failed")?;
     }
+    check_identity(input, &|args| systemctl(args, "unit.apply_failed").map_err(|error| error.detail))
+        .map_err(|detail| Failure::new("unit.apply_failed", detail))?;
     if input.reset_failed == Some(true) && before.active == "failed" {
         // Clears the failed state of this unit and does not start it.
         systemctl(&["reset-failed"], "unit.apply_failed")?;
@@ -330,8 +332,6 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
         }
         return Err(Failure::new("unit.missing", format!("{} load state {}", input.unit, before.load)));
     }
-    check_identity(input, &|args| systemctl(args, "unit.apply_failed").map_err(|error| error.detail))
-        .map_err(|detail| Failure::new("unit.apply_failed", detail))?;
     let file = input.enabled.filter(|_| !input.preserve_enabled).map(|enabled| if enabled { "enabled" } else { "disabled" });
     let active = input.state.map(|state| if state == State::Running { "active" } else { "inactive" });
     if let Some(file) = file.filter(|file| before.file != *file) {

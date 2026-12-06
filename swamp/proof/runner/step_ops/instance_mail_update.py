@@ -461,14 +461,14 @@ def mail_operation_facts(run, args):
             json_type(result,'$.mailer.before_sha256') as revision
         from operations where id={operation} and kind='instance.mail_update' and target_id={instance}
     """)
-    wanted = {'status': expected, 'owner': 'rust', 'revision': None}
-    if len(rows) != 1 or any(rows[0][key] != value for key, value in wanted.items()) or rows[0]['run'] not in ('', f'engine-{operation}'):
-        return ['the mail Operation does not have the expected Rust-owned outcome']
     steps = gateway_rows(run, f"""
-        select name,action,status,first_sent_ms,done_ms,done_ms-first_sent_ms as elapsed_ms
+        select name,action,status,error_code,first_sent_ms,done_ms,done_ms-first_sent_ms as elapsed_ms
         from operation_engine_steps where operation_id={operation} order by id
     """)
     run.evidence_text(f'mail-operation-{operation}-primitives.json', json.dumps(steps, indent=2))
+    wanted = {'status': expected, 'owner': 'rust', 'revision': None}
+    if len(rows) != 1 or any(rows[0][key] != value for key, value in wanted.items()) or rows[0]['run'] not in ('', f'engine-{operation}'):
+        return ['the mail Operation does not have the expected Rust-owned outcome']
     cache = sum(step['action'] == 'laravel.config.clear' for step in steps)
     restarts = sum(step['name'].startswith('mailer-unit-') and '-restart-' in step['name'] for step in steps)
     return ([f'Artisan cache clears ordered: {cache}'] if cache != args.get('cache_calls', cache) else []) + (

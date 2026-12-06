@@ -101,7 +101,8 @@ if ($phase === 'capabilities') {
         ['account.read', 'file.read', 'file.ensure', 'systemd.unit.read', 'systemd.unit.ensure',
             'systemd.manager.ensure', 'tcp.listen.read', 'incus.acl.read', 'incus.acl.ensure',
             'incus.bridge_endpoint.ensure', 'dotenv.ensure', 'laravel.config.clear'],
-        ['file.read_guest_prefix', 'file.ensure.guest_path_guard', 'systemd.unit.read_effective',
+        ['file.read_guest_prefix', 'file.ensure.guest_path_guard', 'systemd.unit.read_effective', 'systemd.unit.read_unit_drop_ins',
+            'systemd.unit.ensure_expected_identity', 'systemd.unit.ensure_reset_failed',
             'systemd.unit.ensure_try_restart_at', 'systemd.manager.ensure_force_at', 'tcp.listen.read_at', 'dotenv.ensure_guest_literal']), 'mail_capabilities');
 
     return;

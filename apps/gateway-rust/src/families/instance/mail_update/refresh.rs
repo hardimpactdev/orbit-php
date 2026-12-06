@@ -131,7 +131,6 @@ pub(super) fn plan(
     at: &Value,
     directory: &str,
     refresh: &Value,
-    stock_lxc_drop_in: bool,
     steps: &[StepRow],
 ) -> Result<Refresh, &'static str> {
     let path = format!("{directory}/refresh.json");
@@ -201,7 +200,7 @@ pub(super) fn plan(
     }
 
     if !journal.cache_done {
-        if let Some(next) = account(container, at, stock_lxc_drop_in, steps)? {
+        if let Some(next) = account(container, at, steps)? {
             return Ok(Refresh::Step(next));
         }
         if let Some(next) = refresh_units(
@@ -335,7 +334,6 @@ fn guarded_file(
 fn account(
     container: &Container,
     at: &Value,
-    stock_lxc_drop_in: bool,
     steps: &[StepRow],
 ) -> Result<Option<Next>, &'static str> {
     let Some(unit) = observe(steps, "read-account-unit")? else {
@@ -420,12 +418,7 @@ fn account(
             true,
         )));
     };
-    if !owned_fragment(&effective_unit, UNIT_PATH, stock_lxc_drop_in)
-        || effective_unit["fragment_path"] != UNIT_PATH
-        || effective_unit["unit_file_state"] != "disabled"
-    {
-        return Err(FAILED);
-    }
+    let drop_ins = app_account_unit_drop_ins(&effective_unit).ok_or(FAILED)?;
     if repair {
         if !done(steps, "run-app-account-unit") {
             return Ok(Some(step(
@@ -433,7 +426,7 @@ fn account(
                 "systemd.unit.ensure",
                 json!({
                     "at":at,"unit":UNIT,"strict":true,"enabled":false,"state":"running","budget_ms":45000,
-                    "expected_identity":{"fragment_path":UNIT_PATH,"drop_in_paths":effective_unit["drop_in_paths"]},
+                    "expected_identity":{"fragment_path":UNIT_PATH,"drop_in_paths":drop_ins},
                 }),
                 false,
             )));
@@ -450,7 +443,7 @@ fn account(
         }
     }
     if !done(steps, "stop-app-account-unit") {
-        return Ok(Some(stop_unit("stop-app-account-unit", at)));
+        return Ok(Some(stop_unit("stop-app-account-unit", at, drop_ins)));
     }
     if !done(steps, "drop-app-account-unit") {
         return Ok(Some(drop_unit("drop-app-account-unit", at)));
@@ -458,12 +451,22 @@ fn account(
     Ok(None)
 }
 
-fn stop_unit(name: &str, at: &Value) -> Next {
+fn app_account_unit_drop_ins(unit: &Value) -> Option<&str> {
+    if owned_fragment(unit, UNIT_PATH)
+        && unit["load_state"] == "loaded"
+        && unit["unit_file_state"] == "disabled"
+    {
+        return unit["drop_in_paths"].as_str();
+    }
+    None
+}
+
+fn stop_unit(name: &str, at: &Value, drop_ins: &str) -> Next {
     Next::Step {
         name: name.into(),
         spec: json!({"action":"systemd.unit.ensure","budget_ms":6000,"input":{
             "at":at,"unit":UNIT,"strict":true,"enabled":false,"state":"stopped","reset_failed":true,"budget_ms":4000,
-            "expected_identity":{"fragment_path":UNIT_PATH,"drop_in_paths":""},
+            "expected_identity":{"fragment_path":UNIT_PATH,"drop_in_paths":drop_ins},
         }}),
     }
 }
@@ -494,9 +497,14 @@ pub(super) fn recovery(at: &Value, steps: &[StepRow]) -> Option<Next> {
     }
     if attempted("run-app-account-unit")
         && !done(steps, "stop-app-account-unit")
-        && !attempted("recover-stop-app-account-unit")
+        && !done(steps, "recover-stop-app-account-unit")
     {
-        return Some(stop_unit("recover-stop-app-account-unit", at));
+        if attempted("recover-stop-app-account-unit") {
+            return None;
+        }
+        let unit = observe(steps, "effective-app-account-unit").ok()??;
+        let drop_ins = app_account_unit_drop_ins(&unit)?;
+        return Some(stop_unit("recover-stop-app-account-unit", at, drop_ins));
     }
     if !attempted("recover-drop-app-account-unit") {
         return Some(drop_unit("recover-drop-app-account-unit", at));
@@ -532,15 +540,18 @@ mod tests {
         }
     }
 
-    fn stale_refresh(preview: Value) -> (Container, Vec<StepRow>) {
-        let container = serde_json::from_value(json!({
+    fn test_container() -> Container {
+        serde_json::from_value(json!({
             "name":"instance-1","project":"guests","network":"test-br","acl":"instance-1",
             "bridge_cidr":"192.0.2.0/24","bridge_admitted_at":1,"mail_units":[],
             "mail":{"host":"192.0.2.1","port":1025,"docker":false},
             "identity":{"uuid":"guest"},"nested_fleet":false,
             "app_account":{"path":SCRIPT,"content":""}
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    fn stale_refresh(preview: Value) -> (Container, Vec<StepRow>) {
         let bytes = journal_bytes(&Obligation {
             guest: "guest".into(),
             project: "guests".into(),
@@ -554,7 +565,7 @@ mod tests {
         let marker = json!({"type":"file","uid":0,"gid":0,"mode":"0600","size":bytes.len(),
             "sha256":digest(&bytes),"content":{"base64":STANDARD.encode(bytes)}});
         (
-            container,
+            test_container(),
             vec![
                 observed("read-refresh-obligation", marker),
                 observed("preview-mailer", preview),
@@ -577,7 +588,7 @@ mod tests {
         let at = json!({});
         let refresh = json!({"units":[]});
         let input = expect_step(
-            plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
+            plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
             "save-refresh-obligation",
         );
         let marker: Value = serde_json::from_str(steps[0].output.as_deref().unwrap()).unwrap();
@@ -593,7 +604,7 @@ mod tests {
         assert!(replacement.refreshed.is_empty());
         steps.push(observed("save-refresh-obligation", Value::Null));
         let input = expect_step(
-            plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
+            plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
             "edit-mailer",
         );
         assert_eq!(input["from_sha256"], replacement.before);
@@ -611,7 +622,7 @@ mod tests {
             let at = json!({});
             let refresh = json!({"units":["previous.service", "active.service"]});
             let input = expect_step(
-                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
                 "mailer-unit-1-read-0",
             );
             assert_eq!(input["unit"], "active.service");
@@ -620,29 +631,88 @@ mod tests {
                 json!({"active_state":"active","invocation_id":"run"}),
             ));
             let input = expect_step(
-                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
                 "mailer-unit-1-restart-0",
             );
             assert_eq!(input["from_invocation"], "run");
             steps.push(observed("mailer-unit-1-restart-0", Value::Null));
             expect_step(
-                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
                 "record-mailer-unit-1",
             );
             steps.push(observed("record-mailer-unit-1", Value::Null));
             expect_step(
-                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
                 "clear-refresh-obligation",
             );
             steps.push(observed("clear-refresh-obligation", Value::Null));
             let Refresh::Result(result) =
-                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap()
+                plan(&container, &at, "/journal", &refresh, &steps).unwrap()
             else {
                 panic!("expected the refreshed outcome");
             };
             assert_eq!(result["status"], outcome);
             assert!(result.get("before_sha256").is_none());
         }
+    }
+
+    #[test]
+    fn a_legacy_account_oneshot_starts_and_stops_with_its_type_wide_drop_in() {
+        let container = test_container();
+        let at = json!({});
+        let lxc = "/run/systemd/system/service.d/zzz-lxc-service.conf";
+        let unit = json!({"load_state":"loaded","unit_file_state":"disabled",
+            "fragment_path":UNIT_PATH,"drop_in_paths":lxc,"unit_drop_in_paths":""});
+        let agent = json!({"state":"present","memberships":["www-data"]});
+        let mut steps = vec![
+            observed("read-account-unit", json!({"state":"absent"})),
+            observed("initial-account-www-data", json!({"state":"absent"})),
+            observed("initial-account-agent", agent.clone()),
+            observed(
+                "initial-account-orbit",
+                json!({"state":"present","uid":1000}),
+            ),
+            observed("read-app-account-script", json!({"state":"absent"})),
+            observed("write-app-account-script", Value::Null),
+            observed("write-app-account-unit", Value::Null),
+            observed("reload-app-account-unit", Value::Null),
+            observed("effective-app-account-unit", unit),
+        ];
+        let started = account(&container, &at, &steps).unwrap().unwrap();
+        assert_eq!(
+            expect_step(Refresh::Step(started), "run-app-account-unit")["expected_identity"],
+            json!({"fragment_path":UNIT_PATH,"drop_in_paths":lxc}),
+        );
+        steps.extend([
+            observed("run-app-account-unit", Value::Null),
+            observed(
+                "verified-account-www-data",
+                json!({"state":"present","uid":33,"gid":33,"group":"www-data"}),
+            ),
+            observed("verified-account-agent", agent),
+            observed("verified-account-orbit", json!({"state":"absent"})),
+        ]);
+        let stopped = account(&container, &at, &steps).unwrap().unwrap();
+        assert_eq!(
+            expect_step(Refresh::Step(stopped), "stop-app-account-unit")["expected_identity"],
+            json!({"fragment_path":UNIT_PATH,"drop_in_paths":lxc}),
+        );
+        let recovered = recovery(&at, &steps).unwrap();
+        assert_eq!(
+            expect_step(Refresh::Step(recovered), "recover-stop-app-account-unit")["expected_identity"],
+            json!({"fragment_path":UNIT_PATH,"drop_in_paths":lxc}),
+        );
+        let mut failed_stop = observed("recover-stop-app-account-unit", Value::Null);
+        failed_stop.status = "failed".into();
+        steps.push(failed_stop);
+        assert!(recovery(&at, &steps).is_none());
+
+        steps.push(observed("stop-app-account-unit", Value::Null));
+        let dropped = account(&container, &at, &steps).unwrap().unwrap();
+        assert_eq!(
+            expect_step(Refresh::Step(dropped), "drop-app-account-unit")["path"],
+            UNIT_PATH
+        );
     }
 
     #[test]

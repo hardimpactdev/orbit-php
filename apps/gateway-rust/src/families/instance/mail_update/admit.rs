@@ -242,7 +242,10 @@ async fn executor_guest(node: i64, project: &str, name: &str) -> Result<Value, A
         "systemd.unit.ensure_at",
         "systemd.unit.ensure_try_restart_at",
         "systemd.unit.ensure_preserve_enabled",
+        "systemd.unit.ensure_expected_identity",
+        "systemd.unit.ensure_reset_failed",
         "systemd.unit.read_effective",
+        "systemd.unit.read_unit_drop_ins",
         "tcp.listen.read_guest_init",
     ];
     let result = tokio::time::timeout(Duration::from_secs(5), async {

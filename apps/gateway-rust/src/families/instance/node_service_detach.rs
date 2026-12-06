@@ -16,8 +16,8 @@ const UNIT_CONFLICT: &str = "instance.node_service_unit_conflict";
 const PORT_IN_USE: &str = "instance.node_service_port_in_use";
 const INACTIVE: &str = "process.target_inactive";
 const MARKER: &str = "# Managed by Orbit: attached Node service.\n";
-pub(super) const LXC_DROPIN: &str = "/run/systemd/system/service.d/zzz-lxc-service.conf";
-pub(super) const LXC_CONTENT: &str = concat!(
+const LXC_DROPIN: &str = "/run/systemd/system/service.d/zzz-lxc-service.conf";
+const LXC_CONTENT: &str = concat!(
     "[Service]\nProcSubset=all\nProtectProc=default\nProtectControlGroups=no\n",
     "ProtectKernelTunables=no\nNoNewPrivileges=no\nLoadCredential=\n",
     "PrivateNetwork=no\nImportCredential=\n",
