@@ -186,7 +186,7 @@ async fn project(
                 result["requests"] = json!([request]);
             }
             if let (Some(request), Some(plan)) = (&request, plan) {
-                let models = models(tx, row.target_id, &prepared.gateway_models).await?;
+                let models = groups::models(tx, row.target_id, &prepared.gateway_models).await?;
                 admitted = Some(groups::apply(tx, row.target_id, request, plan, &models, now).await?);
             }
             (intent.project, result)
@@ -204,24 +204,6 @@ async fn project(
     Ok(Ok(result))
 }
 
-/// `TaskAgent::resolveProject` for the model of each role: the Project's own default (any string), then the Gateway's
-/// non-empty env value, then the built-in default (config/orbit.php `tasks.copy_agents`).
-async fn models(
-    tx: &mut AnyTransaction<'_>,
-    project: i64,
-    (implementer, reviewer): &(Option<String>, Option<String>),
-) -> laravel::Result<(String, String)> {
-    let (own_implementer, own_reviewer) = tx
-        .query("select task_implementer_model, task_reviewer_model from projects where id = ?")
-        .bind(project)
-        .select_one_as::<(Option<String>, Option<String>)>()
-        .await?
-        .unwrap_or((None, None));
-    let resolve = |own: Option<String>, gateway: &Option<String>| {
-        own.or_else(|| gateway.clone()).unwrap_or_else(|| "claude-opus-5-5".to_owned())
-    };
-    Ok((resolve(own_implementer, implementer), resolve(own_reviewer, reviewer)))
-}
 
 pub(super) async fn advance(id: i64, deadline_event: bool) -> laravel::Result<()> {
     // A detect run reads GitHub and the registries for longer than one bus delivery may wait: it runs in the worker, once per
