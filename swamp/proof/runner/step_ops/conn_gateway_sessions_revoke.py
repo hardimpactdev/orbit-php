@@ -2,12 +2,12 @@
 import ipaddress
 import json
 import shlex
-import time
 from pathlib import Path
 
 import fleet
 import registry
 import steps
+from clone_lifecycle import ProofFailure, wait_for as wait_for_condition
 
 PROVIDER_SOURCE = Path(__file__).resolve().parents[4] / 'tools/swamp-proof-guest/conn-revoke-provider.ts'
 DB = '/home/orbit/.orbit/gateway.sqlite'
@@ -69,11 +69,10 @@ def environment(run):
 
 
 def wait_for(predicate, message, seconds=100):
-    for _ in range(seconds):
-        if predicate():
-            return
-        time.sleep(1)
-    raise steps.Failed(message)
+    try:
+        return wait_for_condition(predicate, message, seconds, interval=0.5)
+    except ProofFailure as error:
+        raise steps.Failed(str(error)) from error
 
 
 def wait_clean(run):
@@ -115,14 +114,13 @@ def conn_cleanup_fixture(run, args):
     deno = guest(run, ['sh', '-ec', 'command -v deno']).strip()
     guest(run, ['systemd-run', '--quiet', '--collect', '--property=RuntimeMaxSec=25min', '--unit', unit,
                 deno, 'run', '--quiet', '--allow-net', source, env, host, port])
-    for _ in range(20):
+    def provider_ready():
         try:
-            stub(run, '/fixture/facts')
-            break
+            return stub(run, '/fixture/facts')
         except steps.Failed:
-            time.sleep(0.25)
-    else:
-        raise steps.Failed('Conn proof provider did not open its fixture listener')
+            return None
+
+    wait_for(provider_ready, 'Conn proof provider did not open its fixture listener', seconds=5)
     if shape in {'revision', 'lost'}:
         mint(run, 'old-admin')
     run.conn_admin = mint(run, 'current-admin')

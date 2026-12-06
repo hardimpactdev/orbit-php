@@ -43,7 +43,7 @@ The Rust engine worker serves the private Task cancel writer. Its start script s
 
 ### Operation switches
 
-Set `ORBIT_RUST_CONN_OPERATIONS_SOCKET` on both the PHP Gateway and the candidate `serve` process to select Rust for pairing creation, held-session creation and pairing revocation. Keep that listener available until its admitted work has settled. Registration-driven Gateway session cleanup uses the engine worker (`ORBIT_RUST_ENGINE_SOCKET`) and the Gateway Node’s signed Host executor. Cleanup uses that worker regardless of the public Conn family selection.
+Set `ORBIT_RUST_CONN_OPERATIONS_SOCKET` on both the PHP Gateway and the candidate `serve` process to select Rust for pairing creation, held-session creation and pairing revocation. Keep that listener available until its admitted work has settled. The Gateway uses `ORBIT_RUST_ENGINE_SOCKET` for cleanup after a server registers. The worker sends a signed order to the Gateway Node even when the public Conn family is unselected.
 
 Include `tasks.check` in `ORBIT_RUST_RECEIPT_PLANS` to qualify the signed clean-baseline check. The worker and selected Node must advertise the plan and its guest service and Git snapshot features. [Baseline check](/reference/tasks#baseline-check)
 
