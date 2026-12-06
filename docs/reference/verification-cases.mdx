@@ -247,6 +247,17 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `clone_fleet` | `act` | instance:fleet on a clone of a nested-fleet default (`name`, `sibling`, `answer`). Not built yet: its fixture needs such a default in the proof fleet, so its cases wait in the `fleet-deferred` batch. |
 | `production_release` | `setup`, `act` | Make a production Instance on app-prod that serves a release, through the public CLI only. It runs `instance:clone` of `candidate` (default: the fleet's one active `default` Instance on app-dev) to app-prod as `name` (default `production`) with `--preview-name=` `preview` (default `preview`), records each of `steps` with `instance:deploy-step:create` (default: one `composer` step, `composer install --no-dev --no-interaction --prefer-dist --no-progress --optimize-autoloader`, 600 s), runs `instance:deploy`, and requires the Instance's Route to answer HTTP 200 on `health` (default `/up`) from app-prod and app-dev, without a proxy. A step is `{name, command}` with optional `timeout` (default 300) and `phase`. A clone copies no dependencies, so a Laravel candidate without the composer step fails its first deploy at `Check the Instance candidate` with `deployment.not_ready`. It binds `<as>.instance`, `<as>.domain`, `<as>.release`, `<as>.commit` and `<as>.home`, and runs alone. A Project has one production Instance on a Node, and a deploy never overwrites the serving commit. So a later use in the same batch binds the existing Instance `name` and its newest succeeded release, read with `instance:deployment:list`, and clones, records and deploys nothing; it still checks the Route. That Instance must be active and serve a release, and another name for the same Project fails. The batch's `base` restore removes the Instance. |
 | `production_route` | `act`, `expect` | Read the Route of the Instance that `production_release` bound as `release` again: HTTP 200 on `health` (default `/up`) from app-prod and app-dev. The nested Gateway's own resolver routes only the VPN domain, so it never reads an app Route. |
+| `sleep_caller_input` | `act` | Plant a stale active task or the earlier cancelled launch and owned wake for the Conn cleanup worker to resume. |
+| `sleep_facts` | `setup`, `expect` | Read the live guest UUID, PID, cgroup, marker, timer link and recorded runtime. With an Operation ID, also read ownership, the signed guest, journal counts and measured outcome. With `measured_pid`, check whether the guest froze or stopped at the 32 MiB cutoff. |
+| `sleep_fixture` | `setup` | Create a product Project, default and clone with the requested web or nested placement. The nested case applies a labelled allow-list entry through the Project update action and converges its Node. On the Btrfs proof Node, a labelled case input leaves the default without an inner volume, and Orbit provisions its inner fleet in a directory. |
+| `sleep_held_anon` | `setup` | Run a guest workload that locks 48 MiB of anonymous memory. The executor measures what remains after reclaim. |
+| `sleep_idle_sweep` | `act` | Pause the periodic hibernator, run the product sweep at two scoped times one window apart, and follow the resulting Operation. The signed orders keep real deadlines. |
+| `sleep_missing_route_rule` | `act` | Remove the exact marker check from loaded Caddy config, exercise refusal and restore the config. |
+| `sleep_receipt_fault` | `act` | Drop the exact receipt or let the exact order expire while the consumer is paused. Check the hold, replay and journal settlement. |
+| `sleep_reclaim_fault` | `act` | Make the fixture guest's reclaim write fail after freeze, then clear the fault. |
+| `sleep_refusal` | `act` | Check an HTTP refusal, request header and unchanged Operation count. A request from a Node uses the agent’s pinned Gateway CA. |
+| `sleep_route` | `setup` | Check the Route that the fixture’s Instance creation published. |
+| `sleep_timer` | `setup` | Select the container Schedule plan for the helper process and use product Schedule admission to install an enabled timer. |
 | `prod_clone_fixture` | `setup` | Adopt the copy's bus, turn `instance.clone` on in the Rust plan, and make a Project (`project_type`, `root`; default `laravel-app` with web root `src`) with one host candidate on app-dev. Runs alone ([production clones](#signed-clone-lifecycle)). |
 | `prod_clone` | `act` | Clone the candidate onto app-prod as `name` through the public API on the Rust plan, to `expect` (default succeeded) with `code`; `branch`, a `local_branch` candidate and `fault: probe` are optional. |
 | `prod_clone_refused` | `act` | With `family` off on app-prod, require `409 instance.executor_unavailable` and nothing recorded. |
@@ -501,6 +512,19 @@ Each batch's setup gives the three nested Nodes that delivery before any case st
 ### Opt into merge-base replay
 
 Set `fails_on_base: true` on a new or changed case that proves behavior absent from the merge base. When replay runs (`runner.py replay`), every eligible flagged case must fail on the merge base with cause `assertion`; a passing or unrun result fails the proof with `CASE@merge-base`. The proof job does not replay yet, so `fails_on_base` currently acts as case metadata ([old paths](/reference/old-paths#the-task-vm-proof-run)).
+
+### Development Instance sleep
+
+Run `runner.py job instance:sleep` on a fresh fleet with the Instance family routed to Rust. The cases use disposable Instances from the public Project and Instance APIs.
+
+| Case | Evidence |
+| --- | --- |
+| Routed and unrouted clones | HTTP and MCP Operation handles, Rust ownership, unchanged guest UUID and PID, frozen cgroup, marker, reclaim and Operation and Activity notices |
+| Nested clone | Unchanged guest UUID and PID, retained fleet obligation and frozen cgroup |
+| Swap pressure | Bounded guest memory held resident, confirmed Incus stop and the stored stopped outcome |
+| Timers and incomplete freeze | Timer quiesce before freeze, restoration after a route refusal, and wake lineage after reclaim fails |
+| Lost receipt and replay | One journaled freeze, one Operation, a held target during the missing receipt, and settlement through the signed journal read |
+| Scoped idle sweep and Conn cleanup | T3 idle result, sweep attribution, refusals for an ungranted caller and an active task, and the same guest frozen by a cancelled launch's restore-wake operation |
 
 ### Analytics disable
 

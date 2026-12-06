@@ -567,7 +567,7 @@ Container Schedule mutations require a running guest and return `schedule.target
 
 Container checkout waits for the guest to accept a command before it touches the workspace. A guest that stays unavailable fails with `instance.container_checkout_not_ready`. Checkout attempts to remove the staged bundle only after the guest accepts commands, and gives that cleanup 10 seconds before terminating it.
 
-Idle development containers sleep by freezing and reclaiming memory to swap (via either the [Rust executor](/reference/executor#rust-sleep-and-discard) when signed power is enabled or the [Python power helper](/reference/prepared-restore)).
+Idle development containers sleep through the [Rust executor](/reference/executor#rust-sleep-and-discard). It freezes the guest and reclaims memory to swap. The same signed plan serves manual sleep and Conn's restoration of a cancelled launch.
 
 ### The Node resumes a frozen container
 

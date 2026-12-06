@@ -1126,7 +1126,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "json.ensure", &["json.ensure_at", "json.ensure_stopped"]),
     // `systemd.unit.ensure` takes `at` with `strict`: the unit inside one running Incus instance, through `incus exec`, with
     // `daemon-reload` there when systemd reports `NeedDaemonReload=yes` for it.
-    (5, "systemd.unit.ensure", &["systemd.unit.ensure_at"]),
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_at", "systemd.unit.ensure_uuid"]),
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_activity_at"]),
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_preserve_enabled"]),
     // `systemd.unit.ensure` takes `reset_failed`: a failed unit is cleared and not started, including one systemd has not loaded.

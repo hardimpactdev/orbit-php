@@ -9,10 +9,10 @@ description = "Whole-container sleep and discard for the Orbit executor"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
+orbit-executor-core = { path = "../executor-core" }
 
 [dev-dependencies]
 tempfile = "3"
-orbit-executor-core = { path = "../executor-core" }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 base64 = "0.22"
 

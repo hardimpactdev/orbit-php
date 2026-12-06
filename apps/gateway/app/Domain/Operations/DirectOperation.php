@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Operations;
 
+use App\Domain\Instances\Power\InstanceSleep;
 use App\Domain\Engine\RustLocalOperation;
 use App\Domain\Firewall\FirewallEngineFlow;
 use App\Domain\GitHub\NativeGitHubTokenIssuer;
@@ -113,7 +114,7 @@ final readonly class DirectOperation
                 throw new LogicException('A Gateway-owned job requires a versioned handler before it can change version.');
             }
         }
-        $receipts = [];
+        $receipts = [InstanceSleep::Kind => InstanceSleep::class];
         foreach ($receiptContributions as $contribution) {
             foreach ($contribution->receiptProjections() as $kind => $projection) {
                 if (preg_match(OperationKinds::NamePattern, $kind) !== 1 || isset($versions[$kind]) || isset($receipts[$kind])

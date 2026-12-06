@@ -22,7 +22,8 @@ final class InstancePool
         ]);
     }
 
-    public static function answer(?string $driver = 'zfs', ?int $nodeId = null): void
+    /** Keep an installed read fixture for actions other than the pool read. */
+    public static function answer(?string $driver = 'zfs', ?int $nodeId = null, bool $keepOtherReads = false): void
     {
         $key = sodium_crypto_sign_seed_keypair(str_repeat('p', SODIUM_CRYPTO_SIGN_SEEDBYTES));
         config(['orbit.executor.signing_key' => base64_encode(sodium_crypto_sign_secretkey($key))]);
@@ -31,11 +32,13 @@ final class InstancePool
         foreach (['capabilities', 'features', 'content', 'read'] as $method) {
             $reads->shouldReceive($method)->andReturnUsing($bus->{$method}(...));
         }
-        $reads->shouldReceive('readAll')->andReturnUsing(static fn (int $node, array $orders): array => array_map(
-            static function (SignedExecutorOrder $order) use ($driver, $node, $nodeId): ?array {
+        $reads->shouldReceive('readAll')->andReturnUsing(static fn (int $node, array $orders, float $deadline): array => array_map(
+            static function (SignedExecutorOrder $order) use ($driver, $node, $nodeId, $bus, $deadline, $keepOtherReads): ?array {
                 $payload = json_decode((string) base64_decode(explode('.', $order->wire)[0], true), true, flags: JSON_THROW_ON_ERROR);
-                if ($driver === null || ($nodeId !== null && $node !== $nodeId) || ($payload['action'] ?? null) !== 'incus.pool.read'
-                    || ($payload['input']['pool'] ?? null) !== 'orbit-instances') {
+                if (($payload['action'] ?? null) !== 'incus.pool.read') {
+                    return $keepOtherReads ? $bus->readAll($node, [$order], $deadline)[0] : null;
+                }
+                if ($driver === null || ($nodeId !== null && $node !== $nodeId) || ($payload['input']['pool'] ?? null) !== 'orbit-instances') {
                     return null;
                 }
 

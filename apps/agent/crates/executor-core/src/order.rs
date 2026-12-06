@@ -200,7 +200,7 @@ pub fn check_with_target(
     if !matches!(
         (payload.power_check, action),
         (PowerCheck::Default, _)
-            | (PowerCheck::Route, Action::Sleep)
+            | (PowerCheck::Route | PowerCheck::NoWeb, Action::Sleep)
             | (PowerCheck::NoWeb | PowerCheck::Resume, Action::Wake)
     ) {
         return Err(OrderRefusal::BadPayload);

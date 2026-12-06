@@ -13,7 +13,7 @@ covers:
 
 A sleeping development container moves its memory into swap ([Sleep and wake](/reference/development-containers#sleep-and-wake)). Without prefetching, pages fault back one by one on first use. Prepared restore records each process's resident readable pages while the container is frozen, reads them back in parallel on wake, and then unfreezes the container once ([ADR 0261](/decisions/0261-restore-a-sleeping-containers-memory-before-it-resumes)).
 
-> **Signed power alternative:** When [signed power delivery](/reference/executor#signed-power-delivery) is enabled, Orbit routes container sleep and wake through the Rust [executor](/reference/executor#rust-sleep-and-discard) instead of the Python helper described here. Do not transfer frozen plans between engines.
+New sleeps use the [Rust executor](/reference/executor#rust-sleep-and-discard). Wake selects the engine that owns the saved plan. This page describes the Python plans that older sleeps left behind and that wake still reads.
 
 ## Scope
 
@@ -70,7 +70,7 @@ Global safety bounds prevent slow or oversized plans from delaying power operati
 
 ## Sleep and wake
 
-During sleep, `prepare` records opened `memory.swap.max` limits in `limits.json`, pauses the container, captures readable present pages (skipping `[vvar]`, `[vdso]`, `[vsyscall]`), and writes `memory.reclaim`. Ansible polls `residual` up to 20 times; if more than 32 MiB of anonymous memory remains, non-nested containers stop (`discard --plan-only`, then stop) while nested-fleet containers resume and fail.
+When the Python helper prepared a sleep, `prepare` records opened `memory.swap.max` limits in `limits.json`, pauses the container, captures readable present pages (skipping `[vvar]`, `[vdso]`, `[vsyscall]`), and writes `memory.reclaim`. Ansible polls `residual` up to 20 times; if more than 32 MiB of anonymous memory remains, non-nested containers stop (`discard --plan-only`, then stop) while nested-fleet containers resume and fail.
 
 During wake, `restore` verifies `host_boot_id`, `incarnation`, cgroup device/inode, init process, and each process's `pidfd` and `/proc/<pid>/stat` start time before each batch. Worker threads call `process_madvise(MADV_WILLNEED)` followed by one-byte `process_vm_readv` reads per page, then unfreeze via Incus and restore `limits.memory.swap` on the container and inner cgroups. A recreated container with a new incarnation discards old state automatically.
 

@@ -211,11 +211,11 @@ final readonly class InstanceWake extends InstancePower
         if (InstanceServerSwitch::pendingForWake($instance)) {
             return parent::admit($instance, $runtime, $input, $caller, $requestId);
         }
-        if (($schedulePower = app(ContainerSchedulePower::class)->admit('wake', $instance, $runtime, $input, $caller, $requestId)) !== null) {
+        if (($schedulePower = app(ContainerSchedulePower::class)->admitWake($instance, $runtime, $input, $caller, $requestId)) !== null) {
             return $schedulePower;
         }
         if (ExecutorPowerIntent::forInstance($instance, $runtime)) {
-            if (($rust = app(RustInstanceAdmission::class)->power('wake', $instance, $runtime, $input, $caller, $requestId)) !== null) {
+            if (($rust = app(RustInstanceAdmission::class)->wake($instance, $runtime, $input, $caller, $requestId)) !== null) {
                 return $rust;
             }
 

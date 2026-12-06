@@ -1,0 +1,8 @@
+# The entry point and proof fixtures of instance:sleep.
+apps/gateway/app/Domain/Instances/Power/InstanceSleep.php instance:sleep
+apps/gateway/app/Infrastructure/Executor/SignedExecutorJournal.php instance:sleep
+apps/agent/crates/power/src/incus.rs instance:sleep
+swamp/proof/instance/sleep.cases.yaml instance:sleep
+swamp/proof/runner/step_ops/instance_sleep.py instance:sleep
+swamp/workflows/workflow-operation-instance-sleep.yaml instance:sleep
+tools/swamp-proof-guest/instance-sleep-fault.php instance:sleep
