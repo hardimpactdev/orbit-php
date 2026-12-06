@@ -4,7 +4,7 @@ description: "How a Project records one repository, or none for a generic Projec
 covers:
   - "apps/gateway/app/{Actions,Domain,Infrastructure}/Projects/**"
   - "apps/gateway/app/{Domain/SourceControl/{GitRepositoryIdentity,GitRepositoryOrigin,ProjectRoot,RelativeWebRoot,RepositoryDefaultBranchResolver},Infrastructure/SourceControl/NativeRepositoryDefaultBranchResolver}.php"
-  - "apps/gateway/app/{Http/{Controllers/Api/ProjectsController.php,Requests/Projects/**},Data/Projects/**}"
+  - "apps/gateway/app/{Http/{Controllers/Api/ProjectsController.php,Requests/Projects/**},Data/Projects/**,Console/Commands/ProjectMaintenanceAdmitPendingCommand.php}"
   - "apps/gateway/app/Models/{Project,ProjectUpdate,ProjectInspection}.php"
   - "apps/gateway/app/{Domain,Infrastructure}/Instances/*ProductionRepository*.php"
   - "apps/cli/app/Commands/Projects/**"
