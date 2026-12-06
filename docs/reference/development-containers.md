@@ -583,7 +583,9 @@ Projects with `nested_fleet` enabled run an isolated three-Node Orbit fleet (`ga
 
 ### The inner volume
 
-Each nested-fleet container attaches a dedicated btrfs-on-zvol volume (`inner-<id>`, managed via `php artisan gateway:instance-inner-volume`) for inner Incus storage.
+Each new nested-fleet default attaches a dedicated `inner-<id>` volume for inner Incus storage. On a ZFS Node, it uses a 30 GiB zvol formatted as Btrfs. On a Btrfs Node, it uses a native Btrfs subvolume without a separate quota. Both volumes use ID shifting and hold the inner pool at `/srv/inner-pool/pool`. A clone copies the volume from the default's seed.
+
+Orbit reads the target Node's Incus pool driver before recording a create that needs an inner volume. Other drivers refuse with `instance.pool_driver_unsupported`. An unreadable pool refuses with `instance.host_unavailable`.
 
 ### The fleet step
 
