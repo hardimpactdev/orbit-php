@@ -80,8 +80,8 @@ final readonly class RustProcessUpdate
         $docker = $process->runtime === ProcessRuntime::Docker;
         $running = $process->desired_state === DesiredProcessState::Running;
         $managed = ($process->runtime_config['environment'] ?? []) !== [];
-        $actions = [self::PruneEnvironment, ...($managed ? [self::WriteEnvironment] : []),
-            ...($docker ? ['docker.image.pull', self::ReplaceContainer, 'docker.container.read'] : [self::Unit, 'account.read', 'file.read', 'systemd.unit.read']),
+        $actions = ['account.read', self::PruneEnvironment, ...($managed ? [self::WriteEnvironment] : []),
+            ...($docker ? ['docker.image.pull', self::ReplaceContainer, 'docker.container.read'] : [self::Unit, 'file.read', 'systemd.unit.read']),
             ...match ($process->retired_runtime) {
                 ProcessRuntime::Docker => [self::RemoveContainer],
                 ProcessRuntime::Systemd => [self::Unit],
@@ -94,6 +94,11 @@ final readonly class RustProcessUpdate
             $this->unavailable($node);
         }
         $this->requireExecutor($node, $actions, $features);
+        // A recent capability report can outlive its executor. A signed read proves the Node is answering now.
+        $account = $process->runtime_config['user'] ?? null;
+        if ($account === null && $this->receipts->read($node->id, ['account' => ['account.read', ['user' => $target->user]]]) === null) {
+            $this->unavailable($node);
+        }
 
         $material = ValidatedData::object($this->secrets->materialFor($process, $target, $input)->value);
         $name = ValidatedData::string($input['name']);

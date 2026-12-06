@@ -113,12 +113,12 @@ pub fn process_unit_converge(system: &impl System, value: &Value) -> Result<Valu
         return Err(invalid("rendered process unit"));
     }
     let revision = sha256(&bytes);
-    let changed = before.as_ref().is_none_or(|file| {
+    let needs_publication = before.as_ref().is_none_or(|file| {
         file.bytes.as_slice() != bytes
             || file.meta.mode() & 0o7777 != 0o644
             || file.meta.gid() != gid
     });
-    let changes = if changed {
+    let changes = if needs_publication {
         private_file::replace(
             system,
             &entry,

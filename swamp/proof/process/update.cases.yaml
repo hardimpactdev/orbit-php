@@ -1053,7 +1053,6 @@ cases:
       key: prep-busy-2
       expect: {status: 202}
       save: {data.id: held}
-  - process_operation_checkpoint: {operation: '${held}', status: running, seconds: 45}
   - events_listen: {follow: process.update}
   act:
   - api:
@@ -1063,7 +1062,15 @@ cases:
       key: update-busy
       expect: {status: 409, code: operation.target_busy, request: none, request_id: true}
   - service: {'on': app-dev, name: orbit-executor, state: resume}
-  - process_operation_checkpoint: {operation: '${held}', status: succeeded, seconds: 45}
+  - api:
+      method: POST
+      path: processes/${pid}/restart
+      body: {}
+      key: prep-busy-2
+      expect:
+        status: 202
+        json: [{path: data.id, equals: '${held}'}]
+        operation: [{path: status, equals: succeeded}]
   expect:
   - process_update_facts:
       process: ${pid}

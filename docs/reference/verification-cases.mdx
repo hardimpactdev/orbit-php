@@ -293,9 +293,8 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `process_compare` | `expect` | Record the timings of the process lane's steps in the evidence. |
 | `process_env_compatibility` | `setup`, `expect` | Check whether a Process uses a legacy or keyed digest and whether the file matches the effective Docker environment. Evidence contains only the format and comparison result. |
 | `process_env_facts` | `setup`, `expect` | Count regular environment digest files and other entries without reading file names or contents. |
-| `process_env_plant` | `setup`, `act` | Add an empty historical digest or labelled foreign entry to a proof Process directory. |
+| `process_env_plant` | `setup`, `act` | Add an empty older digest or labelled foreign entry to a proof Process directory. |
 | `process_image_fixture_facts` | `setup`, `expect` | Observe whether the named image references are in the Node's local cache. |
-| `process_operation_checkpoint` | `setup`, `act`, `expect` | Wait for a proof Operation or a named engine step to reach its expected status. |
 | `process_runtime_facts` | `setup`, `act`, `expect` | Read allowlisted systemd invocation or Docker identity, volume and health facts. |
 | `process_unread_reply` | `setup`, `act` | Send a keyed proof request and withhold the response from the case. |
 | `process_unit_start_fault` | `setup`, `act` | Add or remove a labelled failing systemd start drop-in. |

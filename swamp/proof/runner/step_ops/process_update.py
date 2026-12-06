@@ -2,7 +2,6 @@
 import json
 import re
 import shlex
-import time
 
 import registry
 from steps import Infra, check_json, json_value, nodes_of
@@ -129,36 +128,6 @@ def process_update_facts(run, args):
         run.names[label] = json_value(facts, key)
     run.evidence_text(f'process-update-{pid}-{run.calls}.json', json.dumps(facts, indent=2))
     return [f'process_update_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
-
-
-def checkpoint_rows(run, operation):
-    return gateway_rows(run, f"""
-        SELECT o.status AS operation, s.name, s.status AS step FROM operations o
-        LEFT JOIN operation_engine_steps s ON s.operation_id=o.id
-        WHERE o.id={operation} ORDER BY s.id
-    """)
-
-
-@registry.step('process_operation_checkpoint', ('setup', 'act', 'expect'), {'operation'}, {'step', 'status', 'seconds'}, lock='read')
-def process_operation_checkpoint(run, args):
-    """Assert a product Operation is held at the expected point. Arm the independent blocker before admitting it."""
-    operation = process_id(args['operation'])
-    step = args.get('step')
-    wanted = args.get('status') or ('sent' if step else 'running')
-    seconds = args.get('seconds', 20)
-    if type(seconds) is not int or not 1 <= seconds <= 120:
-        raise Infra('process_operation_checkpoint: seconds must be an integer from 1 to 120')
-    end = time.monotonic() + seconds
-    while True:
-        rows = checkpoint_rows(run, operation)
-        actual = next((row['step'] for row in rows if row['name'] == step), None) if step else (
-            rows[0]['operation'] if rows else None)
-        if actual == wanted:
-            return []
-        terminal = rows and rows[0]['operation'] in ('succeeded', 'failed', 'cancelled')
-        if terminal or time.monotonic() >= end:
-            return [f'Operation {operation} {step or "status"} was {actual!r}, expected held at {wanted!r}']
-        run.sleep(0.25)
 
 
 ENV_COMPATIBILITY = r"""

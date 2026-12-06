@@ -4026,10 +4026,10 @@ A Wake admitted to the development Gateway's Rust worker keeps the decimal Opera
 
 | Action | Input | Verification |
 | --- | --- | --- |
-| `docker.container.process.replace` | `image`, optional `environment_file`, and `definition` content references carrying the container spec, `owner_label` and `running` | Checks the old owner and full ID before removal. Reads the private environment file when named. Verifies the pulled digest, command, environment, port bindings and mounts before starting a replacement. Reports the verified ID and start time. |
-| `docker.container.process.remove` | `name`, `owner_label`, `owner_value`, `timeout_seconds` | Removes the same owned ID by name and keeps its volumes. An absent container is already retired. |
+| `docker.container.process.replace` | `image`, optional `environment_file`, and `definition` content references carrying the container spec, `owner_label` and `running` | Checks the old owner and ID before removal. Verifies image, command, environment, ports and mounts before start. |
+| `docker.container.process.remove` | `name`, `owner_label`, `owner_value`, `timeout_seconds` | Removes the same owned ID by name and keeps its volumes. An absent container needs no change. |
 | `systemd.unit.file.converge` | `unit`, `owner_line`, `activation_path`, optional `verified_revision` and `installation` containing `running`, `pending` and unit content references | Checks the live owner and revision. With an installation, publishes the unit and converges its boot policy and run. Without an installation, stops and retires it. |
 | `file.sealed.digest.ensure` | `path`, `recipient_path`, `sealed` ciphertext content references | Opens the Node's sealed box and verifies a root-only file at the keyed digest name. |
-| `process.environment.prune` | `process_id`, optional `keep_digest` | Counts removals of regular 64-digit lowercase hexadecimal `.env` files. Refuses unexpected entries without following links. With `keep_digest`, keeps the named file. Otherwise removes the directory after its digest files. |
+| `process.environment.prune` | `process_id`, optional `keep_digest` | Removes only regular 64-digit lowercase hexadecimal `.env` files. Refuses unexpected entries without following links. |
 
-These actions send no private environment values in receipts.
+The replace receipt includes the container ID and start time. Prune keeps the file named by `keep_digest`. Without it, prune removes the directory after its digest files. Receipts omit private environment values.

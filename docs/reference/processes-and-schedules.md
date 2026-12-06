@@ -175,7 +175,7 @@ The development Gateway can select signed executor steps for removal of an activ
 
 Plain Node-owned systemd and Docker Processes on app-dev use signed Rust executor orders. If the Node lacks the plan, actions, or recipient key it needs, Orbit returns `409 process.executor_unavailable` before recording the update. Serving-Gateway release units, host Horizon, Instance-owned Processes, and Vite Processes keep their existing execution paths. Direct Database-server Process updates return `409 process.required_by_database_server`. [Database-server Process ownership](/reference/database-servers#update-a-valkey-servers-image)
 
-A stopped Process stays stopped. For Docker, Orbit checks the existing container's owner and immutable ID, verifies the replacement's image digest and bindings, and keeps named volumes. An older Docker Process gets the current keyed spec label on its next update. After verifying the updated runtime, Orbit prunes historical environment digest files in its directory. An unexpected entry fails cleanup without following links.
+A stopped Process stays stopped. For Docker, Orbit checks the existing container's owner and immutable ID, verifies the replacement's image digest and bindings, and keeps named volumes. An older Docker Process gets the current keyed spec label on its next update. After verifying the updated runtime, Orbit prunes old environment digest files in its directory. An unexpected entry fails cleanup without following links.
 
 Ordinary systemd Processes also accept `required_mount_paths` (up to 64 unique normalized absolute paths), rendered as a `RequiresMountsFor=` directive and checked for existence before activation.
 

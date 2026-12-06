@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Domain\Agents\AgentStateView;
+use App\Domain\Engine\NodeReadBus;
+use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Processes\ProcessTarget;
 use App\Domain\Processes\RustProcessUpdate;
@@ -20,6 +22,14 @@ uses(LazilyRefreshDatabase::class);
 
 beforeEach(function (): void {
     Queue::fake();
+    config(['orbit.executor.signing_key' => base64_encode(sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair()))]);
+    $this->nodeResponds = true;
+    $this->mock(NodeReadBus::class)->shouldReceive('readAll')->andReturnUsing(function (int $node, array $orders): array {
+        return array_map(fn (SignedExecutorOrder $order): ?array => $this->nodeResponds ? [
+            'status' => 'output', 'action' => 'account.read', 'target' => (string) $node, 'operation' => $order->operation,
+            'stdout' => '{"state":"present","user":"orbit","uid":1000,"home":"/home/orbit"}',
+        ] : null, $orders);
+    });
     $this->executor = RustExecutorFixture::install(
         ['process.update.r1'],
         ['systemd.unit.file.converge', 'process.environment.prune', 'account.read', 'file.read', 'systemd.unit.read'],
@@ -98,11 +108,15 @@ it('binds a guarded update under the Process fence and persists the activation o
     expect(Operation::query()->count())->toBe(1);
 });
 
-it('refuses HTTP and MCP when the app-dev Node lacks the executor, before recording a Process change', function (): void {
+it('refuses HTTP and MCP when the app-dev executor cannot run an update', function (bool $reportsActions): void {
     $this->node->roles()->create(['role' => RoleName::AppDev, 'status' => 'active']);
     $process = installedUpdateUnit($this->node);
     $before = $process->refresh()->getAttributes();
-    $this->executor->actions = [];
+    if ($reportsActions) {
+        $this->nodeResponds = false;
+    } else {
+        $this->executor->actions = [];
+    }
     $command = ['/bin/sleep', '300'];
 
     $this->patchJson('/api/v1/processes/'.$process->id, ['command' => $command])
@@ -113,4 +127,4 @@ it('refuses HTTP and MCP when the app-dev Node lacks the executor, before record
     expect(json_decode($result, true, flags: JSON_THROW_ON_ERROR)['error']['code'])->toBe('process.executor_unavailable')
         ->and($process->refresh()->getAttributes())->toBe($before)
         ->and(Operation::query()->count())->toBe(0);
-});
+})->with(['missing actions' => [false], 'stale report' => [true]]);
