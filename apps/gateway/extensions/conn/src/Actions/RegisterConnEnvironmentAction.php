@@ -28,7 +28,7 @@ use Throwable;
 /**
  * Registers a T3 server. The Gateway checks that the URL serves the named environment and that T3 accepts
  * the admin session the server's host issued, then stores that session encrypted. Registering again from
- * the same Node replaces the session and records a revision for Swamp to clean earlier Gateway sessions.
+ * the same Node replaces the session and records a revision for Rust to clean earlier Gateway sessions.
  */
 final readonly class RegisterConnEnvironmentAction
 {

@@ -184,7 +184,26 @@ def reconcile(run):
                 f'{fleet.NODE_CHECKOUT}/apps/gateway/artisan', 'conn:owed-work:advance'])
 
 
-@registry.step('conn_cleanup_run', ('act',), {'from', 'revision', 'status'}, {'index', 'fault'}, lock='global',
+def expect_admission_refusal(run, row, code, deferred):
+    # Registration and owed work both handle this private response without returning it to the caller.
+    result = guest(run, ['runuser', '-u', 'orbit', '--', 'php', '-r', r'''
+chdir($argv[1]);
+require 'vendor/autoload.php';
+$app = require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$environment = Orbit\Extensions\Conn\Models\ConnEnvironment::query()->findOrFail((int) $argv[2]);
+$caller = App\Models\Node::query()->findOrFail((int) $argv[3]);
+try {
+    $app->make(Orbit\Extensions\Conn\Actions\AdmitConnCleanupAction::class)
+        ->execute($environment, $caller, $argv[4] === '1');
+} catch (App\Domain\Shared\ResourceOperationException $error) {
+    echo "$error->status $error->errorCode";
+}
+''', f'{fleet.NODE_CHECKOUT}/apps/gateway', row['id'], row['node_id'], int(deferred)])
+    require(result == f'409 {code}', f'private Conn cleanup admission did not refuse with 409 {code}')
+
+
+@registry.step('conn_cleanup_run', ('act',), {'from', 'revision', 'status'}, {'index', 'fault', 'refusal'}, lock='global',
                binds=lambda args: ('op', 'environment_id', 'registration_request'))
 def conn_cleanup_run(run, args):
     start = args['from']
@@ -219,6 +238,7 @@ def conn_cleanup_run(run, args):
     row = environment(run)
     run.names['environment_id'] = row['id']
     if status == 'deferred':
+        expect_admission_refusal(run, row, args['refusal'], deferred=start != 'register')
         require(not any(op['revision'] == revision for op in operations(run)), 'deferred cleanup recorded an Operation')
         require(row['revision'] == revision and row['completed'] < revision, 'deferred revision is missing or settled')
         return []

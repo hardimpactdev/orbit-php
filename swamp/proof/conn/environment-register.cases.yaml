@@ -68,8 +68,8 @@ cases:
       - events_listen: *listen
     stages:
       - act:
-          - conn_cleanup_run: {from: register, revision: 2, status: deferred}
-          - conn_cleanup_run: {from: hold-session-blocker, revision: 2, status: deferred}
+          - conn_cleanup_run: {from: register, revision: 2, status: deferred, refusal: conn.pairing_in_progress}
+          - conn_cleanup_run: {from: hold-session-blocker, revision: 2, status: deferred, refusal: conn.pairing_in_progress}
         expect:
           - conn_cleanup_facts:
               expect:
@@ -162,8 +162,8 @@ cases:
       - events_listen: *listen
     stages:
       - act:
-          - conn_cleanup_run: {from: register, revision: 2, status: deferred}
-          - conn_cleanup_run: {from: reconcile, revision: 2, status: deferred}
+          - conn_cleanup_run: {from: register, revision: 2, status: deferred, refusal: conn.executor_unavailable}
+          - conn_cleanup_run: {from: reconcile, revision: 2, status: deferred, refusal: conn.executor_unavailable}
         expect:
           - conn_cleanup_facts:
               expect:
