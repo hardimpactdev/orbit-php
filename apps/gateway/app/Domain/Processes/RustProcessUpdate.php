@@ -109,10 +109,10 @@ final readonly class RustProcessUpdate
             $plan = RustProcessLifecycle::createContainer($name, $process->id, ValidatedData::string($input['spec']), $definition, $running, false);
             $replace = $plan['create-container'];
             $replace['action'] = self::ReplaceContainer;
-            [$digest, $environmentSteps] = $this->environment($process->id, $environment, $recipient);
+            [$environmentPath, $environmentSteps] = $this->environment($process->id, $environment, $recipient);
             $container = [...ValidatedData::object($replace['input']), 'running' => $running, 'owner_label' => 'orbit.process.id'];
             $replace['input'] = ['definition' => self::blobs(json_encode($container, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)),
-                ...($digest === null ? [] : ['environment_file' => self::environmentPath($process->id, $digest)])];
+                ...($environmentPath === null ? [] : ['environment_file' => $environmentPath])];
             $verify = $running ? [
                 'first-container-read' => $plan['first-container-read'],
                 'second-container-read' => $plan['second-container-read'],
@@ -123,12 +123,12 @@ final readonly class RustProcessUpdate
             ];
 
             return ['pull-image' => $plan['pull-image'], ...$environmentSteps, ...$retirement, 'create-container' => $replace,
-                ...$verify, 'prune-environment' => self::prune($process->id, $digest)];
+                ...$verify, 'prune-environment' => self::prune($process->id, $environmentPath)];
         }
 
         $bytes = ValidatedData::string($material['content']);
         $environment = ValidatedData::string($material['environment']);
-        [$digest, $environmentSteps] = $this->environment($process->id, $environment === '# Orbit Process '.$process->id."\n" ? '' : $environment, $recipient);
+        [$environmentPath, $environmentSteps] = $this->environment($process->id, $environment === '# Orbit Process '.$process->id."\n" ? '' : $environment, $recipient);
         $user = ValidatedData::string($process->runtime_config['user'] ?? $target->user);
         $plan = ['check-account' => ['action' => 'account.read', 'input' => ['user' => $user], 'expect' => ['state' => 'present']]];
         if ($running) {
@@ -151,7 +151,7 @@ final readonly class RustProcessUpdate
             'verify-unit' => ['action' => 'systemd.unit.read', 'input' => $read, 'expect' => [
                 'load_state' => 'loaded', 'active_state' => $running ? 'active' : 'inactive', 'unit_file_state' => $running ? 'enabled' : 'disabled',
             ]],
-            'prune-environment' => self::prune($process->id, $digest),
+            'prune-environment' => self::prune($process->id, $environmentPath),
         ];
     }
 
@@ -196,27 +196,22 @@ final readonly class RustProcessUpdate
         if ($bytes === '' || $recipient === null) {
             return [null, []];
         }
-        $digest = basename(ProcessRuntimeDigest::environmentPath($id, $bytes), '.env');
+        $path = ProcessRuntimeDigest::environmentPath($id, $bytes);
         try {
             $sealed = sodium_crypto_box_seal($bytes, $recipient);
         } catch (SodiumException) {
             throw new ResourceOperationException('process.executor_unavailable', 'The Process environment could not be sealed to its Node.', 409);
         }
 
-        return [$digest, ['write-environment' => ['action' => self::WriteEnvironment, 'input' => [
-            'path' => self::environmentPath($id, $digest), 'recipient_path' => '/etc/orbit/executor/database.key', 'sealed' => self::blobs($sealed),
+        return [$path, ['write-environment' => ['action' => self::WriteEnvironment, 'input' => [
+            'path' => $path, 'recipient_path' => '/etc/orbit/executor/database.key', 'sealed' => self::blobs($sealed),
         ]]]];
     }
 
-    private static function environmentPath(int $id, string $digest): string
-    {
-        return '/etc/orbit/processes/'.$id.'/'.$digest.'.env';
-    }
-
     /** @return array<string,mixed> */
-    private static function prune(int $id, ?string $digest): array
+    private static function prune(int $id, ?string $environmentPath): array
     {
-        return ['action' => self::PruneEnvironment, 'input' => ['process_id' => $id, ...($digest === null ? [] : ['keep_digest' => $digest])]];
+        return ['action' => self::PruneEnvironment, 'input' => ['process_id' => $id, ...($environmentPath === null ? [] : ['keep_digest' => basename($environmentPath, '.env')])]];
     }
 
     /** @return list<array{blob:array{base64:string}}> */

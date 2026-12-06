@@ -6,6 +6,7 @@ use App\Domain\Agents\AgentStateView;
 use App\Domain\Engine\NodeReadBus;
 use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Nodes\RoleName;
+use App\Domain\Processes\ProcessRuntimeDigest;
 use App\Domain\Processes\ProcessTarget;
 use App\Domain\Processes\RustProcessUpdate;
 use App\Infrastructure\AgentView\CacheAgentStateView;
@@ -106,6 +107,30 @@ it('binds a guarded update under the Process fence and persists the activation o
     $this->patchJson('/api/v1/processes/'.$process->id, ['command' => ['/bin/sleep', '300']])
         ->assertAccepted()->assertJsonPath('data.id', $response->json('data.id'));
     expect(Operation::query()->count())->toBe(1);
+});
+
+it('writes and keeps the single keyed environment file used by a Docker replacement', function (): void {
+    $this->node->roles()->create(['role' => RoleName::AppDev, 'status' => 'active']);
+    $public = sodium_crypto_box_publickey(sodium_crypto_box_keypair());
+    $this->node->forceFill(['executor_database_recipient' => base64_encode($public)])->save();
+    $this->executor->actions = [...$this->executor->actions, 'file.sealed.digest.ensure',
+        'docker.image.pull', 'docker.container.process.replace', 'docker.container.read'];
+    $process = installedUpdateUnit($this->node);
+    $process->update(['runtime' => 'docker', 'runtime_config' => [
+        'command' => ['sleep', 'infinity'], 'image' => 'busybox:1.36', 'environment' => ['PROOF_MODE' => 'fixture-old-env-value'],
+    ]]);
+    $next = 'fixture-new-env-value';
+
+    $this->patchJson('/api/v1/processes/'.$process->id, ['environment' => ['PROOF_MODE' => $next]])
+        ->assertAccepted()->assertDontSee($next);
+    $operation = Operation::query()->sole();
+    $plan = $operation->state['engine']['receipt_plan']['steps'];
+    $path = ProcessRuntimeDigest::environmentPath($process->id, "PROOF_MODE={$next}\n");
+
+    expect($plan['write-environment']['input']['path'])->toBe($path)
+        ->and($plan['create-container']['input']['environment_file'])->toBe($path)
+        ->and($plan['prune-environment']['input'])->toBe(['process_id' => $process->id, 'keep_digest' => basename($path, '.env')])
+        ->and(json_encode($operation->getAttributes(), JSON_THROW_ON_ERROR))->not->toContain($next, 'fixture-old-env-value');
 });
 
 it('refuses HTTP and MCP when the app-dev executor cannot run an update', function (bool $reportsActions): void {
