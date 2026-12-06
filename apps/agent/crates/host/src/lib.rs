@@ -271,7 +271,7 @@ pub use postgres_create::{
 };
 pub use postgres_load::postgres_plain_load;
 pub use sql_create::{
-    database_login_read, database_owner_create, database_owner_read, database_removal_drop, database_removal_read,
+    database_admin_login_read, database_login_read, database_owner_create, database_owner_read, database_removal_drop, database_removal_read,
     database_schema_create,
 };
 pub use sql_load::{database_dump_load_read, database_dump_load_start};
@@ -280,7 +280,7 @@ pub use sql_write::{database_sql_write, database_sql_write_drain};
 pub use sqlite_read::{helper as sqlite_read_helper, SUBCOMMAND as SQLITE_READ_SUBCOMMAND};
 pub use postgres_managed::{postgres_catalog_read, postgres_row_update};
 pub use postgres_removal::{postgres_database_drop, postgres_database_guard, postgres_role_drop, postgres_role_read};
-pub use valkey::{valkey_acl_file_create, valkey_acl_user_ensure, valkey_config_read, valkey_endpoint_authenticate, valkey_endpoint_read};
+pub use valkey::{valkey_acl_file_create, valkey_acl_file_ensure, valkey_acl_user_ensure, valkey_config_read, valkey_endpoint_authenticate, valkey_endpoint_read};
 pub use postgres::{postgres_dump, postgres_restore};
 
 const TIMEOUT: &str = "/usr/bin/timeout";

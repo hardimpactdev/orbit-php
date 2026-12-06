@@ -227,11 +227,11 @@ Add `database_server` to route Valkey default-user closure and Database Server r
 
 The Rust worker projects the result of a successful executor receipt at the end of the run. On a projection error, it rolls back the projection's writes and fails the step and Operation with `engine.projection_failed`. The worker clears the resend deadline and logs one error with the Operation ID, step name and sanitized cause.
 
-## Fresh Valkey provisioning in the development spike
+## Managed Database Server provisioning
 
-Include `database_server` in `ORBIT_RUST_FAMILIES` to route Database Server creation, close and destroy through the Rust Gateway. The worker admits native Swamp execution. PHP serves Database Server lists and details.
+The `database_server` entry in `ORBIT_RUST_FAMILIES` serves MySQL, PostgreSQL and Valkey creation through Rust. The worker qualifies the live executor and database recipient before it records the Server, Process, Operation and Activity. The Operation holds the shared server fence and prevents competing Process changes while signed NATS receipts settle.
 
-The selected handler reserves the Server and Process and holds the Process fence until the signed receipts settle. The worker provisions the dedicated local volume and ACL, starts the configured container, and checks its exact run for health, NOAUTH on a fresh socket and authenticated PONG. The Gateway marks both records active after these receipts. [Configured Docker containers and dedicated volumes](/reference/executor#configured-docker-containers-and-dedicated-volumes)
+The worker records the pulled image digest before provisioning the configured container. SQL initialization uses a sealed environment. The executor probes the admin login, recreates the exact attested run on the same volume without the startup password, and verifies the replacement. Valkey provisioning reconciles the recorded ACL through the native Valkey client and verifies the exact run's public behavior. The Gateway marks both records active only after those checks. [Configured Docker containers and dedicated volumes](/reference/executor#configured-docker-containers-and-dedicated-volumes)
 
 ## Managed database creation
 
@@ -1141,7 +1141,7 @@ Add a family to `ORBIT_RUST_FAMILIES` to select the Rust HTTP listener for suppo
 
 For `firewall`, only the public allow, deny and remove POST routes pass through the Unix socket. PHP forwards the request with the original caller's WireGuard address in `X-Orbit-Ingress-Peer`, replacing any client copy. Rust uses the header only on the private listener and performs peer and directed Node access checks, validation, keyed replay and Activity recording.
 
-With direct broadcasting off, PHP’s engine subscriber relays the committed `activity.created` and `activity.updated` notices on `private-orbit`. Rust stages those notices for each command its module declares with `activity_command!` (`activity_hooks` in `firewall_notices.rs`): today the firewall writes, `database:create`, `database:destroy`, `database:import`, the three WebSocket app writes, `websocket:sync`, `vault:setup`, `analytics:update`, `instance:analytics:disable`, `metrics:credentials:reset` and `conn:environment:renew`. PHP serves firewall lists and public Operation reads. PHP also adds `X-Orbit-Cli-Version` to eligible firewall write responses using its cached desired fleet state. A capability lookup that times out or disconnects selects the same Swamp plan as a missing capability report.
+With direct broadcasting off, PHP’s engine subscriber relays the committed `activity.created` and `activity.updated` notices on `private-orbit`. Rust stages those notices for each command its module declares with `activity_command!` (`activity_hooks` in `firewall_notices.rs`): today the firewall writes, `database:create`, `database:destroy`, `database:import`, `database:server:create`, the three WebSocket app writes, `websocket:sync`, `vault:setup`, `analytics:update`, `instance:analytics:disable`, `metrics:credentials:reset` and `conn:environment:renew`. PHP serves firewall lists and public Operation reads. PHP also adds `X-Orbit-Cli-Version` to eligible firewall write responses using its cached desired fleet state. A capability lookup that times out or disconnects selects the same Swamp plan as a missing capability report.
 
 The subscriber publishes each notice's `orbit` event to the machine bus (NATS `EVENTS`) once, in id order, whatever Reverb does. It deletes a notice only after the serving Reverb also took it. A refused broadcast stays and is sent again, after the notices before it, so an Operation's events keep their order on Reverb. After a refusal only Reverb rests, for 10 seconds; the bus keeps receiving later notices.
 

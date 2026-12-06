@@ -1,5 +1,8 @@
 //! Create and attest one container with an explicit process configuration.
 
+mod database;
+pub use database::{database_acl_restart, database_acl_volume};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
@@ -29,6 +32,7 @@ struct Profile {
     ports: BTreeMap<u16, BTreeSet<SocketAddr>>,
     labels: BTreeMap<String, String>,
     health_command: Vec<String>,
+    database: Option<database::Database>,
 }
 
 #[derive(Deserialize)]
@@ -200,11 +204,21 @@ fn valid_id(id: &str) -> bool {
 /// # Errors
 ///
 /// The profile is invalid, the name is occupied, or Docker cannot attest the new run.
-pub fn container_configured_create(input: &Value) -> Result<Value, Failure> {
-    let profile: Profile = serde_json::from_value(input.clone())
+pub fn container_configured_create(input: &Value, environment: &[String]) -> Result<Value, Failure> {
+    let mut input = input.clone();
+    if let Some(fields) = input.as_object_mut() {
+        fields.remove("sealed");
+    }
+    let profile: Profile = serde_json::from_value(input)
         .map_err(|_| invalid("invalid configured container profile"))?;
     profile.check()?;
     let docker = system(None, 30);
+    if let Some(database) = &profile.database {
+        return database::converge(&docker, &profile, database, environment);
+    }
+    if !environment.is_empty() {
+        return Err(invalid("sealed environment requires a database profile"));
+    }
     let digest = image_id(&docker, &profile)?;
     let volume_path = profile.volume.unmounted_path(&docker)?;
     let url = format!(
@@ -255,11 +269,18 @@ pub fn container_configured_health(input: &Value) -> Result<Value, Failure> {
         return Err(invalid("invalid run identity"));
     }
     let docker = system(None, 60);
-    let digest = image_id(&docker, &profile)?;
-    let volume_path = profile.volume.local_path(&docker)?;
+    let strict = if profile.database.is_none() {
+        Some((image_id(&docker, &profile)?, profile.volume.local_path(&docker)?))
+    } else {
+        None
+    };
     loop {
         let found = inspect(&docker, &input.id)?;
-        profile.verify(&found, &input.id, &digest, &volume_path)?;
+        if let Some((digest, volume_path)) = &strict {
+            profile.verify(&found, &input.id, digest, volume_path)?;
+        } else {
+            database::verify_existing(&docker, &profile, &found, &input.id)?;
+        }
         let state = &found["State"];
         if state["Status"] != "running" || state["StartedAt"] != input.started_at {
             return Err(stale());
