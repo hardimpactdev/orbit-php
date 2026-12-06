@@ -1153,7 +1153,7 @@ fn image_valid(image: &str) -> bool {
 }
 
 /// A `State.StartedAt` as a value that orders runs: its seconds, then its fraction in nanoseconds.
-fn started(text: &str) -> Option<(String, u32)> {
+pub(crate) fn started(text: &str) -> Option<(String, u32)> {
     let parts = STARTED.captures(text)?;
     let fraction = parts.get(2).map_or("", |fraction| fraction.as_str());
     let nanos = format!("{fraction:0<9}").parse().ok()?;

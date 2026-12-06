@@ -1,6 +1,7 @@
 //! One journaled SQL statement on the connection's own login. Only the typed count leaves the executor.
 
 use std::{
+    future::Future,
     path::Path,
     time::{Duration, Instant},
 };
@@ -8,19 +9,20 @@ use std::{
 use orbit_executor_core::{
     action::Action,
     executor::{ORDER_EXPIRED, RUN_INTERRUPTED},
-    journal::{self, DONE_RETENTION_MS, DoneKey, Outcome, Record},
+    journal::{self, DoneKey, Outcome, Record, DONE_RETENTION_MS},
     order::VerifiedOrder,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlDatabaseError};
 use sqlx::{AssertSqlSafe, ConnectOptions as _, Executor as _, SqlSafeStr as _, Statement as _};
 use tokio::time::{self, Instant as TokioInstant};
 
 use crate::{
-    Failure, database_run, invalid,
+    database_run, invalid,
     sql_create::{self, Driver, Endpoint, Exact},
     sql_read::{self, External, File, Login, ReadDriver, Server},
+    Failure,
 };
 
 const UNKNOWN: &str = "database.write_outcome_unknown";
@@ -366,13 +368,25 @@ async fn session_stopped(
     session: &MysqlWitness,
 ) -> Result<bool, Failure> {
     let server = mysql_server(connection).await?;
-    if server.uuid != session.server.uuid {
+    session_stopped_at(
+        &server,
+        &session.server,
+        thread_exists(connection, session.id),
+    )
+    .await
+}
+
+async fn session_stopped_at(
+    server: &MysqlServer,
+    recorded: &MysqlServer,
+    thread_present: impl Future<Output = Result<bool, Failure>>,
+) -> Result<bool, Failure> {
+    if server.uuid != recorded.uuid {
         return Err(drain_unconfirmed());
     }
     // Both samples are in whole seconds. A new boot is evidence only outside that sampling uncertainty.
-    let restarted = server.started > session.server.started.saturating_add(2)
-        && server.uptime.saturating_add(2) < session.server.uptime;
-    Ok(restarted || !thread_exists(connection, session.id).await?)
+    let restarted = server.started > recorded.started.saturating_add(2);
+    Ok(restarted || !thread_present.await?)
 }
 
 enum WriteClaim {
@@ -493,7 +507,15 @@ pub fn database_sql_write_drain(
     let options = match (input.run, input.external) {
         (Some(run), None) => {
             let Ok(exact) = Exact::attach(&run, Driver::Mysql) else {
-                return Ok(drain_result("unconfirmed", Some(&session)));
+                let docker =
+                    orbit_executor_docker::NodeSystem::new("/var/run/docker.sock", deadline);
+                let ended = docker
+                    .exact_run_ended(&run.id, &run.started_at)
+                    .unwrap_or(false);
+                return Ok(drain_result(
+                    if ended { "stopped" } else { "unconfirmed" },
+                    Some(&session),
+                ));
             };
             let server = Server {
                 host: exact.address.ip().to_string(),
@@ -518,11 +540,12 @@ pub fn database_sql_write_drain(
     let state = sql_create::run_until(
         deadline,
         async {
-            let Ok(Ok(mut connection)) =
-                time::timeout(Duration::from_secs(4), options.connect()).await
-            else {
-                return Ok("login_unavailable");
-            };
+            let mut connection =
+                match time::timeout(Duration::from_secs(4), options.connect()).await {
+                    Ok(Ok(connection)) => connection,
+                    Ok(Err(error)) => return Ok(mysql_login_failure(mysql_error(&error))),
+                    Err(_) => return Ok("unconfirmed"),
+                };
             Ok(match session_stopped(&mut connection, &session).await {
                 Ok(true) => "stopped",
                 Ok(false) => "visible",
@@ -577,6 +600,13 @@ fn mysql_error(error: &sqlx::Error) -> Option<u16> {
         .map(MySqlDatabaseError::number)
 }
 
+fn mysql_login_failure(code: Option<u16>) -> &'static str {
+    match code {
+        Some(1044 | 1045) => "login_unavailable",
+        _ => "unconfirmed",
+    }
+}
+
 fn write_error(error: &sqlx::Error) -> Failure {
     match error {
         sqlx::Error::Database(_) => sql_read::query_failed(),
@@ -586,7 +616,61 @@ fn write_error(error: &sqlx::Error) -> Failure {
 
 #[cfg(test)]
 mod tests {
+    use std::future::ready;
+
     use super::*;
+
+    #[test]
+    fn only_mysql_access_denials_allow_manual_confirmation() {
+        for code in [1044, 1045] {
+            assert_eq!(mysql_login_failure(Some(code)), "login_unavailable");
+        }
+        for code in [None, Some(1040), Some(1129), Some(1049), Some(2026)] {
+            assert_eq!(mysql_login_failure(code), "unconfirmed");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_different_mysql_uuid_cannot_verify_the_session() {
+        let recorded = mysql_boot("original", 100, 5);
+        let observed = mysql_boot("other", 110, 30);
+        let verdict = session_stopped_at(&observed, &recorded, async {
+            panic!("a different server cannot check the original thread");
+        })
+        .await;
+        assert_eq!(verdict.unwrap_err().code, DRAIN_UNCONFIRMED);
+    }
+
+    #[tokio::test]
+    async fn a_new_mysql_boot_proves_stop_even_if_uptime_has_grown_and_id_was_reused() {
+        let recorded = mysql_boot("same", 100, 5);
+        let observed = mysql_boot("same", 103, 30);
+        assert!(session_stopped_at(&observed, &recorded, ready(Ok(true)))
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_mysql_boot_requires_the_thread_to_be_gone() {
+        let recorded = mysql_boot("same", 100, 5);
+        let observed = mysql_boot("same", 102, 30);
+        for present in [true, false] {
+            assert_eq!(
+                session_stopped_at(&observed, &recorded, ready(Ok(present)))
+                    .await
+                    .unwrap(),
+                !present
+            );
+        }
+    }
+
+    fn mysql_boot(uuid: &str, started: i64, uptime: i64) -> MysqlServer {
+        MysqlServer {
+            uuid: uuid.to_owned(),
+            started,
+            uptime,
+        }
+    }
 
     #[test]
     fn expired_orders_without_an_open_write_are_drained() {

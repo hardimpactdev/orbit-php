@@ -131,7 +131,7 @@ After `database.write_outcome_unknown`, confirm the statement has stopped and ch
 
 MySQL may continue executing after its client stops. Orbit checks the original session after an interruption and releases the fence when the session is gone. If those checks cannot confirm it stopped, the failed Operation keeps its fence. Doctor reports `database_server.write_fence_held` with the Operation ID and the journaled MySQL connection ID and server UUID when available.
 
-Run the release command from the Gateway application directory. The Rust engine checks the original session again. A visible session keeps the fence. If MySQL login fails, a database administrator can independently confirm that the original session is gone or its server restarted. Then run the command with `--confirm-stopped`. Activity records the operator and how the fence was released.
+Run the release command from the Gateway application directory. The Rust engine checks the original session again. A visible session keeps the fence. A confirmed restart or removal of the managed container run releases it. If MySQL denies access with error 1044 or 1045, a database administrator can independently confirm that the original session is gone or its server restarted. Then run the command with `--confirm-stopped`. Connection timeouts, an unreachable server, and connection limits keep the fence. Activity records the operator and how the fence was released.
 
 ```bash
 php artisan database:release-write-fence <operation-id> [--confirm-stopped]
