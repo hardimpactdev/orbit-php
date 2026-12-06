@@ -211,7 +211,11 @@ final readonly class RustProcessUpdate
     /** @return array<string,mixed> */
     private static function prune(int $id, ?string $environmentPath): array
     {
-        return ['action' => self::PruneEnvironment, 'input' => ['process_id' => $id, ...($environmentPath === null ? [] : ['keep_digest' => basename($environmentPath, '.env')])]];
+        return [
+            'action' => self::PruneEnvironment,
+            'input' => ['process_id' => $id, ...($environmentPath === null ? [] : ['keep_digest' => basename($environmentPath, '.env')])],
+            'receipt_expect' => (object) [],
+        ];
     }
 
     /** @return list<array{blob:array{base64:string}}> */

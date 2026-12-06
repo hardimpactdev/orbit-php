@@ -481,7 +481,7 @@ final readonly class RustProcessLifecycle
             ['create-container', 'docker.container_exists'], ['retire-container', 'docker.container_exists'] => 'process.container_foreign',
             ['activate-unit', 'process.unit_foreign'], ['retire-unit', 'process.unit_foreign'] => 'process.unit_foreign',
             ['activate-unit', 'process.unit_revision_changed'], ['retire-unit', 'process.unit_revision_changed'] => 'process.unit_revision_changed',
-            ['prune-environment', 'process.environment_foreign'] => 'process.environment_foreign',
+            ['prune-environment', 'process.env_entry_invalid'] => 'process.env_entry_invalid',
             default => null,
         };
 

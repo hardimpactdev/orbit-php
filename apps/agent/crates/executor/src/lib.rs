@@ -145,7 +145,7 @@ impl Run for Families {
             Action::FileRead => host(order, orbit_executor_host::file_read, json),
             Action::FileSealedEnsure => host(order, orbit_executor_host::sealed_file_ensure, applied),
             Action::ProcessEnvironmentEnsure => host(order, orbit_executor_host::process_environment_ensure, applied),
-            Action::ProcessEnvironmentPrune => host(order, orbit_executor_host::process_environment_prune, applied),
+            Action::ProcessEnvironmentPrune => host(order, orbit_executor_host::process_environment_prune, json),
             Action::ProcessUnitConverge => host(order, orbit_executor_host::process_unit_converge, json),
             Action::FileStat => host(order, orbit_executor_host::file_stat, json),
             Action::FirewallPolicyApply => firewall(order, |store, input| store.apply(&policy_input(input, bus::read_blob)?).map(applied)),

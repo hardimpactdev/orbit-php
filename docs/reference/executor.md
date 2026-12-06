@@ -4030,6 +4030,10 @@ A Wake admitted to the development Gateway's Rust worker keeps the decimal Opera
 | `docker.container.process.remove` | `name`, `owner_label`, `owner_value`, `timeout_seconds` | Removes the same owned ID by name and keeps its volumes. An absent container needs no change. |
 | `systemd.unit.file.converge` | `unit`, `owner_line`, `activation_path`, optional `verified_revision` and `installation` containing `running`, `pending` and unit content references | Checks the live owner and revision. With an installation, publishes the unit and converges its boot policy and run. Without an installation, stops and retires it. |
 | `file.sealed.digest.ensure` | `path`, `recipient_path`, `sealed` ciphertext content references | Opens the Node's sealed box and verifies a root-only file at the keyed digest name. |
-| `process.environment.prune` | `process_id`, optional `keep_digest` | Removes only regular 64-digit lowercase hexadecimal `.env` files. Refuses unexpected entries without following links. |
+| `process.environment.prune` | `process_id`, optional `keep_digest` | Checks the Process directory without following links and removes old digest files and abandoned sealed writer files. |
 
-The replace receipt includes the container ID and start time. Prune keeps the file named by `keep_digest`. Without it, prune removes the directory after its digest files. Receipts omit private environment values.
+The replace receipt includes the container ID and start time.
+
+Prune checks every immediate directory entry before unlinking. Environment files must be root-owned regular files with mode `0600` and a filename of 64 lowercase hexadecimal digits and `.env`. Both keyed HMAC names and legacy SHA-256 names qualify. A systemd owner marker, if present, must name this Process. Under the sealed writer’s directory lock, prune also removes root-owned regular files with the writer’s exact scratch name `.entry.partial-<pid>-<nanos:08x><counter:04x>`. An unexpected entry fails with `process.env_entry_invalid`.
+
+Prune keeps the file named by `keep_digest`. With the digest omitted, it removes the matching files and empty directory. An absent directory is already pruned. The receipt contains `removed_files`, including scratch files, and `removed_directory`. Receipts omit filenames and private environment values.

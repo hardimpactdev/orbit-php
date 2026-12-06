@@ -13,6 +13,7 @@ mod acl_hard_links;
 mod conditional;
 mod json;
 mod identity_network;
+mod process_environment;
 mod transient;
 
 /// What a command answers: its exit code, `None` for a signal, and its output bytes.

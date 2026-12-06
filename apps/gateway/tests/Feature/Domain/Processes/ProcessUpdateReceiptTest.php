@@ -130,6 +130,7 @@ it('writes and keeps the single keyed environment file used by a Docker replacem
     expect($plan['write-environment']['input']['path'])->toBe($path)
         ->and($plan['create-container']['input']['environment_file'])->toBe($path)
         ->and($plan['prune-environment']['input'])->toBe(['process_id' => $process->id, 'keep_digest' => basename($path, '.env')])
+        ->and($plan['prune-environment']['receipt_expect'])->toBe([])
         ->and(json_encode($operation->getAttributes(), JSON_THROW_ON_ERROR))->not->toContain($next, 'fixture-old-env-value');
 });
 

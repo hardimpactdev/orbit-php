@@ -75,6 +75,8 @@ mod conditional;
 mod directory;
 mod observe;
 mod private_file;
+mod file_revision;
+// Temporary copy from process.destroy. Use the shared module once #4760 lands.
 mod process_environment;
 mod process_unit;
 mod phpactor_index;
@@ -229,7 +231,7 @@ pub use observe::{platform_read, private_dns_query, symlink_digest_read};
 pub use guest_conn_message::{guest_thread_read, guest_thread_recipient, guest_thread_send};
 pub use guest_conn_project::guest_project_inspect;
 pub use private_file::{authorized_key_ensure, private_file_match, process_container_definition, process_environment_ensure, process_environment_read, sealed_file_ensure};
-pub use process_environment::process_environment_prune;
+pub use process_environment::{process_environment_prune, PrunedEnvironment};
 pub use process_unit::process_unit_converge;
 pub use wireguard::{wireguard_dns_hook_ensure, wireguard_key_read, wireguard_link_read, wireguard_peers_ensure, wireguard_peers_read};
 pub use package::{package_ensure, package_read, PackageRead};

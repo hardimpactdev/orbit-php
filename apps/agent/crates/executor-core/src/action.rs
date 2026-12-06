@@ -576,8 +576,8 @@ actions! {
     PostgresRowUpdate = "postgres.row.update", Host, Node, fenced, once_per_order;
     /// One PostgreSQL schema and its bounded relation inventory.
     PostgresSchemaAclRead = "postgres.schema_acl.read", Host, Node, fenced, once_per_order;
-    /// Prune historical digest files under one owned Process directory.
-    ProcessEnvironmentPrune = "process.environment.prune", Host, Node, fenced;
+    /// Prune historical environment files for a Process, with an optional digest to keep.
+    ProcessEnvironmentPrune = "process.environment.prune", Process, Node, fenced;
     /// One shipped executable version as an admitted guest account.
     ProgramVersionRead = "program.version.read", Host, Node, read_only;
     /// Does nothing and reports `done`. Its target is the Node itself.
@@ -731,8 +731,7 @@ pub enum Family {
     Dns,
     /// Instance containers made from a seed (ADR 0271).
     Instance,
-    /// No action: a Process's start, stop and restart and a Schedule's Node timer compose the host and docker primitives
-    /// (ADR 0271). App-dev's enabled file still names it.
+    /// Process environment files on app-dev Nodes.
     Process,
     /// Host-resource primitives: files, lines of a file, dotenv and JSON keys, access lists, trust, units and their restarts and signals, configuration sets, HTTP probes, file and account reads, accounts, Conn Server sessions, projects and pairing links (ADR 0271 N3).
     Host,
