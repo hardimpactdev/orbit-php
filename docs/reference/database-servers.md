@@ -289,11 +289,10 @@ Database server commands return these error codes:
 | `database.server_port_in_use` | 409 | Another Process on the Node publishes the port. |
 | `database.server_removing` | 409 | The server is currently being removed. |
 | `database.server_busy` | 409 | Another server Operation is already in progress. |
-| `database.executor_unavailable` | 409 | The Node's executor cannot run server removal, or its Rust route is unselected. No removal is recorded. |
+| `database.executor_unavailable` | 409 | The Node must report the required executor actions. Creation also requires a database recipient key. PHP refuses the request if its Rust route is unselected. The request records nothing. |
 | `database.server_container_not_owned` | 409 | A container at the server's name could not be tied to its Process. If a replacement appears after admission, the Operation fails with the same code. |
 | `operation.target_busy` | 409 | An Operation holds the server or its Process. |
 | `database.server_in_use` | 409 | A connection still points to the server, another removal or ACL change is running, or closing would lock out a client. |
-| `database.executor_unavailable` | 409 | Server create requires an executor that reports its actions and a database recipient key. The request records nothing. |
 | `database.server_inactive` | 409 | The server is not active yet. Repeat `database:server:create` to finish it. |
 | `database.server_connection_managed` | 409 | An update would replace a managed connection's identity or credentials. |
 | `database.required_by_analytics` | 409 | Analytics uses this connection; move the role first. |
