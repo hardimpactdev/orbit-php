@@ -808,7 +808,10 @@ cases:
   - api:
       method: DELETE
       path: instances/${instance}/node-service-targets/${target}
-      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
   - api:
       method: PATCH
       path: processes/${pid}
@@ -1685,10 +1688,10 @@ cases:
         - {path: channel, equals: private-orbit}
         - {path: data.id, equals: '${pid}'}
         - {path: data.data.status, equals: active}
-- id: env-file-cleanup
+- id: env-file-cleanup-legacy
   batch: fresh-fleet
-  covers: [env-file-cleanup, rotation, legacy-digest]
-  summary: Rotate product Docker env with a labelled historical digest file. Record the base count.
+  covers: [docker, env-file-cleanup, legacy-digest]
+  summary: Rotate a verified legacy environment file and remove historical digests after activation.
   timeout: 1800
   setup:
   - api:
@@ -1697,26 +1700,43 @@ cases:
       body:
         target_type: node
         target_id: ${app-dev.id}
-        name: proof-cleanup
+        name: proof-env-legacy
         runtime: docker
         start: true
         command: [sleep, infinity]
         image: busybox:1.36
         restart_policy: unless-stopped
-        environment: {PROOF_MODE: before}
-      key: prep-env-file-cleanup-0
+        environment: {PROOF_MODE: initial}
+      key: update-env-legacy-create
       expect:
         status: 202
         operation:
         - {path: status, equals: succeeded}
       save: {data.target_id: pid}
-  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-cleanup, kind: historic-digest}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      key: update-env-legacy-stage
+      body:
+        environment: {PROOF_MODE: before}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-legacy
+      format: legacy
+      environment: {PROOF_MODE: before}
+      plant_legacy: true
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-legacy, kind: historic-digest}
   - process_env_facts:
       'on': app-dev
       process: ${pid}
       expect:
       - {path: present, equals: true}
-      - {path: digests, equals: 1}
+      - {path: digests, equals: 2}
       - {path: other, equals: 0}
   - events_listen: {follow: process.update}
   act:
@@ -1725,7 +1745,7 @@ cases:
       path: processes/${pid}
       body:
         environment: {PROOF_MODE: after}
-      key: update-env-rotate
+      key: update-env-legacy-rotate
       save: {data.id: op}
       expect:
         status: 202
@@ -1756,9 +1776,142 @@ cases:
       - {path: present, equals: true}
       - {path: digests, equals: 1}
       - {path: other, equals: 0}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-legacy
+      format: keyed
+      environment: {PROOF_MODE: after}
   - container_facts:
       'on': app-dev
-      name: orbit-process-${pid}-proof-cleanup
+      name: orbit-process-${pid}-proof-env-legacy
+      expect:
+      - {path: env_has, equals: true}
+      - {path: pinned, equals: true}
+      - {path: status, equals: running}
+      env_name: PROOF_MODE
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+- id: env-file-cleanup-keyed
+  batch: fresh-fleet
+  covers: [docker, env-file-cleanup, keyed-digest]
+  summary: Rotate a verified keyed environment file and remove historical digests after activation.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-env-keyed
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        environment: {PROOF_MODE: initial}
+      key: update-env-keyed-create
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      key: update-env-keyed-stage
+      body:
+        environment: {PROOF_MODE: before}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-keyed
+      format: keyed
+      environment: {PROOF_MODE: before}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-keyed, kind: historic-digest}
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: present, equals: true}
+      - {path: digests, equals: 2}
+      - {path: other, equals: 0}
+  - events_listen: {follow: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body:
+        environment: {PROOF_MODE: after}
+      key: update-env-keyed-rotate
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: running}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: present, equals: true}
+      - {path: digests, equals: 1}
+      - {path: other, equals: 0}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-keyed
+      format: keyed
+      environment: {PROOF_MODE: after}
+  - container_facts:
+      'on': app-dev
+      name: orbit-process-${pid}-proof-env-keyed
       expect:
       - {path: env_has, equals: true}
       - {path: pinned, equals: true}

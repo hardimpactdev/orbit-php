@@ -86,34 +86,7 @@ pub fn process_environment_prune(
         }
     }
     let keep = input.keep_digest.map(|digest| format!("{digest}.env"));
-    let mut retained = false;
-    let mut remove = Vec::new();
-    for item in Dir::read_from(&folder).map_err(|_| failed())? {
-        let item = item.map_err(|_| failed())?;
-        let leaf = item.file_name().to_str().map_err(|_| unexpected())?;
-        if matches!(leaf, "." | "..") {
-            continue;
-        }
-        let metadata = statat(&folder, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| failed())?;
-        if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
-            || !leaf
-                .strip_suffix(".env")
-                .is_some_and(|digest| DIGEST.is_match(digest))
-        {
-            return Err(unexpected());
-        }
-        if keep.as_deref() == Some(leaf) {
-            retained = true;
-        } else {
-            remove.push((leaf.to_owned(), metadata.st_dev, metadata.st_ino));
-        }
-    }
-    if keep.is_some() && !retained {
-        return Err(Failure::new(
-            "process.environment_missing",
-            "retained Process environment is missing",
-        ));
-    }
+    let remove = checked_entries(&folder, keep.as_deref())?;
     for (leaf, dev, ino) in &remove {
         let live =
             statat(&folder, leaf.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(|_| failed())?;
@@ -136,4 +109,51 @@ pub fn process_environment_prune(
         changes += 1;
     }
     Ok(changes)
+}
+
+fn checked_entries(
+    folder: &std::fs::File,
+    keep: Option<&str>,
+) -> Result<Vec<(String, u64, u64)>, Failure> {
+    let unexpected = || {
+        Failure::new(
+            "process.environment_foreign",
+            "unexpected Process environment directory entry",
+        )
+    };
+    let failed = || {
+        Failure::new(
+            "process.environment_prune_failed",
+            "Process environment could not be enumerated",
+        )
+    };
+    let mut retained = false;
+    let mut remove = Vec::new();
+    for item in Dir::read_from(folder).map_err(|_| failed())? {
+        let item = item.map_err(|_| failed())?;
+        let leaf = item.file_name().to_str().map_err(|_| unexpected())?;
+        if matches!(leaf, "." | "..") {
+            continue;
+        }
+        let metadata = statat(folder, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| failed())?;
+        if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
+            || !leaf
+                .strip_suffix(".env")
+                .is_some_and(|digest| DIGEST.is_match(digest))
+        {
+            return Err(unexpected());
+        }
+        if keep == Some(leaf) {
+            retained = true;
+        } else {
+            remove.push((leaf.to_owned(), metadata.st_dev, metadata.st_ino));
+        }
+    }
+    if keep.is_some() && !retained {
+        return Err(Failure::new(
+            "process.environment_missing",
+            "retained Process environment is missing",
+        ));
+    }
+    Ok(remove)
 }

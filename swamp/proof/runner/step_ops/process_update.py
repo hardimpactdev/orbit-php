@@ -159,3 +159,70 @@ def process_operation_checkpoint(run, args):
         if terminal or time.monotonic() >= end:
             return [f'Operation {operation} {step or "status"} was {actual!r}, expected held at {wanted!r}']
         run.sleep(0.25)
+
+
+ENV_COMPATIBILITY = r"""
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+
+process, name, mode = sys.argv[1:]
+expected = json.load(sys.stdin)
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+root = os.open('/etc/orbit/processes', flags)
+try:
+    folder = os.open(process, flags, dir_fd=root)
+    try:
+        candidates = [leaf for leaf in os.listdir(folder)
+                      if re.fullmatch(r'[0-9a-f]{64}\.env', leaf)]
+        if len(candidates) != 1:
+            raise RuntimeError('expected one digest file')
+        leaf = candidates[0]
+        fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        with os.fdopen(fd, 'rb') as current:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise RuntimeError('expected a regular digest file')
+            content = current.read(512 * 1024 + 1)
+        if len(content) > 512 * 1024:
+            raise RuntimeError('unexpected Process environment size')
+        legacy = hashlib.sha256(content).hexdigest() + '.env'
+        if mode == 'plant-legacy' and leaf != legacy:
+            if os.path.lexists(f'/proc/self/fd/{folder}/{legacy}'):
+                raise RuntimeError('legacy destination exists')
+            os.rename(leaf, legacy, src_dir_fd=folder, dst_dir_fd=folder)
+            leaf = legacy
+        actual = subprocess.run(
+            ['docker', 'inspect', '--format', '{{json .Config.Env}}', '--', name],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
+        )
+        lines = set(content.decode().splitlines())
+        wanted = {f'{key}={value}' for key, value in expected.items()}
+        matches = wanted <= lines and wanted <= set(json.loads(actual.stdout))
+        print(json.dumps({'format': 'legacy' if leaf == legacy else 'keyed', 'matches': matches}))
+    finally:
+        os.close(folder)
+finally:
+    os.close(root)
+"""
+
+
+@registry.step('process_env_compatibility', ('setup', 'expect'),
+               {'on', 'process', 'name', 'format', 'environment'},
+               {'plant_legacy'}, names_node=True)
+def process_env_compatibility(run, args):
+    """Check the format and effective contents without retaining values or either filename."""
+    node = nodes_of(run, 'process_env_compatibility', args['on'])[0]
+    pid, name = process_id(args['process']), proof_name(args['name'])
+    owned_process(run, node, pid, name)
+    mode = 'plant-legacy' if args.get('plant_legacy') else 'read'
+    cmd = ['python3', '-I', '-c', ENV_COMPATIBILITY, str(pid), f'orbit-process-{pid}-{name}', mode]
+    done = run.fleet.sh(node, shlex.join(cmd), stdin_text=json.dumps(args['environment']))
+    if done.returncode:
+        raise Infra(f'process_env_compatibility: verification failed on {node} (exit {done.returncode})')
+    facts = json.loads(done.stdout)
+    run.evidence_text(f'process-env-compatibility-{pid}-{run.calls}.json', json.dumps(facts))
+    return check_json(facts, [{'path': 'format', 'equals': args['format']}, {'path': 'matches', 'equals': True}])

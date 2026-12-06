@@ -104,7 +104,7 @@ pub fn process_unit_converge(system: &impl System, value: &Value) -> Result<Valu
                     || (input.installation.is_none() && live["active_state"] == "inactive")) => {}
         Some("not-found") => {}
         _ => return Err(foreign()),
-    };
+    }
     let Some(installation) = &input.installation else {
         return retire(system, &input, &entry, before.as_ref(), &live);
     };
@@ -118,7 +118,7 @@ pub fn process_unit_converge(system: &impl System, value: &Value) -> Result<Valu
             || file.meta.mode() & 0o7777 != 0o644
             || file.meta.gid() != gid
     });
-    if changed {
+    let changes = if changed {
         private_file::replace(
             system,
             &entry,
@@ -131,8 +131,10 @@ pub fn process_unit_converge(system: &impl System, value: &Value) -> Result<Valu
             &bytes,
             UNIT_LIMIT,
             conflict,
-        )?;
-    }
+        )?
+    } else {
+        0
+    };
     let published = private_file::snapshot(system, &entry, UNIT_LIMIT)
         .map_err(|_| conflict())?
         .ok_or_else(conflict)?;
@@ -148,7 +150,7 @@ pub fn process_unit_converge(system: &impl System, value: &Value) -> Result<Valu
         &path,
         &live,
         &revision,
-        changed,
+        changes,
     )
 }
 
@@ -181,7 +183,7 @@ fn activate(
     path: &str,
     before: &Value,
     revision: &str,
-    changed: bool,
+    changes: u32,
 ) -> Result<Value, Failure> {
     let marker = system.path(&input.activation_path);
     let live_before = effective(system, &input.unit)?;
@@ -197,7 +199,7 @@ fn activate(
         .flatten()
         .is_some_and(|(bytes, _)| bytes == activated);
     let running = installation.running;
-    let unverified = changed
+    let unverified = changes > 0
         || (!was_verified
             && (installation.pending || input.verified_revision.as_deref() != Some(revision)));
     let restart = running && live_before["active_state"] == "active" && unverified;
