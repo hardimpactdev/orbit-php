@@ -76,7 +76,7 @@ final readonly class ProjectMaintenanceIntent
                 return $this->localPlan($kind, $project->id, $input, $requestId);
             }
             $node = SwampNode::id();
-            if ($kind === ProjectRustRoutine::Kind && $manual && $requestId !== null && $this->idempotency->key !== null) {
+            if ($manual && $requestId !== null && $this->idempotency->key !== null) {
                 $routine = app(ProjectRustRoutine::class)->admit($project->id, $node, $input, $requestId);
                 if ($routine !== null) {
                     return $routine;
@@ -103,7 +103,8 @@ final readonly class ProjectMaintenanceIntent
         }
         $node = app(NodeAccessAuthorizer::class)->activeGatewayId();
         if (! $enabled || $node === null) {
-            throw new ResourceOperationException('project.executor_unavailable', 'No Gateway engine worker can run this maintenance plan now.', 409);
+            $operation = $kind === 'project.detect' ? 'inspection' : 'observation';
+            throw new ResourceOperationException('project.executor_unavailable', "No Gateway engine worker can run this {$operation} now.", 409);
         }
         $operation = $this->store->create($kind, 'project', $projectId, $node, $input, 'project-maintenance', $requestId, prepareNativeStart: false);
         if ($operation->wasRecentlyCreated) {

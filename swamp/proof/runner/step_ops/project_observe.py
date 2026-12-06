@@ -160,7 +160,7 @@ def settle(run, args):
     if 'state' in args and (group['state'], group['number']) != (args['state'], args.get('number')):
         failures.append(f'the group records {(group["state"], group["number"])}')
     if args.get('finish'):
-        if (len(facts['finish']) != 1 or facts['finish'][0]['status'] != 'succeeded' or group['status'] != 'completed'
+        if (len(facts['finish']) != 1 or facts['finish'][0]['status'] != 'succeeded' or group['status'] != 'completed' or not group['ended_at']
                 or facts['finish'][0]['result'] != {'group_id': group['id'], 'instance_id': None, 'released': True}):
             failures.append('the watched PR did not settle one eligible finish')
     elif facts['finish']:

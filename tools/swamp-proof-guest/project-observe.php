@@ -168,7 +168,7 @@ function readFacts(Project $project, int $id, ?int $operationId): array
             'status' => $group->status->value, 'resume' => $group->maintenance['observe_resume_id'] ?? null,
             'pending' => $group->maintenance['admission_pending'] ?? null, 'capacity' => $group->capacity_wait_reason,
             'assistance' => $group->assistance_reason, 'provision' => $group->maintenance['operation_id'] ?? null,
-            'copies' => $copies, 'updated_at' => $group->getRawOriginal('updated_at')],
+            'copies' => $copies, 'ended_at' => $group->getRawOriginal('ended_at'), 'updated_at' => $group->getRawOriginal('updated_at')],
         'operations' => operations($project)->count(),
         'operation' => $operation === null ? null : ['id' => $operation->id, 'owner' => $operation->state['engine']['owner'] ?? null,
             'kind' => $operation->kind, 'status' => $operation->status->value,

@@ -1921,7 +1921,11 @@ async fn reconcile_graph_runs() -> laravel::Result<()> {
             // A local plan's start again: a worker restart lost its run, or a run still going ignores it.
             let id = run.id;
             let tick = now_ms().div_euclid(5_000);
-            let plan = run.kind.replace('.', "-");
+            let plan = match run.kind.as_str() {
+                "project.detect" => "project-detect",
+                "project.observe" => "project-observe",
+                _ => "metrics-reset",
+            };
             publish(
                 subjects::ENGINE_START.into(),
                 headers(&[("Nats-Msg-Id", format!("nudge-{plan}-{id}-{tick}"))]),

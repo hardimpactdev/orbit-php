@@ -66,9 +66,10 @@ pub(in crate::families::conn_tasks) async fn apply(
             .bind(now).bind(group_id).statement().await?;
     } else {
         tx.query("update tasks set status = 'completed', taskable_id = null, taskable_type = null,
-            watched_pr_completion = ?, settled_at = ?, reserved_at = null, capacity_wait_reason = null, updated_at = ?
+            watched_pr_completion = ?, settled_at = ?, ended_at = coalesce(ended_at, ?), reserved_at = null,
+            capacity_wait_reason = null, auto_queued_at = null, updated_at = ?
             where id = ?")
-            .bind(state).bind(now).bind(now).bind(group_id).statement().await?;
+            .bind(state).bind(now).bind(now).bind(now).bind(group_id).statement().await?;
         let fingerprint = hex::encode(Sha256::digest(key.as_bytes()));
         let input = json!({"group_id": group_id, "project_id": project_id, "instance_id": null});
         let result = json!({"group_id": group_id, "instance_id": null, "released": true});
