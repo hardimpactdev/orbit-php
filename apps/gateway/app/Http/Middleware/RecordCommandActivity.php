@@ -81,7 +81,11 @@ final readonly class RecordCommandActivity
     {
         $activation = $request->routeIs('cluster:activate');
         $restoreDeadline = $activation
-            ? $this->deadline->startBoundedRequest(ClusterActivationTimeout::ForwardSeconds, ClusterActivationTimeout::CleanupSeconds)
+            ? $this->deadline->startBoundedRequest(
+                ClusterActivationTimeout::ForwardSeconds,
+                ClusterActivationTimeout::CleanupSeconds,
+                ClusterActivationTimeout::ActivitySeconds,
+            )
             : $this->deadline->startRequest(Config::float('orbit.command_timeout', 570.0), CommandDeadline::CleanupReserveSeconds);
         $endDeadline = $restoreDeadline;
 
@@ -171,7 +175,7 @@ final readonly class RecordCommandActivity
             if ($activity->command !== 'instance:sleep'
                 || ! $exception instanceof ResourceOperationException
                 || $exception->errorCode !== 'instance.executor_unavailable') {
-                $this->fail($activity, $request, $exception, $startedAt);
+                $this->fail($activity, $request, $this->activationFailure($request, $exception), $startedAt);
             }
             $shutdown?->disarm();
 
@@ -314,7 +318,12 @@ final readonly class RecordCommandActivity
         }
 
         try {
-            $this->deadline->cleanup(fn () => $this->saveActivity($activity, $request));
+            $save = fn () => $this->saveActivity($activity, $request);
+            if ($request->routeIs('cluster:activate')) {
+                $this->deadline->finalizeActivity($save);
+            } else {
+                $this->deadline->cleanup($save);
+            }
         } catch (Throwable $exception) {
             if (! $this->deadline->isBounded() || ! $this->deadline->causedTimeout($exception)) {
                 throw $exception;

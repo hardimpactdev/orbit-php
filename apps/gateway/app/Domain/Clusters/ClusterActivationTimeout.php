@@ -9,10 +9,12 @@ use Throwable;
 
 final class ClusterActivationTimeout extends ResourceOperationException
 {
-    // Keep two seconds of the 55-second request budget to send the response.
+    // The last two seconds are for the terminal Activity write and sending the response.
     public const float ForwardSeconds = 45.0;
 
     public const float CleanupSeconds = 8.0;
+
+    public const float ActivitySeconds = 1.0;
 
     public function __construct(Throwable $previous)
     {

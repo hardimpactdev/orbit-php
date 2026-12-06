@@ -9,6 +9,7 @@ use App\Domain\Firewall\RouterLanIngressReconciler;
 use App\Domain\Routes\BoundedRouteDnsGrace;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Processes\CommandDeadline;
+use App\Models\Activity;
 use App\Models\Cluster;
 use App\Models\Node;
 use App\Models\Operation;
@@ -37,7 +38,7 @@ beforeEach(function (): void {
     $this->firewall = $this->mock(RouterLanIngressReconciler::class);
 });
 
-it('bounds forward work and keeps the Cluster inactive before cutover', function (): void {
+it('finalizes the failed Activity after forward work and cleanup exhaust their budgets', function (): void {
     $this->firewall->shouldReceive('expand')->once()->andReturnUsing(function (): void {
         expect($this->deadline->cap(55))->toBe(45.0);
         $this->clock->now += 45.0;
@@ -50,6 +51,8 @@ it('bounds forward work and keeps the Cluster inactive before cutover', function
     });
     $this->firewall->shouldReceive('prune')->once()->andReturnUsing(function (): void {
         expect($this->deadline->cap(55))->toBe(8.0);
+        $this->clock->now += 8.0;
+        $this->deadline->cap(1.0);
     });
     $this->dns->shouldNotReceive('expand', 'prune');
 
@@ -58,7 +61,10 @@ it('bounds forward work and keeps the Cluster inactive before cutover', function
         ->assertHeader('X-Orbit-Request-Id')
         ->assertJsonPath('error.code', 'cluster.activation_timeout');
 
-    expect($this->cluster->refresh()->state)->toBe(ClusterState::Inactive)
+    $activity = Activity::query()->where('command', 'cluster:activate')->sole();
+    expect($activity->status)->toBe('failed')
+        ->and($activity->error_code)->toBe('cluster.activation_timeout')
+        ->and($this->cluster->refresh()->state)->toBe(ClusterState::Inactive)
         ->and($this->deadline->isBounded())->toBeFalse()
         ->and(Operation::query()->count())->toBe(0);
 });

@@ -24,6 +24,10 @@ final class CommandDeadline
 
     private float $cleanupReserveSeconds = 0.0;
 
+    private ?float $activityEndsAt = null;
+
+    private float $activitySeconds = 0.0;
+
     private float $seconds = 0.0;
 
     private bool $exceeded = false;
@@ -168,21 +172,23 @@ final class CommandDeadline
      *
      * @return Closure(): void
      */
-    public function startBoundedRequest(float $forwardSeconds, float $cleanupSeconds): Closure
+    public function startBoundedRequest(float $forwardSeconds, float $cleanupSeconds, float $activitySeconds = 0.0): Closure
     {
-        $saved = [$this->expiresAt, $this->seconds, $this->cleanupReserveSeconds, $this->exceeded, $this->bounded, $this->cleaning];
+        $saved = [$this->expiresAt, $this->seconds, $this->cleanupReserveSeconds, $this->exceeded, $this->bounded, $this->cleaning, $this->activityEndsAt, $this->activitySeconds];
         $now = ($this->clock)();
         $parentEnd = $this->expiresAt ?? INF;
         $forwardEnd = min($now + $forwardSeconds, $parentEnd - $this->cleanupReserveSeconds - $this->heldSeconds);
         $this->expiresAt = min($forwardEnd + $cleanupSeconds + $this->heldSeconds, $parentEnd);
         $this->cleanupReserveSeconds = max(0.0, $this->expiresAt - $forwardEnd - $this->heldSeconds);
+        $this->activityEndsAt = min($this->expiresAt + $activitySeconds, $parentEnd);
+        $this->activitySeconds = $activitySeconds;
         $this->seconds = $forwardSeconds + $cleanupSeconds;
         $this->exceeded = false;
         $this->bounded = true;
         $this->cleaning = false;
 
         return function () use ($saved): void {
-            [$this->expiresAt, $this->seconds, $this->cleanupReserveSeconds, $this->exceeded, $this->bounded, $this->cleaning] = $saved;
+            [$this->expiresAt, $this->seconds, $this->cleanupReserveSeconds, $this->exceeded, $this->bounded, $this->cleaning, $this->activityEndsAt, $this->activitySeconds] = $saved;
         };
     }
 
@@ -203,8 +209,40 @@ final class CommandDeadline
             return $operation();
         }
 
+        return $this->duringCleanup(
+            min($this->expiresAt ?? INF, ($this->clock)() + $this->cleanupReserveSeconds),
+            $operation,
+        );
+    }
+
+    /**
+     * Stores the terminal Activity in the reserve after cleanup. The save gets at most its own
+     * small allowance even when forward work and cleanup finish early.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $operation
+     * @return T
+     */
+    public function finalizeActivity(Closure $operation): mixed
+    {
+        return $this->duringCleanup(
+            min($this->activityEndsAt ?? INF, ($this->clock)() + $this->activitySeconds),
+            $operation,
+        );
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure(): T  $operation
+     * @return T
+     */
+    private function duringCleanup(float $expiresAt, Closure $operation): mixed
+    {
         $end = $this->expiresAt;
-        $this->expiresAt = min($end ?? INF, ($this->clock)() + $this->cleanupReserveSeconds);
+        $cleaning = $this->cleaning;
+        $this->expiresAt = $expiresAt;
         $this->cleaning = true;
 
         try {
@@ -217,7 +255,7 @@ final class CommandDeadline
             throw $exception;
         } finally {
             $this->expiresAt = $end;
-            $this->cleaning = false;
+            $this->cleaning = $cleaning;
         }
     }
 
@@ -238,6 +276,8 @@ final class CommandDeadline
     {
         $this->expiresAt = null;
         $this->cleanupReserveSeconds = 0.0;
+        $this->activityEndsAt = null;
+        $this->activitySeconds = 0.0;
         $this->exceeded = false;
         $this->bounded = false;
         $this->cleaning = false;
