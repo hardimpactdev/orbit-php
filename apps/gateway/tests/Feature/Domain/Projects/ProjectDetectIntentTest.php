@@ -30,17 +30,17 @@ function detectFixture(bool $rust = false): Project
         'default_branch' => 'main', 'root' => '.', 'source_access' => 'github_app', 'task_check' => 'composer check', 'maintenance' => true]);
 }
 
-// The admitted path (a Rust local plan on the Gateway Node, open false, no Swamp start) needs a live worker: the
+// The admitted path (a Rust local plan on the Gateway Node, no Swamp start) needs a live worker: the
 // project:maintenance:inspect proof job covers it.
-it('refuses to open groups from an inspection, and a Gateway that cannot run the plan, recording nothing', function (bool $rust, bool $open, string $code): void {
+it('refuses an inspection on a Gateway that cannot run the plan, with or without open, recording nothing', function (bool $rust, bool $open, string $code): void {
     $project = detectFixture($rust);
 
     expect(fn () => app(ProjectMaintenanceIntent::class)->start($project, 'detect', open: $open))
         ->toThrow(fn (ResourceOperationException $exception) => expect([$exception->errorCode, $exception->status])->toBe([$code, 409]))
         ->and(Operation::query()->count())->toBe(0);
 })->with([
-    'open' => [false, true, 'project.open_unavailable'],
     'no Rust plan' => [false, false, 'project.executor_unavailable'],
+    'open with no Rust plan' => [false, true, 'project.executor_unavailable'],
     'a Rust plan whose worker does not answer' => [true, false, 'project.executor_unavailable'],
 ]);
 
