@@ -272,6 +272,8 @@ The observer fetches `GET /api/v1/agent/log-streams` (up to 16 active streams) o
 
 Supported sources are `laravel` (`storage/logs/laravel*.log`, rejecting symlinks and root-owned files), `journal` (`journalctl --unit <unit> --output short-iso --utc` for `orbit-process-*` and `orbit-schedule-*` units), and `docker` (containers matching `orbit-process-{id}-{name}` with `orbit.managed=true`). Lines are redacted with the Gateway's secret patterns before transmission and bounded to 8 KiB per line, 256 KiB initial batch, 32 KiB/s per stream, and 256 KiB/s per agent. The same Node redactor also sanitizes signed removal diagnostics before the executor journals them.
 
+The executor on app-dev runs [Instance sleep](/reference/executor#rust-sleep-and-discard) through signed NATS orders. The Gateway can read one order's result through the executor's signed journal read.
+
 ## Commands
 
 The Gateway executes typed Node actions through `AgentCommandRunner`:

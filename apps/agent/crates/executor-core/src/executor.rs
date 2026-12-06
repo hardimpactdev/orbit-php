@@ -380,6 +380,8 @@ impl<R: Run> Executor<R> {
         if key.action.outside_journal(order.input()) {
             let outcome = if (self.clock)().max(now_ms) >= order.expires_ms() {
                 Outcome::failed(ORDER_EXPIRED)
+            } else if key.action == Action::ExecutorJournalRead {
+                self.read_journal(order.input())
             } else {
                 self.runner.run(order)
             };
@@ -455,6 +457,17 @@ impl<R: Run> Executor<R> {
             written.map_err(|_| StateRefusal::JournalWrite)?;
         }
         Ok(reply(&key, outcome, Source::Ran))
+    }
+
+    fn read_journal(&self, input: &serde_json::Value) -> Outcome {
+        let Ok(query) = serde_json::from_value::<journal::Lookup>(input.clone()) else {
+            return Outcome::failed("executor.journal_input_invalid");
+        };
+        if !query.valid() {
+            return Outcome::failed("executor.journal_input_invalid");
+        }
+        let result = self.journal.lookup(query).unwrap_or_else(|_| serde_json::json!({"state": "unknown"}));
+        Outcome::Output { stdout: result.to_string() }
     }
 
     /// Journals the note of an order that is running, synced to disk before it returns: the action acts only after it.

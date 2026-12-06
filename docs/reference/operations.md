@@ -251,6 +251,8 @@ Removals share Nodes with other removals and release their Route hold early righ
 
 An `instance.register` takes its hold after setup. Its final Route step uses the [current publication plan](/reference/routes#coordinate-publication). The terminal transaction releases the Nodes and records the Route result together.
 
+An [Instance sleep](/cli/instance/sleep) with a published order keeps its Instance hold while receipt delivery is unresolved. A matching receipt or proven absence from the owning Node's journal lets the Operation settle.
+
 ## Errors
 
 Common Operation error codes across all kinds:

@@ -11,6 +11,7 @@ use App\Domain\Instances\Power\ExecutorWake;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
 use App\Infrastructure\Executor\ExecutorJournalLookup;
+use App\Infrastructure\Executor\SignedExecutorJournal;
 use App\Infrastructure\Swamp\SwampDispatch;
 use App\Models\Operation;
 use App\Models\OperationEngineStep;
@@ -137,9 +138,11 @@ final readonly class RustInstanceSettlement
             return;
         }
         try {
-            $found = app(ExecutorJournalLookup::class)->find($operation, $action,
-                $signed['expires_ms'] - ExecutorOrderSigner::ExpiresAfterMs, $signed['signed_ms'],
-                identity: $action === 'sleep' ? $id.':sleep' : (string) $id);
+            $found = $action === 'sleep'
+                ? app(SignedExecutorJournal::class)->find($step->node_id, $id.':sleep', $action, $step->target,
+                    $signed['signed_ms'], $signed['expires_ms'])
+                : app(ExecutorJournalLookup::class)->find($operation, $action,
+                    $signed['expires_ms'] - ExecutorOrderSigner::ExpiresAfterMs, $signed['signed_ms']);
             $observed = is_array($found) ? ['state' => 'receipt', 'line' => $found] : ['state' => $found];
         } catch (Throwable $exception) {
             report($exception);

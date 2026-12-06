@@ -11,7 +11,8 @@ mod wake;
 pub use pool::{MAX_THREADS, MIN_THREADS};
 pub use wake::{WakeReceipt, WebProbe};
 
-use incus::{Api, Incus, Instance};
+use incus::{Api, BoundIncus, Incus, Instance};
+use orbit_executor_core::order::PowerCheck;
 use plan::{cgroup_identity, Plan};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -27,6 +28,29 @@ const UNMANAGED: &str = "instance.container_frozen_unmanaged";
 pub const ROUTE_UNREADY: &str = "instance.sleep_route_unready";
 /// Sleep failed after making the container unavailable; keep the state for this engine to wake.
 pub const SLEEP_INCOMPLETE: &str = "instance.container_sleep_incomplete";
+/// The admitted Incus guest is missing or has been replaced.
+pub const SLEEP_TARGET_CHANGED: &str = "instance.sleep_target_changed";
+
+/// Live identity the Gateway pinned before it admitted sleep.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SleepGuest {
+    project: String,
+    name: String,
+    uuid: String,
+}
+
+impl SleepGuest {
+    fn valid(&self, id: &str) -> bool {
+        let component = |value: &str| {
+            !value.is_empty() && value.len() <= 63
+                && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        };
+        valid_id(id) && component(&self.project) && component(&self.name)
+            && self.uuid.len() == 36
+            && self.uuid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+    }
+}
 /// A sleep or discard waits this long for a stalled restore reader of its target, then refuses.
 const READER_BOUND: Duration = Duration::from_secs(10);
 /// The refusal when a stalled restore reader of the target outlives [`READER_BOUND`].
@@ -229,6 +253,22 @@ impl Power {
         self.sleep_with(&self.incus, id, operation)
     }
 
+    /// Sleep only the guest that matches the signed project, name and UUID.
+    ///
+    /// # Errors
+    /// Returns a stable power error or a local I/O error.
+    pub fn sleep_bound(&self, id: &str, operation: &str, guest: &SleepGuest, check: PowerCheck) -> io::Result<Receipt> {
+        if !guest.valid(id) {
+            return Err(invalid(SLEEP_TARGET_CHANGED));
+        }
+        let api = BoundIncus { incus: &self.incus, guest };
+        api.instance(id)?;
+        if check == PowerCheck::Route {
+            self.require_sleep_route(id)?;
+        }
+        self.sleep_with(&api, id, operation)
+    }
+
     /// Check the loaded route before changing swap or freezing a published Instance.
     ///
     /// # Errors
@@ -248,10 +288,17 @@ impl Power {
         if result.is_err() && !had_marker {
             self.clear_failed_sleep_marker(api, id, &marker);
         }
-        if result.is_err() && marker.exists() && self.state.join(id).join("limits.json").exists() {
+        if result.is_err() && marker.exists() && self.has_frozen_limits(api, id) {
             return Err(invalid(SLEEP_INCOMPLETE));
         }
         result
+    }
+
+    fn has_frozen_limits(&self, api: &dyn Api, id: &str) -> bool {
+        let Ok(Some(instance)) = api.instance(id) else { return false };
+        let Ok(identity) = self.identity(&instance) else { return false };
+        Self::kernel_frozen(&self.cgroups.join(&identity.cgroup)).unwrap_or(false)
+            && load::<Limits>(&self.state.join(id).join("limits.json")).is_ok_and(|limits| limits.identity == identity)
     }
 
     fn clear_failed_sleep_marker(&self, api: &dyn Api, id: &str, marker: &Path) {
@@ -684,6 +731,9 @@ impl Power {
             return Err(invalid("instance.container_freeze_failed"));
         }
         api.change(instance, "stop")?;
+        if !api.instance(id)?.is_some_and(|live| live.status == "stopped" && live.incarnation == instance.incarnation) {
+            return Err(invalid("instance.container_freeze_failed"));
+        }
         self.discard(id)
     }
 

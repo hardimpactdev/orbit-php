@@ -13,6 +13,7 @@ use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Project;
 use Carbon\CarbonImmutable;
+use Tests\Support\InstanceSleepFixture;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
@@ -37,6 +38,9 @@ uses(LazilyRefreshDatabase::class);
 require_once __DIR__.'/../../Domain/Instances/ContainerInstanceHelpers.php';
 
 beforeEach(function (): void {
+    if (str_contains($this->name(), 'reads_the_server_one_last_time_before_a_sleep') || str_contains($this->name(), 'bounds_the_last_read_to_three_seconds')) {
+        InstanceSleepFixture::install();
+    }
     Queue::fake();
     Http::preventStrayRequests();
     app(ExtensionStore::class)->set('conn', true);
@@ -431,7 +435,7 @@ describe('sleep and destroy', function (): void {
 
         app(InstanceSleep::class)->start($tool->instance, null, null);
 
-        Http::assertSentCount(1);
+        Http::assertSentCount(2);
         expect(ConnThread::query()->sole()->thread_id)->toBe('last')
             ->and(Operation::query()->where('kind', InstanceSleep::Kind)->count())->toBe(1);
     });

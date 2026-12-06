@@ -79,6 +79,7 @@ final readonly class ExecutorOrderSigner
         'dotenv.ensure',
         'dotenv.guest.merge',
         'executable.inspect',
+        'executor.journal.read',
         'file.create_if_absent',
         'file.delete_if_digest',
         'file.download.ensure',

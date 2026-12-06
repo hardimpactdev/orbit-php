@@ -889,6 +889,7 @@ mod tests {
             "json.ensure_at",
             "json.ensure_stopped",
             "systemd.unit.ensure_at",
+            "systemd.unit.ensure_uuid",
             "systemd.unit.ensure_activity_at",
             "systemd.unit.ensure_preserve_enabled",
             "systemd.unit.ensure_reset_failed",
