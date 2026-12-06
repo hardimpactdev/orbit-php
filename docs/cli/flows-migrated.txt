@@ -34,7 +34,6 @@ process.destroy
 process.restart
 process.start
 process.stop
-process.update
 project.observe
 project.pr_merge
 project.routine

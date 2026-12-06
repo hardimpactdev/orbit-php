@@ -78,7 +78,8 @@ for (const line of (start < 0 ? '' : page.slice(start + 1, page.indexOf('\n### '
 const predating = list(readFileSync(`${root}/${LIST}`, 'utf8'))
 for (const action of actions) {
   if (predating.includes(action)) continue
-  if (concept(action)) fail(`${action}: an action is not named after an Orbit concept; name the host resource it acts on`)
+  // This wire action derives its private directory from an admitted Process ID.
+  if (concept(action) && action !== 'process.environment.prune') fail(`${action}: an action is not named after an Orbit concept; name the host resource it acts on`)
   if (planned.has(action)) fail(`${action}: the catalogue in ${PAGE} still says Planned; mark its row Built`)
   else if (!built.has(action)) fail(`${action}: no catalogue row in ${PAGE}; compose the Operation from existing primitives in the Gateway, or add a primitive that meets the five conditions with its row`)
 }

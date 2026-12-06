@@ -196,6 +196,8 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `docker.container.oneshot` | One container from a pinned image, run to completion; answers only its exit code | Built; [its contract](#process-container-replacement) | `analytics.update`'s `createdb` and `migrate` |
 | `docker.container.owned.read` | The containers of one name prefix and owner label, with their state, read only | Built; [its contract](#process-container-replacement) | `analytics.update`'s check for a one-shot of another Operation |
 | `docker.container.process.create` | One Process container at a vacant name from a pinned image, its environment from a sealed box | Built; [its contract](#process-container-replacement) | `analytics.update`'s new `plausible` container; `process.create`'s container |
+| `docker.container.process.remove` | Remove one container with a matching owner label and full ID, keeping volumes | Built; [contract](#process-update) | `process.update` |
+| `docker.container.process.replace` | Converge one container from a pinned image and a verified definition | Built; [contract](#process-update) | `process.update` |
 | `docker.container.read` | The run, status and image of one Docker container, read only; with `replay` (feature `docker.container.read_replay`) its first answer [journaled](#journaled-reads) | Built; [its contract](#the-docker-family) | The container branch of `process.read_instance` |
 | `docker.container.rename` | One container, matched by its full ID, moved to another name, stopped before or started after | Built; [its contract](#process-container-replacement) | `analytics.update`'s move aside and restore |
 | `docker.container.restart` | One run of one Docker container, restarted at most once per order | Built; [its contract](#the-docker-family) | The container branches of the process family |
@@ -219,6 +221,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `file.overwrite_in_place` | One existing regular file rewritten through its own inode, guarded by its current digest | Built ([contract](#the-host-family)) | The Prometheus configuration publish under a single-file bind mount |
 | `file.private.match` | One private file compared with an admitted digest | Built ([contract](#host-identity-and-network-checks)) | Independent file check of `node.agent_rekey` |
 | `file.read` | The digest, type, owner and mode of one path, read only; content only when asked, by range (feature `file.read_content`) | Built | The unguarded Caddyfile, pool and dnsmasq catalog writes of `route.publish_site` and `dns.publish_records`: it reads the live digest that `config.apply` takes as `from_sha256` |
+| `file.sealed.digest.ensure` | Publish one private immutable digest file from signed ciphertext | Built; [contract](#process-update) | `process.update` |
 | `file.sealed.ensure` | One private file written from a signed sealed box | Built ([contract](#host-identity-and-network-checks)) | Private write of `node.agent_rekey` |
 | `file.stat` | The modification time or absence of one regular file | Built; [its contract](#bounded-host-reads) | Fleet reboot assessment |
 | `firewall.policy.apply` | A Node's whole firewall policy as one `inet` nftables table, loaded in one atomic netlink batch behind a fixed lockout floor; enforce or shadow; optionally pending until confirmed | Built; [its contract](#the-nftables-policy) | `ufw.ensure_rule` and the ufw writes of roles, Instances and converge, once the Gateway sends whole policies (phase 1, PR 1b and 2) |
@@ -320,6 +323,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `postgres.role.read` | One PostgreSQL role in one exact container run | Built | |
 | `postgres.row.update` | One integer column of one PostgreSQL row in one exact container run | Built | |
 | `postgres.schema_acl.read` | One PostgreSQL schema and its bounded relation inventory | Built | |
+| `process.environment.prune` | Prune old regular digest files under a Process ID without following links | Built; [contract](#process-update) | `process.update` |
 | `program.version.read` | The version of one executable on a read-only mount in a guest, read as the admitted account | Built | The pinned server version read of `instance.server_switch` |
 | `proof.noop` | Nothing: it proves the order path | Built | |
 | `resolved.link.ensure` | The DNS servers, routing domains and default-route flag of one link | Built; [its contract](#one-resolved-link) | The live resolver settings of `fleet.peer_dns` |
@@ -341,6 +345,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `systemd.unit.exec_start.read` | One loaded service command and a caller-named numeric address option | Built | Conn Server rollout dry run |
 | `systemd.unit.executable.read` | SHA-256 of one active service MainPID executable, bound to its systemd invocation and process | Built; [its contract](#systemdunitread-and-restart-parity) | Observer delivery verification |
 | `systemd.unit.failed_list` | The local system manager’s failed units | Built; [its contract](#bounded-host-reads) | Fleet reboot assessment |
+| `systemd.unit.file.converge` | Activate or retire one owned systemd unit with a guarded file revision and invocation | Built; [contract](#process-update) | `process.update` |
 | `systemd.unit.read` | The load, active and boot state of one unit and its run's `InvocationID`, read only; with `replay` (feature `systemd.unit.read_replay`) its first answer [journaled](#journaled-reads) | Built; [its contract](#systemdunitread-and-restart-parity) | `process.read_instance` for units |
 | `systemd.unit.restart` | One run of one unit, restarted at most once per order; with `parity` (feature `systemd.unit.restart_parity`) once per order, as `process.restart` restarts a unit | Built | `process.read_instance` and `process.restart` for units; the reload of `instance.names` |
 | `systemd.unit.signal` | One run of one unit, signalled at most once per order | Built | `process.read_instance` and `process.restart` for units; the reload of `instance.names` |
@@ -4014,3 +4019,17 @@ A Wake admitted to the development Gateway's Rust worker keeps the decimal Opera
 | `done` | Container is running and answering, with all planned pages restored |
 | `partial` (`instance.restore_deadline`, `instance.restore_stalled`, `instance.restore_read_failed`, `instance.restore_no_plan`, `instance.restore_plan_stale`, `instance.restore_plan_invalid`) | Container is running and answering, though memory pre-faulting was partial or skipped |
 | `failed` (`instance.container_stopped`, `instance.container_start_failed`, `instance.container_frozen_unmanaged`, `instance.web_unready`, `instance.restore_readers_busy`) | Wake did not complete; asleep marker stays on `web_unready` |
+
+### Process update
+
+`process.update` uses the Docker Engine API and systemd D-Bus. Host actions operate on paths derived from the Process ID.
+
+| Action | Input | Verification |
+| --- | --- | --- |
+| `docker.container.process.replace` | `image`, optional `environment_file`, and `definition` content references carrying the container spec, `owner_label` and `running` | Checks the old owner and full ID before removal. Reads the private environment file when named. Verifies the pulled digest, command, environment, port bindings and mounts before starting a replacement. Reports the verified ID and start time. |
+| `docker.container.process.remove` | `name`, `owner_label`, `owner_value`, `timeout_seconds` | Removes the same owned ID by name and keeps its volumes. An absent container is already retired. |
+| `systemd.unit.file.converge` | `unit`, `owner_line`, `activation_path`, optional `verified_revision` and `installation` containing `running`, `pending` and unit content references | Checks the live owner and revision. With an installation, publishes the unit and converges its boot policy and run. Without an installation, stops and retires it. |
+| `file.sealed.digest.ensure` | `path`, `recipient_path`, `sealed` ciphertext content references | Opens the Node's sealed box and verifies a root-only file at the keyed digest name. |
+| `process.environment.prune` | `process_id`, optional `keep_digest` | Counts removals of regular 64-digit lowercase hexadecimal `.env` files. Refuses unexpected entries without following links. With `keep_digest`, keeps the named file. Otherwise removes the directory after its digest files. |
+
+These actions send no private environment values in receipts.

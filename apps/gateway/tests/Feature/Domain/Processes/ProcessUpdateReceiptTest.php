@@ -1,0 +1,116 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Domain\Agents\AgentStateView;
+use App\Domain\Nodes\RoleName;
+use App\Domain\Processes\ProcessTarget;
+use App\Domain\Processes\RustProcessUpdate;
+use App\Infrastructure\AgentView\CacheAgentStateView;
+use App\Models\Instance;
+use App\Models\Node;
+use App\Models\Operation;
+use App\Models\Process;
+use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Queue;
+use Tests\Support\RustExecutorFixture;
+
+uses(LazilyRefreshDatabase::class);
+
+beforeEach(function (): void {
+    Queue::fake();
+    $this->executor = RustExecutorFixture::install(
+        ['process.update.r1'],
+        ['systemd.unit.file.converge', 'process.environment.prune', 'account.read', 'file.read', 'systemd.unit.read'],
+        ['systemd.unit.read_effective'],
+        $this->beforeApplicationDestroyed(...),
+    );
+    $this->node = Node::withoutEvents(fn (): Node => Node::query()->create([
+        'name' => 'apps', 'status' => 'active', 'platform' => 'linux', 'wireguard_ip' => '10.44.0.5',
+        'public_ssh_host' => '10.44.0.5', 'user' => 'orbit',
+    ]));
+    $caller = Node::withoutEvents(fn (): Node => Node::query()->create([
+        'name' => 'operator', 'status' => 'active', 'platform' => 'linux', 'wireguard_ip' => '10.44.0.6',
+        'public_ssh_host' => '10.44.0.6', 'user' => 'orbit',
+    ]));
+    $caller->accessibleNodes()->attach($this->node);
+    $this->withServerVariables(['REMOTE_ADDR' => $caller->wireguard_ip]);
+    $view = new CacheAgentStateView(Cache::store('array'));
+    app()->instance(AgentStateView::class, $view);
+    $view->putSubscriber(true, true, 1);
+    $view->putNode($this->node->id, [], 'absent', 1, CacheAgentStateView::now(), null);
+});
+
+function installedUpdateUnit(Node $node): Process
+{
+    return Process::withoutEvents(fn (): Process => Process::query()->create([
+        'owner_type' => Node::class, 'owner_id' => $node->id, 'name' => 'work', 'runtime' => 'systemd',
+        'runtime_config' => ['command' => ['/bin/sleep', 'infinity']], 'working_directory' => '/home/orbit',
+        'restart_policy' => 'never', 'desired_state' => 'running', 'status' => 'active',
+    ]));
+}
+
+it('selects only the plain app-dev host placement for public Rust updates', function (
+    array $roles, array $placement, array $existing, array $command, bool $owned,
+): void {
+    foreach ($roles as $role) {
+        $this->node->roles()->create(['role' => $role, 'status' => 'active']);
+    }
+    $process = installedUpdateUnit($this->node);
+    $process->forceFill($existing);
+    $target = new ProcessTarget($this->node, 'orbit', '/home/orbit', ...$placement);
+
+    expect(RustProcessUpdate::selects($process, $target, $command ?: ['/bin/true']))->toBe($owned);
+})->with([
+    'app-dev' => [[RoleName::AppDev], [], [], [], true],
+    'app-prod' => [[RoleName::AppProd], [], [], [], false],
+    'both' => [[RoleName::AppDev, RoleName::AppProd], [], [], [], false],
+    'roleless' => [[], [], [], [], false],
+    'CI-only' => [[RoleName::CiRunner], [], [], [], false],
+    'Instance host checkout' => [[RoleName::AppDev], [], ['owner_type' => Instance::class], [], false],
+    'guest' => [[RoleName::AppDev], ['container' => ['instance_id' => 6, 'project' => 'orbit', 'name' => 'guest']], [], [], false],
+    'release layout' => [[RoleName::AppDev], ['productionReleaseLayout' => true], [], [], false],
+    'release container' => [[RoleName::AppDev], ['container' => ['instance_id' => 6, 'project' => 'orbit', 'name' => 'release', 'release' => 'known']], [], [], false],
+    'Vite' => [[RoleName::AppDev], [], ['runtime_config' => ['preset' => 'vp-dev']], [], false],
+    'host Horizon drain' => [[RoleName::AppDev], [], ['runtime_config' => ['command' => ['php', 'artisan', 'horizon']]], [], false],
+    'patch to host Horizon' => [[RoleName::AppDev], [], [], ['php', 'artisan', 'horizon'], false],
+]);
+
+it('binds a guarded update under the Process fence and persists the activation obligation', function (): void {
+    $this->node->roles()->create(['role' => RoleName::AppDev, 'status' => 'active']);
+    $process = installedUpdateUnit($this->node);
+    $response = $this->withHeader('Idempotency-Key', 'guarded-unit-update')
+        ->patchJson('/api/v1/processes/'.$process->id, ['command' => ['/bin/sleep', '300']])
+        ->assertAccepted()->assertJsonPath('data.kind', 'process.update')->assertJsonPath('data.target_id', $process->id);
+    $operation = Operation::query()->sole();
+    $plan = $operation->state['engine']['receipt_plan']['steps'];
+
+    expect($operation->lock_key)->toBe('process:'.$process->id)
+        ->and($operation->state['engine']['owner'])->toBe('rust')
+        ->and($operation->state)->not->toHaveKey('swamp_start')
+        ->and($process->refresh()->systemd_activation_pending)->toBeTrue()
+        ->and($plan['activate-unit']['input']['installation']['pending'])->toBeTrue()
+        ->and($plan['first-stability-read']['expect_from'])->toBe(['step' => 'activate-unit', 'field' => 'invocation_id'])
+        ->and(array_key_last($plan))->toBe('prune-environment');
+    $this->patchJson('/api/v1/processes/'.$process->id, ['command' => ['/bin/sleep', '300']])
+        ->assertAccepted()->assertJsonPath('data.id', $response->json('data.id'));
+    expect(Operation::query()->count())->toBe(1);
+});
+
+it('refuses HTTP and MCP when the app-dev Node lacks the executor, before recording a Process change', function (): void {
+    $this->node->roles()->create(['role' => RoleName::AppDev, 'status' => 'active']);
+    $process = installedUpdateUnit($this->node);
+    $before = $process->refresh()->getAttributes();
+    $this->executor->actions = [];
+    $command = ['/bin/sleep', '300'];
+
+    $this->patchJson('/api/v1/processes/'.$process->id, ['command' => $command])
+        ->assertConflict()->assertJsonPath('error.code', 'process.executor_unavailable')->assertHeader('X-Orbit-Request-Id');
+    $result = $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
+        'params' => ['name' => 'process-update', 'arguments' => ['process' => $process->id, 'command' => $command]]])
+        ->assertOk()->assertJsonPath('result.isError', true)->json('result.content.0.text');
+    expect(json_decode($result, true, flags: JSON_THROW_ON_ERROR)['error']['code'])->toBe('process.executor_unavailable')
+        ->and($process->refresh()->getAttributes())->toBe($before)
+        ->and(Operation::query()->count())->toBe(0);
+});

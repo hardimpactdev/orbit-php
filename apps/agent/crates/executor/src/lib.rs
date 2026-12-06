@@ -113,6 +113,8 @@ impl Run for Families {
             Action::DockerContainerOneshot => docker_sealed(order, orbit_executor_docker::container_oneshot),
             Action::DockerContainerOwnedRead => orbit_executor_docker::container_owned_read(order.input()).map_or_else(|failure| docker_failed(order, &failure), json),
             Action::DockerContainerProcessCreate => docker_sealed(order, orbit_executor_docker::container_process_create),
+            Action::DockerContainerProcessRemove => orbit_executor_docker::container_process_remove(order.input()).map_or_else(|failure| docker_failed(order, &failure), applied),
+            Action::DockerContainerProcessReplace => docker_process_replace(order),
             Action::DockerContainerRead => docker_read(order),
             Action::DockerContainerRename => orbit_executor_docker::container_rename(order.input()).map_or_else(|failure| docker_failed(order, &failure), applied),
             Action::DockerContainerRestart => docker_restart(order, &|_| Err("no journal".to_owned())),
@@ -142,6 +144,9 @@ impl Run for Families {
             Action::FilePrivateMatch => host(order, orbit_executor_host::private_file_match, json),
             Action::FileRead => host(order, orbit_executor_host::file_read, json),
             Action::FileSealedEnsure => host(order, orbit_executor_host::sealed_file_ensure, applied),
+            Action::ProcessEnvironmentEnsure => host(order, orbit_executor_host::process_environment_ensure, applied),
+            Action::ProcessEnvironmentPrune => host(order, orbit_executor_host::process_environment_prune, applied),
+            Action::ProcessUnitConverge => host(order, orbit_executor_host::process_unit_converge, json),
             Action::FileStat => host(order, orbit_executor_host::file_stat, json),
             Action::FirewallPolicyApply => firewall(order, |store, input| store.apply(&policy_input(input, bus::read_blob)?).map(applied)),
             Action::FirewallPolicyConfirm => firewall(order, |store, input| store.confirm(input).map(applied)),
@@ -909,6 +914,28 @@ fn docker_sealed(
         Vec::new()
     };
     primitive(order.input(), &env).map_or_else(|failure| docker_failed(order, &failure), json)
+}
+
+fn docker_process_replace(order: &VerifiedOrder) -> Outcome {
+    let system = orbit_executor_host::NodeSystem::new(bus::BLOBS_PATH);
+    let mut input = match orbit_executor_host::process_container_definition(&system, &order.input()["definition"]) {
+        Ok(input) if input.is_object() => input,
+        Ok(_) => return Outcome::failed("host.input_invalid"),
+        Err(failure) => return Outcome::failed(failure.code),
+    };
+    input["image"] = order.input()["image"].clone();
+    let env = match order.input().get("environment_file") {
+        None => Vec::new(),
+        Some(path) => {
+            let Some(path) = path.as_str() else { return Outcome::failed("host.input_invalid"); };
+            match orbit_executor_host::process_environment_read(&system, path) {
+                Ok(env) => env,
+                Err(failure) => return Outcome::failed(failure.code),
+            }
+        }
+    };
+    orbit_executor_docker::container_process_replace(&input, &env)
+        .map_or_else(|failure| docker_failed(order, &failure), json)
 }
 
 /// `docker.container.read` of the docker family (ADR 0271 N3): one container's run, status and image as JSON in the receipt's

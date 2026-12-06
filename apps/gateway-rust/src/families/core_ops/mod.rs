@@ -12,6 +12,7 @@ mod process_lifecycle;
 mod process_restart;
 mod process_start;
 mod process_stop;
+mod process_update;
 pub(crate) mod route_caddy;
 pub(crate) mod route_target_set;
 pub(crate) mod schedule_cron;

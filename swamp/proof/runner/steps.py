@@ -1530,7 +1530,7 @@ def cleanup(run):
         lane.cleanup()
 
 
-API_EXPECT = {'status', 'code', 'json', 'operation', 'request'}
+API_EXPECT = {'status', 'code', 'json', 'operation', 'request', 'request_id'}
 # The bound of an Operation an `api` or `mcp` step follows to its end: an executor order's budget (120 s) and the start around it.
 API_OPERATION_SECONDS = 150
 EVENT_SECONDS = 20
@@ -1557,6 +1557,8 @@ def check_reply(run, label, args, answer, document):
     failures = []
     if 'status' in expect and answer['status'] != expect['status']:
         failures.append(f"{label}: HTTP {answer['status']}, expected {expect['status']}")
+    if expect.get('request_id') is True and not answer.get('request_id'):
+        failures.append(f'{label}: missing X-Orbit-Request-Id')
     if 'code' in expect:
         error = document.get('error') if isinstance(document, dict) else None
         code = error.get('code') if isinstance(error, dict) else None
@@ -1592,7 +1594,7 @@ def reply_call(run, label, args, request, node_id=None, follow='data.id'):
 
 
 # Request fields the evidence never keeps: the Vault fixture account's credentials a case sends in a body.
-SECRET_FIELDS = frozenset({'client_secret', 'master_password'})
+SECRET_FIELDS = frozenset({'client_secret', 'environment', 'master_password'})
 
 
 # Names the receipt never keeps: the secrets `vault_credentials` binds.
@@ -1613,9 +1615,12 @@ def redacted(value):
 
 def api_from(run, node, request):
     """One public HTTP request from a nested Node that holds the tested checkout (app-dev), over its WireGuard link: the Gateway sees that
-    Node as the caller. The request trusts the Node's own CA store (Orbit's managed root)."""
+    Node as the caller. The request pins the nested Gateway's root CA."""
     name = nodes_of(run, 'api as', node)[0]
-    payload = {'url': f'https://{fleet_module.NESTED_GATEWAY}', 'ca': '/etc/ssl/certs/ca-certificates.crt', **request}
+    trust = run.fleet.sh('gateway', f'cat {fleet_module.NODE_HOME}/.orbit/ca/root.pem')
+    if trust.returncode or '-----BEGIN CERTIFICATE-----' not in trust.stdout:
+        raise Infra('api as: missing nested Gateway root CA')
+    payload = {'url': f'https://{fleet_module.NESTED_GATEWAY}', 'ca_pem': trust.stdout, **request}
     done = run.fleet.sh(name, shlex.join(['python3', '-I', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/api_call.py']),
                         timeout=API_OPERATION_SECONDS + 30, stdin_text=json.dumps(payload))
     if done.returncode:
@@ -1686,15 +1691,16 @@ def mcp_list(run, args):
             + [f'mcp tools/list: {name} is still listed' for name in args['none'] if name in names])
 
 
-@registry.step('events_listen', ('setup',), set(), set())
+@registry.step('events_listen', ('setup',), set(), {'follow'})
 def events_listen(run, args):
     """Join the nested fleet's Reverb as the Gateway's own Node and keep every private-orbit event from here to the case's `events` steps
     (tools/swamp-proof-guest/reverb-capture.php, in the background on the nested Gateway until the case ends)."""
     capture = f'{CAPTURE}/{run.evidence.name}-{int(time.time() * 1000)}.jsonl'
     peer = fleet_module.NESTED_GATEWAY
+    follow = [str(args['follow'])] if args.get('follow') else []
     command = (f'mkdir -p {CAPTURE} && chown orbit {CAPTURE} && cd {fleet_module.NODE_CHECKOUT}/apps/gateway && exec runuser -u orbit -- env HOME={fleet_module.NODE_HOME} '
                + shlex.join(['php', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/reverb-capture.php', capture, f'https://{peer}', peer, peer,
-                             fleet_module.NODE_HOME + '/.orbit/ca/root.pem']))
+                             fleet_module.NODE_HOME + '/.orbit/ca/root.pem', *follow]))
     listener = run.fleet.background('gateway', command, f'pkill -f {shlex.quote(capture)}; rm -f {shlex.quote(capture)}.ready {shlex.quote(capture)}.closed')
     run.background.append(listener)
     run.event_listener = listener

@@ -51,7 +51,7 @@ tools/swamp-proof-guest/vault-facts.php                    vault:setup
 tools/swamp-proof-guest/vault-seed.mjs                     vault:setup
 # process:create of a Node Docker Process and a managed systemd environment (slice A2): the tag pull, and the sealed environment
 # the analytics replacement container shares.
-apps/agent/crates/docker/src/process*.rs                   analytics:update process:create
+apps/agent/crates/docker/src/process*.rs                   analytics:update process:create process:update
 apps/gateway-rust/src/families/core_ops/analytics_update.rs  analytics:update process:create
 
 # The Gateway and CLI code of the firewall commands. The cases of the other commands read firewall:list (`record`).
@@ -267,7 +267,7 @@ swamp/extensions/behaviors/operations/routes/update-command/manifest.yaml  insta
 # The Process control workflows and their shared Gateway code.
 swamp/workflows/workflow-operation-process-start.yaml  instance:create process:start
 apps/gateway/app/Domain/Processes/ProcessControl*.php  process:start process:stop process:restart
-apps/gateway/app/Domain/Processes/RustProcessLifecycle.php process:create process:start process:stop process:restart
+apps/gateway/app/Domain/Processes/RustProcessLifecycle.php process:create process:start process:stop process:restart process:update
 
 # The proof tooling is shared code of every case; its own tests are not a proof.
 swamp/proof/selection.txt                        none: shared code; a proof runs only when a command's own code or cases change

@@ -90,13 +90,11 @@ Repeating `database:server:create` with the same `--idempotency-key` returns the
 
 List and show return `id`, `slug`, `driver`, `node_id`, `process_id`, `tag`, `port`, `status`, `default_open`, and `databases_count`. Show also returns `databases`. Passwords never appear in responses.
 
-The server's Process is an ordinary Docker Node Process that you can inspect, stop, start, or restart with [`process`](/cli/process) commands. `process:destroy` refuses it with `process.required_by_database_server`; destroy the server instead. Replacing a server's Process preserves its Docker health check.
+The server's Process is a Docker Node Process that you can inspect, stop, start, or restart with [Process commands](/cli/process). The Database server owns updates and removal of this Process. To remove it, destroy the Database server.
 
 ### Update a Valkey server's image
 
-For a `redis` server, `process:update` accepts only an image-only change to `valkey/valkey:<tag>` (for example `orbit process:update 41 --image=valkey/valkey:8.1.3`), keeping the command, `--aclfile`, and volume mounts intact. Tags must be 1 through 128 letters, digits, underscores, periods, or hyphens, starting with a letter, digit, or underscore.
-
-Invalid input (such as supplying `user`, `start`, an empty `command`, or whitespace in the image reference) returns HTTP 422. Valid input that changes any field other than `image`, omits `image`, or names another repository returns `process.required_by_database_server` (409).
+Direct Process updates return HTTP 409 `process.required_by_database_server`, including image-only patches to `valkey/valkey:<tag>`. Orbit keeps the existing container, its ACL command, volume mounts, and health check. Invalid request fields still return HTTP 422 before the ownership check.
 
 ## Close an adopted server
 
@@ -292,7 +290,7 @@ Database server commands return these error codes:
 | `database.in_use` | 409 | A session, replication object, prepared transaction, or user dependency blocks removal. |
 | `database.name_conflict` | 409 | The name is taken on the server, a test member has a foreign owner, or the managed role is missing. |
 | `database.slug_conflict` | 409 | The connection slug exists and the request is not an identical PostgreSQL pool retry. |
-| `process.required_by_database_server` | 409 | `process:destroy` names a server Process, or a Valkey Process update violates the [image-update rule](#update-a-valkey-servers-image). |
+| `process.required_by_database_server` | 409 | A direct Process update or removal targets a [Database-server Process](#update-a-valkey-servers-image). |
 | `database.server_required` | 422 | The connection has no server. |
 | `database.driver_unsupported` | 422 | The driver does not support this operation (for example `instance_id` or `database:user:create` on `redis`, or `--replication` outside `pgsql`). |
 | `database.wal_level_not_logical` | 422 | PostgreSQL server `wal_level` is not `logical`. |
