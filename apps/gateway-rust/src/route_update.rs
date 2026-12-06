@@ -1,6 +1,7 @@
 //! An ordinary, private hostname replacement. The publication and withdrawal have
 //! distinct guards, checks and Caddy reloads, even when their initial reads match.
 use crate::route_engine::{Outputs, Step};
+use crate::route_publication::certificates::{ACCOUNT_LEAF_DIRECTORIES, account_leaf_directory};
 use laravel::db::AnyTransaction;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -310,7 +311,11 @@ fn phase_steps(
     }
     for i in array(phase, "leaf_indexes")? {
         let i = i.as_u64().ok_or_else(|| refused("route.plan_invalid"))?;
-        for part in ["cert", "current", "folder", "key", "copy", "copylink"] {
+        for part in ["cert", "current"]
+            .into_iter()
+            .chain(ACCOUNT_LEAF_DIRECTORIES)
+            .chain(["key", "copy", "copylink"])
+        {
             push(format!("{part}-{i}"), "file.ensure", 60_000);
         }
     }
@@ -683,8 +688,8 @@ fn leaf_install(
         "current" => {
             json!({"state":"link","path":leaf["current"],"target":target,"user":"root","group":"root"})
         }
-        "folder" => {
-            json!({"state":"directory","path":format!("{copy}/{target}"),"owner":owned("root","root","0755")})
+        step if ACCOUNT_LEAF_DIRECTORIES.contains(&step) => {
+            account_leaf_directory(step, home, scope, target, user, group)?
         }
         "key" => {
             json!({"state":"file","path":format!("{copy}/{target}/key.pem"),"source_path":format!("{directory}/key.pem"),"owner":owned(user,group,"0600")})
@@ -945,13 +950,17 @@ pub(crate) fn input(
             "unit" => {
                 json!({"unit":pool(phase,index()?)?.1,"enabled":true,"state":"running","budget_ms":30000})
             }
-            "cert" | "current" | "folder" | "key" | "copy" | "copylink" => leaf_install(
-                lookup(phase, "leaves", index()?)?,
-                kind,
-                index()?,
-                &account(0)?,
-                outputs,
-            )?,
+            step if matches!(step, "cert" | "current" | "key" | "copy" | "copylink")
+                || ACCOUNT_LEAF_DIRECTORIES.contains(&step) =>
+            {
+                leaf_install(
+                    lookup(phase, "leaves", index()?)?,
+                    kind,
+                    index()?,
+                    &account(0)?,
+                    outputs,
+                )?
+            }
             _ => return Err(refused("route.step_unknown")),
         }
     };

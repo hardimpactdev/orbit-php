@@ -4,6 +4,19 @@ target: app-dev
 sources: [gateway]
 baseline: [operations]
 cases:
+  - id: repairs-account-certificate-directories
+    batch: full-list
+    covers: ["path:admitted"]
+    summary: Rust Route publication repairs the root-owned account certificate tree. A second publication keeps its owner and mode, and the Agent requests a fresh leaf using the managed account.
+    exclusive: true
+    timeout: 500
+    setup:
+      - route_certificate_owner_fixture: {}
+    act:
+      - route_certificate_owner_publish: {name: cert-owner-first}
+      - route_certificate_owner_publish: {name: cert-owner-second}
+    expect:
+      - route_certificate_owner_agent_request: {}
   - id: access-rows-on-the-engine
     batch: fresh-fleet
     covers: ["path:admitted", "path:access", "path:dns", "path:sibling", "path:swamp"]
