@@ -8,6 +8,7 @@ mod js;
 mod manifests;
 mod policy;
 mod registry;
+pub(super) mod request;
 pub(super) mod run;
 mod semver;
 mod updates;

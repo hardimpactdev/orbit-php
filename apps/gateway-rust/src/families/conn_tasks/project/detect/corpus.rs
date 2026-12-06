@@ -473,3 +473,34 @@ fn update_targets_match_the_typescript_on_real_and_crafted_facts() {
     }
     out.assert_none("updates");
 }
+
+#[test]
+fn package_group_requests_match_the_typescript_whole() {
+    let text = std::fs::read_to_string(folder().join("requests.json")).unwrap();
+    let corpus: Value = serde_json::from_str(&text).unwrap();
+    let mut out = Mismatches::default();
+    for case in corpus["cases"].as_array().unwrap() {
+        let entry = &case["entry"];
+        let project: DependencyProject = serde_json::from_value(entry.clone()).unwrap();
+        let targets: Vec<super::updates::UpdateTarget> =
+            serde_json::from_value(case["targets"].clone()).unwrap();
+        let commit = case["commit"].as_str().unwrap();
+        let built = super::request::package_request(&project, entry, commit, &targets);
+        let label = format!("request({}, {}, {commit})", entry["projectId"], case["name"]);
+        out.check(label.clone(), case["request"].clone(), built.clone().unwrap_or(Value::Null));
+        // The stored form must be the same text, key order included: groups compare briefs as text.
+        out.check(
+            format!("{label} as text"),
+            Value::String(case["request"].to_string()),
+            Value::String(built.map(|request| request.to_string()).unwrap_or_default()),
+        );
+    }
+    assert!(super::request::package_request(
+        &serde_json::from_value(corpus["cases"][0]["entry"].clone()).unwrap(),
+        &corpus["cases"][0]["entry"],
+        "a",
+        &[]
+    )
+    .is_none());
+    out.assert_none("package group requests");
+}
