@@ -10,6 +10,7 @@ import os
 import random
 import re
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -1388,11 +1389,105 @@ def detect_fixture(run, args):
     return []
 
 
-@registry.step('detect_plant', ('setup',), set(), {'age', 'app', 'project'}, lock='global')
+DETECT_SHAPES = ('fixed', 'edited', 'completed', 'unfinished')
+DETECT_BATCH_REQUEST = 'swamp/proof/project/detect/batch-request.ts'
+DETECT_CANCEL_SECONDS = 600
+
+
+def detect_group_args(group):
+    """The `group` input of detect_plant, checked: `{clear: true}`, or `{shape, refused?, count?, as?}`."""
+    if not isinstance(group, dict):
+        raise Infra('detect_plant group must be a mapping')
+    if group.get('clear') is True:
+        if set(group) != {'clear'}:
+            raise Infra('detect_plant group clear takes no other key')
+        return {'clear': True}
+    unknown = set(group) - {'shape', 'refused', 'count', 'as'}
+    if unknown:
+        raise Infra(f'detect_plant group: unknown keys {sorted(unknown)}')
+    shape, refused, count = group.get('shape'), group.get('refused', False), group.get('count', 1)
+    if shape not in DETECT_SHAPES:
+        raise Infra(f'detect_plant group shape must be one of {DETECT_SHAPES}')
+    if not isinstance(refused, bool) or (refused and shape != 'fixed'):
+        raise Infra('detect_plant group refused is a boolean of the fixed shape')
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 3:
+        raise Infra('detect_plant group count is 1 to 3')
+    if 'as' in group and not (isinstance(group['as'], str) and group['as']):
+        raise Infra('detect_plant group as names a binding')
+    return {'shape': shape, 'refused': refused, 'count': count, 'as': group.get('as')}
+
+
+def detect_batch_request(inspection, project=None, deno='deno'):
+    """Orbit's package request for an inspection (its source_commit and targets), exactly as the removed Swamp `updates` built it:
+    swamp/proof/project/detect/batch-request.ts runs the kept TypeScript library on the runner side."""
+    if not isinstance(inspection, dict) or not inspection.get('targets'):
+        raise Infra('detect_plant group: the fixture Project has no inspection with targets; run an inspection first')
+    snapshot = project or {'id': DETECT_PROJECT, 'repository': DETECT_REPOSITORY, 'default_branch': 'main', 'check': 'composer check'}
+    stdin = json.dumps({'project': snapshot, 'source_commit': inspection['source_commit'], 'targets': inspection['targets']})
+    try:
+        done = subprocess.run([deno, 'run', '--quiet', '--no-prompt', str(fleet_module.CHECKOUT / DETECT_BATCH_REQUEST)], input=stdin,
+                              capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Infra(f'detect_plant group batch request: {error}') from None
+    lines = done.stdout.strip().splitlines()
+    if done.returncode or not lines:
+        raise Infra(f'detect_plant group batch request: exit {done.returncode}, {(done.stderr or done.stdout).strip()[-300:]}')
+    try:
+        request = json.loads(lines[-1])
+    except json.JSONDecodeError:
+        raise Infra(f'detect_plant group batch request: not JSON: {lines[-1][-300:]}') from None
+    if not isinstance(request, dict) or not str(request.get('key', '')).startswith('batch-'):
+        raise Infra('detect_plant group batch request: no package request')
+    return request
+
+
+def detect_clear_groups(run):
+    """Remove the fixture Project's top-level groups. One with a copy or a running provision is cancelled through the public API
+    first (discarding its copy), followed to its end, and then removed."""
+    cleared = detect_helper(run, {'group': {'project': DETECT_PROJECT, 'clear': True}}, 'detect_plant group clear')
+    for group_id in cleared.get('busy') or []:
+        answer = run.fleet.api({'method': 'POST', 'path': f'/api/v1/tasks/{group_id}/cancel', 'body': {'discard': True}, 'headers': {},
+                                'follow': 'data.id', 'seconds': DETECT_CANCEL_SECONDS}, timeout=DETECT_CANCEL_SECONDS + 60)
+        run.calls += 1
+        run.evidence_text(f'detect-cancel-{run.calls}.json', json.dumps(answer, indent=2))
+        if answer.get('status') != 202 or (answer.get('operation') or {}).get('status') != 'succeeded':
+            raise Infra(f"detect_plant group clear: cancel of group {group_id} answered {answer.get('status')}, "
+                        f"Operation {(answer.get('operation') or {}).get('status')}")
+    if cleared.get('busy'):
+        again = detect_helper(run, {'group': {'project': DETECT_PROJECT, 'clear': True}}, 'detect_plant group clear')
+        if again.get('busy'):
+            raise Infra(f"detect_plant group clear: groups {again['busy']} still hold a copy or a provision")
+
+
+def detect_plant_group(run, group):
+    group = detect_group_args(group)
+    if group.get('clear'):
+        detect_clear_groups(run)
+        return
+    facts = detect_helper(run, {'read': {'project': DETECT_PROJECT}}, 'detect_plant group read')
+    request = detect_batch_request(facts.get('inspection'))
+    run.evidence_text(f'detect-batch-request-{run.calls}.json', json.dumps(request, indent=2))
+    plant = {'shape': group['shape'], 'count': group['count'], **({'refused': True} if group['refused'] else {})}
+    planted = detect_helper(run, {'group': {'project': DETECT_PROJECT, 'plant': plant, 'request': request}}, 'detect_plant group')
+    ids = planted.get('ids') or []
+    if len(ids) != group['count']:
+        raise Infra(f'detect_plant group: planted {ids}, wanted {group["count"]}')
+    if group['as']:
+        run.names[group['as']] = ids[0]
+        run.names[group['as'] + '_ids'] = ids
+    run.names['batch_key'] = request['key']
+
+
+@registry.step('detect_plant', ('setup',), set(), {'age', 'app', 'project', 'group'}, lock='global')
 def detect_plant(run, args):
     """Case inputs, labelled in the cases file: `age` makes the inspection's registry check and some cached facts that many days old
     (historical: a day passed); `app: clear` removes the App credentials (a Gateway whose App was removed); `project` plants another
-    Project row with that ID and turns its maintenance on through the API (a Project the checked-in policy does not name)."""
+    Project row with that ID and turns its maintenance on through the API (a Project the checked-in policy does not name); `group`
+    plants top-level groups of the fixture Project for Orbit's package request of its current inspection (`shape` fixed, edited,
+    completed or unfinished, `refused`, `count`; `as` binds the first id and `<as>_ids` all of them, and `batch_key` the request's
+    key), or with `clear: true` removes the groups of the fixture Project, which only this helper and Orbit's admission make."""
+    if 'group' in args:
+        detect_plant_group(run, args['group'])
     if 'age' in args:
         detect_helper(run, {'age': {'project': DETECT_PROJECT, **args['age']}}, 'detect_plant age')
     if args.get('app') == 'clear':
@@ -1430,11 +1525,18 @@ def detect_requests(run):
     }
 
 
-@registry.step('detect_facts', ('setup', 'expect'), set(), {'project', 'expect', 'save'}, lock='read')
+@registry.step('detect_facts', ('setup', 'expect'), set(), {'project', 'expect', 'save', 'settle_seconds'}, lock='read')
 def detect_facts(run, args):
     """What an inspection left: the fixture Project's `project_inspections` row (commit, sources, targets, blocked, times), the
-    registry facts cache, and the stub's requests since the fixture reset its log. `expect` checks paths; `save` binds them."""
-    facts = detect_helper(run, {'read': {'project': args.get('project', DETECT_PROJECT)}}, 'detect_facts')
+    registry facts cache, its top-level groups (`groups`, `group_count`), and the stub's requests since the fixture reset its log.
+    With `settle_seconds`, the guest helper first waits up to that long for the minute sweep to take every admitted group still
+    pending. `expect` checks paths; `save` binds them."""
+    project = args.get('project', DETECT_PROJECT)
+    settle = int(args.get('settle_seconds', 0))
+    if settle:
+        settled = detect_helper(run, {'settle': {'project': project, 'seconds': settle}}, 'detect_facts settle')
+        run.evidence_text(f'detect-settle-{run.calls}.json', json.dumps(settled))
+    facts = detect_helper(run, {'read': {'project': project}}, 'detect_facts')
     facts['requests'] = detect_requests(run)
     run.calls += 1
     run.evidence_text(f'detect-facts-{run.calls}.json', json.dumps(facts, indent=2))

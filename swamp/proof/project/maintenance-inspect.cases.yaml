@@ -14,9 +14,19 @@
 # - the fixture Project row with ID 900001, which the checked-in policy names with a repository no real Project can match
 #   (`orbit--proof`: GitHub forbids `--` in account names);
 # - `detect_plant age` (historical: a day passed since the registry check), `detect_plant app: clear` (a Gateway whose App was
-#   removed), `detect_plant project` (a Project the policy does not name), and a paused Rust worker (an outside fault).
+#   removed), `detect_plant project` (a Project the policy does not name), and a paused Rust worker (an outside fault);
+# - `detect_plant group` (tools/swamp-proof-guest/detect-facts.php): top-level groups of Project 900001 that an earlier run or a person
+#   left, made with CreateTaskGroupAction for Orbit's exact package request of the current inspection (built on the runner by
+#   swamp/proof/project/detect/batch-request.ts with the kept TypeScript library): `fixed` (Orbit's shape in backlog, with
+#   `refused: true` the earlier backlog-refusal assistance admit() recorded), `edited` (a person's edit to the brief that keeps its
+#   `Swamp schedule:` line), `completed` (a released ended group of the batch), `unfinished` (other unfinished work of the Project),
+#   `count: 2` (two groups of the batch); `group: {clear: true}` removes the groups of Project 900001 (only the helper and Orbit's
+#   admission make them), cancelling one that holds a copy or a provision through the public API first.
 #
-# The cases run in file order on one fixture: the first inspection, then the unchanged, changed and daily-due ones build on it.
+# The cases run in file order on one fixture: the first inspection, then the unchanged and changed ones build on it. The open cases
+# run on head `b` with release set `p2`, whose batch key is the one below (the dry run of batch-request.ts over those two targets);
+# each clears the groups first, except open-reuses-group, which reruns the batch open-admits-group admitted. The daily-due and
+# refusal cases follow.
 command: project:maintenance:inspect
 chart: project/maintenance-inspect
 target: gateway
@@ -31,33 +41,16 @@ batches:
       As database. The cases' own setup (detect_fixture) selects the project family and the project.detect engine kind, starts the stub
       forge and registry in the nested Gateway, points the forge origins at it with gateway:forges and plants the fixture Project. The
       cases run in file order on that one Project.
-    # Nine inspections against a loopback stub take seconds each; the bound covers the family selection's Gateway restart.
-    budget_seconds: 1800
+    # Fifteen inspections against a loopback stub take seconds each. The bound covers the family selection's Gateway restart, two
+    # waits of up to 150 seconds for the admit-pending sweep, and the cancel of a group whose copy the sweep provisioned.
+    budget_seconds: 3600
 
 uncovered:
-  "case:open-groups": "Opening maintenance groups from an inspection (open=true admitting a group) is slice B; this job proves its refusal."
+  "case:open-settings-changed": "Project settings that changed after admission (admission_blocked: project_settings_changed) need a write inside the settle; a Rust unit test covers it."
   "case:truncated-tree": "Needs a tree GitHub cannot answer in one request; project.scan_failed for it is covered by the Rust unit tests."
   "case:npm-sources": "The fixture Project has one composer source; npm, bun and pnpm inventory and npm facts are proven by the differential corpus (apps/gateway-rust/src/families/conn_tasks/project/detect/corpus)."
 
 cases:
-
-  - id: open-refused
-    batch: detect
-    covers: [refused]
-    summary: "open=true answers 409 project.open_unavailable until slice B; nothing is recorded."
-    setup:
-      - detect_fixture: {}
-    act:
-      - api:
-          method: POST
-          path: projects/900001/maintenance/inspect
-          body: {open: true}
-          expect: {status: 409, code: project.open_unavailable, request: none}
-    expect:
-      - detect_facts:
-          expect:
-            - {path: inspection, equals: null}
-            - {path: requests.count, equals: 0}
 
   - id: first-inspection
     batch: detect
@@ -179,6 +172,285 @@ cases:
             - {path: requests.packagist_packages, equals: [acme/extra]}
             - {path: requests.advisory_reads, equals: 1}
             - {path: fact_keys, equals: ["composer:acme/extra", "composer:acme/major-lib", "composer:acme/secure-lib", "composer:acme/util"]}
+
+  # The open cases. The batch of head b and release set p2: acme/major-lib 2.0.0 (major) and acme/secure-lib 1.0.1 (security).
+  - id: open-admits-group
+    batch: detect
+    covers: [succeeded]
+    timeout: 600
+    summary: "open=true creates and admits one external package group for the batch, its work row holding Orbit's deliverables; within two minutes the sweep starts its provision or records a capacity wait."
+    setup:
+      - detect_fixture: {head: b, releases: p2}
+      - detect_plant: {group: {clear: true}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {open: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.input.open, equals: true}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.targets, equals: 2}
+              - {path: "result.requests[0].key", equals: batch-8df930de1492ccf9530856c5c38f6277f5fde461208abf6de92e607ccf95f24e}
+    expect:
+      - detect_facts:
+          save: {"groups[0].id": g}
+          expect:
+            - {path: group_count, equals: 1}
+            - {path: "groups[0].status", equals: todo}
+            - {path: "groups[0].orchestration", equals: external}
+            - {path: "groups[0].title", equals: Update all eligible dependency majors and advisory fixes}
+            - {path: "groups[0].schedule_key", equals: batch-8df930de1492ccf9530856c5c38f6277f5fde461208abf6de92e607ccf95f24e}
+            - {path: "groups[0].maintenance.mode", equals: package}
+            - {path: "groups[0].maintenance.stage", equals: provision}
+            - {path: "groups[0].maintenance.targets", equals: 2}
+            - {path: "groups[0].maintenance.source_commit", equals: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}
+            - {path: "groups[0].maintenance.project_id", equals: 900001}
+            - {path: "groups[0].subtask_count", equals: 0}
+            - {path: "groups[0].work.deliverable_ids", equals: [project-check, package, dependency-lock]}
+            - {path: "groups[0].assistance_requested", equals: false}
+      - api:
+          method: GET
+          path: "operations/${op}"
+          expect:
+            status: 200
+            operation:
+              - {path: result.admitted_group_ids, equals: ["${g}"]}
+      # The minute sweep (project:maintenance:admit-pending) takes the admitted group: provision started (the Operation its
+      # maintenance names, admission_pending false) or a capacity wait recorded with its reason.
+      - detect_facts:
+          settle_seconds: 150
+          expect:
+            - {path: "groups[id=${g}].provision_settled", equals: true}
+            - {path: "groups[id=${g}].assistance_requested", equals: false}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: task_group.created, where: [{path: data.id, equals: "${g}"}]}
+
+  - id: open-reuses-group
+    batch: detect
+    covers: [succeeded]
+    summary: "The same batch again reports the same group: still one group, its maintenance and provision unchanged."
+    setup:
+      - detect_fixture: {head: b, releases: p2}
+      - detect_facts:
+          save: {"groups[0].id": g, "groups[0].brief_sha256": brief, "groups[0].maintenance.operation_id": provision}
+          expect: [{path: group_count, equals: 1}, {path: "groups[0].schedule_key", equals: batch-8df930de1492ccf9530856c5c38f6277f5fde461208abf6de92e607ccf95f24e}]
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {open: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: "result.requests[0].key", equals: batch-8df930de1492ccf9530856c5c38f6277f5fde461208abf6de92e607ccf95f24e}
+              - {path: result.admitted_group_ids, equals: ["${g}"]}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: group_count, equals: 1}
+            - {path: "groups[0].id", equals: "${g}"}
+            - {path: "groups[0].brief_sha256", equals: "${brief}"}
+            - {path: "groups[0].maintenance.operation_id", equals: "${provision}"}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+          none:
+            - {event: task_group.created}
+
+  - id: open-resumes-refused-group
+    batch: detect
+    covers: [succeeded]
+    timeout: 600
+    summary: "A backlog group in Orbit's exact shape for the batch that an earlier run refused is admitted under its own id: the refusal clears and the group moves to todo."
+    setup:
+      - detect_fixture: {head: b, releases: p2}
+      - detect_plant: {group: {clear: true}}
+      - detect_plant: {group: {shape: fixed, refused: true, as: planted}}
+      - detect_facts:
+          expect:
+            - {path: "groups[0].status", equals: backlog}
+            - {path: "groups[0].schedule_key", equals: "${batch_key}"}
+            - {path: "groups[0].assistance_kind", equals: failure}
+            - {path: "groups[0].assistance_reason", equals: "Maintenance task refused in backlog: tasks.subtask_deliverables_missing. A task leaves backlog with at least one deliverable of its own, or with at least two subtasks that each have deliverables."}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {open: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: "result.requests[0].key", equals: "${batch_key}"}
+              - {path: result.admitted_group_ids, equals: ["${planted}"]}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: group_count, equals: 1}
+            - {path: "groups[0].id", equals: "${planted}"}
+            - {path: "groups[0].status", equals: todo}
+            - {path: "groups[0].maintenance.stage", equals: provision}
+            - {path: "groups[0].maintenance.mode", equals: package}
+            - {path: "groups[0].assistance_requested", equals: false}
+            - {path: "groups[0].assistance_reason", equals: null}
+      - detect_facts:
+          settle_seconds: 150
+          expect: [{path: "groups[0].provision_settled", equals: true}]
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: task_group.updated, where: [{path: data.id, equals: "${planted}"}]}
+          none:
+            - {event: task_group.created}
+
+  - id: open-refuses-changed-group
+    batch: detect
+    covers: [succeeded]
+    summary: "A backlog group of the batch whose brief a person edited (keeping its Swamp schedule line) stays in backlog and asks for assistance with project.maintenance_shape_changed; no group is created."
+    setup:
+      - detect_fixture: {head: b, releases: p2}
+      - detect_plant: {group: {clear: true}}
+      - detect_plant: {group: {shape: edited, as: planted}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {open: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.admitted_group_ids, equals: []}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: group_count, equals: 1}
+            - {path: "groups[0].id", equals: "${planted}"}
+            - {path: "groups[0].status", equals: backlog}
+            - {path: "groups[0].maintenance", equals: null}
+            - {path: "groups[0].assistance_requested", equals: true}
+            - {path: "groups[0].assistance_kind", equals: failure}
+            - {path: "groups[0].assistance_reason", equals: "Maintenance task refused in backlog: project.maintenance_shape_changed. Restore Orbit's maintenance task or cancel it."}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+          none:
+            - {event: task_group.created}
+
+  - id: open-reports-ended-group
+    batch: detect
+    covers: [succeeded]
+    summary: "A released completed group of the batch is reported in admitted_group_ids and stays completed; no group is created."
+    setup:
+      - detect_fixture: {head: b, releases: p2}
+      - detect_plant: {group: {clear: true}}
+      - detect_plant: {group: {shape: completed, as: planted}}
+      - detect_facts: {save: {"groups[0].updated_at": touched}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {open: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.admitted_group_ids, equals: ["${planted}"]}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: group_count, equals: 1}
+            - {path: "groups[0].status", equals: completed}
+            - {path: "groups[0].maintenance", equals: null}
+            - {path: "groups[0].work.status", equals: completed}
+            - {path: "groups[0].updated_at", equals: "${touched}"}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+          none:
+            - {event: task_group.created}
+
+  - id: open-blocked
+    batch: detect
+    covers: [succeeded]
+    summary: "Other unfinished work of the Project blocks admission: open succeeds with admission_blocked project_has_unfinished_work and creates no group."
+    setup:
+      - detect_fixture: {head: b, releases: p2}
+      - detect_plant: {group: {clear: true}}
+      - detect_plant: {group: {shape: unfinished, as: planted}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {open: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.admitted_group_ids, equals: []}
+              - {path: result.admission_blocked, equals: project_has_unfinished_work}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: group_count, equals: 1}
+            - {path: "groups[0].id", equals: "${planted}"}
+            - {path: "groups[0].status", equals: todo}
+            - {path: "groups[0].schedule_key", equals: null}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+          none:
+            - {event: task_group.created}
+
+  - id: open-ambiguous
+    batch: detect
+    covers: [failed]
+    summary: "Two groups of the batch make admission ambiguous: the Operation fails with project.maintenance_ambiguous and nothing is written, the inspection row and the registry facts included."
+    setup:
+      - detect_fixture: {head: b, releases: p2}
+      - detect_plant: {group: {clear: true}}
+      - detect_plant: {group: {shape: fixed, count: 2, as: planted}}
+      - detect_facts:
+          save: {inspection: inspection, facts: facts, groups: groups}
+          expect: [{path: group_count, equals: 2}]
+    act:
+      - api:
+          method: POST
+          path: projects/900001/maintenance/inspect
+          body: {open: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: failed}
+              - {path: error_code, equals: project.maintenance_ambiguous}
+    expect:
+      - detect_facts:
+          expect:
+            - {path: inspection, equals: "${inspection}"}
+            - {path: facts, equals: "${facts}"}
+            - {path: groups, equals: "${groups}"}
+      - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]}
 
   - id: daily-registry-check
     batch: detect

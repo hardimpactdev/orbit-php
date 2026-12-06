@@ -253,6 +253,10 @@ def bound_names(steps, extra):
             names.add('project')
         if step.name == 'detect_facts':
             names.update((step.args.get('save') or {}).values())
+        if step.name == 'detect_plant' and isinstance(step.args.get('group'), dict) and not step.args['group'].get('clear'):
+            names.add('batch_key')
+            if step.args['group'].get('as'):
+                names.update((step.args['group']['as'], step.args['group']['as'] + '_ids'))
         if step.name == 'analytics_fixture':
             names.update(('plausible', 'analytics_node', 'analytics_health'))
         if step.name == 'vault_credentials':
