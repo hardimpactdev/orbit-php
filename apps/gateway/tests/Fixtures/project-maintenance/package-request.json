@@ -1,0 +1,79 @@
+{
+    "action": "create_group",
+    "project_id": 900001,
+    "key": "batch-8df930de1492ccf9530856c5c38f6277f5fde461208abf6de92e607ccf95f24e",
+    "input": {
+        "project_id": 900001,
+        "title": "Update all eligible dependency majors and advisory fixes",
+        "brief": "**Problem:**\n- Update all eligible dependency majors and advisory fixes for batch 900001-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (2 target(s); 0 blocked finding(s) retained).\n\n**Expected outcome:**\n- Apply the entire admitted Swamp batch in one task copy and one PR. Pass composer check.\n\n**Guardrails:**\n- Preserve unrelated constraints and release-age policy.\n- Gateway owns checks, repair and publication.\n\nBatch: 900001-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nTargets: 2\nBlocked findings retained: 0\nCheck: composer check\nSwamp schedule: batch-8df930de1492ccf9530856c5c38f6277f5fde461208abf6de92e607ccf95f24e",
+        "status": "backlog",
+        "orchestration": "external",
+        "deliverables": [
+            {
+                "id": "project-check",
+                "type": "command",
+                "description": "Pass the configured project check in the task checkout.",
+                "command": "composer check",
+                "directory": "."
+            },
+            {
+                "id": "package",
+                "type": "review",
+                "description": "Record Swamp maintenance workflow and worker execution evidence, the passed Gateway handoff check, dependency PR or no-change result, and worker departure when the group ends."
+            },
+            {
+                "id": "dependency-lock",
+                "type": "file",
+                "description": "Record the selected project batch lockfile changes.",
+                "path": "composer.lock",
+                "change": "modified"
+            }
+        ]
+    },
+    "maintenance": {
+        "mode": "package",
+        "project": {
+            "exceptions": {
+                "schema": 1,
+                "exceptions": []
+            },
+            "dependencyAutoMerge": false,
+            "projectId": 900001,
+            "repository": "https://github.com/orbit--proof/detect-fixture.git",
+            "worker": {
+                "composerPaths": [
+                    "."
+                ],
+                "jsPaths": [],
+                "policy": {}
+            },
+            "check": "composer check",
+            "defaultBranch": "main"
+        },
+        "targets": [
+            {
+                "path": ".",
+                "manager": "composer",
+                "package": "acme/major-lib",
+                "version": "2.0.0",
+                "purpose": "major",
+                "advisories": [],
+                "advisoryUrls": []
+            },
+            {
+                "path": ".",
+                "manager": "composer",
+                "package": "acme/secure-lib",
+                "version": "1.0.1",
+                "purpose": "security",
+                "advisories": [
+                    "PKSA-proof-0001"
+                ],
+                "advisoryUrls": [
+                    "https://advisories.example.test/PKSA-proof-0001"
+                ]
+            }
+        ],
+        "source_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+}

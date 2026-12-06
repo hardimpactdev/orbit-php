@@ -4,7 +4,7 @@ description: "How a Project records one repository, or none for a generic Projec
 covers:
   - "apps/gateway/app/{Actions,Domain,Infrastructure}/Projects/**"
   - "apps/gateway/app/{Domain/SourceControl/{GitRepositoryIdentity,GitRepositoryOrigin,ProjectRoot,RelativeWebRoot,RepositoryDefaultBranchResolver},Infrastructure/SourceControl/NativeRepositoryDefaultBranchResolver}.php"
-  - "apps/gateway/app/{Http/{Controllers/Api/ProjectsController.php,Requests/Projects/**},Data/Projects/**}"
+  - "apps/gateway/app/{Http/{Controllers/Api/ProjectsController.php,Requests/Projects/**},Data/Projects/**,Console/Commands/ProjectMaintenanceAdmitPendingCommand.php}"
   - "apps/gateway/app/Models/{Project,ProjectUpdate,ProjectInspection}.php"
   - "apps/gateway/app/{Domain,Infrastructure}/Instances/*ProductionRepository*.php"
   - "apps/cli/app/Commands/Projects/**"
@@ -245,6 +245,34 @@ Observation reads the current findings publication before reconciling its pull r
 With `project.observe` and `tasks.maintenance_finish` enabled for the development worker, an ended watched pull request can complete a settling maintenance group and its finish Operation in the same transaction. The group must be workspace-free, with a matching published pull request and a passing linked check. [Project worker settings](/reference/gateway-environment#rust-development-sockets)
 
 Each weekly routine admits at most one maintenance task per Project. Orbit uses the Monday UTC date to identify the weekly slot. A completed group carrying that schedule key fulfills the slot, including groups with an older brief format. Manual routine requests require an idempotency key. Scheduled maintenance tasks write structured briefs matching the [Todo brief contract](/reference/tasks#todo-brief-contract), and the maintenance projection checks that contract when computing whether a `backlog` task is `ready`. If a maintenance task cannot leave `backlog`, Orbit records an assistance request explaining why; fix the task and rerun `project-maintenance-routine` in the same week to resume it.
+
+### Admitted maintenance groups
+
+An inspection with `open` admits one maintenance group for its batch. The [Rust plan](/reference/gateway-engine#projectdetect) admits it with `maintenance.admission_pending` and starts nothing.
+
+The `project:maintenance:admit-pending` sweep starts the provision. It runs every minute while the tasks extension is on. It picks top-level groups with these properties:
+
+- the status is `todo`;
+- `maintenance.admission_pending` is true;
+- no assistance request is open;
+- no execution hold is active;
+- no `capacity_wait_reason` is set.
+
+The sweep starts `tasks.provision` under the key `maintenance:<group>:provision`, as caller `project-maintenance`.
+
+- **Started:** the group records the provision's `operation_id`. Its `admission_pending` turns false.
+- **No capacity:** `tasks.capacity_unavailable` or `tasks.node_full` keeps the group pending, with its reason. The sweep then skips it, and the hourly observe retries it.
+- **Other refusal:** the group asks for assistance.
+
+A reused backlog group is admitted only in Orbit's exact shape:
+
+- its brief equals the request's brief;
+- it has no subtasks;
+- its one work row has the request's deliverables.
+
+Any other shape stays in backlog. It asks for assistance with `project.maintenance_shape_changed`. Restore Orbit's task or cancel it.
+
+A new group needs the tasks extension, and a Project that reads its repository through the GitHub App. Without either, the inspection is still stored and its task succeeds. Its result says why no group was opened: `admission_blocked` is `tasks_extension_disabled` or `github_app_required`. PHP failed such a run before. The hourly Schedule inspects with `--open`, so failing would lose every inspection that finds targets on such a Gateway.
 
 ### Registry facts cache
 

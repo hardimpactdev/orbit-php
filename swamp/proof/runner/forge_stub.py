@@ -22,7 +22,9 @@ DATA, STATE = sys.argv[1], sys.argv[2]
 APP_ID = '4242'
 INSTALLATION = 7
 LOCK = threading.Lock()
-TOKENS = set()
+# Each minted token and the permissions it was asked for: other Gateway clients (the CI runner collector) also read GitHub through
+# the App, and the log names the scope of each token request so a case counts only the inspection's.
+TOKENS = {}
 
 
 def load(name):
@@ -86,9 +88,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return 'token', token
         return ('jwt', token) if jwt_valid(token) else ('invalid', None)
 
-    def note(self, credential):
+    def note(self, credential, scope=None):
         with LOCK, open(os.path.join(STATE, 'requests.log'), 'a') as stream:
-            stream.write(json.dumps({'service': self.role, 'method': self.command, 'path': self.path, 'credential': credential}) + '\n')
+            stream.write(json.dumps({'service': self.role, 'method': self.command, 'path': self.path, 'credential': credential,
+                                     'scope': scope}) + '\n')
 
     def answer(self, status, body, kind='application/json'):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -105,10 +108,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.route()
 
     def route(self):
-        credential, _ = self.credential()
-        self.note(credential)
+        credential, token = self.credential()
         length = int(self.headers.get('Content-Length') or 0)
         body = self.rfile.read(length) if length else b''
+        # The scope of the token a request uses, or that a token request asks for.
+        scope = TOKENS.get(token) if credential == 'token' else None
+        if self.path.endswith('/access_tokens') and self.command == 'POST':
+            try:
+                scope = ','.join(sorted(json.loads(body or b'{}').get('permissions', {})))
+            except ValueError:
+                scope = None
+        self.note(credential, scope)
         parsed = urllib.parse.urlsplit(self.path)
         getattr(self, self.role)(parsed, credential, body)
 
@@ -126,7 +136,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if request.get('repositories') != [repository.split('/')[1]]:
                 return self.answer(422, {'message': 'Repository not in installation'})
             token = f'stub-token-{len(TOKENS) + 1}'
-            TOKENS.add(token)
+            TOKENS[token] = ','.join(sorted(request.get('permissions', {})))
             expires = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600))
             permissions = {**request.get('permissions', {}), 'metadata': 'read'}
             return self.answer(201, {'token': token, 'expires_at': expires, 'permissions': permissions})
