@@ -4438,8 +4438,9 @@ it('releases a migrated default Node service record for Process cleanup without 
         expect(app(AiRouterState::class)->nodeId())->toBe($node->id);
         expect($process->refresh()->getRawOriginal())->toEqual($processBefore);
     } else {
-        $this->deleteJson('/api/v1/processes/'.$process->id)->assertAccepted()->assertJsonPath('data.kind', 'process.destroy');
-        expect($process->refresh()->status)->toBe(LifecycleStatus::Removing);
+        $this->deleteJson('/api/v1/processes/'.$process->id)->assertConflict()
+            ->assertJsonPath('error.code', 'process.executor_unavailable');
+        expect($process->refresh()->getRawOriginal())->toEqual($processBefore);
     }
     $this->assertDatabaseHas('instance_node_service_targets', ['id' => $unrelatedTarget, 'process_id' => $unrelated->id]);
     expect($unrelated->refresh()->getRawOriginal())->toEqual($unrelatedBefore);

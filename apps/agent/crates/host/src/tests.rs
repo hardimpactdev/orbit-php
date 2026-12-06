@@ -12,6 +12,7 @@ use super::*;
 mod acl_hard_links;
 mod conditional;
 mod json;
+mod process_environment;
 mod identity_network;
 mod transient;
 

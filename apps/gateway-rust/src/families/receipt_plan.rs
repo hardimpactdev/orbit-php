@@ -2004,6 +2004,11 @@ fn mutation_result(
         {
             None
         }
+        ("systemd.unit.ensure", Some(receipt_bound::Receipt::Failed { code }))
+            if code == "unit.stop_unconfirmed" =>
+        {
+            None
+        }
         (_, result) => result,
     }
 }
@@ -2049,6 +2054,14 @@ async fn apply_journal(
         && journal["result"]["status"] == "failed"
         && journal["result"]["code"] == "executor.order_expired";
     let receipt = match journal["result"].as_str() {
+        Some("process_stop_settled")
+            if plan["kind"] == "process.destroy"
+                && step.name == "stop-unit"
+                && step.action == "systemd.unit.ensure"
+                && spec["input"]["guarded_stop"].is_object() =>
+        {
+            Some(receipt_bound::Receipt::Done(String::new()))
+        }
         Some("absent") | None if journal["result"] == "absent" || known_expired => {
             engine::step_update(tx, step.id, "first_order_expires_ms=null", vec![]).await?;
             step.first_order_expires_ms = None;
