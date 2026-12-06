@@ -59,7 +59,7 @@ The generator applies these schema rules:
 - **Internal callbacks:** Routes in `INTERNAL` (such as Node callbacks like `operation:direct:executor-sign`) stay excluded from the operator MCP catalogue.
 - **Validation mapping:** Laravel `present` maps to required; `strictBoolean`/`strictTrue` map to strict boolean/true schemas; partial patch bodies enforce `minProperties: 1`.
 - **Enum rules:** `Rule::in(...)` resolves class constants, also a whole array constant such as `Rule::in(ConnPush::EventTypes)`.
-- **Hand-written schemas:** Complex conditional bodies (`conn_settings_body()`, `ConnLaunchSnapshot`, `TaskAgentSnapshot`, and `agent:facts`) are maintained manually in `bin/docs-openapi` rather than derived from runtime validators.
+- **Hand-written schemas:** Complex conditional bodies (`conn_settings_body()`, `TaskAgentSnapshot`, and `agent:facts`) are maintained manually in `bin/docs-openapi` rather than derived from runtime validators.
 
 The settings patch and panel upsert use the same schema for a [Conn panel item](/reference/conn#panels). Its `driver` must be `builtin` or `orbit` and selects the required and forbidden fields while leaving additional item properties open. For an Orbit panel, `anyOf` requires at least one of `url`, `previewUrl`, or `dev`. The `dev` object requires its own loopback URL.
 

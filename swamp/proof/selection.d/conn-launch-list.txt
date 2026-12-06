@@ -1,0 +1,5 @@
+# Retired Conn durable launches: the removal check at their former list command selector.
+swamp/proof/conn/launch-list.cases.yaml                     conn:launch:list
+apps/gateway-rust/src/families/conn_tasks/conn/public.rs   conn:launch:list
+apps/gateway/database/migrations/2027_04_08_000002_remove_conn_launches.php conn:launch:list
+apps/gateway/extensions/conn/src/Domain/ConnReservations.php conn:launch:list

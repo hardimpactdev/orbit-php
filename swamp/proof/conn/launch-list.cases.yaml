@@ -1,4 +1,4 @@
-# Standalone retirement check. Run with runner.py job conn:launch:list --file <this file>.
+# Standalone retirement check. Run with runner.py job conn:launch:list --file swamp/proof/conn/launch-list.cases.yaml.
 command: conn:launch:list
 chart: instance/create
 target: app-dev
