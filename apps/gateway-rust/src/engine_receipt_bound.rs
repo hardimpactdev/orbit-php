@@ -127,34 +127,7 @@ async fn publish_signed_step_with_fence(
         {
             return Ok(false);
         }
-        let changed = tx.query("update operation_engine_steps
-            set first_order_expires_ms=coalesce(first_order_expires_ms,?), updated_at=?
-            where id=? and status='sent' and sends=? and resend_at_ms is not null
-            and exists (select 1 from operations where id=? and lock_key is ? and status='running'
-                and (lock_key is not null or (kind='instance.deploy'
-                    and json_extract(input, '$.deployment.variant')='development'
-                    and json_type(input, '$.origin') is null
-                    and json_extract(state, '$.engine.receipt_plan.dynamic')=1
-                    and json_type(state, '$.engine.receipt_plan.fence')='null'))
-                and json_extract(state,'$.engine.owner')='rust'
-                and (json_extract(state,'$.swamp_run_id')='engine-' || operations.id
-                    or (operations.kind='instance.register'
-                        and json_type(state,'$.engine.receipt_plan.native_run')='text'
-                        and json_extract(state,'$.swamp_run_id')=json_extract(state,'$.engine.receipt_plan.native_run')
-                        and lock_key='process:' || json_extract(input,'$.rust_process_member')))
-                and json_extract(state,'$.engine.finished_ms') is null
-                and (json_extract(state,'$.engine.receipt_plan') is null
-                    or json_type(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.cleanup_after') = 'text'
-                    or (operations.kind='process.upgrade' and json_type(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.rollback_from') = 'text')
-                    or (cancel_requested_at is null and json_extract(state,'$.engine.deadline_ms') > ?))
-                and (operation_engine_steps.first_order_expires_ms is not null or operation_engine_steps.on_failure=1
-                    or json_type(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.cleanup_after') = 'text'
-                    or (operations.kind='process.upgrade' and json_type(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.rollback_from') = 'text')
-                    or (cancel_requested_at is null and not exists (select 1 from operation_engine_steps failed
-                        where failed.operation_id=operations.id and failed.status='failed'
-                        and failed.on_failure=0 and failed.optional=0))))")
-            .bind(expiry).bind(now()).bind(step.id).bind(step.sends).bind(id).bind(fence).bind(now_ms())
-            .statement().await?.rows_affected();
+        let changed = stamp_publication(&mut tx, id, step, fence, expiry).await?;
         if changed != 1 {
             return Ok(false);
         }
@@ -187,6 +160,48 @@ async fn publish_signed_step_with_fence(
     .await?;
     tracing::info!(operation = id, step = %step.name, nonce, expires_ms = expiry, sends = step.sends, "order published");
     Ok(false)
+}
+
+/// Stamps the first publication of `step` when its Operation may still send it, and answers the rows changed (1 or 0). A
+/// planner's recovery step (`rollback_recovery`, appended while a run stops after a failure, a cancel or its deadline) may be
+/// sent like a `cleanup_after` step: without that, its order was never published and the step resent forever.
+pub(crate) async fn stamp_publication(
+    tx: &mut laravel::db::AnyTransaction<'_>,
+    id: i64,
+    step: &StepRow,
+    fence: Option<&str>,
+    expiry: i64,
+) -> laravel::Result<u64> {
+    Ok(tx.query("update operation_engine_steps
+            set first_order_expires_ms=coalesce(first_order_expires_ms,?), updated_at=?
+            where id=? and status='sent' and sends=? and resend_at_ms is not null
+            and exists (select 1 from operations where id=? and lock_key is ? and status='running'
+                and (lock_key is not null or (kind='instance.deploy'
+                    and json_extract(input, '$.deployment.variant')='development'
+                    and json_type(input, '$.origin') is null
+                    and json_extract(state, '$.engine.receipt_plan.dynamic')=1
+                    and json_type(state, '$.engine.receipt_plan.fence')='null'))
+                and json_extract(state,'$.engine.owner')='rust'
+                and (json_extract(state,'$.swamp_run_id')='engine-' || operations.id
+                    or (operations.kind='instance.register'
+                        and json_type(state,'$.engine.receipt_plan.native_run')='text'
+                        and json_extract(state,'$.swamp_run_id')=json_extract(state,'$.engine.receipt_plan.native_run')
+                        and lock_key='process:' || json_extract(input,'$.rust_process_member')))
+                and json_extract(state,'$.engine.finished_ms') is null
+                and (json_extract(state,'$.engine.receipt_plan') is null
+                    or json_type(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.cleanup_after') = 'text'
+                    or (operations.kind='process.upgrade' and json_type(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.rollback_from') = 'text')
+                    or json_extract(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.rollback_recovery') = 1
+                    or (cancel_requested_at is null and json_extract(state,'$.engine.deadline_ms') > ?))
+                and (operation_engine_steps.first_order_expires_ms is not null or operation_engine_steps.on_failure=1
+                    or json_type(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.cleanup_after') = 'text'
+                    or (operations.kind='process.upgrade' and json_type(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.rollback_from') = 'text')
+                    or json_extract(state, '$.engine.receipt_plan.steps.' || operation_engine_steps.name || '.rollback_recovery') = 1
+                    or (cancel_requested_at is null and not exists (select 1 from operation_engine_steps failed
+                        where failed.operation_id=operations.id and failed.status='failed'
+                        and failed.on_failure=0 and failed.optional=0))))")
+            .bind(expiry).bind(now()).bind(step.id).bind(step.sends).bind(id).bind(fence).bind(now_ms())
+            .statement().await?.rows_affected())
 }
 
 pub(crate) async fn fail_unpublished(step: &StepRow) -> laravel::Result<bool> {
