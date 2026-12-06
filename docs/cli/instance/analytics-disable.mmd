@@ -10,8 +10,8 @@ sequenceDiagram
   %% lane Node icon=server pill=target tone=amber
   participant Caller as HTTP / MCP<br/>caller
   participant API as Gateway<br/>Rust
-  participant Bus as NATS<br/>orders and receipts
-  participant Node as Publishing Node<br/>Orbit executor
+  participant Bus as NATS<br/>orders, receipts
+  participant Node as Node<br/>Orbit executor
 
   Caller->>API: DELETE Instance analytics
   Note over API: Check access and replay

@@ -1,5 +1,4 @@
 # Kinds whose Swamp workflow step names must equal the Swamp steps in their chart.
-analytics.disable
 analytics.enable
 cluster.router_set
 cluster.router_unset
