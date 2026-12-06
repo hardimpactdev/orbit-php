@@ -302,6 +302,21 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `detect_plant` | `setup` | Labelled case input. `age` makes the registry check and some cached facts older. `app: clear` removes the App credentials. `project` plants a Project row that the checked-in policy does not name and turns its maintenance on through the API. Runs alone. |
 | `detect_facts` | `setup`, `expect` | Read what an inspection left: the Project's inspection row, the registry facts cache and the stub's requests since its log was reset. `save` binds paths; `expect` checks them. No key or token is read. |
 
+### Schedule
+
+| Step | Phase | Purpose |
+| --- | --- | --- |
+| `schedule_callback_container_probe` | `act` | Check direct and proxied requests from inside the recorded development or release container. Each path must refuse the host callback. The Caddy feature test covers the model forwarder path. |
+| `schedule_callback_fire` | `act` | Observe a real systemd fire in Gateway Activity and correlate the Run with the invocation key. Verify its terminal result and command effect. |
+| `schedule_callback_guest_target` | `setup` | Plant a retained host-timer Schedule on the container's host as a case input. The host can run this Schedule under the scoped rule. |
+| `schedule_callback_http` | `act` | Send a request from the Node using the retained service's CA file. Check its response, Operation ID or refusal, and whether it recorded an Operation. |
+| `schedule_callback_legacy` | `setup` | Plant a Schedule kept from an earlier release and any open Operation used as a case input. The public Schedule API installs the timer files. |
+| `schedule_callback_no_run` | `expect` | Compare Run Operation IDs with the expected receipts and verify the peer has no outgoing grants. |
+| `schedule_callback_release_fixture` | `setup` | Clone and deploy the default Project to a release container through the public API on the disposable app-prod Node. |
+| `schedule_callback_terminal` | `expect` | Wait for the accepted Run to succeed after migration releases it. |
+| `schedule_callback_timer_disabled` | `setup` | Verify on the Node that the installed fixture timer is disabled and inactive. |
+| `schedule_callback_ungrant` | `setup` | Remove inherited access grants from the designated caller through the public API. |
+
 ### Vault
 
 | Step | Phase | Purpose |

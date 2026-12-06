@@ -33,6 +33,7 @@ Callers are identified by their WireGuard IP address with no token or OAuth logi
 
 - Unknown or inactive peers receive HTTP `403 peer.identity_unknown` before listing tools.
 - `gateway-desired-fleet-state` is open to any active WireGuard peer without an access grant.
+- `schedule-run` accepts the active WireGuard peer of an eligible retained timer's host. [Node timers](/reference/schedules#node-timers)
 - All other tools enforce standard [Node access grants](/cli/node/access-add) (`403 node_access.required`).
 - Clients must trust the Orbit root CA (via `orbit gateway:trust` or `NODE_EXTRA_CA_CERTS` for Node.js clients).
 

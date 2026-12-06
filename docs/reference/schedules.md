@@ -38,7 +38,7 @@ Cron triggers fire in UTC; `CRON_TZ=` and `TZ=` prefixes return `schedule.calend
 
 ## API
 
-All routes under `/api/v1/schedules` require an access grant to the target's Node.
+Schedule operator actions require access to the target's Node. Run also accepts the active WireGuard peer of an eligible retained timer's host. The `schedule-run` MCP tool applies the same rule. [Node timers](#node-timers)
 
 | Operation | Request | Result |
 | --- | --- | --- |
@@ -111,7 +111,11 @@ A Node-timer Schedule installs two root-owned `0644` unit files on its Node:
 | Admission service | `/etc/systemd/system/orbit-schedule-{uuid}.service` |
 | Timer | `/etc/systemd/system/orbit-schedule-{uuid}.timer` |
 
-The service sends an authenticated request to the Gateway run endpoint using the systemd invocation ID as the idempotency key and contains no command bytes or credentials. The timer sets `Persistent=true`. Standalone removal refuses while a run is active (`schedule.run_active`, 409); Instance removal stops and cleans up all Instance Schedules automatically.
+The service sends an authenticated request to the Gateway run endpoint using the systemd invocation ID as the idempotency key and contains no command bytes or credentials. The timer sets `Persistent=true`.
+
+The Gateway accepts this request from the active WireGuard peer of the recorded and current host of an enabled, active Node timer. The caller can run only the eligible Schedule named in the URL. This authority grants no access to the Schedule's details or controls. A process using the hosting Node's WireGuard identity can request a run outside the calendar. The Gateway refuses a new scoped request with `operation.target_busy` (409) while a Run for that Schedule is open. An exact keyed retry returns the original Operation. Existing timers use this rule as soon as the Gateway is updated.
+
+Standalone removal refuses while a run is active (`schedule.run_active`, 409). Instance removal stops and cleans up all Instance Schedules automatically.
 
 ## Checkout migration
 

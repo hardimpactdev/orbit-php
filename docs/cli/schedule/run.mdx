@@ -10,6 +10,8 @@ orbit schedule:run <uuid> [--idempotency-key=KEY] [--json]
 
 During checkout migration, a Node-timer Schedule run returns a waiting Operation. [Schedule migration](/reference/schedules#checkout-migration) describes its release after cutover or rollback.
 
+A retained host timer can submit Run with its host's active WireGuard identity. A fresh request using that authority returns `operation.target_busy` (409) while the Schedule has an open Run. [Node timers](/reference/schedules#node-timers) describes the scope and keyed retry behavior.
+
 On a running development container, Run queues the local service and returns once systemd accepts the trigger. Read the container journal with `schedule:logs` for the command outcome.
 
 ## How it works

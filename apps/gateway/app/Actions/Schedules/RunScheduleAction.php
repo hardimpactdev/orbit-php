@@ -14,7 +14,7 @@ use App\Models\Schedule;
 
 final readonly class RunScheduleAction
 {
-    public function admit(Schedule $schedule, ?Node $caller = null, ?string $requestId = null): Operation
+    public function admit(Schedule $schedule, ?Node $caller = null, ?string $requestId = null, bool $scopedHostRun = false): Operation
     {
         if ($schedule->status !== LifecycleStatus::Active) {
             throw new ResourceOperationException(
@@ -24,6 +24,6 @@ final readonly class RunScheduleAction
             );
         }
 
-        return app(ScheduleOperationAdmission::class)->execute($schedule, 'run', caller: $caller, requestId: $requestId);
+        return app(ScheduleOperationAdmission::class)->execute($schedule, 'run', caller: $caller, requestId: $requestId, scopedHostRun: $scopedHostRun);
     }
 }

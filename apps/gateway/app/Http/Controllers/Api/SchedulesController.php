@@ -16,6 +16,7 @@ use App\Domain\Schedules\NativeSchedules;
 use App\Http\Authorization\RequiresNodeAccess;
 use App\Http\Authorization\ServingNode;
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\RequireNodeAccess;
 use App\Http\Requests\Operations\StartsOperation;
 use App\Http\Requests\Schedules\EmptyScheduleQueryRequest;
 use App\Http\Requests\Schedules\EmptyScheduleRequest;
@@ -71,7 +72,8 @@ final class SchedulesController extends Controller
         Schedule $schedule,
         RunScheduleAction $action,
     ): JsonResponse {
-        return $this->operationResponse($request, $action->admit($schedule, $this->caller($request), $request->attributes->getString('orbit.request_id')));
+        return $this->operationResponse($request, $action->admit($schedule, $this->caller($request), $request->attributes->getString('orbit.request_id'),
+            scopedHostRun: $request->attributes->getBoolean(RequireNodeAccess::ScopedScheduleRun)));
     }
 
     #[RequiresNodeAccess(ServingNode::ScheduleOwning)]

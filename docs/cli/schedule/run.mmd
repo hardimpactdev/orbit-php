@@ -6,16 +6,24 @@ sequenceDiagram
   %% kind: schedule.run
   autonumber
   %% lane CLI icon=terminal pill=caller tone=gray
+  %% lane T icon=server pill=timer tone=amber
   %% lane GW icon=gateway pill=intent tone=blue
   %% lane SW icon=workflow pill=executes tone=green
   %% lane N icon=server pill=target tone=amber
   participant CLI as CLI / MCP<br/>orbit · MCP tools
+  participant T as Host timer<br/>systemd service
   participant GW as Gateway<br/>Laravel API
   participant SW as Swamp<br/>serve on Node 209
   participant N as Target Node<br/>reached over ssh
   %% lane EX icon=server pill=executes tone=amber
   participant EX as Executor<br/>Node agent
-  CLI->>GW: schedule:run 7f3c…<br/>Schedule UUID
+  alt retained host timer fires
+    T->>GW: POST Schedule Run<br/>UUID and invocation key
+    Note over GW: Match peer and host<br/>Require enabled timer
+    %%> Under the Schedule and Instance locks, admit the fire only for this active, enabled host timer.
+    %%> A matching keyed replay returns the original Operation. A fresh request during an open Run returns 409 `operation.target_busy`.
+  else manual Run
+    CLI->>GW: schedule:run 7f3c…<br/>Schedule UUID
   %%> Command:
   %%> - `orbit schedule:run 7f3c9a2e-41d0-4b8a-9c11-2f6e0d5b7a10`
   %%> - syntax: `<uuid> [--idempotency-key=KEY] [--json]`
@@ -24,6 +32,7 @@ sequenceDiagram
   %%> Not changed:
   %%> - the Schedule's timing; the next calendar fire stays as it was
   %%> - an enabled Schedule stays enabled, and a disabled one stays disabled
+  end
   alt running development container
     GW->>EX: Queue local service
     EX-->>GW: Confirm submission
@@ -31,14 +40,19 @@ sequenceDiagram
   else host or retained release Schedule
   Note over GW: Admit a task from template<br/>task #5140 · trigger: operator
   %%> Requirements:
-  %%> - your Node has an access grant to Node 12, which runs Instance 42
-  %%> - Schedule 7f3c… is active, enabled or disabled
+  %%> - manual Run requires access to Node 12, which runs Instance 42
+  %%> - the retained timer can use Node 12's active peer identity while the Schedule is enabled
+  %%> - Schedule 7f3c… is active
   %%> - Instance 42 is still on Node 12
   %%> - the Schedule still targets the recorded Node, user and working directory
   %%> Result:
   %%> - task #5140 recorded from the Schedule's template, with trigger `operator`
   %%> - the same intent a calendar fire gets: user, working directory, shell, timeout and command
-  GW-->>CLI: 202 Accepted<br/>task #5140
+  alt retained host timer request
+    GW-->>T: 202 Accepted<br/>task #5140
+  else manual Run
+    GW-->>CLI: 202 Accepted<br/>task #5140
+  end
   %%> What you get:
   %%> - the task number, at once
   %%> Next:

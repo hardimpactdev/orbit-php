@@ -8,6 +8,7 @@ use App\Actions\Operations\StartOperationAction;
 use App\Domain\Engine\EngineTargetFence;
 use App\Domain\InstanceMigration\DeferredMigrationScheduleRuns;
 use App\Domain\Operations\OperationIdempotency;
+use App\Domain\Operations\OperationStatus;
 use App\Domain\Shared\LifecycleStatus;
 use App\Domain\Shared\ResourceOperationException;
 use App\Models\Instance;
@@ -21,12 +22,31 @@ final readonly class ScheduleOperationAdmission
 {
     public function __construct(private StartOperationAction $operations, private ScheduleTargetResolver $targets, private ScheduleSpecification $specification) {}
 
-    public function execute(Schedule $schedule, string $verb, bool $cascade = false, ?Node $caller = null, ?string $requestId = null, bool $created = false): Operation
+    public function execute(Schedule $schedule, string $verb, bool $cascade = false, ?Node $caller = null, ?string $requestId = null, bool $created = false, bool $scopedHostRun = false): Operation
     {
-        return DB::transaction(function () use ($schedule, $verb, $cascade, $caller, $requestId, $created): Operation {
+        return DB::transaction(function () use ($schedule, $verb, $cascade, $caller, $requestId, $created, $scopedHostRun): Operation {
+            $instance = null;
             if (Instance::isMorphType($schedule->target_type)) {
                 $instance = Instance::query()->whereKey($schedule->target_id)->lockForUpdate()->firstOrFail();
+            }
+            if ($scopedHostRun) {
+                $current = Schedule::query()->lockForUpdate()->findOrFail($schedule->id);
+                if ($current->target_type !== $schedule->target_type || $current->target_id !== $schedule->target_id
+                    || $caller === null || ! ScheduleRunAuthority::allows($current, $caller, $instance)) {
+                    throw new ResourceOperationException('node_access.required', 'Node access is required.', 403);
+                }
+                $schedule = $current;
+                if (($existing = app(OperationIdempotency::class)->replay(RustScheduleRun::Kind)) !== null) {
+                    return $existing;
+                }
+                if (Operation::query()->where('kind', RustScheduleRun::Kind)->where('input->id', $schedule->id)
+                    ->whereIn('status', OperationStatus::openValues())->exists()) {
+                    throw new ResourceOperationException('operation.target_busy', 'A run for this Schedule is already open.', 409);
+                }
+            } elseif ($instance !== null) {
                 $schedule = Schedule::query()->lockForUpdate()->findOrFail($schedule->id);
+            }
+            if ($instance !== null) {
                 if ($schedule->trigger === ScheduleTrigger::Container && ! $cascade && RustContainerSchedule::selected()) {
                     if (($replay = app(OperationIdempotency::class)->replay('schedule.'.$verb)) !== null) {
                         return $replay;
