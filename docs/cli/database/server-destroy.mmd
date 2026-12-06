@@ -11,31 +11,38 @@ sequenceDiagram
   participant GW as Gateway<br/>Rust
   participant N as Server Node<br/>Orbit executor
 
-  CLI->>GW: DELETE database-servers/app-mysql
-  %%> The CLI asks for confirmation unless you pass `--force`.
-  GW->>GW: Check access, replay, connections and locks
+  CLI->>GW: Destroy a Database server<br/>DELETE database-servers/app-mysql
+  %%> Command:
+  %%> - `orbit database:server:destroy app-mysql --force`
+  %%> - syntax: `<slug> [--force] [--idempotency-key=KEY] [--json]`
+  %%> Confirmation:
+  %%> - the CLI asks for confirmation unless you pass `--force`
+  Note over GW: Check admission<br/>access · replay · locks
   alt A connection or operation blocks removal
     GW-->>CLI: 409 Conflict
   else No Process is linked
-    GW->>GW: Delete the server record and settle the Operation
+    Note over GW: Delete the server record<br/>Operation settles at once
     GW-->>CLI: 202 Accepted<br/>Operation succeeded
   else Process is linked
-    GW->>N: Read the container ID and ownership labels
+    GW->>N: Read container identity<br/>ID and ownership labels
     alt Executor unavailable or ownership unproven
       GW-->>CLI: 409 Conflict<br/>No removal recorded
-      %%> Refusal codes are `database.executor_unavailable` and `database.server_container_not_owned`.
+      %%> Result:
+      %%> - `database.executor_unavailable` or `database.server_container_not_owned`
     else Verified container or confirmed absence
-      GW->>GW: Recheck guards, record the Operation and mark removing
+      Note over GW: Record removal<br/>recheck guards · mark removing
       GW-->>CLI: 202 Accepted<br/>Operation to poll
       GW->>N: Remove the exact ID<br/>Keep the data volume
       alt Removal confirms absence
         N-->>GW: Container absent
-        GW->>GW: Delete server and Process records
+        Note over GW: Delete server and Process<br/>Operation succeeds
       else Removal fails
         N-->>GW: Typed failure
-        GW->>GW: Keep the records and mark the server failed
+        Note over GW: Keep server and Process<br/>mark the server failed
       end
-      CLI->>GW: Follow the Operation
-      GW-->>CLI: Terminal status and result
+      loop Until the Operation ends
+        CLI->>GW: Follow the Operation
+        GW-->>CLI: Terminal status<br/>result or error
+      end
     end
   end

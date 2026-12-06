@@ -434,7 +434,8 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                     .await
             }
             Operation::ServerDestroy { slug } => {
-                server_destroy::commit(&request.request_id, request.caller, request.replay, &slug).await
+                server_destroy::commit(&request.request_id, request.caller, request.replay, &slug)
+                    .await
             }
         }
         .unwrap_or_else(|err| {
