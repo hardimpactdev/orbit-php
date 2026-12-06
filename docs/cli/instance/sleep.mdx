@@ -15,7 +15,7 @@ Put one development container Instance to sleep now. Orbit freezes the whole con
 
 With signed power enabled, the command and idle sweep use the same executor and record the same `instance.sleep` Operation. The Gateway chooses the engine at admission and sends the signed order to the Node once, over its WebSocket.
 
-Every development container sleeps the same way: a clone, its Project's default, and an Instance of a nested-fleet Project. What keeps an Instance awake is data, never its name: a keep-alive Process, a Node service, an open Operation, a task, the never-sleep list, or recent traffic.
+Every development container sleeps the same way: a clone, its Project's default, and an Instance of a nested-fleet Project. What keeps an Instance awake is data, never its name: a keep-alive Process, a Node service, an open Operation, a task with a live agent, the never-sleep list, or recent traffic.
 
 **This command does not check T3.** If an agent turn runs in the Instance, the freeze holds it, and a model provider may drop its connection during a long sleep. T3 continues the turn when the Instance wakes. The result says `t3_turn: not_checked`. The [idle sleep](/reference/development-containers#sleep-and-wake) after an idle hour does check T3 first, never cuts a turn, and admits the same Operation; its result says `t3_turn: idle`. An Instance without a T3 server, such as a default, has no turn to check: either result says `t3_turn: no_server`. It never puts an Instance to sleep before it has watched it for one idle window, and never one that uses a Node service.
 
@@ -40,7 +40,9 @@ Before Orbit admits the sleep of an Instance with a T3 server, the [Conn thread 
 
 When a sleep stops rather than freezes the container, the command says that its next wake starts it without restoring memory. In JSON, `sleep: stopped` and `prepared_restore.status: skipped` distinguish this from a frozen sleep.
 
-The Instance must be a development container. No other lifecycle work and no task may run in it. Planned: a production Instance is accepted too, and the command puts its live release container to sleep ([Production containers](/reference/production-containers#sleep-and-wake)).
+The Instance must be a development container. No other lifecycle work may run in it. Planned: a production Instance is accepted too, and the command puts its live release container to sleep ([Production containers](/reference/production-containers#sleep-and-wake)).
+
+An active task blocks sleep before its first session, between turns, and while it waits for input. If its newest session failed, or was idle or working and last reported more than one turn ago (3,600 seconds), the Instance can sleep. An unfinished turn that started within that time still blocks sleep.
 
 Sleeping an Instance that already sleeps runs again and changes nothing. If the freeze fails and the container still runs, Orbit removes the marker. If signed sleep fails after freezing, it reports the failure and keeps the marker and swap state. Wake the Instance through the same engine.
 
@@ -65,7 +67,7 @@ A signed Sleep keeps its Instance hold when the Gateway cannot confirm the order
 | `instance.id_invalid` | The Instance ID is not a positive number. |
 | `operation.kind_unavailable` | The Instance has no container. |
 | `instance.sleep_unsupported` | The Instance is not a development Instance. |
-| `instance.lifecycle_busy`, `operation.target_busy` | Lifecycle work, Process work or a task runs on the Instance. |
+| `instance.lifecycle_busy`, `operation.target_busy` | Lifecycle or Process work runs, or a task's agent is live and reported within one turn. |
 | `instance.sleep_route_unready` | Caddy's loaded site of the Instance has no asleep rule yet. Nothing changed. Publish the Node's Caddy sites and retry. |
 | `instance.container_asleep_failed` | The asleep marker could not be written. The container still runs. |
 | `instance.power_helper_busy` | Another power action on the Instance's Node stayed busy, such as a wake still at work. The asleep marker stays. Retry later. |

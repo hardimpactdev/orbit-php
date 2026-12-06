@@ -45,7 +45,7 @@ sequenceDiagram
   %%> - an active development container, a default and a nested-fleet Instance included; take the Instance lock
   %%> - planned: a production Instance's live release container; hot and old are never admitted, and the sweep reports `not_live` for them; an open deploy or rollback keeps the Instance awake (`busy`)
   %%> On failure:
-  %%> - no container, a non-development Instance, an active task or lifecycle work starts no run
+  %%> - no container, a non-development Instance, a task with a live agent, or lifecycle work starts no run
   %%> - planned: the reason `not_development` goes; a production Instance is admitted for its live only
   GW-->>CLI: 202 Accepted<br/>Operation ID
   alt signed power enabled at admission
