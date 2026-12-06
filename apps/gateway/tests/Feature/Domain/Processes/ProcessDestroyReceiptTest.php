@@ -20,15 +20,15 @@ use Tests\Support\RustExecutorFixture;
 
 uses(LazilyRefreshDatabase::class);
 
-const DestroyActions = ['process.environment.prune', 'file.read', 'file.ensure', 'systemd.unit.ensure',
+const ProcessDestroyActions = ['process.environment.prune', 'file.read', 'file.ensure', 'systemd.unit.ensure',
     'systemd.manager.ensure', 'systemd.unit.read', 'docker.container.read', 'docker.container.ensure'];
-const DestroyFeatures = ['file.read_root', 'file.read.owned_revision', 'file.ensure.expected_revision', 'systemd.unit.ensure_guarded_stop',
+const ProcessDestroyFeatures = ['file.read_root', 'file.read.owned_revision', 'file.ensure.expected_revision', 'systemd.unit.ensure_guarded_stop',
     'systemd.manager.ensure_force', 'systemd.unit.read_runtime', 'docker.container.read_replay', 'docker.container.read_owner_labels',
     'docker.container.expected_id'];
 
 beforeEach(function (): void {
     Queue::fake();
-    $this->executor = RustExecutorFixture::install(['process.destroy.r2'], DestroyActions, DestroyFeatures, $this->beforeApplicationDestroyed(...));
+    $this->executor = RustExecutorFixture::install(['process.destroy.r2'], ProcessDestroyActions, ProcessDestroyFeatures, $this->beforeApplicationDestroyed(...));
     config(['orbit.executor.signing_key' => base64_encode(sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair()))]);
     $this->node = Node::withoutEvents(fn (): Node => Node::query()->create([
         'name' => 'apps', 'status' => 'active', 'platform' => 'linux', 'wireguard_ip' => '10.44.0.5',
@@ -115,8 +115,8 @@ it('refuses HTTP and MCP without a matching worker, action or live executor and 
     $process = destroyReceiptProcess($this->node);
     match ($gap) {
         'worker' => $this->executor->plans = ['process.destroy.r1'],
-        'action' => $this->executor->actions = array_values(array_diff(DestroyActions, ['process.environment.prune'])),
-        'feature' => $this->executor->features = array_values(array_diff(DestroyFeatures, ['file.ensure.expected_revision'])),
+        'action' => $this->executor->actions = array_values(array_diff(ProcessDestroyActions, ['process.environment.prune'])),
+        'feature' => $this->executor->features = array_values(array_diff(ProcessDestroyFeatures, ['file.ensure.expected_revision'])),
         'live' => $this->read->shouldReceive('readAll')->andReturn([]),
     };
     $caller = Node::withoutEvents(fn (): Node => Node::query()->create([
