@@ -1,0 +1,129 @@
+"""Outside SQLite locks and redacted receipt observations for database.write cases."""
+
+import json
+import re
+import shlex
+
+import registry
+from steps import Infra
+
+SQLITE_LOCK = '''
+import sqlite3
+import sys
+import time
+
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute('BEGIN IMMEDIATE')
+    print('locked', flush=True)
+    time.sleep(120)
+'''
+
+
+@registry.step('database_write_sqlite_lock', ('setup', 'act'), {'path', 'state'})
+def database_write_sqlite_lock(run, args):
+    """An outside SQLite client holds its real write lock until released or cleaned up."""
+    path = str(args['path'])
+    match = re.fullmatch(r'/home/orbit/write-proof/([a-z0-9-]+)\.sqlite', path)
+    if match is None:
+        raise Infra('database_write_sqlite_lock needs a write-proof fixture path')
+    locks = run.__dict__.setdefault('database_write_sqlite_locks', {})
+    if args['state'] == 'release':
+        handle = locks.pop(path, None)
+        if handle is None:
+            raise Infra('database_write_sqlite_lock did not acquire the requested path')
+        handle.finish(5)
+        run.background.remove(handle)
+        return []
+    if args['state'] != 'acquire' or path in locks:
+        raise Infra('database_write_sqlite_lock needs a fresh acquire or a release')
+    unit = 'orbit-proof-lock-' + match[1]
+    command = shlex.join(['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit', unit,
+                          '--uid=orbit', 'python3', '-I', '-c', SQLITE_LOCK, path])
+    handle = run.fleet.background('app-dev', command, shlex.join(['systemctl', 'stop', unit]))
+    run.background.append(handle)
+    locks[path] = handle
+    if not handle.started(10):
+        raise Infra('the outside SQLite client did not acquire its lock')
+    return []
+
+
+JOURNAL_FACTS = '''
+import json
+import sys
+import time
+
+operation, expected = sys.argv[1:]
+end = time.monotonic() + 15
+while True:
+    records = []
+    with open('/var/lib/orbit/executor/journal', 'rb') as journal:
+        for line in journal.read().split(b'\\n'):
+            # The journal's reader also skips unreadable or torn lines.
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(row, dict) and row.get('action') == 'database.sql.write' and row.get('operation', '').startswith(operation + ':'):
+                records.append(row)
+    kinds = [row['record'] for row in records]
+    claims = {row['nonce'] for row in records if row['record'] == 'open'}
+    identities = {(row['operation'], row['target']) for row in records}
+    matches = not records if expected == 'absent' else expected in kinds
+    if matches or time.monotonic() >= end or expected == 'absent':
+        print(json.dumps({'matched': matches, 'claims': len(claims), 'identities': len(identities)}))
+        break
+    time.sleep(0.1)
+'''
+
+
+@registry.step('database_write_journal', ('act', 'expect'), {'operation', 'wait'}, {'interrupt'})
+def database_write_journal(run, args):
+    """Observe an order's journal state without exporting any order input or result. The crash is a case input."""
+    operation = str(args['operation'])
+    state = args['wait']
+    if not operation.isdecimal() or state not in ('open', 'done', 'absent'):
+        raise Infra('database_write_journal needs an Operation id and open, done or absent')
+    command = shlex.join(['python3', '-I', '-c', JOURNAL_FACTS, operation, state])
+    result = run.fleet.sh('app-dev', command, timeout=20)
+    if result.returncode:
+        raise Infra('database_write_journal could not read the executor journal')
+    facts = json.loads(result.stdout)
+    run.evidence_text(f'database-write-journal-{operation}-{state}.json', json.dumps(facts))
+    if not facts['matched'] or facts['claims'] > 1 or facts['identities'] > 1:
+        raise Infra(f'database_write_journal expected one identity in state {state}: {facts}')
+    if args.get('interrupt'):
+        if state != 'open':
+            raise Infra('database_write_journal can only interrupt an open order')
+        stopped = run.fleet.sh('app-dev', 'systemctl kill --signal=SIGKILL orbit-executor.service')
+        if stopped.returncode:
+            raise Infra('the executor crash fault could not be applied')
+        started = run.fleet.sh('app-dev', 'systemctl start orbit-executor.service')
+        if started.returncode:
+            raise Infra('the executor could not be restarted after its crash')
+    return []
+
+
+@registry.step('database_write_events_redacted', ('expect',), {'absent'}, lock='read')
+def database_write_events_redacted(run, args):
+    """Check the captured frames for a synthetic SQL or connection credential marker."""
+    capture = getattr(run, 'event_capture', None)
+    if not capture:
+        raise Infra('database_write_events_redacted needs events_listen')
+    result = run.fleet.sh('gateway', shlex.join(['grep', '-qF', '--', str(args['absent']), capture]))
+    if result.returncode not in (0, 1):
+        raise Infra('database_write_events_redacted could not read the capture')
+    return ['write event exposed the synthetic input marker'] if result.returncode == 0 else []
+
+
+@registry.step('database_write_follow', ('act',), {'operation'}, lock='read')
+def database_write_follow(run, args):
+    """Wait for Reverb to acknowledge the private Operation subscription before releasing a held write."""
+    capture = getattr(run, 'event_capture', None)
+    operation = str(args['operation'])
+    if not capture or not operation.isdecimal():
+        raise Infra('database_write_follow needs an Operation id and events_listen')
+    command = shlex.join(['timeout', '5', 'sh', '-c', 'until test -f "$1"; do sleep 0.1; done',
+                          'wait-reverb', f'{capture}.operation-{operation}.ready'])
+    if run.fleet.sh('gateway', command, timeout=10).returncode:
+        raise Infra('Reverb did not confirm the private Operation subscription')
+    return []

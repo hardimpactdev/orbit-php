@@ -551,3 +551,55 @@ fn an_external_read_runs_only_its_read_step() {
         "database":"shop","mode":"tables","table":null});
     assert_eq!(steps_for(read, &managed).len(), 2);
 }
+
+#[tokio::test]
+async fn sql_write_recovery_keeps_its_identity_and_never_uses_read_resends() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    setup(&file)
+        .scope(async || {
+            admit().await;
+            published("inspect").await;
+            let mut run = current().await;
+            run.op.kind = super::super::write::KIND.to_owned();
+            run.spec = super::super::write::ENGINE.steps[1];
+            run.step.action = run.spec.action.name().to_owned();
+            run.ready_ms = 10_000;
+            run.step.first_order_expires_ms = Some(18_000);
+            run.step.resend_at_ms = Some(45_000);
+
+            assert!(!unjournaled_read(&run.op.kind, run.spec.name));
+            assert!(!run.spec.action.read_only());
+            assert!(run.spec.action.receipt_fenced());
+            assert!(run.spec.action.at_most_once());
+            assert_eq!(
+                run.spec.action.replay(&json!({})),
+                orbit_executor_core::action::Replay::AtMostOnce
+            );
+            assert!(!run.spec.action.outside_journal(&json!({})));
+            let first = bus::order_payload(
+                1,
+                run.spec.name,
+                run.op.node_id,
+                run.spec.action.name(),
+                &run.step.target,
+                json!({}),
+            )
+            .unwrap();
+            let recovered = bus::order_payload(
+                1,
+                run.spec.name,
+                run.op.node_id,
+                run.spec.action.name(),
+                &run.step.target,
+                json!({}),
+            )
+            .unwrap();
+            assert_eq!(first.operation, recovered.operation);
+            assert_eq!(first.target, recovered.target);
+            assert_eq!(next(&run, 45_000, true), Next::Send);
+            run.op.cancel_requested_at = Some("requested".to_owned());
+            assert_eq!(next(&run, 45_000, true), Next::DrainWrite(130_000));
+            assert_eq!(next(&run, 130_000, true), Next::WriteUnknown);
+        })
+        .await;
+}

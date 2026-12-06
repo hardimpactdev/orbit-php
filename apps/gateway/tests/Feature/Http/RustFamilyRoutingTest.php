@@ -588,6 +588,39 @@ it('refuses a database read in PHP without the database family and records nothi
     Http::assertNothingSent();
 });
 
+it('refuses SQL writes with no selected Rust route and records nothing', function (string $families, string $socket, string $excluded): void {
+    config(['orbit.rust_families' => $families, 'orbit.rust_socket' => $socket, 'orbit.rust_excluded_operations' => $excluded]);
+    $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
+    DatabaseConnection::query()->create(['slug' => 'sample', 'driver' => 'sqlite', 'node_id' => $this->target->id,
+        'path' => '/home/orbit/sample/database.sqlite']);
+    Bus::fake([StartAdmittedSwampRun::class]);
+    Http::fake();
+
+    $this->postJson('/api/v1/database-connections/sample/query', ['sql' => 'INSERT INTO sample VALUES (1)', 'write' => '1'])
+        ->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+
+    $mcp = $this->postJson('/mcp', [
+        'jsonrpc' => '2.0',
+        'id' => 1,
+        'method' => 'tools/call',
+        'params' => ['name' => 'database-query', 'arguments' => [
+            'database_connection' => 'sample',
+            'sql' => 'INSERT INTO sample VALUES (1)',
+            'write' => true,
+        ]],
+    ], ['Accept' => 'application/json, text/event-stream'])->assertOk()->assertJsonPath('result.isError', true);
+    expect($mcp->getContent())->toContain('database.executor_unavailable');
+
+    expect(Operation::query()->count())->toBe(0);
+    expect(DB::table('database_execution_intents')->count())->toBe(0);
+    Bus::assertNotDispatched(StartAdmittedSwampRun::class);
+    Http::assertNothingSent();
+})->with([
+    ['', '/test/database.sock', ''],
+    ['database', '', ''],
+    ['database', '/test/database.sock', 'database.write'],
+]);
+
 it('forwards database server creation input unchanged', function (string $driver): void {
     config(['orbit.rust_families' => 'database_server', 'orbit.rust_socket' => '/test/database.sock']);
     Http::fake(fn () => Http::response(['data' => ['id' => 138]], 202));

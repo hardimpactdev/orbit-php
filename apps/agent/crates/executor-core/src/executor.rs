@@ -803,7 +803,7 @@ mod tests {
         }
     }
 
-    /// A signed `systemd.unit.restart` or `systemd.unit.signal` order for the Node.
+    /// A signed host action for the Node.
     fn unit_order(action: &str, nonce: &str, operation: &str) -> VerifiedOrder {
         let mut fields = payload();
         fields["action"] = action.into();
@@ -819,8 +819,8 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_restart_or_signal_whose_done_record_is_lost_never_runs_again() {
-        for action in ["systemd.unit.restart", "systemd.unit.signal"] {
+    fn at_most_once_host_actions_whose_done_record_is_lost_never_run_again() {
+        for action in ["database.sql.write", "systemd.unit.restart", "systemd.unit.signal"] {
             let directory = tempfile::tempdir().expect("scratch");
             let path = directory.path().join("journal");
             let runs = Arc::new(AtomicUsize::new(0));

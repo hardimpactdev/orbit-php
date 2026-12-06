@@ -369,7 +369,8 @@ final readonly class DirectOperation
     {
         if ($kind instanceof Operation) {
             // A Gateway job may retain a projector for runs bound before it moved off Swamp.
-            if (OperationKinds::gatewayJob($kind->kind) && ! isset($kind->state['swamp_run_id'])) {
+            $run = $kind->state['swamp_run_id'] ?? null;
+            if (OperationKinds::gatewayJob($kind->kind) && (! is_string($run) || str_starts_with($run, 'engine-'))) {
                 return null;
             }
             $version = OperationVersions::pinned($kind);

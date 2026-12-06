@@ -135,6 +135,7 @@ mod sql_create;
 mod sql_dump;
 mod sql_load;
 mod sql_read;
+mod sql_write;
 mod sqlite_read;
 mod valkey;
 mod snapshot;
@@ -269,6 +270,7 @@ pub use sql_create::{
 };
 pub use sql_load::{database_dump_load_read, database_dump_load_start};
 pub use sql_read::database_sql_read;
+pub use sql_write::database_sql_write;
 pub use sqlite_read::{helper as sqlite_read_helper, SUBCOMMAND as SQLITE_READ_SUBCOMMAND};
 pub use postgres_managed::{postgres_catalog_read, postgres_row_update};
 pub use postgres_removal::{postgres_database_drop, postgres_database_guard, postgres_role_drop, postgres_role_read};
@@ -1029,6 +1031,7 @@ pub(crate) fn strings(values: &[&str]) -> Vec<String> {
 /// The table that [`features`] answers. A static, so a new feature adds a line here and never lengthens the function.
 static FEATURES: &[(u8, &str, &[&str])] = &[
     // `account.ensure` takes `assign` when a uid or gid is omitted, and `state: group` for one standalone group.
+    (5, "database.sql.write", &["database.sql.write_receipt"]),
     (5, "account.ensure", &["account.ensure_assigned"]),
     (5, "account.ensure", &["account.ensure_guest_member"]),
     (5, "account.read", &["account.read_group"]),

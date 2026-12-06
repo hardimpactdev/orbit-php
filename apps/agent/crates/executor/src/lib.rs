@@ -243,6 +243,7 @@ impl Run for Families {
             Action::DatabaseLoginRead => database(order, |key| orbit_executor_host::database_login_read(order, key)),
             Action::DatabaseOwnerCreate => database(order, |key| orbit_executor_host::database_owner_create(order, key)),
             Action::DatabaseSqlRead => database(order, |key| orbit_executor_host::database_sql_read(order, key)),
+            Action::DatabaseSqlWrite => database(order, |key| orbit_executor_host::database_sql_write(order, key)),
             Action::DatabaseOwnerRead => database(order, |key| orbit_executor_host::database_owner_read(order, key)),
             Action::DatabaseRemovalDrop => database(order, |key| orbit_executor_host::database_removal_drop(order, key)),
             Action::DatabaseRemovalRead => database(order, |key| orbit_executor_host::database_removal_read(order, key)),

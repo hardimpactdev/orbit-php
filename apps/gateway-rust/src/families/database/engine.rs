@@ -70,12 +70,12 @@ fn extension(kind: &str) -> Option<&'static Extension> {
     }
 }
 
-/// The steps one Operation of a kind runs. Only `database.read` varies: an external read has no container to inspect.
+/// External SQL and SQLite skip the managed server's container inspect.
 fn steps_for(def: &Definition, intent: &Value) -> &'static [StepDefinition] {
-    if def.kind == super::read::KIND {
-        super::read::steps(intent)
-    } else {
-        def.steps
+    match def.kind {
+        super::read::KIND => super::read::steps(intent),
+        super::write::KIND => super::write::steps(intent),
+        _ => def.steps,
     }
 }
 
@@ -340,6 +340,8 @@ async fn load(
 
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
+    WriteUnknown,
+    DrainWrite(i64),
     Send,
     Wait,
     Cancel,
@@ -370,6 +372,7 @@ fn recovery_of(def: &Definition, spec: &StepDefinition) -> Option<StepDefinition
 fn mutates(kind: &str, action: Action) -> bool {
     (kind == super::create::worker::KIND && super::create::worker::mutates(action))
         || (kind == super::destroy::KIND && super::destroy::worker::mutates(action))
+        || (kind == super::write::KIND && action == Action::DatabaseSqlWrite)
 }
 
 /// Whether the Operation's status also broadcasts on private-orbit, as PHP does for these endpoints.
@@ -379,6 +382,7 @@ fn fleet_broadcast(kind: &str) -> bool {
         || kind == super::destroy::KIND
         || kind == super::import::KIND
         || kind == super::read::KIND
+        || kind == super::write::KIND
 }
 
 fn is_recovery(run: &Run) -> bool {
@@ -401,7 +405,8 @@ fn next(run: &Run, now: i64, deadline: bool) -> Next {
         return Next::Timeout;
     }
     let stoppable_read = (run.op.kind == super::create::worker::KIND
-        || run.op.kind == super::destroy::KIND)
+        || run.op.kind == super::destroy::KIND
+        || run.op.kind == super::write::KIND)
         && !mutates(&run.op.kind, run.spec.action);
     if (published.is_none() || stoppable_read) && can_stop_before_send(run) {
         if run.op.cancel_requested_at.is_some() {
@@ -409,6 +414,21 @@ fn next(run: &Run, now: i64, deadline: bool) -> Next {
         }
         if now >= run.ready_ms.saturating_add(run.spec.budget_ms) {
             return Next::Timeout;
+        }
+    }
+    if published.is_some() && run.spec.action == Action::DatabaseSqlWrite {
+        // A fresh expiry is only signed during the first budget. An order admitted just before that cutoff
+        // has time to reach the Node and complete before an unknown outcome releases the fence.
+        let cutoff = run.ready_ms.saturating_add(run.spec.budget_ms);
+        let drain = cutoff.saturating_add(run.spec.budget_ms);
+        if now >= drain {
+            return Next::WriteUnknown;
+        }
+        if deadline
+            && run.step.resend_at_ms.is_some_and(|at| now >= at)
+            && (now >= cutoff || run.op.cancel_requested_at.is_some() || run.step.sends >= 2)
+        {
+            return Next::DrainWrite(drain);
         }
     }
     // A published order may have acted. Budget and cancellation cannot release its fence.
@@ -443,6 +463,23 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
                 tx.commit().await?;
                 drop(_writer);
                 return Box::pin(advance(def, id, false)).await;
+            }
+            Next::WriteUnknown => {
+                fail_run(&mut tx, id, def, &mut run, "failed", super::write::UNKNOWN).await?;
+                return tx.commit().await;
+            }
+            Next::DrainWrite(at) => {
+                tx.query(
+                    "update operation_engine_steps set resend_at_ms=?,updated_at=? where id=?",
+                )
+                .bind(at)
+                .bind(bus::now())
+                .bind(run.step.id)
+                .statement()
+                .await?;
+                tx.commit().await?;
+                drop(_writer);
+                return bus::schedule_deadline(id, run.spec.name, run.step.sends, at).await;
             }
             Next::Cancel | Next::Timeout => {
                 let cancelled = run.op.cancel_requested_at.is_some();
@@ -497,6 +534,7 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         _ => None,
     };
     let secret = match run.spec.action {
+        Action::DatabaseSqlWrite => super::write::order_secret(&run.intent).await?,
         _ if def.kind == super::import::KIND => {
             super::import::order_secret(run.spec.action, &run.intent).await?
         }
@@ -547,7 +585,7 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
     {
         let _writer = bus::WRITER.lock().await;
         let mut tx = gateway_db()?.begin().await?;
-        let Some(current) = load(&mut tx, id, def).await? else {
+        let Some(mut current) = load(&mut tx, id, def).await? else {
             return Ok(());
         };
         let expires = expires as i64;
@@ -569,6 +607,29 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
             )
         {
             return Ok(());
+        }
+        if current.spec.action == Action::DatabaseSqlWrite {
+            if current.step.first_order_expires_ms.is_none() {
+                if !super::write::live(&mut tx, &current.intent).await? {
+                    let failure = if super::read::sqlite(&current.intent)
+                        || super::read::external(&current.intent)
+                    {
+                        "database.query_failed"
+                    } else {
+                        "database.server_command_failed"
+                    };
+                    fail_run(&mut tx, id, def, &mut current, "failed", failure).await?;
+                    return tx.commit().await;
+                }
+            } else if current.op.cancel_requested_at.is_some()
+                || expires
+                    >= current
+                        .ready_ms
+                        .saturating_add(current.spec.budget_ms)
+                        .saturating_add(bus::EXPIRES_AFTER_MS as i64)
+            {
+                return Ok(());
+            }
         }
         tx.query("update operation_engine_steps set first_order_expires_ms=coalesce(first_order_expires_ms,?),updated_at=? where id=?")
             .bind(expires).bind(bus::now()).bind(current.step.id).statement().await?;

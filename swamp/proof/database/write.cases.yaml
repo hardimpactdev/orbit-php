@@ -1,0 +1,463 @@
+# database:write is the standalone job for database.write on the database:query surface.
+# Operational state comes from the API and converge. The other inputs are marked where they enter a case.
+command: database:write
+chart: database/write
+target: app-dev
+sources: [gateway]
+rust_families: [database]
+baseline: [operations]
+parallel: 1
+
+fixtures:
+  managed:
+    params: {slug: '', server: proof-pgsql}
+    steps:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: '${slug}', server: '${server}'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  registered-sqlite:
+    params: {slug: '', node: app-dev, node_id: '${app-dev.id}', parent: /home/orbit/write-proof}
+    steps:
+      # Empty fixture directory, as on a Node where the operating user has prepared a path for a SQLite database.
+      - dump_file: {on: '${node}', path: '${parent}', kind: directory}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: '${slug}', driver: sqlite, node_id: '${node_id}', path: '${parent}/${slug}.sqlite'}
+          expect: {status: 201}
+  sqlite-with-table:
+    params: {slug: '', parent: /home/orbit/write-proof}
+    steps:
+      - use: {fixture: registered-sqlite, slug: '${slug}', parent: '${parent}'}
+      - api:
+          method: POST
+          path: 'database-connections/${slug}/query'
+          body: {sql: 'create table items (id integer primary key, name text)', write: true}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  registered-external:
+    params: {slug: '', driver: '', server: '', database: '', password: ''}
+    steps:
+      - database_enroll: {on: gateway}
+      # Case input: an outside database with its own login, left under the fixture administrator's custody.
+      - database_plant:
+          external: {server: '${server}', name: '${database}', password: '${password}'}
+          save: {host: external_host, port: external_port}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: '${slug}', driver: '${driver}', host: '${external_host}', port: '${external_port}', database: '${database}', username: '${database}', password: '${password}'}
+          expect: {status: 201}
+  write:
+    params: {slug: '', sql: '', count: 0, flag: true}
+    steps:
+      - api:
+          method: POST
+          path: 'database-connections/${slug}/query'
+          body: {sql: '${sql}', write: '${flag}'}
+          save: {data.id: write_op, meta.request_id: write_request}
+          expect:
+            status: 202
+            json: [{path: data.kind, equals: database.write}, {path: data.input.sql, absent: true}]
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result, equals: {backend: active, row_count: '${count}', truncated: false}}
+
+cases:
+  - id: managed-postgresql
+    batch: database
+    covers: [managed, postgresql, sql, returning, events, redaction]
+    summary: Managed PostgreSQL executes DDL and DML as the connection user and gives only a command-tag count, even for SELECT and RETURNING.
+    setup:
+      - use: {fixture: managed, slug: dbw-pg}
+      - events_listen: {}
+    act:
+      - use: {fixture: write, slug: dbw-pg, sql: 'create table items (id integer primary key, name text)'}
+      - use: {fixture: write, slug: dbw-pg, sql: "insert into items values (1, 'one'), (2, 'two'), (3, 'three')", count: 3, flag: 1}
+      - use: {fixture: write, slug: dbw-pg, sql: "update items set name = 'updated' where id < 3 returning id", count: 2, flag: '1'}
+      - use: {fixture: write, slug: dbw-pg, sql: 'delete from items where id = 4'}
+      - use: {fixture: write, slug: dbw-pg, sql: 'delete from items where id = 3', count: 1}
+      - use: {fixture: write, slug: dbw-pg, sql: "select repeat('dbw-postgresql-row-marker', 5000) from items", count: 2}
+    expect:
+      - api:
+          method: POST
+          path: database-connections/dbw-pg/query
+          body: {sql: 'select id, name from items order by id'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1', name: updated}, {id: '2', name: updated}]}]}
+      - database_facts:
+          operation: '${write_op}'
+          absent: dbw-postgresql-row-marker
+          expect: [{path: engine_owner, equals: rust}, {path: actions, equals: [docker.container.read, database.sql.write]}, {path: node, equals: app-dev}, {path: swamp_run, equals: false}, {path: absent, equals: true}]
+      - events:
+          has:
+            - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${write_op}'}]}
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${write_op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'database:query'}, {path: data.data.request_id, equals: '${write_request}'}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: 'database:query'}, {path: data.data.request_id, equals: '${write_request}'}, {path: data.data.status, equals: succeeded}]}
+      - database_write_events_redacted: {absent: dbw-postgresql-row-marker}
+
+  - id: managed-mysql
+    batch: database
+    covers: [managed, mysql, sql, mcp, changed-rows]
+    summary: MySQL's MCP write and SQL writes count changed rows, including zero for an unchanged UPDATE or a SELECT.
+    setup:
+      - use: {fixture: managed, slug: dbw-my, server: proof-mysql}
+    act:
+      - use: {fixture: write, slug: dbw-my, sql: 'create table items (id integer primary key, name varchar(30))'}
+      - use: {fixture: write, slug: dbw-my, sql: "insert into items values (1, 'before'), (2, 'before')", count: 2}
+      - use: {fixture: write, slug: dbw-my, sql: "update items set name = 'before'"}
+      - mcp:
+          tool: database-query
+          arguments: {database_connection: dbw-my, sql: "update items set name = 'after'", write: true}
+          save: {operation.id: my_op}
+          is_error: false
+          expect:
+            json: [{path: operation.kind, equals: database.write}, {path: operation.input.sql, absent: true}]
+            operation: [{path: status, equals: succeeded}, {path: result, equals: {backend: active, row_count: 2, truncated: false}}]
+      - use: {fixture: write, slug: dbw-my, sql: 'select name from items'}
+    expect:
+      - database_facts: {operation: '${my_op}', expect: [{path: engine_owner, equals: rust}, {path: actions, equals: [docker.container.read, database.sql.write]}]}
+      - api:
+          method: POST
+          path: database-connections/dbw-my/query
+          body: {sql: 'select id, name from items order by id'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1', name: after}, {id: '2', name: after}]}]}
+
+  - id: external-postgresql
+    batch: database
+    covers: [external, postgresql, redaction]
+    summary: A registered PostgreSQL login writes from the Gateway Node, leaving all other rows in the external database intact.
+    setup:
+      - use: {fixture: registered-external, slug: dbw-ext-pg, driver: pgsql, server: proof-pgsql, database: dbw_ext_pg, password: dbw-synthetic-external-pg}
+    act:
+      - use: {fixture: write, slug: dbw-ext-pg, sql: "update items set name = 'pg-write' where id = 1", count: 1}
+    expect:
+      - database_facts: {operation: '${write_op}', absent: dbw-synthetic-external-pg, expect: [{path: engine_owner, equals: rust}, {path: actions, equals: [database.sql.write]}, {path: node, equals: gateway}, {path: absent, equals: true}]}
+      - api:
+          method: POST
+          path: database-connections/dbw-ext-pg/query
+          body: {sql: 'select id, name from items order by id'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1', name: pg-write}, {id: '2', name: 'é'}]}]}
+
+  - id: external-mysql
+    batch: database
+    covers: [external, mysql, redaction]
+    summary: A registered MySQL login writes from the Gateway Node, leaving all other rows in the external database intact.
+    setup:
+      - use: {fixture: registered-external, slug: dbw-ext-my, driver: mysql, server: proof-mysql, database: dbw_ext_my, password: dbw-synthetic-external-my}
+    act:
+      - use: {fixture: write, slug: dbw-ext-my, sql: "update items set name = 'my-write' where id = 1", count: 1}
+    expect:
+      - database_facts: {operation: '${write_op}', absent: dbw-synthetic-external-my, expect: [{path: engine_owner, equals: rust}, {path: actions, equals: [database.sql.write]}, {path: node, equals: gateway}, {path: absent, equals: true}]}
+      - api:
+          method: POST
+          path: database-connections/dbw-ext-my/query
+          body: {sql: 'select id, name from items order by id'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1', name: my-write}, {id: '2', name: 'é'}]}]}
+
+  - id: sqlite-first-write
+    batch: database
+    covers: [sqlite, file-creation, file-owner, sql]
+    summary: A first write creates the registered SQLite file under its operating user, and the same login can read the durable effect.
+    setup:
+      - use: {fixture: registered-sqlite, slug: dbw-lite}
+      - path_facts: {on: app-dev, path: /home/orbit/write-proof/dbw-lite.sqlite, expect: [{path: type, equals: absent}]}
+    act:
+      - use: {fixture: write, slug: dbw-lite, sql: 'create table items (id integer primary key, name text)'}
+      - use: {fixture: write, slug: dbw-lite, sql: "insert into items values (1, 'one'), (2, 'two')", count: 2}
+      - use: {fixture: write, slug: dbw-lite, sql: "update items set name = 'three' where id = 2", count: 1}
+      - use: {fixture: write, slug: dbw-lite, sql: 'select name from items'}
+    expect:
+      - database_facts: {operation: '${write_op}', expect: [{path: engine_owner, equals: rust}, {path: actions, equals: [database.sql.write]}, {path: node, equals: app-dev}]}
+      - path_facts: {on: app-dev, path: /home/orbit/write-proof/dbw-lite.sqlite, expect: [{path: type, equals: file}, {path: owner, equals: 'orbit:orbit'}]}
+      - api:
+          method: POST
+          path: database-connections/dbw-lite/query
+          body: {sql: 'select id, name from items order by id'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1', name: one}, {id: '2', name: three}]}]}
+
+  - id: sqlite-denied-file-access
+    batch: database
+    covers: [sqlite, authorizer, no-follow]
+    summary: ATTACH is refused and a symlink is never used to open a different database.
+    setup:
+      - use: {fixture: sqlite-with-table, slug: dbw-safe}
+      - use: {fixture: registered-sqlite, slug: dbw-link}
+      # Foreign input: the path has been replaced with a link after the connection was registered.
+      - dump_file: {path: /home/orbit/write-proof/dbw-link.sqlite, kind: symlink, target: /home/orbit/write-proof/dbw-safe.sqlite}
+      - path_facts: {on: app-dev, path: /home/orbit/write-proof/dbw-safe.sqlite, save: {fingerprint: safe_fingerprint}}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-safe/query
+          body: {sql: "attach database '/home/orbit/write-proof/dbw-outside.sqlite' as outside", write: true}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.query_failed}]}
+      - api:
+          method: POST
+          path: database-connections/dbw-link/query
+          body: {sql: "insert into items values (1, 'must not write')", write: true}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.query_failed}]}
+    expect:
+      - path_facts: {on: app-dev, path: /home/orbit/write-proof/dbw-outside.sqlite, expect: [{path: type, equals: absent}]}
+      - path_facts: {on: app-dev, path: /home/orbit/write-proof/dbw-safe.sqlite, expect: [{path: fingerprint, equals: '${safe_fingerprint}'}]}
+
+  - id: sqlite-busy
+    batch: database
+    covers: [sqlite, driver-failure, busy]
+    summary: A real SQLite write lock stops the statement within its deadline and no row is inserted.
+    setup:
+      - use: {fixture: sqlite-with-table, slug: dbw-busy}
+      # Fault input: an outside client holds the file's SQLite write lock.
+      - database_write_sqlite_lock: {path: /home/orbit/write-proof/dbw-busy.sqlite, state: acquire}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-busy/query
+          body: {sql: "insert into items values (1, 'blocked')", write: true}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.query_failed}]}
+      - database_write_sqlite_lock: {path: /home/orbit/write-proof/dbw-busy.sqlite, state: release}
+    expect:
+      - api:
+          method: POST
+          path: database-connections/dbw-busy/query
+          body: {sql: 'select id from items'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: []}]}
+
+  - id: constraint-rejected
+    batch: database
+    covers: [postgresql, known-rejection]
+    summary: A constraint failure is known to have rejected the statement. A new valid write follows normally.
+    setup:
+      - use: {fixture: managed, slug: dbw-reject}
+      - use: {fixture: write, slug: dbw-reject, sql: 'create table items (id integer primary key)'}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-reject/query
+          body: {sql: 'insert into items values (1), (1)', write: true}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.query_failed}]}
+      - use: {fixture: write, slug: dbw-reject, sql: 'insert into items values (1)', count: 1}
+    expect:
+      - api:
+          method: POST
+          path: database-connections/dbw-reject/query
+          body: {sql: 'select id from items'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1'}]}]}
+
+  - id: invalid-request
+    batch: database
+    covers: [validation, refused, no-operation]
+    summary: A write still needs an explicit flag and one statement in the closed request body. Redis accepts no SQL.
+    setup:
+      - use: {fixture: managed, slug: dbw-shape}
+      # Historical input: the Valkey connection exists already and rejects SQL without waking its Node.
+      - database_plant: {record: {slug: proof-dbw-valkey, driver: redis, status: active}}
+      - database_plant: {valkey: {server: proof-dbw-valkey, slug: dbw-valkey}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-shape/query
+          body: {sql: 'create table blocked (id int)'}
+          expect: {status: 422, code: database.write_required, request: none}
+      - api:
+          method: POST
+          path: database-connections/dbw-shape/query
+          body: {sql: 'select 1; select 2', write: true}
+          expect: {status: 422, code: database.sql_multiple_statements, request: none}
+      - api:
+          method: POST
+          path: database-connections/dbw-shape/query
+          body: {sql: 'select 1', write: true, extra: true}
+          expect: {status: 422, code: validation.failed, request: none}
+      - api:
+          method: POST
+          path: database-connections/dbw-shape/query
+          body: {sql: 'select 1', write: yes}
+          expect: {status: 422, code: validation.failed, request: none}
+      - api:
+          method: POST
+          path: database-connections/dbw-valkey/query
+          body: {sql: 'select 1', write: true}
+          expect: {status: 422, code: database.driver_unsupported, request: none}
+      - api:
+          method: POST
+          path: database-connections/dbw-absent/query
+          body: {sql: 'select 1', write: true}
+          expect: {status: 404, request: none}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+      - events: {has: [], none: [{event: operation.created, where: [{path: data.data.kind, equals: database.write}]}]}
+
+  - id: no-gateway-access
+    batch: database
+    covers: [authorization, refused, no-operation]
+    summary: A Node without a Gateway grant cannot start the write.
+    setup:
+      - use: {fixture: managed, slug: dbw-grant}
+    act:
+      - api:
+          as: app-dev
+          method: POST
+          path: database-connections/dbw-grant/query
+          body: {sql: 'create table blocked (id int)', write: true}
+          expect: {status: 403, code: node_access.required, request: none}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+
+  - id: executor-unavailable
+    batch: database
+    covers: [capability, http, mcp, refused, no-operation]
+    summary: An executor with no host family refuses both public routes before an Operation exists.
+    setup:
+      - use: {fixture: managed, slug: dbw-cap}
+      # Fault input: the Node reports an executor without the host family.
+      - executor_families: {on: app-dev, without: [host]}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-cap/query
+          body: {sql: 'create table blocked (id int)', write: true}
+          expect: {status: 409, code: database.executor_unavailable, request: none}
+      - mcp:
+          tool: database-query
+          arguments: {database_connection: dbw-cap, sql: 'create table blocked (id int)', write: true}
+          is_error: true
+          expect: {code: database.executor_unavailable, request: none}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+      - database_facts: {tables: dbw-cap, expect: [{path: tables, equals: []}]}
+
+  - id: executor-recipient-unavailable
+    batch: database
+    covers: [recipient, refused, no-operation]
+    summary: Without a registered sealing recipient the write is refused before recording.
+    setup:
+      - use: {fixture: managed, slug: dbw-recipient}
+      # Fault input: the Gateway records no recipient for this Node.
+      - database_recipient_clear: {on: app-dev}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-recipient/query
+          body: {sql: 'create table blocked (id int)', write: true}
+          expect: {status: 409, code: database.executor_unavailable, request: none}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+
+  - id: replay-and-receipt-delay
+    batch: database
+    covers: [replay, fencing, durable-receipt]
+    summary: The same request during a stalled receipt keeps its Operation. The held fence bars another request and the counter changes once.
+    setup:
+      - use: {fixture: sqlite-with-table, slug: dbw-replay}
+      - events_listen: {operation_kind: database.write}
+      # Fault input: allow the executor to claim its write before the Gateway receipt consumer is paused.
+      - database_write_sqlite_lock: {path: /home/orbit/write-proof/dbw-replay.sqlite, state: acquire}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-replay/query
+          key: dbw-replay-key
+          body: {sql: "insert into items values (1, 'one')", write: true}
+          expect: {status: 202}
+          save: {data.id: replay_op}
+      - database_write_journal: {operation: '${replay_op}', wait: open}
+      - database_write_follow: {operation: '${replay_op}'}
+      - api:
+          method: POST
+          path: database-connections/dbw-replay/query
+          key: dbw-other-key
+          body: {sql: "insert into items values (2, 'blocked')", write: true}
+          expect: {status: 409, code: operation.target_busy, request: none}
+      - service: {on: gateway, name: orbit-gateway-rust-worker.service, state: pause}
+      - database_write_sqlite_lock: {path: /home/orbit/write-proof/dbw-replay.sqlite, state: release}
+      - database_write_journal: {operation: '${replay_op}', wait: done}
+      - service: {on: gateway, name: orbit-gateway-rust-worker.service, state: resume}
+      - api:
+          method: POST
+          path: database-connections/dbw-replay/query
+          key: dbw-replay-key
+          body: {sql: "insert into items values (1, 'one')", write: true}
+          expect: {status: 202, json: [{path: data.id, equals: '${replay_op}'}], operation: [{path: status, equals: succeeded}]}
+    expect:
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: channel, equals: 'private-orbit'}, {path: data.id, equals: '${replay_op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${replay_op}'}, {path: data.id, equals: '${replay_op}'}, {path: data.data.status, equals: succeeded}]}
+      - database_write_journal: {operation: '${replay_op}', wait: done}
+      - api:
+          method: POST
+          path: database-connections/dbw-replay/query
+          body: {sql: 'select id from items'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1'}]}]}
+
+  - id: cancel-before-send
+    batch: database
+    covers: [cancel, unsent, no-effect]
+    summary: A cancellation while the managed container inspect is held settles the unsent write without touching its database.
+    setup:
+      - use: {fixture: managed, slug: dbw-cancel}
+      - use: {fixture: write, slug: dbw-cancel, sql: 'create table items (id integer primary key, name text)'}
+      # Fault input: hold the executor so the container inspection cannot finish before cancellation.
+      - service: {on: app-dev, name: orbit-executor.service, state: pause}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-cancel/query
+          key: dbw-cancel-key
+          body: {sql: "insert into items values (1, 'blocked')", write: true}
+          expect: {status: 202}
+          save: {data.id: cancel_op}
+      - api: {method: POST, path: 'operations/${cancel_op}/cancel', body: {}, expect: {status: 200}}
+      - service: {on: app-dev, name: orbit-executor.service, state: resume}
+      - api:
+          method: POST
+          path: database-connections/dbw-cancel/query
+          key: dbw-cancel-key
+          body: {sql: "insert into items values (1, 'blocked')", write: true}
+          expect: {status: 202, json: [{path: data.id, equals: '${cancel_op}'}], operation: [{path: status, equals: cancelled}]}
+    expect:
+      - database_write_journal: {operation: '${cancel_op}', wait: absent}
+      - api:
+          method: POST
+          path: database-connections/dbw-cancel/query
+          body: {sql: 'select id from items'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: []}]}
+
+  - id: outcome-unknown
+    batch: database
+    covers: [executor-crash, outcome-unknown, replay]
+    summary: An executor restarted with an open journal claim reports an unknown outcome and never runs the SQL under a new identity.
+    setup:
+      - use: {fixture: sqlite-with-table, slug: dbw-unknown}
+      # Fault inputs: an outside lock holds the statement until the executor is killed after its journal claim.
+      - database_write_sqlite_lock: {path: /home/orbit/write-proof/dbw-unknown.sqlite, state: acquire}
+      - service: {on: app-dev, name: orbit-executor.service, state: active}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-unknown/query
+          key: dbw-unknown-key
+          body: {sql: "insert into items values (1, 'uncertain')", write: true}
+          expect: {status: 202}
+          save: {data.id: unknown_op}
+      - database_write_journal: {operation: '${unknown_op}', wait: open, interrupt: true}
+      - database_write_sqlite_lock: {path: /home/orbit/write-proof/dbw-unknown.sqlite, state: release}
+      - api:
+          method: POST
+          path: database-connections/dbw-unknown/query
+          key: dbw-unknown-key
+          body: {sql: "insert into items values (1, 'uncertain')", write: true}
+          expect:
+            status: 202
+            json: [{path: data.id, equals: '${unknown_op}'}]
+            operation: [{path: status, equals: failed}, {path: error_code, equals: database.write_outcome_unknown}]
+    expect:
+      - database_write_journal: {operation: '${unknown_op}', wait: done}
+      - api:
+          method: POST
+          path: database-connections/dbw-unknown/query
+          body: {sql: 'select id from items'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: []}]}

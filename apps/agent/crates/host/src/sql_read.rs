@@ -54,23 +54,23 @@ enum Mode {
 /// A registered external server: its host (a DNS name or an IP literal), port and the connection's user.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
-struct External {
-    host: String,
-    port: u16,
-    user: String,
+pub(crate) struct External {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) user: String,
 }
 
 /// A SQLite connection's file on this Node and the account that owns it; the helper reads it as that account.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
-struct File {
-    path: String,
-    owner: String,
+pub(crate) struct File {
+    pub(crate) path: String,
+    pub(crate) owner: String,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum ReadDriver {
+pub(crate) enum ReadDriver {
     Pgsql,
     Mysql,
     Sqlite,
@@ -101,16 +101,16 @@ struct ReadInput {
 /// that the Gateway never stores in the clear.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Login {
+pub(crate) struct Login {
     /// Empty for a SQLite file, which has no login.
     #[serde(default)]
     password: String,
     #[serde(default)]
-    sql: Option<String>,
+    pub(crate) sql: Option<String>,
 }
 
 impl Login {
-    fn password(&self) -> &str {
+    pub(crate) fn password(&self) -> &str {
         &self.password
     }
 }
@@ -260,19 +260,19 @@ fn sqlite(input: &ReadInput, login: &Login) -> Result<Value, Failure> {
 }
 
 /// Where a read logs in: the exact run's published endpoint, or an external server.
-struct Server<'a> {
-    host: String,
-    port: u16,
-    user: &'a str,
+pub(crate) struct Server<'a> {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) user: &'a str,
     /// An external server gets the clients' TLS default (preferred); a managed MySQL run needs TLS for its first login.
-    external: bool,
+    pub(crate) external: bool,
 }
 
 /// The time an external read may take, from its connect to its rollback: the statement limit and the login around it.
 const EXTERNAL_BUDGET: Duration = Duration::from_secs(40);
 
 /// An external server's host is a DNS name or an IP literal, its port is not 0, and the user is one login name.
-fn validate_external(external: &External) -> Result<(), Failure> {
+pub(crate) fn validate_external(external: &External) -> Result<(), Failure> {
     let host = external.host.trim_start_matches('[').trim_end_matches(']');
     let name = !host.is_empty()
         && host.len() <= 253
@@ -402,13 +402,8 @@ fn columns(driver: Driver, table: Option<&str>) -> String {
     }
 }
 
-async fn pg_read(
-    server: &Server<'_>,
-    password: &str,
-    database: &str,
-    statement: &str,
-) -> Result<Answer, Failure> {
-    let mut connection = PgConnectOptions::new()
+pub(crate) fn pg_options(server: &Server<'_>, password: &str, database: &str) -> PgConnectOptions {
+    PgConnectOptions::new()
         .host(server.host.trim_start_matches('[').trim_end_matches(']'))
         .port(server.port)
         .username(server.user)
@@ -420,6 +415,39 @@ async fn pg_read(
             ("idle_in_transaction_session_timeout", "30000"),
         ])
         .disable_statement_logging()
+}
+
+pub(crate) fn my_options(
+    server: &Server<'_>,
+    password: &str,
+    database: &str,
+) -> MySqlConnectOptions {
+    // MySQL 8.4 needs TLS for a first caching_sha2_password login; the server's own certificate is not verified. An external
+    // server gets the mysql client's default: TLS when the server offers it.
+    MySqlConnectOptions::new()
+        .host(server.host.trim_start_matches('[').trim_end_matches(']'))
+        .port(server.port)
+        .username(server.user)
+        .password(password)
+        .database(database)
+        .ssl_mode(if server.external {
+            MySqlSslMode::Preferred
+        } else {
+            MySqlSslMode::Required
+        })
+        // The server's own session defaults, as the mysql client had them: `||` keeps its meaning and times their zone.
+        .pipes_as_concat(false)
+        .timezone(None)
+        .disable_statement_logging()
+}
+
+async fn pg_read(
+    server: &Server<'_>,
+    password: &str,
+    database: &str,
+    statement: &str,
+) -> Result<Answer, Failure> {
+    let mut connection = pg_options(server, password, database)
         .connect()
         .await
         .map_err(|_| connect_failed())?;
@@ -497,23 +525,7 @@ async fn my_read(
     database: &str,
     statement: &str,
 ) -> Result<Answer, Failure> {
-    // MySQL 8.4 needs TLS for a first caching_sha2_password login; the server's own certificate is not verified. An external
-    // server gets the mysql client's default: TLS when the server offers it.
-    let mut connection = MySqlConnectOptions::new()
-        .host(server.host.trim_start_matches('[').trim_end_matches(']'))
-        .port(server.port)
-        .username(server.user)
-        .password(password)
-        .database(database)
-        .ssl_mode(if server.external {
-            MySqlSslMode::Preferred
-        } else {
-            MySqlSslMode::Required
-        })
-        // The server's own session defaults, as the mysql client had them: `||` keeps its meaning and times their zone.
-        .pipes_as_concat(false)
-        .timezone(None)
-        .disable_statement_logging()
+    let mut connection = my_options(server, password, database)
         .connect()
         .await
         .map_err(|_| connect_failed())?;
@@ -569,11 +581,11 @@ pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn query_failed() -> Failure {
+pub(crate) fn query_failed() -> Failure {
     Failure::new("database.query_failed", "the database read failed")
 }
 
-fn connect_failed() -> Failure {
+pub(crate) fn connect_failed() -> Failure {
     Failure::new("database.connect_failed", "the database login failed")
 }
 
