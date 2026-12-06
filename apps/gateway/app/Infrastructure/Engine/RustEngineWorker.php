@@ -52,6 +52,7 @@ final readonly class RustEngineWorker
             || (self::owns($operation) && in_array($operation->kind, [
                 'firewall.allow', 'firewall.deny', 'firewall.remove',
                 'route.create', 'route.update', 'route.destroy', 'route.caddy_converge', 'route.target_set',
+                'analytics.disable',
             ], true)));
     }
 

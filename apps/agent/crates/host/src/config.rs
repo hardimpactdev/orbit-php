@@ -227,7 +227,13 @@ pub fn config_apply(system: &impl System, input: &serde_json::Value) -> Result<u
     validate(&input)?;
     let mut desired = Vec::new();
     for file in &input.files {
-        desired.push((file, file.content.bytes(system)?, file.owner.ids(system, "config.write_failed")?));
+        let resolve = |error| Failure::new("config.write_failed", error);
+        let ids = Ids {
+            uid: system.config_user(&file.owner.user).map_err(resolve)?,
+            gid: system.config_group(&file.owner.group).map_err(resolve)?,
+            mode: crate::mode(&file.owner.mode).ok_or_else(|| invalid("config owner mode"))?,
+        };
+        desired.push((file, file.content.bytes(system)?, ids));
     }
     // The same check through links: a folder reached by two names holds the same files.
     let mut places: Vec<PathBuf> = input.files.iter().map(|file| system.path(&file.path))
@@ -308,7 +314,7 @@ pub fn config_apply(system: &impl System, input: &serde_json::Value) -> Result<u
     }
     for validator in &input.validators {
         if let Some(argv) = validator.argv() {
-            if let Err(detail) = system.run(60, &argv) {
+            if let Err(detail) = system.run_config_validation(&argv) {
                 return Err(undo("config.validate_failed", detail, &replaced));
             }
         }
@@ -1042,4 +1048,31 @@ fn validate(input: &Input) -> Result<(), Failure> {
         return Err(invalid("units"));
     }
     Ok(())
+}
+
+pub(crate) fn run_validator(arguments: &[String]) -> Result<String, String> {
+    let words: Vec<_> = arguments.iter().map(String::as_str).collect();
+    let mut command = match words.as_slice() {
+        ["/usr/sbin/runuser", "-u", name, "--", "/usr/bin/caddy", flags @ ..] => {
+            let account = crate::account::native_passwd(name).map_err(|error| error.to_string())?
+                .ok_or_else(|| "Caddy validator account is missing".to_owned())?;
+            let mut command = tokio::process::Command::new("/usr/bin/caddy");
+            command.args(flags).uid(account.uid).gid(account.gid).env("HOME", account.home);
+            command
+        }
+        [program, flags @ ..] => {
+            let mut command = tokio::process::Command::new(program);
+            command.args(flags);
+            command
+        }
+        [] => return Err("missing configuration validator".into()),
+    };
+    command.kill_on_drop(true);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
+    runtime.block_on(async {
+        let output = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())
+            .await.map_err(|_| "the configuration validator outlasted its limit".to_owned())?
+            .map_err(|error| error.to_string())?;
+        finish_output(&output)
+    })
 }

@@ -90,7 +90,7 @@ fn listener_rpc(request: &Request) -> bool {
         Method::GET => request.uri().path() == "/engine/local-plans",
         Method::POST => matches!(
             request.uri().path(),
-            "/engine/bus" | "/engine/analytics-disable" | crate::credential_admission::PATH
+            "/engine/bus" | crate::credential_admission::PATH
         ),
         _ => false,
     }
@@ -379,6 +379,13 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
         );
     let public_database_connection = std::env::var_os("ORBIT_RUST_LISTEN_SOCKET").is_some()
         && public_database_connection_write(request.method(), path);
+    let public_analytics_disable = request.method() == laravel::axum::http::Method::DELETE
+        && request
+            .uri()
+            .path()
+            .strip_prefix("/api/v1/instances/")
+            .and_then(|path| path.strip_suffix("/analytics"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
     let public_analytics_metrics = request.method() == laravel::axum::http::Method::POST
         && matches!(
             path,
@@ -439,6 +446,7 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
     if !public_write
         && !public_websocket
         && !public_analytics_metrics
+        && !public_analytics_disable
         && !public_conn_held_session
         && !public_conn_cancel
         && !public_conn_launch

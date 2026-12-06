@@ -375,7 +375,10 @@ impl Entry {
     }
 
     pub(crate) fn open(system: &impl System, path: &str) -> io::Result<Self> {
-        let path = system.path(path);
+        Self::open_at_path(&system.path(path))
+    }
+
+    pub(crate) fn open_at_path(path: &Path) -> io::Result<Self> {
         let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
         let leaf = path.file_name().ok_or(ErrorKind::InvalidInput)?;
         let folder = File::from(openat2(

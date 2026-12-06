@@ -307,6 +307,7 @@ impl Run for Families {
             Action::TcpListenRead => host(order, orbit_executor_host::tcp_listen_read, json),
             Action::TcpSendQueueRead => host(order, orbit_executor_host::tcp_send_queue_read, json),
             Action::TlsEnsureCsr => route(order, orbit_executor_route::ensure_csr, output),
+            Action::TlsLeafRetire => host(order, orbit_executor_host::tls_leaf_retire, applied),
             Action::UfwEnsureRule => ufw(order),
             Action::UfwRuleList => ufw_list(order),
             Action::UserTtyRead => host(order, orbit_executor_host::user_tty_read, json),

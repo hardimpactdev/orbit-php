@@ -101,6 +101,16 @@ With `vault` enabled in `ORBIT_RUST_FAMILIES`, the public Vault routes admit set
 
 A step that takes its input or expectation from an earlier step (`input_from`, `expect_from`) waits while that step is pending or sent. Once the earlier step has finished without the value, the dependent step fails with one of the two codes above. The run then stops through its normal failure and cleanup path, and the Operation fails.
 
+## analytics.disable
+
+The public Rust listener checks access to the Instance's owning Node and forwards the request to the private worker. The worker rechecks access and returns any authorized keyed replay before planning a new withdrawal. It snapshots tracking Route identities and placements, checks live executor capabilities and takes the Instance analytics fence plus the publication holds in one transaction. With an empty inventory it detaches the binding in the same transaction.
+
+For a withdrawal, the engine uses signed reads to guard whole private DNS and Caddy files. A live file must match the rendered preimage, the desired digest, or trusted evidence for that Node and artifact. Earlier failed Analytics Operations supply evidence only when all their admitted tracking Routes are among this withdrawal's Routes. The engine saves each confirmed write digest in Operation state. A missing receipt leaves the step and publication holds open for recovery.
+
+DNS withdrawal runs before Caddy. After verifying the written DNS files, the Gateway queries each affected VPN resolver for the removed explicit records outside private suffixes and for the expected address of a retained private name. A forwarded refusal with zero answers counts as absence only if that resolver passes the retained-name check.
+
+Each Caddy write waits for its reload and checks the live configuration before the Node can retire a leaf scope. The final transaction rechecks placement and deletes only the admitted tracking Routes and binding. A failed operation retains the records and confirmed artifacts for a later request. Drain running Swamp disable Operations before installing the cutover.
+
 ## analytics.update
 
 `analytics.update` runs on the executor with no Swamp path. Rust admission takes the `process:<id>` fence. It refuses with `409 analytics.executor_unavailable`, before anything is recorded, when the analytics Node has no enrolled database recipient or does not report the docker actions it needs.
@@ -1106,7 +1116,7 @@ Add a family to `ORBIT_RUST_FAMILIES` to select the Rust HTTP listener for suppo
 
 For `firewall`, only the public allow, deny and remove POST routes pass through the Unix socket. PHP forwards the request with the original caller's WireGuard address in `X-Orbit-Ingress-Peer`, replacing any client copy. Rust uses the header only on the private listener and performs peer and directed Node access checks, validation, keyed replay and Activity recording.
 
-With direct broadcasting off, PHP’s engine subscriber relays the committed `activity.created` and `activity.updated` notices on `private-orbit`. Rust stages those notices for each command its module declares with `activity_command!` (`activity_hooks` in `firewall_notices.rs`): today the firewall writes, `database:create`, `database:destroy`, `database:import`, the three WebSocket app writes, `websocket:sync`, `vault:setup`, `analytics:update`, `metrics:credentials:reset` and `conn:environment:renew`. PHP serves firewall lists and public Operation reads. PHP also adds `X-Orbit-Cli-Version` to eligible firewall write responses using its cached desired fleet state. A capability lookup that times out or disconnects selects the same Swamp plan as a missing capability report.
+With direct broadcasting off, PHP’s engine subscriber relays the committed `activity.created` and `activity.updated` notices on `private-orbit`. Rust stages those notices for each command its module declares with `activity_command!` (`activity_hooks` in `firewall_notices.rs`): today the firewall writes, `database:create`, `database:destroy`, `database:import`, the three WebSocket app writes, `websocket:sync`, `vault:setup`, `analytics:update`, `instance:analytics:disable`, `metrics:credentials:reset` and `conn:environment:renew`. PHP serves firewall lists and public Operation reads. PHP also adds `X-Orbit-Cli-Version` to eligible firewall write responses using its cached desired fleet state. A capability lookup that times out or disconnects selects the same Swamp plan as a missing capability report.
 
 The subscriber publishes each notice's `orbit` event to the machine bus (NATS `EVENTS`) once, in id order, whatever Reverb does. It deletes a notice only after the serving Reverb also took it. A refused broadcast stays and is sent again, after the notices before it, so an Operation's events keep their order on Reverb. After a refusal only Reverb rests, for 10 seconds; the bus keeps receiving later notices.
 

@@ -36,7 +36,12 @@ final readonly class RouteCaddySiteSource implements NodeCaddySiteSource
 
     public function sites(Node $node): array
     {
-        return $this->fromSites($this->repository->forNode($node));
+        $sites = $this->repository->forNode($node);
+        $addresses = $sites->map(static fn (DevelopmentSite $site): string => $site->addressKey());
+        $confirmed = $this->repository->confirmedTrackingCaddySites($node)
+            ->reject(static fn (DevelopmentSite $site): bool => $addresses->containsStrict($site->addressKey()));
+
+        return $this->fromSites($sites->concat($confirmed));
     }
 
     /**

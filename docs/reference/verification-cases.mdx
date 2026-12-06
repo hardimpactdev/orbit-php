@@ -194,6 +194,10 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
+| `analytics_disable_access` | `act` | Grant and revoke access through the API. A peer can detach the Instance while granted and cannot replay after revocation. |
+| `analytics_disable_facts` | `setup`, `expect` | Read the tracking host and leaf on serving Nodes, VPN records and catalog format, stored ownership and provider site. |
+| `analytics_disable_input` | `setup` | Use product enable and converge for published artifacts, including the canonical DNS catalog from role convergence. Label bindings from older runs, failed publications, previous placements and foreign files as inputs. |
+| `analytics_disable_receipt` | `act` | Hold the Caddy write until dispatch. Pause engine receipt delivery and the engine, release the write, drop only its applied receipt, then resume both. The busy and drift cases use the same write boundary. |
 | `analytics_fixture` | `setup` | The analytics role on the Node `on` through product APIs, as an operator assigns it ([analytics](/reference/analytics)): the `database` role, the `plausible-db` owner connection on proof-pgsql, a ClickHouse Process and then the analytics role. Runs alone. |
 | `plausible_facts` | `setup`, `expect` | Read what the analytics Node `on` runs (`docker inspect` and one GET of the health URL): the `plausible` container, a parked `-previous` one, leftover one-shot containers and the health status. `save` binds paths; `expect` checks them. No environment value is read. |
 | `plausible_fault` | `setup`, `act`, `expect` | Labelled case inputs on the analytics Node `on` (`do`): `park_main` (an interrupted earlier update), `stop_clickhouse` and `start_clickhouse` (health fails while the container runs), and `plant_migrate`. Runs alone. |
@@ -465,3 +469,15 @@ Each batch's setup gives the three nested Nodes that delivery before any case st
 ### Opt into merge-base replay
 
 Set `fails_on_base: true` on a new or changed case that proves behavior absent from the merge base. When replay runs (`runner.py replay`), every eligible flagged case must fail on the merge base with cause `assertion`; a passing or unrun result fails the proof with `CASE@merge-base`. The proof job does not replay yet, so `fails_on_base` currently acts as case metadata ([old paths](/reference/old-paths#the-task-vm-proof-run)).
+
+### Analytics disable
+
+The `instance:analytics:disable` job uses the standalone runner and the real Plausible role from `analytics_fixture`.
+
+| Fixture or input | What the job checks |
+| --- | --- |
+| Real tracking site | Product enable issues the leaf and publishes the tracking host. Disable withdraws its files and records while its Plausible site stays. |
+| Earlier publication failure | A failed enable's confirmed Caddy revision stays in the shared snapshot. An ordinary sibling Route can publish before disable. |
+| Private, public and transitioning placements | The Router, a separate Ingress and the VPN retain only the sibling configuration. The recorded transition participates even after its older site has left. |
+| Receipt lost after Caddy applies | The test waits for the signed write behind the Caddy lock, drops its receipt after application and checks that retry holds the publication and verifies the live file. |
+| Foreign revision and changed placement | The foreign Caddyfile blocks publication. Placement drift leaves the Route, binding and leaf intact. |

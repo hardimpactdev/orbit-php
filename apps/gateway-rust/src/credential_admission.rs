@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use crate::activity_http::{self, Answer};
 use crate::families::conn_tasks::conn::public::relay::Deadline;
 use crate::families::core_ops::vault_public;
-use crate::families::core_ops::{analytics_http, analytics_update, metrics_credential_admission};
+use crate::families::core_ops::{
+    analytics_disable, analytics_http, analytics_update, metrics_credential_admission,
+};
 use crate::families::database::{
     public_create, public_destroy, public_server_create, public_sql, public_update, server_close,
     server_create, user_create,
@@ -50,6 +52,9 @@ pub(crate) struct Replay {
 pub(crate) enum Operation {
     AnalyticsUpdate {
         version: String,
+    },
+    AnalyticsDisable {
+        instance: i64,
     },
     MetricsCredentialReset {},
     CaddyContributions {
@@ -133,6 +138,7 @@ async fn request_worker(request: &Request) -> Option<reqwest::Response> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(match &request.operation {
+            Operation::AnalyticsDisable { .. } => Duration::from_secs(12),
             Operation::ProjectMergeEvidence { .. } => Duration::from_secs(120),
             Operation::ConnAliasCreate { deadline, .. }
             | Operation::ConnAliasDestroy { deadline, .. }
@@ -247,6 +253,16 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                 analytics_update::admit(&version, &request.request_id, request.replay).await
             }
             Operation::AnalyticsUpdate { .. } => Ok(invalid()),
+            Operation::AnalyticsDisable { instance } if instance > 0 => {
+                analytics_disable::commit(
+                    &request.request_id,
+                    request.caller,
+                    request.replay,
+                    instance,
+                )
+                .await
+            }
+            Operation::AnalyticsDisable { .. } => Ok(invalid()),
             Operation::MetricsCredentialReset {} => {
                 metrics_credential_admission::commit(&request.request_id, request.replay).await
             }

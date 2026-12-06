@@ -13,7 +13,7 @@ use App\Models\Node;
 use App\Support\ValidatedData;
 
 /**
- * The analytics.enable and analytics.disable step inputs (flow-tighten rule 22): each Node's whole lasting Caddyfile,
+ * The analytics.enable step inputs (flow-tighten rule 22): each Node's whole lasting Caddyfile,
  * the tracking leaves, the old scopes to remove and the private DNS records, as route:create's children read them.
  */
 final readonly class AnalyticsTrackingSteps

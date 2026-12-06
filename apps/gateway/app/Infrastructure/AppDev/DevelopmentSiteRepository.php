@@ -35,6 +35,7 @@ use App\Models\RouteTarget;
 use App\Models\WebSocketAppTarget;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 final readonly class DevelopmentSiteRepository
 {
@@ -53,6 +54,21 @@ final readonly class DevelopmentSiteRepository
     public function forNode(Node $node): Collection
     {
         return app(RoutePublicationSites::class)->current()?->where('nodeId', $node->id)->values() ?? $this->sites($node);
+    }
+
+    /** @return Collection<int, DevelopmentSite> */
+    public function confirmedTrackingCaddySites(Node $node): Collection
+    {
+        $routes = Route::query()
+            ->whereIn('id', DB::table('analytics_confirmed_caddy')->select('route_id')->where('node_id', $node->id))
+            ->where('sites_published', false)->where('status', '!=', RouteStatus::Retiring)
+            ->orderBy('id')->get();
+
+        return $routes->flatMap(function (Route $route) use ($node): array {
+            $route->sites_published = true;
+
+            return array_values(array_filter($this->routeSites($route), static fn (DevelopmentSite $site): bool => $site->nodeId === $node->id));
+        });
     }
 
     /** Resource paths for preparing an admitted workload, before its site is published. */

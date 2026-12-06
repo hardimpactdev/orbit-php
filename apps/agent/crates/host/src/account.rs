@@ -226,3 +226,49 @@ fn only_line(out: &str) -> Option<&str> {
     let line = out.strip_suffix('\n').unwrap_or(out);
     (!line.is_empty() && !line.contains('\n')).then_some(line)
 }
+
+/// Resolve a local account with the host's libc, without exposing passwd data to a child.
+pub(crate) fn native_passwd(name: &str) -> std::io::Result<Option<Passwd>> {
+    use std::{ffi::{CStr, CString}, io, mem::MaybeUninit, ptr};
+
+    let name = CString::new(name)?;
+    let mut buffer = vec![0_u8; 16_384];
+    let mut result = ptr::null_mut();
+    let mut entry = MaybeUninit::<libc::passwd>::uninit();
+    // SAFETY: libc owns no output storage. Its pointers refer to buffer until we copy them below.
+    let code = unsafe {
+        libc::getpwnam_r(name.as_ptr(), entry.as_mut_ptr(), buffer.as_mut_ptr().cast(), buffer.len(), &raw mut result)
+    };
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    if result.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: A non-null result on success has initialized the record and its C strings.
+    let entry = unsafe { entry.assume_init() };
+    let string = |value| {
+        // SAFETY: These passwd fields are NUL-terminated per getpwnam_r.
+        unsafe { CStr::from_ptr(value) }.to_str().map(str::to_owned).map_err(io::Error::other)
+    };
+    Ok(Some(Passwd { user: string(entry.pw_name)?, uid: entry.pw_uid, gid: entry.pw_gid,
+        home: string(entry.pw_dir)?, shell: string(entry.pw_shell)? }))
+}
+
+pub(crate) fn native_gid(name: &str) -> std::io::Result<Option<u32>> {
+    use std::{ffi::CString, io, mem::MaybeUninit, ptr};
+
+    let name = CString::new(name)?;
+    let mut buffer = vec![0_u8; 16_384];
+    let mut result = ptr::null_mut();
+    let mut entry = MaybeUninit::<libc::group>::uninit();
+    // SAFETY: libc writes the record and uses buffer for its variable-length fields.
+    let code = unsafe {
+        libc::getgrnam_r(name.as_ptr(), entry.as_mut_ptr(), buffer.as_mut_ptr().cast(), buffer.len(), &raw mut result)
+    };
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    // SAFETY: A non-null result on success has initialized the record.
+    Ok((!result.is_null()).then(|| unsafe { entry.assume_init() }.gr_gid))
+}

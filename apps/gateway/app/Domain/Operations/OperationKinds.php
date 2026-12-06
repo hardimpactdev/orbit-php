@@ -31,6 +31,7 @@ final readonly class OperationKinds
         'instance.fleet' => ['executor' => 'gateway'],
         'instance.finalize' => ['executor' => 'gateway'],
         'metrics.credentials_reset' => ['executor' => 'gateway'],
+        'analytics.disable' => ['executor' => 'gateway'],
         'tasks.cancel' => ['executor' => 'gateway'],
         'tasks.maintenance_finish' => ['executor' => 'gateway'],
         'database.read' => ['executor' => 'gateway'],
