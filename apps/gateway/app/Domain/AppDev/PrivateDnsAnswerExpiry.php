@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Domain\AppDev;
 
-use App\Infrastructure\Processes\CommandDeadline;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Sleep;
@@ -29,7 +28,7 @@ final readonly class PrivateDnsAnswerExpiry
 
     public function wait(): void
     {
-        $this->waitFor(self::WithdrawalGraceSeconds);
+        Sleep::for(self::WithdrawalGraceSeconds)->seconds();
     }
 
     /** The whole seconds of the grace period left after a name moved at `$movedAt`. */
@@ -52,17 +51,7 @@ final readonly class PrivateDnsAnswerExpiry
         );
 
         if ($remaining > 0) {
-            $this->waitFor($remaining);
+            Sleep::for($remaining)->seconds();
         }
-    }
-
-    private function waitFor(int $seconds): void
-    {
-        $deadline = app(CommandDeadline::class);
-        if ($deadline->isBounded() && $deadline->cap((float) $seconds) < $seconds) {
-            throw $deadline->exceeded();
-        }
-
-        Sleep::for($seconds)->seconds();
     }
 }

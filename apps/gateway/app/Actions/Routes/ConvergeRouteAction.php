@@ -12,6 +12,7 @@ use App\Domain\Instances\Environment\InstanceEnvironmentRouteDomain;
 use App\Domain\Instances\Environment\InstanceRouteEnvironmentSynchronizer;
 use App\Domain\Instances\InstanceSourceProfileGuard;
 use App\Domain\Instances\InstanceState;
+use App\Domain\Routes\BoundedRouteDnsGrace;
 use App\Domain\Routes\RouteDomain;
 use App\Domain\Routes\RouteDomainProjector;
 use App\Domain\Routes\RoutePlacement;
@@ -31,6 +32,7 @@ use App\Models\Instance;
 use App\Models\Route;
 use App\Models\RouteRemovalResidue;
 use App\Models\RouteTarget;
+use Carbon\CarbonInterface;
 use Closure;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -82,7 +84,7 @@ final readonly class ConvergeRouteAction
                 return Route::query()->with('targets')->findOrFail($pending->routeId);
             }
 
-            $this->dnsAnswers->waitAfter(Route::query()->find($pending->routeId)?->transition_dns_moved_at);
+            $this->waitForDnsGrace(Route::query()->find($pending->routeId)?->transition_dns_moved_at);
 
             $failure = $pending->failure;
             if ($failure instanceof Throwable) {
@@ -120,7 +122,7 @@ final readonly class ConvergeRouteAction
             return;
         }
 
-        $this->dnsAnswers->waitAfter(...$pending->map(static fn (Route $route) => $route->transition_dns_moved_at)->all());
+        $this->waitForDnsGrace(...$pending->map(static fn (Route $route) => $route->transition_dns_moved_at)->all());
 
         foreach ($pending as $route) {
             $this->owned($this->targetIds($route), fn (): ?Route => $this->completePlacementOwned($route->id));
@@ -169,6 +171,18 @@ final readonly class ConvergeRouteAction
             message: 'The Route already has another domain change in progress.',
             status: 409,
         );
+    }
+
+    private function waitForDnsGrace(?CarbonInterface ...$movedAt): void
+    {
+        $deadline = app(CommandDeadline::class);
+        if ($deadline->isBounded()) {
+            new BoundedRouteDnsGrace($this->dnsAnswers, $deadline)->waitAfter(...$movedAt);
+
+            return;
+        }
+
+        $this->dnsAnswers->waitAfter(...$movedAt);
     }
 
     private function assertNativeAnalytics(Route $route): void

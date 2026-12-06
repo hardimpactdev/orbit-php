@@ -6,6 +6,7 @@ use App\Domain\AppDev\ClusterRouterDnsSelectionReconciler;
 use App\Domain\AppDev\PrivateDnsAnswerExpiry;
 use App\Domain\Clusters\ClusterState;
 use App\Domain\Firewall\RouterLanIngressReconciler;
+use App\Domain\Routes\BoundedRouteDnsGrace;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Processes\CommandDeadline;
 use App\Models\Cluster;
@@ -92,12 +93,13 @@ it('keeps the existing Router requirement and refuses before publication', funct
 
 it('preserves the full grace when it exceeds this attempt and uses the saved move on retry', function (): void {
     Sleep::fake();
+    $grace = new BoundedRouteDnsGrace(new PrivateDnsAnswerExpiry, $this->deadline);
     $movedAt = Carbon::now()->subSeconds(5);
     $end = $this->deadline->startBoundedRequest(45, 8);
     $this->clock->now += 30.0;
 
     try {
-        expect(fn () => (new PrivateDnsAnswerExpiry)->waitAfter($movedAt))
+        expect(fn () => $grace->waitAfter($movedAt))
             ->toThrow(ResourceOperationException::class, 'command deadline was exceeded');
         Sleep::assertNeverSlept();
     } finally {
@@ -106,7 +108,7 @@ it('preserves the full grace when it exceeds this attempt and uses the saved mov
 
     $end = $this->deadline->startBoundedRequest(45, 8);
     try {
-        (new PrivateDnsAnswerExpiry)->waitAfter($movedAt);
+        $grace->waitAfter($movedAt);
         Sleep::assertSlept(fn ($duration): bool => $duration->totalSeconds >= 25 && $duration->totalSeconds <= 26);
     } finally {
         $end();

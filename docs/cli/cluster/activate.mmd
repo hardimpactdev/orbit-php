@@ -9,26 +9,26 @@ sequenceDiagram
   %% lane D icon=server pill=target tone=purple
   participant C as Caller<br/>CLI · MCP · HTTP
   participant G as Gateway<br/>Laravel API
-  participant N as Router and workload Nodes
+  participant N as Router · workload
   participant D as VPN Node<br/>private DNS
   C->>G: Activate Cluster
-  Note over G: 45 s work + 8 s cleanup + 2 s response
-  G->>G: Lock Cluster and preflight Routes
+  Note over G: 45 s work · 8 s cleanup<br/>2 s for response
+  G->>G: Lock Cluster<br/>Check Routes
   G->>N: Expand Router LAN ingress
-  G->>D: Publish private DNS selection
+  G->>D: Publish DNS selection
   loop Each affected Route
     G->>G: Commit Route checkpoints
-    G->>N: Publish and verify current Caddy intent
-    G->>D: Move private DNS and save the time
+    G->>N: Publish Caddy<br/>Verify live sites
+    G->>D: Move DNS<br/>Save move time
   end
   alt Route convergence and grace complete
-    G->>N: Withdraw old Route placements
+    G->>N: Withdraw old Routes
     G->>G: Record Cluster active
     G->>D: Prune obsolete selection
     G->>N: Prune obsolete Orbit rules
     G-->>C: 200 OK, Cluster
   else Request budget reached
-    G-->>C: 504 cluster.activation_timeout
-    Note over N,D: Keep old placements serving through DNS grace
-    C->>G: Repeat activation from current state
+    G-->>C: 504<br/>Activation timeout
+    Note over N,D: Old placements serve<br/>through DNS grace
+    C->>G: Repeat activation
   end

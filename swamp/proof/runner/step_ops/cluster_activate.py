@@ -3,9 +3,9 @@
 import ipaddress
 import json
 import shlex
-import time
 
 import registry
+from clone_lifecycle import wait_for
 from steps import SHIM_DIR, Infra, fleet_module, install_shim, remove_shim, ufw_rows
 
 ROUTER = 'app-prod'
@@ -230,12 +230,13 @@ def cluster_activation_caddy_timeout(run, _args):
         signal_publication_workers(run.fleet, 'CONT')
     if failures:
         return failures
-    end = time.monotonic() + 120
-    while time.monotonic() < end:
+    def completed_publication():
         prior = caddy_publications(run, cursor)[0]
         if prior['status'] in ('succeeded', 'failed', 'cancelled', 'interrupted'):
-            break
-        time.sleep(1)
+            return prior
+        return None
+
+    prior = wait_for(completed_publication, 'the restored Caddy Operation did not end', 120, interval=1)
     if prior['status'] != 'succeeded' or not prior['version']:
         return [f'the restored Caddy Operation did not publish: {prior}']
     failures = check_activation(run, activate(run, 'retry'))
