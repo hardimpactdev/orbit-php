@@ -1117,6 +1117,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "file.ensure", &["file.ensure.guest_directory_publish_account"]),
     (5, "file.ensure", &["file.ensure.guest_directory_copy"]),
     (5, "file.ensure", &["file.ensure.link_guard"]),
+    (5, "file.sealed.ensure", &["file.sealed.ensure_guest_tmpfs"]),
     (5, "file.ensure", &["file.ensure.guest_path_guard"]),
     (5, "file.ensure", &["file.ensure.guest_stopped", "file.ensure.guest_link"]),
     (5, "file.ensure", &["file.ensure.account"]),

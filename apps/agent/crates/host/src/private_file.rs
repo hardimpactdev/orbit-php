@@ -68,6 +68,16 @@ impl PrivateReader {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SealedTmpfsFile {
+    at: crate::at::At,
+    path: String,
+    recipient_path: String,
+    owner: crate::at::Ids,
+    sealed: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MatchFile {
     path: String,
     sha256: String,
@@ -271,6 +281,9 @@ fn ssh_fields(mut bytes: &[u8], count: usize) -> bool {
 ///
 /// Invalid input, unavailable recipient, revision conflict or failed I/O.
 pub fn sealed_file_ensure(system: &impl System, input: &serde_json::Value) -> Result<u32, Failure> {
+    if input.get("at").is_some() {
+        return sealed_tmpfs_file(system, object(input)?);
+    }
     let root_ids = private_ids(system);
     let SealedFile {
         path,
@@ -357,6 +370,67 @@ pub fn sealed_file_ensure(system: &impl System, input: &serde_json::Value) -> Re
         MAX_PRIVATE,
         failed,
     )
+}
+
+/// A short-lived credential in a guest's tmpfs. The guest root and the destination folder
+/// are pinned before the box is opened. No plaintext or plaintext digest leaves this action.
+fn sealed_tmpfs_file(system: &impl System, input: SealedTmpfsFile) -> Result<u32, Failure> {
+    use crate::guest::{self, Entry as GuestEntry, Swap};
+
+    const TMPFS: u32 = 0x0102_1994;
+    let failed = || Failure::new("file.sealed_failed", "sealed guest file update failed");
+    let wrong_fs = || Failure::new("file.sealed_not_tmpfs", "the destination folder is not tmpfs");
+    if !input.at.valid() || !bounded(&input.path) || !bounded(&input.recipient_path)
+        || input.owner.uid == 0 || input.owner.uid == u32::MAX || input.owner.gid == u32::MAX
+        || input.owner.mode != "0600" || input.sealed.len() > 1432
+    {
+        return Err(invalid("sealed guest file"));
+    }
+    let (parent, leaf) = guest::split(&input.path).ok_or_else(failed)?;
+    let guest = input.at.guest(system).map_err(|_| failed())?;
+    let folder = guest.folder_across_mounts(parent).map_err(|_| failed())?.ok_or_else(failed)?;
+    if rustix::fs::fstatfs(&folder).map_err(|_| failed())?.f_type != TMPFS as _ {
+        return Err(wrong_fs());
+    }
+    let root = guest.host_ids(crate::Ids { uid: 0, gid: 0, mode: 0o700 }).map_err(|_| failed())?;
+    let metadata = rustix::fs::fstat(&folder).map_err(|_| failed())?;
+    if metadata.st_uid != root.uid || metadata.st_mode & 0o022 != 0 {
+        return Err(conflict());
+    }
+    let recipient = Entry::open(system, &input.recipient_path).map_err(|_| failed())?;
+    let key = snapshot(system, &recipient, RECIPIENT_TEXT + 1).map_err(|_| failed())?.ok_or_else(failed)?;
+    if attributes(&key.meta) != private_ids(system) {
+        return Err(failed());
+    }
+    let key = recipient_secret(&key.bytes).ok_or_else(failed)?;
+    let sealed = STANDARD.decode(input.sealed).map_err(|_| failed())?;
+    let bytes = Zeroizing::new(SecretKey::from(*key).unseal(&sealed).map_err(|_| failed())?);
+    if bytes.is_empty() || bytes.len() > MAX_PRIVATE {
+        return Err(failed());
+    }
+
+    let ids = guest.host_ids(crate::Ids { uid: input.owner.uid, gid: input.owner.gid, mode: 0o600 }).map_err(|_| failed())?;
+    let read = || guest::read_entry(system, &folder, leaf, MAX_PRIVATE).map_err(|_| failed());
+    let owned = |file: &guest::GuestFile| (file.uid, file.gid, file.mode, file.links) == (ids.uid, ids.gid, ids.mode, 1)
+        && file.acl.is_none();
+    let before = match read()? {
+        GuestEntry::Absent => None,
+        GuestEntry::File(file) if owned(&file) && file.bytes == *bytes => {
+            input.at.still(system, &guest).map_err(|_| failed())?;
+            return Ok(0);
+        }
+        GuestEntry::File(file) if owned(&file) => Some(file),
+        _ => return Err(conflict()),
+    };
+    input.at.still(system, &guest).map_err(|_| failed())?;
+    if !matches!(guest::replace_entry(system, &folder, leaf, &bytes, ids, before.as_ref(), MAX_PRIVATE).map_err(|_| failed())?, Swap::Replaced(_)) {
+        return Err(conflict());
+    }
+    input.at.still(system, &guest).map_err(|_| failed())?;
+    if !matches!(read()?, GuestEntry::File(file) if owned(&file) && file.bytes == *bytes) {
+        return Err(conflict());
+    }
+    Ok(1)
 }
 
 /// The recipient's 32 secret bytes, from the raw bytes or their padded standard base64 with at most one
