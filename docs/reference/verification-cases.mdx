@@ -254,7 +254,7 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `sleep_facts` | `setup`, `expect` | Read the live guest UUID, PID, cgroup, marker, timer link and recorded runtime. With an Operation ID, also read ownership, the signed guest, journal counts and measured outcome. With `measured_pid`, check whether the guest froze or stopped at the 32 MiB cutoff. |
 | `mailpit_smtp`, `mailpit_inbox` | `setup`, `expect` | Send a unique message through each guest loopback port and verify arrival in the product-provisioned Mailpit Process. |
 | `mail_guest_plant`, `mail_guest_facts` | `setup`, `act`, `expect` | Plant labelled inputs from older Instances or outside Orbit. Read dotenv metadata, account memberships and unit states. |
-| `mail_file_preserved` | `setup`, `expect` | Compare unrelated dotenv bytes, timestamps, owners, mode and extended attributes before and after the edit. |
+| `mail_file_preserved` | `setup`, `expect` | Compare unrelated dotenv bytes, modification time, owner, mode and extended attributes across the Operation. The executor test checks access time before the refreshed app reads the file. |
 | `mail_guest_listener`, `mail_guest_power_fixture` | `setup`, `act` | Install the labelled competing IPv4 or IPv6 listener, or stop the disposable guest from outside Orbit. |
 | `mail_operation_checkpoint`, `mail_operation_subscribed` | `setup`, `act`, `expect` | Hold open competing work or wait for the private Operation subscription acknowledgment before releasing the held engine. |
 | `mail_guest_refresh_fault`, `mail_operation_facts` | `setup`, `act`, `expect` | Fail a restart after the edit and assert Rust ownership, cache and restart order counts, and the retry outcome. Capture elapsed time for each primitive. |

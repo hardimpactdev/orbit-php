@@ -131,6 +131,7 @@ pub(super) fn plan(
     at: &Value,
     directory: &str,
     refresh: &Value,
+    stock_lxc_drop_in: bool,
     steps: &[StepRow],
 ) -> Result<Refresh, &'static str> {
     let path = format!("{directory}/refresh.json");
@@ -200,7 +201,7 @@ pub(super) fn plan(
     }
 
     if !journal.cache_done {
-        if let Some(next) = account(container, at, steps)? {
+        if let Some(next) = account(container, at, stock_lxc_drop_in, steps)? {
             return Ok(Refresh::Step(next));
         }
         if let Some(next) = refresh_units(
@@ -334,6 +335,7 @@ fn guarded_file(
 fn account(
     container: &Container,
     at: &Value,
+    stock_lxc_drop_in: bool,
     steps: &[StepRow],
 ) -> Result<Option<Next>, &'static str> {
     let Some(unit) = observe(steps, "read-account-unit")? else {
@@ -418,7 +420,7 @@ fn account(
             true,
         )));
     };
-    if !owned_fragment(&effective_unit, UNIT_PATH)
+    if !owned_fragment(&effective_unit, UNIT_PATH, stock_lxc_drop_in)
         || effective_unit["fragment_path"] != UNIT_PATH
         || effective_unit["unit_file_state"] != "disabled"
     {
@@ -431,7 +433,7 @@ fn account(
                 "systemd.unit.ensure",
                 json!({
                     "at":at,"unit":UNIT,"strict":true,"enabled":false,"state":"running","budget_ms":45000,
-                    "expected_identity":{"fragment_path":UNIT_PATH,"drop_in_paths":""},
+                    "expected_identity":{"fragment_path":UNIT_PATH,"drop_in_paths":effective_unit["drop_in_paths"]},
                 }),
                 false,
             )));
@@ -575,7 +577,7 @@ mod tests {
         let at = json!({});
         let refresh = json!({"units":[]});
         let input = expect_step(
-            plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+            plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
             "save-refresh-obligation",
         );
         let marker: Value = serde_json::from_str(steps[0].output.as_deref().unwrap()).unwrap();
@@ -591,7 +593,7 @@ mod tests {
         assert!(replacement.refreshed.is_empty());
         steps.push(observed("save-refresh-obligation", Value::Null));
         let input = expect_step(
-            plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+            plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
             "edit-mailer",
         );
         assert_eq!(input["from_sha256"], replacement.before);
@@ -609,7 +611,7 @@ mod tests {
             let at = json!({});
             let refresh = json!({"units":["previous.service", "active.service"]});
             let input = expect_step(
-                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
                 "mailer-unit-1-read-0",
             );
             assert_eq!(input["unit"], "active.service");
@@ -618,23 +620,23 @@ mod tests {
                 json!({"active_state":"active","invocation_id":"run"}),
             ));
             let input = expect_step(
-                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
                 "mailer-unit-1-restart-0",
             );
             assert_eq!(input["from_invocation"], "run");
             steps.push(observed("mailer-unit-1-restart-0", Value::Null));
             expect_step(
-                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
                 "record-mailer-unit-1",
             );
             steps.push(observed("record-mailer-unit-1", Value::Null));
             expect_step(
-                plan(&container, &at, "/journal", &refresh, &steps).unwrap(),
+                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap(),
                 "clear-refresh-obligation",
             );
             steps.push(observed("clear-refresh-obligation", Value::Null));
             let Refresh::Result(result) =
-                plan(&container, &at, "/journal", &refresh, &steps).unwrap()
+                plan(&container, &at, "/journal", &refresh, false, &steps).unwrap()
             else {
                 panic!("expected the refreshed outcome");
             };

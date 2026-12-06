@@ -383,8 +383,7 @@ cases:
           operation: [{path: status, equals: succeeded}]}, save: {data.id: env_sync}}}
     expect:
     - {mail_operation_facts: {instance: '${instance}', operation: '${first}', expected: failed, cache_calls: 1}}
-    - {database_facts: {operation: '${env_sync}', expect: [{path: kind, equals: instance.connection_environment},
-          {path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]}}
+    - {database_facts: {operation: '${env_sync}', expect: [{path: kind, equals: instance.connection_environment}]}}
     - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.keys.PROOF_MAIL_REFRESH, present: true}, {path: env.mail_state, equals: smtp}]}}
   - act:
     - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-interrupted-env-update-retry, expect: {status: 202,

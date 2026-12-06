@@ -495,8 +495,8 @@ with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NOATIME), 'rb') 
     entry = os.fstat(stream.fileno())
     attrs = {key: hashlib.sha256(os.getxattr(stream.fileno(), key)).hexdigest() for key in os.listxattr(stream.fileno())}
 normalized = re.sub(rb'(?m)^(MAIL_MAILER=["\x27]?)(?:log|smtp)(?=["\x27]?\r?$)', rb'\1__MAIL__', data)
-print(json.dumps([hashlib.sha256(normalized).hexdigest(), stat.S_IMODE(entry.st_mode),
-    entry.st_uid, entry.st_gid, entry.st_atime_ns, entry.st_mtime_ns, attrs]))
+print(json.dumps({'unrelated bytes': hashlib.sha256(normalized).hexdigest(), 'mode': stat.S_IMODE(entry.st_mode),
+    'uid': entry.st_uid, 'gid': entry.st_gid, 'mtime': entry.st_mtime_ns, 'extended attributes': attrs}))
 """
     snapshot = json.loads(guest_command(run, args['instance'], ['python3', '-I', '-c', script]).stdout)
     instance = process_id(args['instance'])
@@ -504,8 +504,12 @@ print(json.dumps([hashlib.sha256(normalized).hexdigest(), stat.S_IMODE(entry.st_
     if args['phase'] == 'before':
         held[instance] = snapshot
     elif args['phase'] == 'after':
-        if snapshot != held.get(instance):
-            return ['the mail update changed unrelated dotenv bytes or metadata']
+        # PHP and other application readers can advance atime after the edit publishes.
+        if instance not in held:
+            raise Infra('mail_file_preserved needs a before snapshot')
+        changed = [key for key, value in snapshot.items() if held[instance][key] != value]
+        if changed:
+            return ['the mail update changed dotenv ' + ', '.join(changed)]
     else:
         raise Infra('mail_file_preserved needs before or after')
     return []

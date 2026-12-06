@@ -14,6 +14,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -216,7 +217,8 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
         return if input.literal_exchange.is_some() { Ok(json!({"status": "left_as_written", "lines": []})) } else { Err(failed()) };
     }
     let folder = guest.folder(parent).map_err(|_| failed())?.ok_or_else(failed)?;
-    let held = hold(system, &guest, &folder, leaf, &input.path).map_err(|_| failed())?;
+    let read_flags = if input.literal_exchange.is_some() { OFlags::NOATIME } else { OFlags::empty() };
+    let held = hold(system, &guest, &folder, leaf, &input.path, read_flags).map_err(|_| failed())?;
     let before = (input.preview || revision.is_some()).then(|| crate::sha256(&held.bytes));
     if revision.is_some_and(|expected| before.as_deref() != Some(expected)) {
         return Err(failed());
@@ -310,7 +312,7 @@ fn dotenv_at(system: &impl System, input: &Input, at: &At) -> Result<u32, Failur
         .folder(parent)
         .map_err(failed)?
         .ok_or_else(|| failed(not_own(&input.path)))?;
-    let held = hold(system, &guest, &folder, leaf, &input.path).map_err(failed)?;
+    let held = hold(system, &guest, &folder, leaf, &input.path, OFlags::empty()).map_err(failed)?;
     let owner = crate::account::user_in(system, at, &input.user)
         .map_err(failed)?
         .ok_or_else(|| failed(not_own(&input.path)))?;
@@ -363,8 +365,9 @@ fn hold(
     folder: &OwnedFd,
     leaf: &str,
     path: &str,
+    read_flags: OFlags,
 ) -> Result<Held, String> {
-    let Some(opened) = opened(folder, leaf)? else {
+    let Some(opened) = crate::guest::open_regular_with_flags(folder, leaf, crate::read::STAGED, read_flags)? else {
         return Err(not_own(path));
     };
     let attributes = attributes(system, opened.file.as_fd())?;

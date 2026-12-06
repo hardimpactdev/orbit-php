@@ -487,6 +487,10 @@ pub(crate) struct Opened {
 ///
 /// The entry cannot be opened, it is not a regular file, it is at least `bound` bytes, or it changes during the read.
 pub(crate) fn open_regular(folder: &OwnedFd, leaf: &str, bound: u64) -> Result<Option<Opened>, String> {
+    open_regular_with_flags(folder, leaf, bound, OFlags::empty())
+}
+
+pub(crate) fn open_regular_with_flags(folder: &OwnedFd, leaf: &str, bound: u64, read_flags: OFlags) -> Result<Option<Opened>, String> {
     let entry = match rustix::fs::openat2(folder, leaf, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty(), WALK) {
         Ok(entry) => entry,
         Err(Errno::NOENT) => return Ok(None),
@@ -505,7 +509,7 @@ pub(crate) fn open_regular(folder: &OwnedFd, leaf: &str, bound: u64) -> Result<O
     // The descriptor's own magic link names exactly the inode just looked at, so it is followed, once.
     let file = rustix::fs::open(
         format!("/proc/self/fd/{}", entry.as_raw_fd()),
-        OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC | read_flags,
         Mode::empty(),
     )
     .map_err(|error| format!("{leaf}: {error}"))?;
