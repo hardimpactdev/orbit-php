@@ -28,7 +28,7 @@ use crate::{
     public_http::{CommandAudit, PublicInput},
 };
 
-const KIND: &str = "database_server.destroy";
+pub(super) const KIND: &str = "database_server.destroy";
 const COMMAND: &str = "database:server:destroy";
 const NOT_OWNED: &str = "database.server_container_not_owned";
 crate::firewall_notices::activity_command!("database:server:destroy");
