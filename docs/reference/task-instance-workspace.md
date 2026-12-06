@@ -1,19 +1,18 @@
 ---
 title: "Task Instance workspace phases"
-description: "The internal workspace contract for task work, base syncing, and checks in an existing container Instance."
+description: "The internal workspace contract for task work and base syncing in an existing container Instance."
 covers:
   - swamp/ansible/task-instance-workspace.yml
   - swamp/ansible/tasks/task-instance-workspace-phase.yml
   - swamp/workflows/workflow-task-instance-workspace.yaml
   - swamp/workflows/workflow-task-copy-base.yaml
-  - swamp/workflows/workflow-task-instance-check.yaml
   - apps/gateway/app/Domain/Tasks/TaskInstanceWorkspace.php
   - swamp/extensions/behaviors/operations/task-instance-workspace/*
 ---
 
 # Task Instance workspace phases
 
-This internal child workflow supplies workspace evidence, base syncing, and branch export for container [task copies](/reference/tasks#task-copy). Its [check phases](#check-phases) execute `tasks.check` for a task group that owns a container Instance workspace ([`task:start`](/cli/task/start#a-task-copy)). These workflows own neither runtime selection nor the Instance lifecycle; [Tasks](/reference/tasks) owns admission and cleanup.
+This internal child workflow supplies workspace evidence, base syncing, and branch export for container [task copies](/reference/tasks#task-copy). These workflows own neither runtime selection nor the Instance lifecycle; [Tasks](/reference/tasks) owns admission and cleanup. `tasks.check` runs on the Node's executor, not here ([Checks and deliverables](/reference/tasks#checks-and-deliverables)).
 
 See the [internal phase chart](https://github.com/hardimpactdev/orbit/blob/main/docs/cli/task/instance-workspace.mmd).
 
@@ -37,32 +36,17 @@ Snapshots use a temporary Git index (capturing unignored untracked files, staged
 
 During [`task:publish`](/reference/tasks#publish-an-external-group), `export` sends the commits after the recorded start to the worker in `worker_bundle`. An empty range returns the checked head and tree without a bundle. In either case, the worker receives the regular `.env` file at `environment_path` for the content check. It also receives the [proposed PR body](/reference/tasks#docs-impact-waivers-in-a-copy) at `.git/orbit/proposed-pr-bodies/task-<id>.md` if it is a regular file of at most 64 KiB. The publish workflow then runs `scan` in the copy.
 
-`task-copy-base` (`base` and `base-cleanup`) is called by both `operation-task-sync-copy` ([`task:sync`](/reference/tasks#bring-main-into-a-copy)) and `task-instance-check` (for handoff checks). `base` is the only phase that receives a Git credential (`ORBIT_GIT_AUTHORIZATION`), passed in memory over pipelined stdin to `git fetch` on the Node so no secret ever touches argv, disk, or the guest.
-
-## Check phases
-
-`tasks.check` runs `task-instance-check` when the task group owns an active, running container Instance (`tasks.copy_completion_failed`, `tasks.copy_not_ready`, `tasks.instance_not_running`, or `tasks.no_workspace` otherwise). Handoff checks on Projects requiring hosted CI refuse with `tasks.instance_hosted_check_unavailable`.
-
-Baseline checks run with an empty setup list because the copy cloned a prepared default seed. Handoff checks first run `task-copy-base`, then execute up to four phases as `agent` in `/srv/workspace`:
-
-| Phase | Work |
-| --- | --- |
-| `base-merge` | Commits uncommitted work and merges `refs/remotes/origin/<default>` if clean; conflicts list paths without mutating state |
-| `check` | Records the handed-off tree, runs the Project check, validates command deliverables and `fails_on_base` runs, and captures the final snapshot |
-| `commit` | Stages all changes and creates a clean Orbit commit (hooks disabled) unless `HEAD` is already a clean recorded candidate. Records the merge facts of the wrapped commit ([A carried approval](/reference/tasks#a-carried-approval)) |
-| `commit-ref` | Pins the accepted candidate under `refs/orbit/check-operations/{operation}` |
-
-For `fails_on_base` deliverables, the base tree extracts once into guest scratch and each command receives a private copy (`cp --reflink=auto`) with `vendor` and `node_modules` copied from its directory and ancestors while rejecting symlinks outside the checkout. Command output is fetched into private worker scratch, redacted, and deleted; the typed result is capped at 512 KiB.
+`task-copy-base` (`base` and `base-cleanup`) is called by `operation-task-sync-copy` ([`task:sync`](/reference/tasks#bring-main-into-a-copy)). A handoff check brings its base in through that sync. `base` is the only phase that receives a Git credential (`ORBIT_GIT_AUTHORIZATION`), passed in memory over pipelined stdin to `git fetch` on the Node so no secret ever touches argv, disk, or the guest.
 
 ## Verification
 
-Local regression tests execute the real Ansible and Jinja tasks against real Git checkouts to verify snapshots, receipt bounds, bundle exports, and base-merge behavior.
+Local regression tests execute the real Ansible and Jinja tasks against real Git checkouts to verify snapshots, receipt bounds, bundle exports and the base.
 
-To prevent groups on the same Node from blocking one another ([Two groups on one Node](/reference/tasks#two-groups-on-one-node)), Swamp names the workspace behavior `task-workspace-<node>-<group>` and the check behavior `task-instance-check-<node>-<group>`.
+To prevent groups on the same Node from blocking one another ([Two groups on one Node](/reference/tasks#two-groups-on-one-node)), Swamp names the workspace behavior `task-workspace-<node>-<group>`.
 
 ## Errors
 
-Workspace and check phases return these error codes on failure:
+Workspace phases return these error codes on failure:
 
 | Code | Meaning |
 | --- | --- |

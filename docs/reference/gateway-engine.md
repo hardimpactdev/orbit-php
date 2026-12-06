@@ -100,8 +100,15 @@ A deleting teardown is Rust-owned the same way (`vault.teardown.r1`): the worker
 | `engine.order_not_run` | The executor journal proved the published order expired without running. |
 | `engine.evidence_missing` | A step's `input_from` or `expect_from` names an earlier step that finished with no output, failed or was skipped. |
 | `engine.evidence_invalid` | A step's `input_from` or `expect_from` names an earlier step whose output lacks the referenced field. |
+| `engine.order_unpublished` | A cleanup or recovery step's order was never published within the step's budget. |
 
 A step that takes its input or expectation from an earlier step (`input_from`, `expect_from`) waits while that step is pending or sent. Once the earlier step has finished without the value, the dependent step fails with one of the two codes above. The run then stops through its normal failure and cleanup path, and the Operation fails.
+
+A cleanup step, and a recovery step that a planner appends while a run stops, may run after a failure, a cancel or the Operation deadline. Its order is published as any other. Only its own budget bounds it: past that budget it fails with `engine.order_unpublished` if its order never left, or `engine.step_budget_exceeded` if no receipt came. Then the run ends, and the Operation fails with a typed code.
+
+### Instance sleep
+
+PHP admits `instance.sleep` under the Instance hold for HTTP, MCP, idle sweep and Conn. It checks the owning executor and reads the live Incus project, name and UUID before recording. An unavailable executor returns `409 instance.executor_unavailable`. Rust quiesces container Schedule timers when present and publishes one signed sleep step. The worker correlates the authenticated Node and receipt nonce, and sleep projects the confirmed runtime state from the result. A dropped receipt is recovered through [executor journal read](/reference/executor#executor-journal-read) with the hold still in place.
 
 ## analytics.disable
 
@@ -292,9 +299,8 @@ For a routine, Rust records the Operation and native workflow start together, an
 
 ### project.detect
 
-An inspection runs in the Gateway's own Rust plan, with no Swamp run and no executor order. Rust admission records it on the Gateway Node with a 900-second budget and publishes its start. PHP admits the hourly Schedule's inspections the same way, never with `open`.
+An inspection runs in the Gateway's own Rust plan, with no Swamp run and no executor order. Rust admission records it on the Gateway Node with a 900-second budget and publishes its start. PHP admits the hourly Schedule's inspections the same way, with `open`.
 
-- **`open` refused:** `open=true` answers `project.open_unavailable`. Nothing is recorded.
 - **No worker refused:** an engine worker that cannot run `project.detect` gives `project.executor_unavailable`. Invalid [forge origins](/reference/gateway-environment#forge-and-registry-origins) give the same code. Nothing is recorded.
 
 The run reads and settles like this:
@@ -307,6 +313,17 @@ The run reads and settles like this:
 - **Kept parts:** a part whose step did not run keeps its stored value.
 - **Run failures:** `project.maintenance_not_configured`, `operation.github_token_unavailable` and `project.scan_failed`. A run past its budget fails with `operation.timed_out`.
 
+With `open`, settlement also admits the batch's maintenance group. It plans the admission before the write, inside the same `engine::WRITER` transaction:
+
+- **Request:** the run's targets build one package `create_group` request. Its key, brief, deliverables and `maintenance` equal the ones the TypeScript library builds.
+- **Reads:** the plan reads the Project row, its top-level groups and their tasks. It makes no forge or registry read under the lock.
+- **Ambiguous:** more than one group of the batch fails the Operation with `project.maintenance_ambiguous`. Nothing is written.
+- **Blocked:** changed Project settings or another unfinished group give `admission_blocked`. The inspection is written, and the Operation succeeds.
+- **Cannot create:** a new group needs the tasks extension and GitHub App access. Without them, `admission_blocked` is `tasks_extension_disabled` or `github_app_required`, and the Operation succeeds.
+- **Create:** with no match, it inserts the group and its work row with every model default set. It records `task_group.created`.
+- **Reuse:** a backlog group of the batch in Orbit's exact shape is admitted. Any other shape asks for assistance with `project.maintenance_shape_changed`.
+- **Pending provision:** an admitted group gets `admission_pending: true`. Rust starts no provision. The PHP [admit-pending sweep](/reference/projects#maintenance) starts it within about 1 minute.
+
 A run that a worker loses still ends:
 
 - **Worker restart:** the engine's recovery sweep publishes the start of an open inspection again every 5 seconds. A restarted worker then runs the inspection again.
@@ -316,7 +333,7 @@ A run that a worker loses still ends:
 
 ## Task checks
 
-PHP admits `tasks.check` and binds a receipt plan (`tasks.check.r1`) for a baseline check of a task copy. It does so only when the Node has the [task check actions](/reference/executor#task-check-reads). Any other check shape runs through Swamp. [Baseline check](/reference/tasks#baseline-check)
+PHP admits `tasks.check` and binds a receipt plan (`tasks.check.r1`) for a baseline check of a task copy. The Node needs the [task check actions](/reference/executor#task-check-reads). A check that neither this plan nor the handoff plan can run answers 409 `tasks.executor_unavailable`; no check runs through Swamp. [Baseline check](/reference/tasks#baseline-check)
 
 The worker runs the steps in order:
 
@@ -333,6 +350,8 @@ A handoff check is a dynamic plan (`tasks.check.r2`). PHP binds it once the chec
 2. It runs the Project command, reads the receipt, and runs each command deliverable.
 3. It snapshots the tree, and decides.
 4. Only on a pass, it commits and pins the candidate. Then it clears the scratch.
+
+A `fails_on_base` deliverable first runs on the exported start tree, in a staged folder. A long command first gets its script file.
 
 The planner owns the pass decision and records it, with its reasons, as `engine.receipt_result`. PHP projects that decision and never decides pass again. An appended step keeps its own `budget_ms`. When the run stops, the planner is asked again and only stops a unit that may still run and clears the scratch.
 
@@ -1131,6 +1150,8 @@ For a 5xx from those Rust handlers, the `orbit-gateway-rust` service journal rec
 A failed socket connect returns HTTP 503 `firewall.gateway_unavailable` and records one failed PHP Activity. An ambiguous socket failure returns 503 and leaves Activity ownership with Rust. A connection whose request never reaches the Rust handler may have no Activity. An Operation may already exist if Rust admitted the write before the reply was lost. A client can retry with the same idempotency key and request body across a switchback. Keep the engine worker available until its admitted work settles.
 
 The `route` entry in `ORBIT_RUST_FAMILIES` selects Rust admission and execution for private Route mutations and manual Caddy publication. The handler accepts creation of a new root Route, an in-TLD hostname change of a published root Route, withdrawal of a published secondary Route, and retargeting a published web-root Route between checkouts on the same development Node. For a manual build or a target change, the Node executor must support publishing Caddy from a staged file. Requests outside the selected mutation's scope return HTTP 422. Route reads and target clearing use PHP.
+
+For creates and hostname changes, the Rust plan ensures each directory of the managed account’s certificate copy before it writes the leaf. The same directory steps repair root ownership left by older publication.
 
 Tool and Cluster writes enter the PHP controllers, which validate the request and admit Operations under the applicable Tool or Cluster hold.
 

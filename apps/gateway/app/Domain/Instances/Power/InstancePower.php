@@ -106,11 +106,18 @@ abstract readonly class InstancePower implements DirectOperationProjection, Dire
             return $replay;
         }
         // The refusals run once without the lock, so the work before the admission runs only for an Instance that may be admitted.
-        if ($this->admissible(Instance::query()->with(['node', 'project'])->findOrFail($instance->id))['open'] === null) {
-            $this->beforeAdmission($instance);
-        }
+        $instance = Instance::query()->with(['node', 'project'])->findOrFail($instance->id);
+        ['runtime' => $runtime, 'open' => $open] = $this->admissible($instance);
+        $prepared = $open === null ? $this->beforeAdmission($instance, $runtime) : [];
 
-        return DB::transaction(function () use ($instance, $caller, $requestId, $guard): ?Operation {
+        return DB::transaction(function () use ($instance, $caller, $requestId, $guard, $prepared): ?Operation {
+            if ($this->kind() === InstanceSleep::Kind) {
+                // SQLite's lockForUpdate is a no-op. Reserve the writer before rechecking the guard and runtime.
+                DB::table('instances')->where('id', 0)->update(['id' => 0]);
+                if (($replay = app(OperationIdempotency::class)->replay($this->kind())) !== null) {
+                    return $replay;
+                }
+            }
             $instance = Instance::query()->with(['node', 'project'])->lockForUpdate()->findOrFail($instance->id);
             if ($guard !== null && ! $guard($instance)) {
                 return null;
@@ -121,13 +128,17 @@ abstract readonly class InstancePower implements DirectOperationProjection, Dire
             }
 
             return $this->admit($instance, $runtime,
-                ['container' => app(InstanceContainer::class)->intent($instance, $runtime), 'marker' => self::markerPath($instance), ...$this->intent($instance)],
+                [...$prepared, ...($this->kind() === InstanceSleep::Kind ? [] : ['container' => app(InstanceContainer::class)->intent($instance, $runtime)]),
+                    'marker' => self::markerPath($instance), ...$this->intent($instance)],
                 $caller, $requestId);
         });
     }
 
-    /** Work of the kind after the refusals and before the Instance lock, such as a last read of the Instance. It must not fail. */
-    protected function beforeAdmission(Instance $instance): void {}
+    /** @return array<string, mixed> Facts read outside the writer. Admission checks them against the locked runtime. */
+    protected function beforeAdmission(Instance $instance, InstanceRuntime $runtime): array
+    {
+        return [];
+    }
 
     /**
      * Every refusal of the kind, in order: the Instance's runtime, or an open Operation of this kind that a second caller joins.

@@ -31,9 +31,10 @@ function overdueReportingOperation(bool $bound = true, int $target = 42): Operat
         'public_ssh_host' => '10.44.0.2', 'wireguard_ip' => '10.44.0.2', 'user' => 'orbit']));
     $node->roles()->firstOrCreate(['role' => 'gateway'], ['status' => 'active']);
 
-    return Operation::query()->create(['kind' => 'tasks.check', 'target_type' => 'task_group', 'target_id' => $target, 'node_id' => $node->id,
+    // A Swamp kind whose run budget is a fixed 900 s (OperationBudgetTable).
+    return Operation::query()->create(['kind' => 'instance.php_index', 'target_type' => 'instance', 'target_id' => $target, 'node_id' => $node->id,
         'input' => ['run_budget_seconds' => 900], 'status' => OperationStatus::Running, 'attempts' => $bound ? 1 : 0,
-        'sequence' => 1, 'lock_key' => 'task_group:'.$target, 'started_at' => now(), 'current_step' => 'work',
+        'sequence' => 1, 'lock_key' => 'instance:'.$target, 'started_at' => now(), 'current_step' => 'work',
         'state' => $bound ? ['swamp_run_id' => 'ea55ab37-bcbe-4459-81dc-cbb397e7d870'] : []]);
 }
 
@@ -139,8 +140,8 @@ it('forwards all cancellations before sixteen slow webhook deliveries', function
         $operation = overdueReportingOperation(target: $target);
         $run = (string) Str::uuid();
         $operation->update(['state' => ['swamp_run_id' => $run]]);
-        $runs[$run] = ['id' => $run, 'workflowName' => 'operation-task-check', 'status' => 'running',
-            'inputs' => ['operation_id' => $operation->id, 'node_id' => $operation->node_id, 'kind' => 'tasks.check'],
+        $runs[$run] = ['id' => $run, 'workflowName' => 'operation-instance-php-index', 'status' => 'running',
+            'inputs' => ['operation_id' => $operation->id, 'node_id' => $operation->node_id, 'kind' => 'instance.php_index'],
             'startedAt' => now()->toISOString(), 'completedAt' => null, 'jobs' => []];
     }
     $this->travel(16)->minutes();

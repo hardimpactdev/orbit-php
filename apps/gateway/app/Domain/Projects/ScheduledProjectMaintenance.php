@@ -80,11 +80,11 @@ final readonly class ScheduledProjectMaintenance implements ScheduledResultProje
                         continue;
                     }
                     try {
-                        // An inspection never opens a group from the Schedule (slice B). A refused inspection must not roll back
+                        // An inspection from the Schedule opens its update group. A refused inspection must not roll back
                         // the routines and observations of this tick.
                         $operation = app(OperationIdempotency::class)->under('project.'.$mode, 'native-maintenance:'.$key,
                             hash('sha256', json_encode([$project->id, $mode, $key, $this->identity($project)], JSON_THROW_ON_ERROR)),
-                            fn () => app(ProjectMaintenanceIntent::class)->start($project, $mode, open: false));
+                            fn () => app(ProjectMaintenanceIntent::class)->start($project, $mode, open: true));
                     } catch (ResourceOperationException $exception) {
                         if ($mode !== 'detect') {
                             throw $exception;

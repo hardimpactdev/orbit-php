@@ -59,6 +59,8 @@ mod guest_conn_project;
 mod guest_conn_transport;
 mod guest_file_move;
 mod guest_check;
+mod guest_stage;
+pub use guest_stage::{guest_dir_stage, guest_file_write};
 pub use guest_check::{guest_output_read, guest_path_clear, guest_receipt_read};
 mod guest_dotenv_merge;
 mod guest_task;
@@ -1126,7 +1128,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "json.ensure", &["json.ensure_at", "json.ensure_stopped"]),
     // `systemd.unit.ensure` takes `at` with `strict`: the unit inside one running Incus instance, through `incus exec`, with
     // `daemon-reload` there when systemd reports `NeedDaemonReload=yes` for it.
-    (5, "systemd.unit.ensure", &["systemd.unit.ensure_at"]),
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_at", "systemd.unit.ensure_uuid"]),
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_activity_at"]),
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_preserve_enabled"]),
     // `systemd.unit.ensure` takes `reset_failed`: a failed unit is cleared and not started, including one systemd has not loaded.

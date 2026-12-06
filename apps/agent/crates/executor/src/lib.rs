@@ -132,6 +132,8 @@ impl Run for Families {
             Action::DotenvEnsure => host(order, orbit_executor_host::dotenv_ensure, applied),
             Action::DotenvGuestMerge => host(order, orbit_executor_host::guest_dotenv_merge, json),
             Action::ExecutableInspect => host(order, orbit_executor_host::executable_inspect, json),
+            // The core serves this from the same journal that accepts and completes orders.
+            Action::ExecutorJournalRead => Outcome::failed("executor.journal_unavailable"),
             Action::FileCreateIfAbsent => host(order, orbit_executor_host::file_create_if_absent, applied),
             Action::FileDeleteIfDigest => host(order, orbit_executor_host::file_delete_if_digest, applied),
             Action::FileDownloadEnsure => host(order, orbit_executor_host::download_ensure, json),
@@ -161,6 +163,7 @@ impl Run for Families {
                 orbit_executor_git::fetch_with_private(system, input, orbit_executor_host::NodeSystem::private_order_blob)
             }),
             Action::GitHistoryRead => git(order, orbit_executor_git::history_read),
+            Action::GitTreeExport => git(order, orbit_executor_git::tree_export),
             Action::GitMerge => git(order, orbit_executor_git::worktree_merge),
             Action::GitRefEnsure => git(order, orbit_executor_git::ref_ensure),
             Action::GitRefPush => git(order, orbit_executor_git::ref_push),
@@ -300,6 +303,8 @@ impl Run for Families {
                 orbit_executor_instance::t3_thread_send(&system, order, std::path::Path::new(&recipient))
                     .map_or_else(|failure| Outcome::failed(failure.code), json)
             }
+            Action::GuestDirStage => host(order, orbit_executor_host::guest_dir_stage, json),
+            Action::GuestFileWrite => host(order, orbit_executor_host::guest_file_write, json),
             Action::GuestOutputRead => host(order, orbit_executor_host::guest_output_read, json),
             Action::GuestPathClear => host(order, orbit_executor_host::guest_path_clear, json),
             Action::GuestReceiptRead => host(order, orbit_executor_host::guest_receipt_read, json),
@@ -335,12 +340,17 @@ impl Families {
     fn sleep(&self, order: &VerifiedOrder) -> Outcome {
         let started = std::time::Instant::now();
         let target = order.target().as_str();
-        let checked = if order.power_check() == PowerCheck::Route {
-            self.0.require_sleep_route(target)
+        let route = order.power_check() == PowerCheck::Route;
+        let result = if order.input().is_null() {
+            // Orders already issued before the cutover still reconcile through the same primitive.
+            let checked = if route { self.0.require_sleep_route(target) } else { Ok(()) };
+            checked.and_then(|()| self.0.sleep(target, order.operation().as_str()))
         } else {
-            Ok(())
+            serde_json::from_value::<orbit_executor_power::SleepGuest>(order.input().clone())
+                .map_err(|_| std::io::Error::other(orbit_executor_power::SLEEP_TARGET_CHANGED))
+                .and_then(|guest| self.0.sleep_bound(target, order.operation().as_str(), &guest, order.power_check()))
         };
-        match checked.and_then(|()| self.0.sleep(target, order.operation().as_str())) {
+        match result {
             Ok(receipt) => {
                 // This includes receipt and marker fsync, which cannot time their own publication.
                 log(&format!(
@@ -358,6 +368,7 @@ impl Families {
                 Outcome::failed(match error.to_string().as_str() {
                     code @ ("instance.container_frozen_unmanaged"
                         | orbit_executor_power::SLEEP_INCOMPLETE
+                        | orbit_executor_power::SLEEP_TARGET_CHANGED
                         | orbit_executor_power::ROUTE_UNREADY
                         | orbit_executor_power::READERS_BUSY) => code,
                     _ => "instance.container_freeze_failed",

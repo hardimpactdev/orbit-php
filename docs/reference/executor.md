@@ -62,7 +62,7 @@ Configure the Gateway under `orbit.executor` in `config/orbit.php`:
 | `public_keys` | `ORBIT_EXECUTOR_PUBLIC_KEYS` | empty | One or two comma-separated base64 Ed25519 public keys pinned on executor Nodes |
 | `signing_key` | `ORBIT_EXECUTOR_SIGNING_KEY` | empty | Base64 64-byte libsodium secret key kept private on the Gateway |
 | `wake_enabled` | `ORBIT_EXECUTOR_WAKE_ENABLED` | `false` | Route container wakes through signed executor orders |
-| `power_enabled` | `ORBIT_EXECUTOR_POWER_ENABLED` | `false` | Route container sleeps, wakes, and lifecycle power orders through signed executor orders |
+| `power_enabled` | `ORBIT_EXECUTOR_POWER_ENABLED` | `false` | Route wakes and lifecycle power orders through signed executor orders |
 | `wait_ms` | `ORBIT_EXECUTOR_WAIT_MS` | `500` | Wait bound in milliseconds for CLI/API executor order replies |
 | `visit_wake_wait_seconds` | `ORBIT_VISIT_WAKE_WAIT_SECONDS` | `30` | End-to-end budget in seconds for holding a visitor HTTP request while an Instance wakes |
 
@@ -210,6 +210,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `dotenv.ensure` | Keys of one dotenv file, on the Node or inside one Incus instance (`at`, feature `dotenv.ensure_at`) | Built | The `APP_URL` edit of `route.publish_site`; the `.env` merge of `instance.checkout` |
 | `dotenv.guest.merge` | Merge one private render into an observed guest dotenv file | Built | Preserve unrelated lines and report key names only |
 | `executable.inspect` | Read a sanitized version token and self-update help capability from one named executable as a non-root account. | Built | Fleet CLI convergence |
+| `executor.journal.read` | Read the exact result or acceptance of one order on the Node. | Built ([contract](#executor-journal-read)) | Recovery of published Instance sleep orders |
 | `file.create_if_absent` | Publish one file at a vacant name. | Built ([contract](#conditional-files-and-apt-observations)) | |
 | `file.delete_if_digest` | Delete one plain file matching a digest. | Built ([contract](#conditional-files-and-apt-observations)) |  The guarded peer-file deletion of `node.remove` |
 | `file.download.ensure` | One absent or digest-pinned file from a digest-pinned HTTPS URL, with byte and time limits and explicit owner, mode and redirect hosts. An identical file reports zero changes. | Built | Versioned release assets |
@@ -237,10 +238,13 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `git.merge` | A fetched default head merged into one guest work tree when clean, through a private index | Built ([contract](#handoff-check-writes)) | The base merge of a `tasks.check` handoff |
 | `git.ref.ensure` | One ref, set only from an expected old value, or absent | Built | The ref moves of `instance.sync_base` and `instance.clear_base` |
 | `git.ref.push` | Fast-forward one HTTPS remote branch under an expected-head lease | Built ([contract](#push-one-remote-git-branch)) | |
+| `git.tree.export` | One tree of a guest repository extracted into a new folder | Built ([contract](#task-check-base-runs)) | The start tree of a `tasks.check` `fails_on_base` run |
 | `git.tree.read` | One commit’s directory paths as paginated hex-encoded bytes | Built ([contract](#the-git-family)) | The target tree read of `instance.deploy` |
 | `git.worktree.read` | The state of one work tree, read only | Built | `instance.work_read`, the evidence reads of `instance.sync_base` |
 | `git.worktree.snapshot` | The tree of one guest work tree as it stands, through a private index | Built ([contract](#task-check-reads)) | The snapshots of `tasks.check` |
 | `grafana.admin_password.rotate` | The administrator password of one Grafana on the Node, rotated over loopback with both generations sealed to the Node | Built ([contract](#grafana-administrator-password)) | The Swamp curl steps and the Gateway-side HTTP of `metrics.credentials_reset` |
+| `guest.dir.stage` | One staged folder of a task check: a base copy, the installed dependencies and an overlay | Built ([contract](#task-check-base-runs)) | The base folder of a `fails_on_base` run |
+| `guest.file.write` | One file of a task check from a content-store blob | Built ([contract](#task-check-base-runs)) | The script file of a long `tasks.check` command |
 | `guest.output.read` | The redacted tail of one check command's output file | Built ([contract](#task-check-reads)) | `tasks.check` output |
 | `guest.path.clear` | Clear one check path as the check's account, optionally leaving a private folder | Built ([contract](#task-check-reads)) | `tasks.check` scratch and receipt |
 | `guest.receipt.read` | The validated part table of one check's delivery receipt | Built ([contract](#task-check-reads)) | `tasks.check` part table |
@@ -1749,6 +1753,16 @@ These actions serve `tasks.check` in a task copy. Each takes `at` (the guest), t
 
 `git.worktree.snapshot` takes `worktree`, `at` with the user, and an optional `diff_from` tree. It copies the real index into a private one and adds every change and untracked path there. It answers `{"head", "tree", "git_dir"}`. The repository's own index never changes. With `diff_from` it also answers `changed` and `changed_count`. `changed` holds name-status rows, at most 1,000 paths and 48 KiB.
 
+#### Task check base runs
+
+`guest.file.write`, `git.tree.export` and `guest.dir.stage` write only as the check's account (`at` and its numeric `uid` and `gid`), inside the verified guest. Host root cannot create files on the guest's user-namespace mounts, so each write is a fixed program run as the account through the Node's Incus exec API, with no shell and nothing streamed through the executor.
+
+- `guest.file.write` takes `folder`, `name` and `content`, a content-store blob of at most 64 KiB. The account runs `dd of=<folder>/<name> status=none` with the blob on stdin.
+- `git.tree.export` takes `worktree`, `at`, `tree`, `archive` and `target`. As the instance's user it runs `git archive --format=tar --output=<archive> <tree>`, `mkdir <target>` and `tar -x -f <archive> -C <target>`, then removes the archive.
+- `guest.dir.stage` takes `root`, `base`, `target`, `directory` and `paths`. It copies `base` to `target` (`cp -a --reflink=auto`), then copies in the copy's installed dependency closure and overlays `paths` (`cp -p --parents`).
+
+The dependency closure is found round by round. Each round asks one `git check-ignore --stdin -z`, finds `vendor` and `node_modules` up to the work tree, and resolves them and each link inside them with one `realpath -m`, run as the account. A resolved path outside the work tree's prefix is outside the copy. Links are read natively beneath the guest's root (`RESOLVE_IN_ROOT`), which only keeps the read inside the guest. Only links with an absolute target are rewritten, with one `xargs -0 -n 2 ln -sfn`. A dependency that resolves outside the work tree, or more than 10,000 links, answers `{"refused": "guest.stage_outside" | "guest.stage_links"}`. The stage answers `overlay` and whether the deliverable's `directory` is there.
+
 #### Handoff check writes
 
 `git.merge` and `git.commit` write one guest work tree, as the instance's non-root user named in `at`, with the crate's fixed settings. Both take the commit `identity` (`name`, `email`) and messages from the order.
@@ -2358,6 +2372,7 @@ An executor with the `host` family reports these features (`orbit_executor_host:
 | `wireguard.dns_hook.insert` | `wireguard.dns_hook.ensure` | Inserts a missing DNS hook after the Interface header |
 | `file.line.ensure_at` | `file.line.ensure` | `at`: one regular file in a local container, bounded, staged, then renamed |
 | `json.ensure_at` | `json.ensure` | `at`: one JSON file in a local container; numeric guest owner |
+| `systemd.unit.ensure_uuid` | `systemd.unit.ensure` | `expect_uuid` guards a strict guest unit change with the Incus guest incarnation |
 | `systemd.unit.ensure_at` | `systemd.unit.ensure` | `at` with `strict`: the unit inside one running Incus instance, with `daemon-reload` there on `NeedDaemonReload=yes` |
 | `systemd.unit.ensure_preserve_enabled` | `systemd.unit.ensure` | `preserve_enabled: true` with `strict: true` and `enabled: false` keeps the observed boot policy during an activity change or a failed-state reset |
 | `systemd.unit.ensure_reset_failed` | `systemd.unit.ensure` | `reset_failed: true`: a `failed` unit is cleared, and a missing or inactive unit is not started |
@@ -3963,14 +3978,14 @@ Visitor requests never enqueue follow-up jobs synchronously. Committed signed wa
 
 ### Signed power delivery
 
-With `ORBIT_EXECUTOR_POWER_ENABLED=true`, sleep and wake send one signed order over the Node's WebSocket with no SSH fallback. If no receipt arrives by the 6-second completion deadline, the Gateway performs a read-only SSH read of `/var/lib/orbit/executor/journal`:
+The PHP signed wake path sends its order over the Node's WebSocket. If no receipt arrives by the 6-second completion deadline, the Gateway performs a read-only SSH read of `/var/lib/orbit/executor/journal`:
 
 - A `done` record settles the Operation identically to a live receipt.
 - No record after order expiry fails the Operation with `executor.publish_failed` or `executor.not_accepted` and frees its lock.
 - A `seen` or `open` record schedules follow-up journal reads (1 s, then every 10 s after 30 s).
 - An unreachable Node or unprovable journal marks the Operation `interrupted` (`executor.result_unknown`), keeps the lock fenced, and retries every 10 s on the `operations` queue.
 
-Fenced `instance.start`, `instance.deploy`, and Swamp recovery sleep/wake runs receive the same journal reads to release their lock once the run is confirmed over while keeping `interrupted` and `finished_at` ([Operations](/reference/operations)).
+Fenced `instance.start`, `instance.deploy`, and Swamp wake recovery runs receive the same journal reads to release their lock once the run is confirmed over while keeping `interrupted` and `finished_at` ([Operations](/reference/operations)).
 
 If a signed wake returns `instance.container_stopped`, the Operation hands off to the Swamp wake workflow to boot the container, using `sudo -n -u orbit-executor-relay /usr/local/libexec/orbit-executor relay` on the Node for local signed orders.
 
@@ -3980,7 +3995,7 @@ Every frozen Instance remembers which engine froze it (`signed_power` on the sle
 
 1. Run `php artisan orbit:executor-parity` with both flags off and wake any `instance.frozen_unrecorded` Instances.
 2. Enable `ORBIT_EXECUTOR_WAKE_ENABLED` and `ORBIT_EXECUTOR_POWER_ENABLED`.
-3. To roll back, turn both flags off. Instances frozen by the executor still wake through it, and new sleeps return to Python.
+3. To roll back the wake flags, turn both off. Instances frozen by the executor still wake through it.
 
 ## The proof Operation
 
@@ -4000,7 +4015,21 @@ Its answer also names the bus: `engine` (whether the Gateway holds the engine ke
 
 ## Rust sleep and discard
 
-Signed `sleep` saves every non-`max` `memory.swap.max` limit in the container cgroup subtree and freezes via the Incus local API. It scans readable present and swapped pages (excluding kernel guard markers with bit 58) and atomically fsyncs the restore plan under `/var/lib/orbit/executor/power`. It then reclaims memory (waiting up to 2 seconds under the 32 MiB residual policy) and writes the asleep marker last.
+The Gateway signs `sleep` with the guest's Incus `project`, `name` and live `uuid`. The executor checks the identity before touching the guest. With a published Route, it checks that Caddy's loaded rule recognizes the asleep marker. It publishes the marker before freezing and saves every changed `memory.swap.max` limit in the cgroup subtree. Incus state changes use the local Unix socket.
+
+The executor captures readable present and swapped pages, fsyncs the restore plan and reclaims memory. More than 32 MiB of anonymous memory after reclaim triggers a clean stop for an ordinary guest. A nested fleet resumes and reports failure, keeping its running state. The receipt gives the measured `frozen` or `stopped` outcome and reclaim counters.
+
+### Executor journal read
+
+The Gateway asks the owning Node for durable evidence when a published sleep step loses its receipt.
+
+| Action | Target and input | Result |
+| --- | --- | --- |
+| `executor.journal.read` | The owning Node. Input names `operation`, `action`, `target`, `signed_ms` and `expires_ms` of the recorded order. | `receipt` with its exact result, `open`, `absent` or `unknown`. |
+
+Sleep uses `<operation-id>:sleep` for its power order. Timer quiesce and cleanup use their own step identities. The signed read runs outside the journal and the target lock. The Gateway retries a missing response with a fresh nonce under one deadline.
+
+Absence requires all three facts. The Node clock has passed expiry, the journal has no matching record and records accepts or the active executor started after expiry, and the order is still within the 24-hour retention window. A matching `seen` or `open` record keeps the order pending. On an unknown result the Gateway keeps the Instance hold and reads the journal again.
 
 `discard` removes the saved plan and limits record after a stop or fresh boot. Containers frozen by the kernel while Incus reports them running refuse with `instance.container_frozen_unmanaged`.
 

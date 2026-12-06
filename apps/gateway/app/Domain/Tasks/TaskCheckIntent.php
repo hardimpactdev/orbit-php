@@ -18,9 +18,8 @@ use App\Models\Operation;
 use App\Models\Task;
 use App\Support\ValidatedData;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
-/** Records board metadata and the group's task copy. Swamp executes the check. */
+/** Records board metadata and the group's task copy. The Node's executor runs the check, as one Rust receipt plan. */
 final readonly class TaskCheckIntent
 {
     public function __construct(private StartOperationAction $start, private OperationIdempotency $idempotency, private TaskCheckEvidence $evidence) {}
@@ -40,7 +39,9 @@ final readonly class TaskCheckIntent
             $node = ValidatedData::integer($intent['node_id']);
             // A handoff check of a copy on the executor brings its base in through a child sync first (TaskCheckBase).
             if (app(RustTaskCheck::class)->handoffSupported($intent)) {
-                return app(TaskCheckBase::class)->admit($group, $intent, $caller, $request);
+                return is_array($intent['copy_base'] ?? null)
+                    ? app(TaskCheckBase::class)->admit($group, $intent, $caller, $request)
+                    : app(TaskCheckBase::class)->withoutBase($group, $intent, $caller, $request);
             }
             if (($steps = app(RustTaskCheck::class)->plan($intent)) !== null) {
                 $operation = $this->start->execute('tasks.check', 'task_group', $group->id, $node, $intent, $caller, $request,
@@ -50,13 +51,14 @@ final readonly class TaskCheckIntent
                 return $operation;
             }
 
-            return $this->start->execute('tasks.check', 'task_group', $group->id, $node, $intent, $caller, $request);
+            // No other path runs a check: the transaction rolls back, so the check row it recorded goes too.
+            throw new ResourceOperationException('tasks.executor_unavailable', 'This Node cannot run the task check on its executor.', 409);
         });
     }
 
     /**
-     * The intent of one check of the current subtask, and its check row as `running`. A handoff check with hosted CI names the vault keys
-     * of its tokens; a task copy refuses hosted CI before any row ({@see TaskInstanceWorkspace::refuseUnavailable()}).
+     * The intent of one check of the current subtask, and its check row as `running`. A task copy refuses hosted CI before any row
+     * ({@see TaskInstanceWorkspace::refuseUnavailable()}), so no check carries a token.
      *
      * @return array<string,mixed>
      */
@@ -88,16 +90,6 @@ final readonly class TaskCheckIntent
             throw new ResourceOperationException('tasks.repository_unavailable', 'Hosted CI requires a GitHub repository.', 422);
         }
         $ssh = app(SwampSshExecutionInput::class)->forNode($instance->node);
-        $copies = [];
-        if ($ci !== null) {
-            $key = (string) Str::uuid();
-            $copies = [
-                'github_token' => ['vault' => 'orbit-control-inputs', 'key' => 'task-check-write-'.$key],
-                'checks_token' => ['vault' => 'orbit-control-inputs', 'key' => 'task-check-read-'.$key],
-                // The push reads the token only as a Git extra header, as tasks.publish does.
-                'git_authorization' => ['vault' => 'orbit-control-inputs', 'key' => 'task-check-git-'.$key],
-            ];
-        }
         // A handoff check of a copy first brings in the current default head and merges it when clean, so it judges the tree that
         // publish pushes (docs/reference/tasks.md#the-handoff-check-merges-main-first). A baseline brings in none.
         $base = $input->phase === TaskCheckKind::Handoff ? TaskSyncIntent::base($group, $container) : null;
@@ -116,8 +108,8 @@ final readonly class TaskCheckIntent
             // Only the delivery gate of a gated group requires the check to keep the handed-off work as it was before its commands
             // (docs/reference/tasks.md#the-delivery-gate); a baseline or an ungated check keeps the post-Project snapshot.
             'handoff_gate' => $input->phase === TaskCheckKind::Handoff && $group->handoffs_gated,
-            'ssh_execution' => $ssh, 'execution_secrets' => $copies, 'admitted_at' => now()->toISOString(),
-            // The time limit of each SSH step of the check workflows, so a step against a Node that is gone ends with the Operation.
+            'ssh_execution' => $ssh, 'admitted_at' => now()->toISOString(),
+            // The Gateway's deadline for the check (OperationRunBudgets), so a check against a Node that is gone ends with the Operation.
             'run_budget_seconds' => OperationRunBudgets::historySeconds(OperationKinds::TasksCheck),
             'workspace' => $workspace,
             ...($base === null ? [] : ['copy_base' => $base]),
@@ -125,7 +117,7 @@ final readonly class TaskCheckIntent
     }
 
     /**
-     * The check workflows read `fails_on_base` of every command deliverable, so the intent states it: an omitted value means false.
+     * The planner reads `fails_on_base` of every command deliverable, so the intent states it: an omitted value means false.
      * Other deliverables stay as stored.
      *
      * @param  array<int, mixed>  $deliverables

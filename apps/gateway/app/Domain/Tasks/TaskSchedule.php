@@ -26,6 +26,8 @@ final readonly class TaskSchedule
         GatewaySchedule::command($schedule, 'task:copy-settle', uniqueFor: 300, overlapMinutes: 5)->everyFiveMinutes()->when($enabled);
         // Durable pending merge-queue entries reconcile against GitHub on their own tick, including non-copy groups.
         GatewaySchedule::command($schedule, 'task:pr-merge-queue-poll', uniqueFor: 300, overlapMinutes: 5)->everyMinute()->when($enabled);
+        // An admitted maintenance group waits for its provision; the tick starts it. A group that waits for capacity keeps its hourly retry.
+        GatewaySchedule::command($schedule, 'project:maintenance:admit-pending', uniqueFor: 300, overlapMinutes: 5)->everyMinute()->when($enabled);
         // Task insights totals may be five minutes old; the tick reads only changed groups and the records.
         GatewaySchedule::command($schedule, 'task:insights-refresh', uniqueFor: 300, overlapMinutes: 5)->everyFiveMinutes()->when($enabled);
         $hours = config()->integer('retention.job_batch_hours');

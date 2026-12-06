@@ -10,6 +10,7 @@ use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Operations\OperationKinds;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
+use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Engine\RustReceiptPlan;
 use App\Models\Operation;
 use App\Models\Task;
@@ -45,6 +46,28 @@ final readonly class TaskCheckBase
         return $this->start->record(OperationKinds::TasksCheck, OperationKinds::TaskGroupTarget, $group->id, $node, $intent, [], $caller, $request,
             OperationStore::lockKey('task_group', $group->id),
             fn (): array => ['base_operation_id' => $this->idempotency->suspended($sync)->id], open: true);
+    }
+
+    /**
+     * A handoff without a base, because the Project has no GitHub repository or no valid default branch: as Swamp skipped its base
+     * step, the check binds its plan at admission, takes the copy's lock, admits no sync, and checks the tree as it is.
+     *
+     * @param  array<string,mixed>  $intent
+     */
+    public function withoutBase(Task $group, array $intent, string $caller, ?string $request): Operation
+    {
+        $intent = [...$intent, 'base_state' => 'none'];
+        $operation = $this->start->execute(OperationKinds::TasksCheck, OperationKinds::TaskGroupTarget, $group->id, ValidatedData::integer($intent['node_id']),
+            $intent, $caller, $request, lockKey: OperationStore::lockKey('instance', ValidatedData::integer($intent['instance_id'])), start: false);
+        if (! $operation->wasRecentlyCreated) {
+            return $operation;
+        }
+        $plan = app(RustTaskCheck::class)->handoff($intent, $operation->id)
+            ?? throw new ResourceOperationException('tasks.executor_unavailable', 'The Node cannot run this task check.', 409);
+        app(OperationStore::class)->change($operation, ['input' => [...$intent, 'plan' => $plan]]);
+        app(RustReceiptPlan::class)->bind($operation->refresh(), [], dynamic: true, promoted: true);
+
+        return $operation;
     }
 
     /** A check that waits for its base sync, before its plan is bound. Its sync's budget bounds it (OperationRunBudgets). */

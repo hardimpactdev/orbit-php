@@ -133,6 +133,13 @@ struct DatabaseDeleted {
     slug: String,
 }
 
+/// `TaskBroadcasts`: a new group carries only its id and status.
+#[derive(Deserialize, Serialize)]
+struct TaskGroupCreated {
+    id: i64,
+    status: String,
+}
+
 #[derive(Deserialize, Serialize)]
 struct TaskGroupUpdated {
     id: i64,
@@ -260,6 +267,7 @@ impl Row {
             }
             "firewall.created" => payload!(FirewallCreated),
             "firewall.deleted" => payload!(FirewallDeleted),
+            "task_group.created" => payload!(TaskGroupCreated),
             "task_group.updated" => payload!(TaskGroupUpdated),
             "route.created" | "route.updated" => payload!(Route),
             "route.deleted" => payload!(RouteDeleted),
@@ -621,6 +629,18 @@ mod tests {
             at: "2026-01-01T12:00:00+00:00".into(),
         };
         let expected = r#"{"type":"task_group.updated","id":7,"at":"2026-01-01T12:00:00+00:00","data":{"id":7,"status":"reserved","lines_added":null,"lines_deleted":2,"line_diff":-2}}"#;
+        assert_eq!(row.payload().unwrap().as_deref(), Some(expected));
+    }
+    #[test]
+    fn task_group_creation_matches_php_payload() {
+        let row = super::Row {
+            id: 1,
+            event: "task_group.created".into(),
+            channel: "orbit".into(),
+            snapshot: r#"[9,"todo"]"#.into(),
+            at: "2026-01-01T12:00:00+00:00".into(),
+        };
+        let expected = r#"{"type":"task_group.created","id":9,"at":"2026-01-01T12:00:00+00:00","data":{"id":9,"status":"todo"}}"#;
         assert_eq!(row.payload().unwrap().as_deref(), Some(expected));
     }
 }
