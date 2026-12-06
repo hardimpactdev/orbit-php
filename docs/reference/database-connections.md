@@ -129,10 +129,12 @@ A write holds its connection through settlement. A managed write shares the serv
 
 After `database.write_outcome_unknown`, confirm the statement has stopped and check its effect before submitting a new write. Reusing the same idempotency key returns the original Operation.
 
-MySQL may continue executing after its client stops. Orbit checks the original session after an interruption and releases the fence when the session is gone. If those checks cannot confirm it stopped, the failed Operation keeps its fence and Doctor reports `database_server.write_fence_held` with its ID. A database administrator can confirm the original connection ID is gone on the server identified by the executor journal, or that the original server restarted. After that check, an operator with Gateway shell access can release the failed Operation's fence from the Gateway application directory.
+MySQL may continue executing after its client stops. Orbit checks the original session after an interruption and releases the fence when the session is gone. If those checks cannot confirm it stopped, the failed Operation keeps its fence. Doctor reports `database_server.write_fence_held` with the Operation ID and the journaled MySQL connection ID and server UUID when available.
+
+Run the release command from the Gateway application directory. The Rust engine checks the original session again. A visible session keeps the fence. If MySQL login fails, a database administrator can independently confirm that the original session is gone or its server restarted. Then run the command with `--confirm-stopped`. Activity records the operator and how the fence was released.
 
 ```bash
-php artisan database:release-write-fence <operation-id> --confirm-stopped
+php artisan database:release-write-fence <operation-id> [--confirm-stopped]
 ```
 
 ### Dump imports

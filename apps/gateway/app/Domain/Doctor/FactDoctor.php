@@ -32,6 +32,7 @@ use App\Models\NodeFact;
 use App\Models\Operation;
 use App\Models\ProcessArtifact;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Str;
 use UnexpectedValueException;
 
 /**
@@ -133,8 +134,12 @@ final readonly class FactDoctor
         foreach ($writes as $write) {
             $check->read($write->id, [$code], static function () use ($check, $code, $write): void {
                 if ($write->lock_key !== null && data_get($write->state, 'engine.hold_resource') === true) {
+                    $session = data_get($write->state, 'engine.write_session.id');
+                    $server = data_get($write->state, 'engine.write_session.server.uuid');
+                    $witness = is_int($session) && is_string($server) && Str::isUuid($server)
+                        ? " MySQL connection {$session} on server {$server}." : '';
                     $check->issue($code, $write->id, "Operation {$write->id}",
-                        'Orbit could not confirm the MySQL write session stopped. The database write fence is held.',
+                        'Orbit could not confirm the MySQL write session stopped. The database write fence is held.'.$witness,
                         'session stopped', 'unconfirmed');
                 }
                 $check->observed($write->id, $code);

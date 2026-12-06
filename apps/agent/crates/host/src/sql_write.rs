@@ -8,7 +8,7 @@ use std::{
 use orbit_executor_core::{
     action::Action,
     executor::{ORDER_EXPIRED, RUN_INTERRUPTED},
-    journal::{self, Outcome, Record},
+    journal::{self, DONE_RETENTION_MS, DoneKey, Outcome, Record},
     order::VerifiedOrder,
 };
 use serde::{Deserialize, Serialize};
@@ -31,9 +31,15 @@ type Note<'a> = &'a dyn Fn(&Value) -> Result<(), String>;
 
 #[derive(Serialize, Deserialize)]
 struct MysqlSession {
+    #[serde(flatten)]
+    witness: MysqlWitness,
+    marker: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MysqlWitness {
     id: u64,
     server: MysqlServer,
-    marker: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +57,20 @@ struct Input {
     run: Option<Endpoint>,
     external: Option<External>,
     file: Option<File>,
+    #[serde(rename = "sealed")]
+    _sealed: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrainInput {
+    driver: ReadDriver,
+    database: String,
+    run: Option<Endpoint>,
+    external: Option<External>,
+    first_write_ms: u64,
+    closed_write_ms: u64,
+    session: Option<MysqlWitness>,
     #[serde(rename = "sealed")]
     _sealed: String,
 }
@@ -248,7 +268,7 @@ async fn mysql_write(
         if locked != Some(1) {
             return Err(sql_read::query_failed());
         }
-        let session = MysqlSession { id, server, marker };
+        let session = MysqlSession { witness: MysqlWitness { id, server }, marker };
         Ok((connection, session))
     })
     .await
@@ -282,7 +302,7 @@ async fn mysql_drain(
     session: MysqlSession,
 ) -> Result<(), Failure> {
     let mut control = options.connect().await.map_err(|_| drain_unconfirmed())?;
-    if session_stopped(&mut control, &session).await? {
+    if session_stopped(&mut control, &session.witness).await? {
         return Ok(());
     }
     let owner = sqlx::query_scalar::<_, Option<u64>>("SELECT CAST(IS_USED_LOCK(?) AS UNSIGNED)")
@@ -290,11 +310,12 @@ async fn mysql_drain(
         .fetch_one(&mut control)
         .await
         .map_err(|_| drain_unconfirmed())?;
-    if owner != Some(session.id) {
+    let id = session.witness.id;
+    if owner != Some(id) {
         return Err(drain_unconfirmed());
     }
     // KILL uses a server-generated integer, which the MySQL protocol cannot bind as a parameter.
-    match sqlx::raw_sql(AssertSqlSafe(format!("KILL QUERY {}", session.id)))
+    match sqlx::raw_sql(AssertSqlSafe(format!("KILL QUERY {id}")))
         .execute(&mut control)
         .await
     {
@@ -303,7 +324,7 @@ async fn mysql_drain(
         Err(_) => return Err(drain_unconfirmed()),
     }
     drop(connection);
-    while thread_exists(&mut control, session.id).await? {
+    while thread_exists(&mut control, id).await? {
         time::sleep(Duration::from_millis(100)).await;
     }
     Ok(())
@@ -342,7 +363,7 @@ async fn thread_exists(connection: &mut sqlx::MySqlConnection, id: u64) -> Resul
 
 async fn session_stopped(
     connection: &mut sqlx::MySqlConnection,
-    session: &MysqlSession,
+    session: &MysqlWitness,
 ) -> Result<bool, Failure> {
     let server = mysql_server(connection).await?;
     if server.uuid != session.server.uuid {
@@ -354,33 +375,22 @@ async fn session_stopped(
     Ok(restarted || !thread_exists(connection, session.id).await?)
 }
 
-/// Checks a closed MySQL write claim on this executor. The receipt contains only the drain verdict.
-///
-/// # Errors
-/// Refuses a malformed check or an endpoint whose session state cannot be verified.
-pub fn database_sql_write_drain(
-    order: &VerifiedOrder,
-    key: &Path,
-    path: &Path,
-) -> Result<Value, Failure> {
-    let operation = order.operation().as_str();
-    let Some(id) = operation.strip_suffix(":drain-write") else {
-        return Err(invalid("a drain check must follow a database write"));
-    };
-    let write = format!("{id}:run-write");
-    let records = journal::read(path).map_err(|_| drain_unconfirmed())?;
-    let matches_write = |row: &journal::DoneKey| {
-        row.action == Action::DatabaseSqlWrite
-            && row.operation.as_str() == write
-            && &row.target == order.target()
-    };
+enum WriteClaim {
+    NotOpened,
+    Open,
+    Stopped,
+    Unconfirmed,
+    Session(MysqlWitness),
+}
+
+fn mysql_claim(records: &[Record], original: &DoneKey) -> WriteClaim {
     let completed = records.iter().rev().find_map(|record| match record {
         Record::Done {
             nonce,
             key,
             outcome,
             ..
-        } if matches_write(key)
+        } if key == original
             && !matches!(outcome, Outcome::Failed { code, .. } if code == ORDER_EXPIRED) =>
         {
             Some((nonce, outcome))
@@ -388,37 +398,103 @@ pub fn database_sql_write_drain(
         _ => None,
     });
     let Some((nonce, outcome)) = completed else {
-        return Ok(json!({"drained": false}));
+        return if records
+            .iter()
+            .any(|record| matches!(record, Record::Open { key, .. } if key == original))
+        {
+            WriteClaim::Open
+        } else {
+            WriteClaim::NotOpened
+        };
     };
     if !matches!(outcome, Outcome::Failed { code, .. } if matches!(code.as_str(), RUN_INTERRUPTED | DRAIN_UNCONFIRMED))
     {
-        return Ok(json!({"drained": true}));
+        return WriteClaim::Stopped;
     }
-    let Some(session) = records.iter().rev().find_map(|record| match record {
-        Record::Note {
-            nonce: original,
-            key,
-            note,
-        } if original == nonce && matches_write(key) => {
-            serde_json::from_value::<MysqlSession>(note["mysql"].clone()).ok()
-        }
-        _ => None,
-    }) else {
-        return Ok(json!({"drained": false}));
-    };
+    records
+        .iter()
+        .rev()
+        .find_map(|record| match record {
+            Record::Note {
+                nonce: observed,
+                key,
+                note,
+            } if observed == nonce && key == original => {
+                serde_json::from_value::<MysqlSession>(note["mysql"].clone())
+                    .ok()
+                    .map(|session| session.witness)
+            }
+            _ => None,
+        })
+        .map_or(WriteClaim::Unconfirmed, WriteClaim::Session)
+}
 
-    let input: Input = database_run::input(order)?;
+fn drain_result(state: &str, session: Option<&MysqlWitness>) -> Value {
+    json!({"drained": state == "stopped", "state": state, "session": session})
+}
+
+fn proves_unsent(claim: &WriteClaim, first_write_ms: u64, now: u64) -> bool {
+    matches!(claim, WriteClaim::NotOpened) && now.saturating_sub(first_write_ms) < DONE_RETENTION_MS
+}
+
+/// Checks whether a MySQL write could still act. Only its session witness and the drain verdict leave the Node.
+///
+/// # Errors
+/// Refuses a malformed check or an invalid order binding.
+pub fn database_sql_write_drain(
+    order: &VerifiedOrder,
+    key: &Path,
+    path: &Path,
+) -> Result<Value, Failure> {
+    let input: DrainInput = database_run::input(order)?;
+    let now = orbit_executor_core::server::now_ms();
+    if !matches!(input.driver, ReadDriver::Mysql)
+        || input.first_write_ms == 0
+        || input.first_write_ms >= input.closed_write_ms
+        || input.closed_write_ms > now
+    {
+        return Err(invalid("a drain check needs a closed MySQL write window"));
+    }
+    let Some(id) = order.operation().as_str().strip_suffix(":drain-write") else {
+        return Err(invalid("a drain check must follow a database write"));
+    };
+    let original = DoneKey {
+        operation: format!("{id}:run-write")
+            .parse()
+            .map_err(|_| invalid("invalid MySQL write identity"))?,
+        target: order.target().clone(),
+        action: Action::DatabaseSqlWrite,
+    };
+    let records = journal::read(path).map_err(|_| drain_unconfirmed())?;
+    let claim = mysql_claim(&records, &original);
+    let session = match claim {
+        WriteClaim::Stopped => return Ok(drain_result("stopped", None)),
+        WriteClaim::NotOpened
+            if input.session.is_none() && proves_unsent(&claim, input.first_write_ms, now) =>
+        {
+            return Ok(drain_result("stopped", None));
+        }
+        WriteClaim::Open => return Ok(drain_result("unconfirmed", input.session.as_ref())),
+        WriteClaim::Session(session) => session,
+        WriteClaim::NotOpened | WriteClaim::Unconfirmed => {
+            let Some(session) = input.session else {
+                return Ok(drain_result("unconfirmed", None));
+            };
+            session
+        }
+    };
     let login: Login = database_run::secret(order, key)?;
     database_run::validate_password(login.password())?;
-    let database = input
-        .database
-        .as_deref()
-        .filter(|name| sql_read::database_name(name))
-        .ok_or_else(|| invalid("the drain check needs a database name"))?;
+    let database = &input.database;
+    if !sql_read::database_name(database) {
+        return Err(invalid("the drain check needs a database name"));
+    }
     let deadline = Instant::now() + Duration::from_secs(8);
-    let options = match (input.driver, input.run, input.external, input.file) {
-        (ReadDriver::Mysql, Some(run), None, None) => {
-            let exact = Exact::attach(&run, Driver::Mysql)?;
+    let options = match (input.run, input.external) {
+        (Some(run), None) => {
+            let Ok(exact) = Exact::attach(&run, Driver::Mysql) else {
+                return Ok(drain_result("unconfirmed", Some(&session)));
+            };
             let server = Server {
                 host: exact.address.ip().to_string(),
                 port: exact.address.port(),
@@ -427,7 +503,7 @@ pub fn database_sql_write_drain(
             };
             sql_read::my_options(&server, login.password(), database)
         }
-        (ReadDriver::Mysql, None, Some(external), None) => {
+        (None, Some(external)) => {
             sql_read::validate_external(&external)?;
             let server = Server {
                 host: external.host,
@@ -439,15 +515,24 @@ pub fn database_sql_write_drain(
         }
         _ => return Err(invalid("a drain check names one MySQL server")),
     };
-    let drained = sql_create::run_until(
+    let state = sql_create::run_until(
         deadline,
         async {
-            let mut connection = options.connect().await.map_err(|_| drain_unconfirmed())?;
-            session_stopped(&mut connection, &session).await
+            let Ok(Ok(mut connection)) =
+                time::timeout(Duration::from_secs(4), options.connect()).await
+            else {
+                return Ok("login_unavailable");
+            };
+            Ok(match session_stopped(&mut connection, &session).await {
+                Ok(true) => "stopped",
+                Ok(false) => "visible",
+                Err(_) => "unconfirmed",
+            })
         },
         drain_unconfirmed,
-    )?;
-    Ok(json!({"drained": drained}))
+    )
+    .unwrap_or("unconfirmed");
+    Ok(drain_result(state, Some(&session)))
 }
 
 async fn mysql_statement(
@@ -496,5 +581,51 @@ fn write_error(error: &sqlx::Error) -> Failure {
     match error {
         sqlx::Error::Database(_) => sql_read::query_failed(),
         _ => unknown(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_orders_without_an_open_write_are_drained() {
+        let key = DoneKey {
+            operation: "42:run-write".parse().unwrap(),
+            action: Action::DatabaseSqlWrite,
+            target: "7".parse().unwrap(),
+        };
+        let nonce = "00000000000000000000000000000001".parse().unwrap();
+        let mut records = vec![
+            Record::Seen {
+                nonce,
+                key: key.clone(),
+                expires_ms: 18_000,
+            },
+            Record::Done {
+                nonce,
+                key: key.clone(),
+                outcome: Outcome::failed(ORDER_EXPIRED),
+                at_ms: 18_000,
+            },
+        ];
+        let now = 130_000;
+        assert!(proves_unsent(&mysql_claim(&records, &key), 10_000, now));
+        assert!(!proves_unsent(
+            &mysql_claim(&records, &key),
+            10_000,
+            10_000 + DONE_RETENTION_MS
+        ));
+        records.insert(
+            1,
+            Record::Open {
+                nonce,
+                key: key.clone(),
+                expires_ms: 18_000,
+                power_check: orbit_executor_core::order::PowerCheck::Default,
+                input: json!({}),
+            },
+        );
+        assert!(!proves_unsent(&mysql_claim(&records, &key), 10_000, now));
     }
 }

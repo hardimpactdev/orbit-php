@@ -1398,7 +1398,7 @@ The executor journals the claim before execution and the outcome before sending 
 
 PostgreSQL uses a 25-second server-side statement timeout. MySQL uses 25-second row and metadata lock timeouts. Before it sends SQL, the executor syncs the connection ID, server UUID, server start time and session marker to the journal. If MySQL loses the result or hits the client deadline, the executor uses the same login to cancel the marked session's query and waits for the session to leave the server.
 
-After the drain deadline for an interrupted or unconfirmed MySQL write, `database.sql.write_drain` checks the original journal identity and process list. It accepts a sealed login and returns only `drained`. The Gateway retries the read with bounded backoff and releases the fence once it has proof the session stopped. A journal that proves the SQL was never sent can settle the write without a drain check. The Operation reports `database.write_outcome_unknown` when the original result is missing. See [Direct SQL writes](/reference/database-connections#direct-sql-writes) for a fence that needs operator action.
+After the drain deadline for an interrupted or unconfirmed MySQL write, `database.sql.write_drain` checks the original journal identity and process list. It accepts a sealed login and returns the verdict and the recorded session identity when available. The Gateway retries the read with bounded backoff and releases the fence once it has proof the session stopped or the SQL was never sent. The Operation reports `database.write_outcome_unknown` when the original result is missing. An operator can request the same typed check for a held fence. See [Direct SQL writes](/reference/database-connections#direct-sql-writes).
 
 ##### Managed database import
 

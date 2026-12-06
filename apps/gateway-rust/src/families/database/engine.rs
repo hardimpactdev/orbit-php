@@ -130,8 +130,24 @@ fn invalid(code: &'static str) -> laravel::Error {
     laravel::abort_with(500, code)
 }
 
-fn decode(text: &str) -> laravel::Result<Value> {
+pub(super) fn decode(text: &str) -> laravel::Result<Value> {
     serde_json::from_str(text).map_err(|_| invalid("engine.intent_invalid"))
+}
+
+pub(super) fn seal_secret(
+    order: &mut orbit_nats::machine::OrderPayload,
+    recipient: &str,
+    secret: &Value,
+) -> laravel::Result<()> {
+    let envelope = json!({"binding":{
+        "action":order.action, "operation":order.operation.as_str(),
+        "node":order.node.as_str(), "nonce":order.nonce.to_string(), "input":order.input,
+    },"secret":secret});
+    order.input["sealed"] = json!(
+        orbit_executor_core::seal::seal(recipient, envelope.to_string().as_bytes())
+            .map_err(|_| invalid("database.credentials_unavailable"))?
+    );
+    Ok(())
 }
 
 async fn operation(tx: &mut AnyTransaction<'_>, id: i64) -> laravel::Result<Option<Operation>> {
@@ -586,26 +602,24 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         }
         _ => None,
     };
+    let input = if run.spec.action == Action::DatabaseSqlWriteDrain {
+        super::write::drain_input(id, &run.intent, run.previous.as_ref(), None).await?
+    } else {
+        order_input(def.kind, &run.spec, &run.intent, run.previous.as_ref())?
+    };
     let (wire, nonce, expires) = bus::sign_order_with(
         id,
         run.spec.name,
         run.op.node_id,
         run.spec.action.name(),
         &run.step.target,
-        order_input(def.kind, &run.spec, &run.intent, run.previous.as_ref())?,
+        input,
         |payload| {
             if let Some(credential) = credential {
                 return credential.seal(payload);
             }
             if let Some((recipient, secret)) = secret {
-                let envelope = json!({"binding":{
-                    "action":payload.action, "operation":payload.operation.as_str(),
-                    "node":payload.node.as_str(), "nonce":payload.nonce.to_string(), "input":payload.input,
-                },"secret":secret});
-                payload.input["sealed"] = json!(
-                    orbit_executor_core::seal::seal(&recipient, envelope.to_string().as_bytes())
-                        .map_err(|_| invalid("database.credentials_unavailable"))?
-                );
+                seal_secret(payload, &recipient, &secret)?;
             }
             Ok(())
         },
@@ -713,8 +727,15 @@ async fn fail_undrained_write(
     // whole statement or its rollback has stopped, so elapsed time alone cannot release its fence.
     if run.spec.action == Action::DatabaseSqlWriteDrain {
         run.state["engine"]["hold_resource"] = json!(true);
+        if let Some(session) = write_session(run) {
+            run.state["engine"]["write_session"] = session;
+        }
     }
     fail_run(tx, id, def, run, "failed", super::write::UNKNOWN).await
+}
+
+fn write_session(run: &Run) -> Option<Value> {
+    super::write::drain_session(&decode(run.step.output.as_deref()?).ok()?)
 }
 
 async fn finish(
@@ -941,12 +962,26 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
             return Ok(());
         };
         if run.spec.action == Action::DatabaseSqlWriteDrain {
-            if let Some(proof) = (run.spec.evidence)(&run.intent, run.previous.as_ref(), outcome) {
-                settle_step(&mut tx, &run, Some(&proof), None).await?;
+            let observation = super::read::output(outcome);
+            if observation
+                .as_ref()
+                .is_some_and(|proof| proof["drained"] == true)
+            {
+                settle_step(&mut tx, &run, Some(&json!({"drained":true})), None).await?;
                 let code = super::write::UNKNOWN;
                 let failed = failure_step(&mut tx, def, &run, "failed", code).await?;
                 finish_failure(&mut tx, id, &mut run, "failed", code, failed, None).await?;
                 return tx.commit().await;
+            }
+            if let Some(session) = observation
+                .as_ref()
+                .and_then(|proof| super::write::drain_session(&proof["session"]))
+            {
+                tx.query("update operation_engine_steps set output=? where id=?")
+                    .bind(session.to_string())
+                    .bind(run.step.id)
+                    .statement()
+                    .await?;
             }
             let backoff = run.step.sends.saturating_sub(1).min(2);
             let retry = run.spec.resend_ms.saturating_mul(1 << backoff).min(30_000);

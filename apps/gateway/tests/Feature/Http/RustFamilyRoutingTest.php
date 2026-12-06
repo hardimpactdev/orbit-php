@@ -499,23 +499,34 @@ it('preserves a database creation hold after an ambiguous terminal result', func
     $safety->assertNoRustMutation(72);
 });
 
-it('reports a held MySQL write fence and releases it only with operator confirmation', function (): void {
+it('reports a held MySQL write fence and releases it after a trusted drain result', function (string $result, bool $confirm): void {
+    config(['orbit.rust_engine_socket' => '/test/worker.sock']);
+    Http::fakeSequence('http://127.0.0.1/engine/bus')
+        ->push(['state' => 'visible'])->push(['state' => 'login_unavailable'])->push(['state' => $result]);
+    $uuid = '8a450e76-b2e1-4d3e-80f3-13c65245620e';
     $operation = Operation::query()->create([
         'kind' => 'database.write', 'target_type' => 'database_connection', 'target_id' => 81,
         'node_id' => $this->target->id, 'status' => 'failed', 'lock_key' => 'database_server:72',
         'triggered_by' => 'operator', 'input' => ['driver' => 'mysql'], 'error_code' => 'database.write_outcome_unknown',
-        'state' => ['engine' => ['owner' => 'rust', 'hold_resource' => true]],
+        'state' => ['engine' => ['owner' => 'rust', 'hold_resource' => true,
+            'write_session' => ['id' => 81, 'server' => ['uuid' => $uuid]]]],
     ]);
     $report = fn () => app(FactDoctor::class)->report([$this->target], [DoctorFamily::DatabaseServer])->nodes[0]->families[0];
     expect($report()->issues[0]->code)->toBe('database_server.write_fence_held');
     expect($report()->issues[0]->resourceId)->toBe($operation->id);
+    expect($report()->issues[0]->summary)->toContain('connection 81')->toContain($uuid);
+    $this->artisan('database:release-write-fence', ['operation' => (string) $operation->id, '--confirm-stopped' => true])->assertFailed();
     $this->artisan('database:release-write-fence', ['operation' => (string) $operation->id])->assertFailed();
     expect($operation->fresh()->lock_key)->toBe('database_server:72');
 
-    $this->artisan('database:release-write-fence', ['operation' => (string) $operation->id, '--confirm-stopped' => true])->assertSuccessful();
+    $this->artisan('database:release-write-fence', ['operation' => (string) $operation->id, '--confirm-stopped' => $confirm])->assertSuccessful();
     expect($operation->fresh()->lock_key)->toBeNull();
     expect($report()->issues)->toBe([]);
-});
+    $activity = Activity::query()->where('command', 'database:release-write-fence')->sole();
+    expect($activity->subject_id)->toBe($operation->id)
+        ->and($activity->properties?->get('operator'))->toBeString()
+        ->and($activity->properties?->get('drain'))->toBe($result);
+})->with([['stopped', false], ['login_unavailable', true]]);
 
 it('protects a foreign name in a Rust create reservation', function (): void {
     $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);

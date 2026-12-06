@@ -268,6 +268,120 @@ pub(super) async fn order_secret(
     Ok(Some((recipient, secret)))
 }
 
+#[derive(laravel::db::FromRow)]
+struct WriteWindow {
+    first_order_expires_ms: i64,
+    done_ms: i64,
+}
+
+pub(super) async fn drain_input(
+    id: i64,
+    intent: &Value,
+    previous: Option<&Value>,
+    session: Option<Value>,
+) -> laravel::Result<Value> {
+    let window = gateway_db()?.query("select first_order_expires_ms,done_ms from operation_engine_steps where operation_id=? and name=? and status='skipped'")
+        .bind(id).bind(STEP).select_one_as::<WriteWindow>().await?.ok_or_else(read::intent_invalid)?;
+    let mut input = (DRAIN.order_input)(intent, previous)?;
+    input["first_write_ms"] = json!(
+        window
+            .first_order_expires_ms
+            .saturating_sub(bus::EXPIRES_AFTER_MS as i64)
+    );
+    input["closed_write_ms"] = json!(window.done_ms);
+    input["session"] = json!(session);
+    Ok(input)
+}
+
+/// A session witness is the only evidence retained from an unresolved drain read.
+pub(super) fn drain_session(value: &Value) -> Option<Value> {
+    let id = value["id"].as_u64().filter(|id| *id != 0)?;
+    let server = &value["server"];
+    let uuid = uuid::Uuid::parse_str(server["uuid"].as_str()?)
+        .ok()?
+        .to_string();
+    let started = server["started"].as_i64().filter(|started| *started > 0)?;
+    let uptime = server["uptime"].as_u64()?;
+    Some(json!({"id":id,"server":{"uuid":uuid,"started":started,"uptime":uptime}}))
+}
+
+#[derive(laravel::db::FromRow)]
+struct HeldWrite {
+    node_id: i64,
+    input: String,
+    state: String,
+    lock_key: String,
+}
+
+pub(crate) async fn check_held(id: i64) -> laravel::Result<Value> {
+    let unavailable = || json!({"state":"unconfirmed"});
+    let db = gateway_db()?;
+    let Some(held) = db.query("select node_id,input,state,lock_key from operations
+        where id=? and kind=? and status='failed' and error_code=? and lock_key is not null
+          and json_extract(state,'$.engine.owner')='rust' and json_extract(state,'$.engine.hold_resource')=1")
+        .bind(id).bind(KIND).bind(UNKNOWN).select_one_as::<HeldWrite>().await? else {
+        return Ok(unavailable());
+    };
+    let intent = worker::decode(&held.input)?;
+    let state = worker::decode(&held.state)?;
+    if intent["driver"] != "mysql" || fence(&intent).as_deref() != Some(&held.lock_key) {
+        return Ok(unavailable());
+    }
+    let previous = if read::external(&intent) {
+        None
+    } else {
+        db.query("select output from operation_engine_steps where operation_id=? and name=? and status='done'")
+            .bind(id).bind(read::INSPECT.name).scalar::<String>().await?.as_deref().map(worker::decode).transpose()?
+    };
+    let input = drain_input(
+        id,
+        &intent,
+        previous.as_ref(),
+        drain_session(&state["engine"]["write_session"]),
+    )
+    .await?;
+    let ciphertext = db.query("select password from database_connections where id=? and driver='mysql' and coalesce(updated_at,'')=?")
+        .bind(intent["connection_id"].as_i64()).bind(intent["revision"].as_str()).scalar::<String>().await?
+        .ok_or_else(read::intent_invalid)?;
+    let password =
+        laravel::crypt::decrypt_string(&ciphertext).map_err(|_| read::intent_invalid())?;
+    let recipient = super::credentials::recipient(held.node_id)
+        .await?
+        .ok_or_else(read::intent_invalid)?;
+    let target = held.node_id.to_string();
+    let action = DRAIN.action.name();
+    let (wire, _, _) = bus::sign_order_with(
+        id,
+        DRAIN_STEP,
+        held.node_id,
+        action,
+        &target,
+        input,
+        |payload| worker::seal_secret(payload, &recipient, &json!({"password":password})),
+    )?;
+    let receipt = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        bus::request_signed_read(id, held.node_id, DRAIN_STEP, action, &target, wire),
+    )
+    .await;
+    let Ok(Ok(Some(line))) = receipt else {
+        return Ok(unavailable());
+    };
+    let result = serde_json::from_value(line).ok().and_then(read::output);
+    let Some(result) = result else {
+        return Ok(unavailable());
+    };
+    Ok(
+        match (result["drained"].as_bool(), result["state"].as_str()) {
+            (Some(true), Some("stopped")) => json!({"state":"stopped"}),
+            (Some(false), Some("visible" | "login_unavailable")) => {
+                json!({"state":result["state"]})
+            }
+            _ => unavailable(),
+        },
+    )
+}
+
 async fn clear_intent(tx: &mut AnyTransaction<'_>, intent: &Value) -> laravel::Result<()> {
     tx.query("delete from database_execution_intents where id=? and target_type='database_connection' and target_id=? and node_id=?")
         .bind(intent["intent_id"].as_i64()).bind(intent["connection_id"].as_i64()).bind(intent["node_id"].as_i64())
