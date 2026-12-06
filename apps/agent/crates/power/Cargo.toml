@@ -9,6 +9,7 @@ description = "Whole-container sleep and discard for the Orbit executor"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
+sha2 = "0.10"
 orbit-executor-core = { path = "../executor-core" }
 
 [dev-dependencies]

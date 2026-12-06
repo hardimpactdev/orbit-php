@@ -1,16 +1,17 @@
 //! In-process whole-container wake (ADR 0266 slice 5): identity, pool restore, Incus unfreeze, limits, marker, readiness.
 //!
 //! Nothing on this path syncs to disk: the journal's syncer covers the order, and a crash repeats the wake.
-use crate::incus::{Api, Instance};
+use crate::incus::{Api, BoundIncus, Instance};
+use crate::legacy::Saved;
 use crate::plan::{self, Plan, Range};
 use crate::pool::{Item, Shortfall};
-use crate::{invalid, load, micros, remove, valid_id, Identity, Power, UNMANAGED};
-use serde::Serialize;
-use std::fs::File;
+use crate::{invalid, load, micros, read, remove, valid_id, Identity, Power, SleepGuest, UNMANAGED};
+use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
-use std::os::unix::fs::FileExt as _;
+use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -42,6 +43,41 @@ pub struct WakeReceipt {
     pub restore_us: u64,
     /// Time from the order to the readiness answer.
     pub total_us: u64,
+}
+
+/// The Gateway pins the guest and supplies any qualifying sleep issuance timestamp.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WakeInput {
+    guest: SleepGuest,
+    #[serde(default)]
+    sleep_issued_ms: Option<u64>,
+    #[serde(default)]
+    legacy_reboot: bool,
+    #[serde(default)]
+    lifecycle_receipt: bool,
+}
+
+impl WakeInput {
+    /// Whether this caller expects the lifecycle receipt rather than wake measurements.
+    pub fn lifecycle_receipt(&self) -> bool {
+        self.lifecycle_receipt
+    }
+}
+
+/// The native wake transition and measured restore outcome.
+#[derive(Debug, Serialize)]
+pub struct BoundWake {
+    wake: &'static str,
+    marker_found: bool,
+    receipt: WakeReceipt,
+}
+
+impl BoundWake {
+    /// A lifecycle caller can continue configuration only after the guest is running and thawed.
+    pub fn running(&self) -> bool {
+        !matches!(self.wake, "stopped" | "stopped_after_resume")
+    }
 }
 
 /// One planned process, proven the same process before any memory syscall.
@@ -335,22 +371,54 @@ impl Power {
         probe_web: WebProbe,
         ready: Option<Duration>,
     ) -> io::Result<WakeReceipt> {
+        let result = self.wake_inner(api, id, probe_web, ready, None)?;
+        if result.running() {
+            Ok(result.receipt)
+        } else {
+            Err(invalid("instance.container_stopped"))
+        }
+    }
+
+    /// Wake only the pinned guest, with Orbit evidence before a thaw and before any cleanup.
+    ///
+    /// # Errors
+    /// Returns a stable wake error or a local I/O error.
+    pub fn wake_bound(
+        &self,
+        id: &str,
+        probe_web: WebProbe,
+        ready: Option<Duration>,
+        input: &WakeInput,
+    ) -> io::Result<BoundWake> {
+        if !input.guest.valid(id) {
+            return Err(invalid("instance.wake_target_changed"));
+        }
+        let api = BoundIncus { incus: &self.incus, guest: &input.guest };
+        self.wake_inner(&api, id, probe_web, ready, Some(input)).map_err(|error| {
+            if error.to_string() == crate::SLEEP_TARGET_CHANGED {
+                invalid("instance.wake_target_changed")
+            } else {
+                error
+            }
+        })
+    }
+
+    fn wake_inner(
+        &self,
+        api: &dyn Api,
+        id: &str,
+        probe_web: WebProbe,
+        ready: Option<Duration>,
+        input: Option<&WakeInput>,
+    ) -> io::Result<BoundWake> {
         if !valid_id(id) {
             return Err(invalid("unknown_target"));
         }
         let started = Instant::now();
         let instance = api.instance(id)?.ok_or_else(|| invalid("unknown_target"))?;
         let base = self.state.join(id);
-        if instance.status == "stopped" {
-            // A boot is the run's work. The plan of a container that stopped is useless.
-            self.discard(id)?;
-            return Err(invalid("instance.container_stopped"));
-        }
-        if !["running", "frozen"].contains(&instance.status.as_str()) {
-            return Err(invalid("instance.container_start_failed"));
-        }
-        let identity = self.identity(&instance)?;
-        let root = self.cgroups.join(&identity.cgroup);
+        let marker = self.marker(id);
+        let marker_found = marker.is_file();
         let mut receipt = WakeReceipt {
             restore: "not_needed".to_owned(),
             reason: None,
@@ -360,14 +428,43 @@ impl Power {
             restore_us: 0,
             total_us: 0,
         };
-        if instance.status == "running" {
-            // Incus lost a freeze that the kernel still holds. The executor never writes cgroup.freeze itself.
-            if Self::kernel_frozen(&root)? {
-                return Err(invalid(UNMANAGED));
+        if instance.status == "stopped" {
+            // The Gateway verifies and plans a separate boot under the same hold.
+            if input.is_none() {
+                self.discard(id)?;
             }
-        } else {
+            return Ok(BoundWake { wake: "stopped", marker_found, receipt });
+        }
+        if !["running", "frozen"].contains(&instance.status.as_str()) {
+            return Err(invalid("instance.container_start_failed"));
+        }
+        let identity = self.identity(&instance)?;
+        let root = self.cgroups.join(&identity.cgroup);
+        let init_ticks = plan::ticks(&self.proc, instance.pid);
+        let frozen = Self::kernel_frozen(&root)?;
+        if (instance.status == "frozen" && !frozen)
+            || (frozen && instance.status == "running" && input.is_none()) {
+            return Err(invalid(UNMANAGED));
+        }
+        let legacy = input.and_then(|_| Saved::for_guest(&self.legacy_state, id, &instance, &identity));
+        if frozen {
+            if let Some(input) = input {
+                let predates_sleep = input.sleep_issued_ms.zip(init_ticks.as_ref().ok())
+                    .is_some_and(|(issued, ticks)| self.init_predates(*ticks, issued));
+                if !predates_sleep && legacy.is_none() {
+                    return Err(invalid(UNMANAGED));
+                }
+            }
             let restoring = Instant::now();
-            match self.targets(&base, &identity, &instance) {
+            let saved = if base.join("plan.json").exists() {
+                load::<Plan>(&base.join("plan.json")).map_err(|_| "plan_invalid")
+            } else if let Some(legacy) = &legacy {
+                legacy.plan(id, &instance, &identity, init_ticks.as_ref().copied().unwrap_or(0))
+            } else {
+                Err("no_plan")
+            };
+            let targets = saved.and_then(|plan| self.targets(plan, &identity, &instance));
+            match targets {
                 Ok((plan, targets)) => {
                     receipt.processes = plan.processes.len();
                     let work = items(
@@ -403,20 +500,83 @@ impl Power {
                 }
             }
             receipt.restore_us = micros(restoring);
-            remove(&base.join("plan.json"))?;
+            if input.is_some() {
+                let ticks = *init_ticks.as_ref().map_err(|_| invalid("instance.wake_target_changed"))?;
+                self.same_init(api, id, &instance, &identity, ticks)?;
+                if instance.status == "running" {
+                    let mut freezer = OpenOptions::new().write(true).custom_flags(libc::O_NOFOLLOW)
+                        .open(root.join("cgroup.freeze"))?;
+                    self.same_init(api, id, &instance, &identity, ticks)?;
+                    freezer.write_all(b"0")?;
+                }
+            }
             Self::unfreeze(api, id, &instance, &root)?;
+            remove(&base.join("plan.json"))?;
+        }
+        if input.is_some() {
+            let ticks = *init_ticks.as_ref().map_err(|_| invalid("instance.wake_target_changed"))?;
+            self.same_init(api, id, &instance, &identity, ticks)?;
         }
         self.close_wake_limits(&base, &identity)?;
-        if probe_web == WebProbe::Required
-            && !self.web_ready(api, id, &instance, ready.unwrap_or(self.ready_bound))
-        {
-            return Err(invalid("instance.web_unready"));
+        if let Some(legacy) = &legacy {
+            legacy.close(&self.cgroups)?;
+        }
+        if probe_web == WebProbe::Required {
+            let cold = frozen && legacy.is_some() && input.is_some_and(|input| input.legacy_reboot);
+            let budget = if cold { Duration::from_secs(10) } else { ready.unwrap_or(self.ready_bound) };
+            if !self.web_ready(api, id, &instance, budget) {
+                if cold {
+                    let ticks = *init_ticks.as_ref().map_err(|_| invalid("instance.wake_target_changed"))?;
+                    let live = self.same_init(api, id, &instance, &identity, ticks)?;
+                    if live.status == "running" && !Self::kernel_frozen(&root)? {
+                        api.change(&live, "stop")?;
+                    }
+                    if api.instance(id)?.is_some_and(|guest| guest.status == "stopped") {
+                        return Ok(BoundWake { wake: "stopped_after_resume", marker_found, receipt });
+                    }
+                    return Err(invalid("instance.container_start_failed"));
+                }
+                return Err(invalid("instance.web_unready"));
+            }
         }
         if probe_web != WebProbe::Lifecycle {
-            remove(&self.markers.join(format!("app-instance-{id}.asleep")))?;
+            if input.is_some() {
+                let ticks = *init_ticks.as_ref().map_err(|_| invalid("instance.wake_target_changed"))?;
+                self.same_init(api, id, &instance, &identity, ticks)?;
+            }
+            remove(&marker)?;
         }
         receipt.total_us = micros(started);
-        Ok(receipt)
+        Ok(BoundWake { wake: if frozen { "resumed" } else { "already_running" }, marker_found, receipt })
+    }
+
+    fn same_init(
+        &self,
+        api: &dyn Api,
+        id: &str,
+        instance: &Instance,
+        identity: &Identity,
+        ticks: u64,
+    ) -> io::Result<Instance> {
+        let changed = || invalid("instance.wake_target_changed");
+        let live = api.instance(id)?.ok_or_else(changed)?;
+        if live.incarnation != instance.incarnation || live.pid != instance.pid
+            || self.identity(&live)? != *identity || plan::ticks(&self.proc, live.pid)? != ticks {
+            return Err(changed());
+        }
+        Ok(live)
+    }
+
+    fn init_predates(&self, ticks: u64, issued_ms: u64) -> bool {
+        let Ok(stat) = read(&self.proc.join("stat")) else { return false };
+        let Some(boot_seconds) = stat.lines().find_map(|line| line.strip_prefix("btime "))
+            .and_then(|seconds| seconds.parse::<u64>().ok()) else { return false };
+        // SAFETY: sysconf reads the kernel's tick frequency, with no pointer arguments.
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        let Ok(hz) = u64::try_from(hz) else { return false };
+        // btime has second resolution. Round the latest possible init time up to avoid adopting a replacement.
+        hz > 0 && boot_seconds.saturating_add(1).saturating_mul(1000)
+            .saturating_add(ticks.saturating_mul(1000) / hz) < issued_ms
     }
 
     /// Whether the app answers within `bound`. A container without its address yet is read again until the deadline.
@@ -444,19 +604,15 @@ impl Power {
     /// container's memory untouched; the wake goes on without a restore.
     fn targets(
         &self,
-        base: &Path,
+        plan: Plan,
         identity: &Identity,
         instance: &Instance,
     ) -> Result<(Plan, Vec<Arc<Target>>), &'static str> {
-        let path = base.join("plan.json");
-        if !path.exists() {
-            return Err("no_plan");
-        }
-        let plan: Plan = load(&path).map_err(|_| "plan_invalid")?;
         if !plan::valid(&plan) {
             return Err("plan_invalid");
         }
-        if plan.version != 1 || plan.identity != *identity || plan.init_pid != instance.pid {
+        if plan.version != 1 || plan.identity != *identity || plan.init_pid != instance.pid
+            || plan::ticks(&self.proc, instance.pid).ok() != Some(plan.init_start_ticks) {
             return Err("plan_stale");
         }
         let mut targets = Vec::with_capacity(plan.processes.len());

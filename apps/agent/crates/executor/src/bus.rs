@@ -789,6 +789,8 @@ mod tests {
         ("power", &[
             "discard.fenced",
             "discard.legacy",
+            "discard.bound",
+            "wake.bound",
         ]),
         ("route", &[
             "tls.csr_input",

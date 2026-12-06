@@ -34,11 +34,12 @@ fn ready_bound(input: &serde_json::Value) -> Option<std::time::Duration> {
         .map(|seconds| std::time::Duration::from_secs(seconds.clamp(1, 120)))
 }
 /// The wake failures the Gateway can act on; any other error reports `instance.container_start_failed`.
-const WAKE_CODES: [&str; 4] = [
+const WAKE_CODES: [&str; 5] = [
     "instance.container_frozen_unmanaged",
     "instance.container_stopped",
     "instance.container_start_failed",
     "instance.web_unready",
+    "instance.wake_target_changed",
 ];
 
 /// Joins the action families to the core. Every action is matched here, so a new one fails the build until
@@ -391,6 +392,20 @@ impl Families {
             PowerCheck::Resume => orbit_executor_power::WebProbe::Lifecycle,
             _ => orbit_executor_power::WebProbe::Required,
         };
+        if order.input().get("guest").is_some() {
+            let Ok(input) = serde_json::from_value::<orbit_executor_power::WakeInput>(order.input().clone()) else {
+                return Outcome::failed("instance.wake_target_changed");
+            };
+            return match self.0.wake_bound(order.target().as_str(), probe, None, &input) {
+                Ok(result) if input.lifecycle_receipt() => {
+                    if result.running() { Outcome::Done } else { Outcome::failed("instance.container_stopped") }
+                }
+                Ok(result) => Outcome::Output {
+                    stdout: serde_json::to_string(&result).expect("serializable wake facts"),
+                },
+                Err(error) => wake_failure(&error),
+            };
+        }
         match self
             .0
             .wake(order.target().as_str(), probe, ready_bound(order.input()))
@@ -413,25 +428,26 @@ impl Families {
                     None => Outcome::Done,
                 }
             }
-            Err(error) => {
-                log(&format!("power wake failed: {error}"));
-                let code = error.to_string();
-                Outcome::failed(if WAKE_CODES.contains(&code.as_str()) {
-                    code
-                } else {
-                    "instance.container_start_failed".to_owned()
-                })
-            }
+            Err(error) => wake_failure(&error),
         }
     }
 
-    /// Drops a stopped or replaced container's prepared state. With `legacy: true` (feature `discard.legacy`) it runs the
-    /// legacy power helper's discard first; an order without it, as every order before the feature, does not.
+    /// Drops a stopped or replaced container's saved state, including the previous engine's state if requested.
     fn discard(&self, order: &VerifiedOrder) -> Outcome {
         let Some(legacy) = discard_legacy(order.input()) else {
             return Outcome::failed(orbit_executor_power::DISCARD_FAILED);
         };
-        let discarded = if legacy { self.0.discard_stopped_legacy(order.target().as_str()) } else { self.0.discard_stopped(order.target().as_str()) };
+        let id = order.target().as_str();
+        let discarded = if let Some(guest) = order.input().get("guest") {
+            match serde_json::from_value::<orbit_executor_power::SleepGuest>(guest.clone()) {
+                Ok(guest) => self.0.discard_bound(id, &guest, legacy),
+                Err(_) => return Outcome::failed(orbit_executor_power::DISCARD_FAILED),
+            }
+        } else if legacy {
+            self.0.discard_stopped_legacy(id)
+        } else {
+            self.0.discard_stopped(id)
+        };
         match discarded {
             Ok(()) => Outcome::Done,
             Err(error) if error.to_string() == orbit_executor_power::READERS_BUSY => Outcome::failed(orbit_executor_power::READERS_BUSY),
@@ -448,6 +464,16 @@ impl Families {
             }
         }
     }
+}
+
+fn wake_failure(error: &std::io::Error) -> Outcome {
+    log(&format!("power wake failed: {error}"));
+    let code = error.to_string();
+    Outcome::failed(if WAKE_CODES.contains(&code.as_str()) {
+        code
+    } else {
+        "instance.container_start_failed".to_owned()
+    })
 }
 
 /// The discard input's `legacy`: absent is `false`, as in every order before the feature; a value other than a boolean is none.
