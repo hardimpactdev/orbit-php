@@ -24,9 +24,17 @@ final class CommandDeadline
 
     private float $cleanupReserveSeconds = 0.0;
 
+    private ?float $activityEndsAt = null;
+
+    private float $activitySeconds = 0.0;
+
     private float $seconds = 0.0;
 
     private bool $exceeded = false;
+
+    private bool $bounded = false;
+
+    private bool $cleaning = false;
 
     /** Seconds that callers hold back for later work of their own, such as a rollback; see `holding()`. */
     private float $heldSeconds = 0.0;
@@ -158,26 +166,135 @@ final class CommandDeadline
         }
     }
 
+    /**
+     * Limits a synchronous request within its caller's budget. Forward work leaves cleanup time
+     * available only to callers that explicitly enter cleanup.
+     *
+     * @return Closure(): void
+     */
+    public function startBoundedRequest(float $forwardSeconds, float $cleanupSeconds, float $activitySeconds = 0.0): Closure
+    {
+        $saved = [$this->expiresAt, $this->seconds, $this->cleanupReserveSeconds, $this->exceeded, $this->bounded, $this->cleaning, $this->activityEndsAt, $this->activitySeconds];
+        $now = ($this->clock)();
+        $parentEnd = $this->expiresAt ?? INF;
+        $forwardEnd = min($now + $forwardSeconds, $parentEnd - $this->cleanupReserveSeconds - $this->heldSeconds);
+        $this->expiresAt = min($forwardEnd + $cleanupSeconds + $this->heldSeconds, $parentEnd);
+        $this->cleanupReserveSeconds = max(0.0, $this->expiresAt - $forwardEnd - $this->heldSeconds);
+        $this->activityEndsAt = min($this->expiresAt + $activitySeconds, $parentEnd);
+        $this->activitySeconds = $activitySeconds;
+        $this->seconds = $forwardSeconds + $cleanupSeconds;
+        $this->exceeded = false;
+        $this->bounded = true;
+        $this->cleaning = false;
+
+        return function () use ($saved): void {
+            [$this->expiresAt, $this->seconds, $this->cleanupReserveSeconds, $this->exceeded, $this->bounded, $this->cleaning, $this->activityEndsAt, $this->activitySeconds] = $saved;
+        };
+    }
+
+    public function isBounded(): bool
+    {
+        return $this->bounded;
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure(): T  $operation
+     * @return T
+     */
+    public function cleanup(Closure $operation): mixed
+    {
+        if (! $this->bounded || $this->cleaning) {
+            return $operation();
+        }
+
+        return $this->duringCleanup(
+            min($this->expiresAt ?? INF, ($this->clock)() + $this->cleanupReserveSeconds),
+            $operation,
+        );
+    }
+
+    /**
+     * Stores the terminal Activity in the reserve after cleanup. The save gets at most its own
+     * small allowance even when forward work and cleanup finish early.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $operation
+     * @return T
+     */
+    public function finalizeActivity(Closure $operation): mixed
+    {
+        return $this->duringCleanup(
+            min($this->activityEndsAt ?? INF, ($this->clock)() + $this->activitySeconds),
+            $operation,
+        );
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure(): T  $operation
+     * @return T
+     */
+    private function duringCleanup(float $expiresAt, Closure $operation): mixed
+    {
+        $end = $this->expiresAt;
+        $cleaning = $this->cleaning;
+        $this->expiresAt = $expiresAt;
+        $this->cleaning = true;
+
+        try {
+            return $operation();
+        } catch (Throwable $exception) {
+            if ($this->remaining() <= 0.001 && ! ($exception instanceof ResourceOperationException && $exception->errorCode === 'command.deadline_exceeded')) {
+                throw $this->exceeded($exception);
+            }
+
+            throw $exception;
+        } finally {
+            $this->expiresAt = $end;
+            $this->cleaning = $cleaning;
+        }
+    }
+
+    public function causedTimeout(Throwable $exception): bool
+    {
+        do {
+            if ($exception instanceof ResourceOperationException && $exception->errorCode === 'command.deadline_exceeded') {
+                return true;
+            }
+
+            $exception = $exception->getPrevious();
+        } while ($exception !== null);
+
+        return $this->bounded && $this->remaining() <= 0.001;
+    }
+
     public function clear(): void
     {
         $this->expiresAt = null;
         $this->cleanupReserveSeconds = 0.0;
+        $this->activityEndsAt = null;
+        $this->activitySeconds = 0.0;
         $this->exceeded = false;
+        $this->bounded = false;
+        $this->cleaning = false;
+    }
+
+    private function remaining(): float
+    {
+        $remaining = ($this->expiresAt ?? INF) - ($this->clock)() - $this->heldSeconds;
+
+        return ($this->bounded ? $this->cleaning : $this->exceeded)
+            ? $remaining
+            : $remaining - $this->cleanupReserveSeconds;
     }
 
     public function cap(float $localTimeout): float
     {
-        if ($this->expiresAt === null) {
-            return $localTimeout;
-        }
-
-        $remaining = $this->expiresAt - ($this->clock)();
-
-        if (! $this->exceeded) {
-            $remaining -= $this->cleanupReserveSeconds;
-        }
-
-        $remaining -= $this->heldSeconds;
+        $remaining = $this->remaining();
 
         if ($remaining <= 0.0) {
             throw $this->exceeded();

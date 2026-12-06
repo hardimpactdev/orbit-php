@@ -884,6 +884,7 @@ SUMMARIES = {
     'task:start': 'Provision a Task group workspace', 'task:complete': 'Complete a Task group',
 }
 DESCRIPTIONS = {
+    'cluster:activate': 'Activates the Cluster and returns it after Router LAN rules, private DNS and affected Routes converge. The Gateway budgets 55 seconds. On HTTP 504 cluster.activation_timeout, repeat the same request to finish from live state. Applies to a Cluster whose stored state is already active. See /cli/cluster/activate.',
     'node:executor:proof': 'Requires an active WireGuard peer with Node access and Gateway authority. Send an empty request body and no query parameters. The Gateway sends one signed no-op and returns the terminal Operation. Check `data.status` for the verdict. See /reference/executor#the-proof-operation.',
     'instance:unregister': 'Requires access to the Instance Node. Orbit forgets an app-dev checkout and leaves the checkout folder and its files on disk. Returns HTTP 202 with instance.unregister. For a checkout without a Route, the Rust worker withdraws Node timers, owned Processes and hibernation files after admission removes Instance cron triggers. Swamp handles routed checkouts. On success Orbit deletes the admitted records and keeps Operation history. A retry with a new key resumes the saved removal. See /cli/instance/unregister.',
     'instance:sleep': 'Requires node access to the Instance\'s Node. Only for a development container, a default and a nested-fleet Instance included; another Instance returns `instance.sleep_unsupported` (409). Returns HTTP 202 with instance.sleep. The Node executor writes the asleep marker and freezes the container with its memory in swap (`sleep: frozen`), or stops it when swap is full (`sleep: stopped`); a nested-fleet Instance is never stopped and fails `instance.container_freeze_failed` instead. `swap_subtree` counts the inner cgroups the freeze opened. It does not check T3: a running agent turn is held and may lose its provider connection, and the result says `t3_turn: not_checked`, or `no_server` for an Instance without a T3 server. The Operation fails with `instance.sleep_route_unready` while the Node\'s loaded Caddy site lacks the asleep check. A Node that cannot run the signed plan returns `instance.executor_unavailable` (409) before admission. Follow operation:show.',
@@ -3202,6 +3203,8 @@ for route in sorted(routes, key=lambda r: (r['uri'], r['method'])):
             '(process.required_by_database_server), or the patch changes a Route or Node service listener '
             '(process.route_upstream_changed or process.node_service_endpoint_in_use). These refusals record no update.'
         )
+    if route['name'] == 'cluster:activate':
+        responses['504'] = error_response('The activation deadline elapsed (cluster.activation_timeout). Repeat the same request to finish convergence.')
     if route['name'] == 'conn:environment:session':
         responses['409'] = error_response('conn.environment_asleep: a container\'s Instance sleeps and the Node holds no session. conn.session_expired: the Gateway admin session ended. instance.removal_conflict: a container\'s Instance is being removed.')
     if route['name'] in ('instance:log-stream:create', 'process:log-stream:create', 'schedule:log-stream:create'):

@@ -210,7 +210,8 @@ async fn project(
                 {
                     continue;
                 }
-                if let Some(site) = materialize(tx, &route, &targets, None, node, site).await? {
+                if let Some(mut site) = materialize(tx, &route, &targets, None, node, site).await? {
+                    site.secondary = true;
                     sites.push(site);
                 }
             }
@@ -250,6 +251,7 @@ async fn materialize(
             .ok_or_else(unsupported)?;
             if public {
                 site.scope = ingress_scope();
+                site.cluster_router = router.is_some_and(|router| router.id == node);
                 site.public_listener = true;
                 site.preserve_forwarded_identity = true;
                 // Public app Routes target production workloads.
@@ -270,6 +272,7 @@ async fn materialize(
             public,
             public_upstream,
         } if host == node => RouteSite {
+            cluster_router: true,
             public_listener: public,
             upstreams: upstreams(targets, &remote),
             preserve_forwarded_identity: public,
@@ -298,12 +301,14 @@ async fn materialize(
                 return Err(unsupported());
             }
             site.scope = router_scope();
+            site.cluster_router = true;
             site.upstreams = upstreams(targets, &remote);
             site.local_unix_upstream =
                 Some(format!("unix//run/orbit/route-{}-local.sock", route.id));
             site
         }
         Site::Unavailable { node: host } if host == node => RouteSite {
+            cluster_router: true,
             unavailable: true,
             ..base(router_scope())
         },

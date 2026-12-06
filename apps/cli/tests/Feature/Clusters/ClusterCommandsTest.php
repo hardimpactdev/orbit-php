@@ -526,3 +526,18 @@ it('preserves the complete Router result for humans and JSON', function (bool $u
     }
     $mock->assertSentCount(($unset ? 3 : 2) + ($json ? 1 : 0));
 })->with(['set' => false, 'unset' => true])->with(['human' => false, 'json' => true]);
+
+it('reports a retryable activation timeout after one HTTP request', function (): void {
+    $reply = MockResponse::make(['error' => [
+        'code' => 'cluster.activation_timeout',
+        'message' => 'Cluster activation reached its request deadline. Retry the same activation to finish convergence.',
+        'details' => [],
+    ]], 504, ['X-Orbit-Request-Id' => 'activation-timeout-request']);
+    $client = MockClient::global([ActivateClusterRequest::class => $reply]);
+
+    $status = Artisan::call('cluster:activate', ['cluster' => '3', '--json' => true]);
+
+    expect($status)->toBe(1)
+        ->and(Artisan::output())->toContain('cluster.activation_timeout', 'Retry the same activation')
+        ->and($client->getRecordedResponses())->toHaveCount(1);
+});

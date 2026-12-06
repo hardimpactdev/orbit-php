@@ -205,6 +205,17 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `plausible_facts` | `setup`, `expect` | Read what the analytics Node `on` runs (`docker inspect` and one GET of the health URL): the `plausible` container, a parked `-previous` one, leftover one-shot containers and the health status. `save` binds paths; `expect` checks them. No environment value is read. |
 | `plausible_fault` | `setup`, `act`, `expect` | Labelled case inputs on the analytics Node `on` (`do`): `park_main` (an interrupted earlier update), `stop_clickhouse` and `start_clickhouse` (health fails while the container runs), and `plant_migrate`. Runs alone. |
 
+### Cluster
+
+| Step | Phase | Purpose |
+| --- | --- | --- |
+| `cluster_activation_caddy_timeout` | `act` | Hold Caddy validation, verify the typed timeout and the committed Route checkpoint, then release validation. Retry and check that activation reuses the completed Caddy publication. |
+| `cluster_activation_facts` | `expect` | Check the live Router LAN rules and confirm that activation recorded no Operation. For a Route fixture, check its settled placement, private DNS answers and HTTPS response through the Router. |
+| `cluster_activation_firewall_timeout` | `act` | Stall a Router firewall `allow` or `delete` to check the typed timeout before or after cutover. Release the fault and retry the same activation. |
+| `cluster_activation_fixture` | `setup` | Create the Cluster, assign its Router and attach the requested member. For an app Node, publish a disposable Rust Route to repair legacy certificate directory ownership. Plant an unrelated firewall rule and, with `stale_rule`, an obsolete Orbit rule. |
+| `cluster_activation_grace_timeout` | `act` | Hold the Cluster lock long enough that the request has too little time left for DNS grace. Verify the saved DNS move time and old placement over HTTPS, then retry. |
+| `cluster_activation_shared_ingress_dns` | `expect` | Assign Ingress to the Router, plant an existing public Route placement as a case input, and repeat activation. Check the Router's WireGuard answer from the Gateway and its LAN answer from the member. |
+
 ### Conn
 
 | Step | Phase | Purpose |

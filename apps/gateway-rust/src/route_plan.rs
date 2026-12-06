@@ -774,6 +774,7 @@ mod tests {
                             domain: &input.domain,
                             node,
                             proxy: true,
+                            cluster_router: false,
                             secondary: false,
                         })
                         .collect::<Vec<_>>();
@@ -833,6 +834,7 @@ mod tests {
                     let sites = [crate::route_publication::dns::Site {
                         domain: &case.input.domain,
                         node: case.input.ssh.target.node_id,
+                        cluster_router: false,
                         secondary: false,
                         proxy: false,
                     }];
