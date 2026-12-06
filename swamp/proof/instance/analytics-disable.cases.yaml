@@ -38,7 +38,7 @@ cases:
       - api:
           method: DELETE
           path: "instances/${analytics_instance}/analytics"
-          key: proof-analytics-empty
+          key: &empty_disable_key proof-analytics-disable-empty-binding-and-mcp-repeat
           save: {data.id: analytics_disable, meta.request_id: analytics_request}
           expect:
             status: 202
@@ -53,7 +53,7 @@ cases:
       - api:
           method: DELETE
           path: "instances/${analytics_instance}/analytics"
-          key: proof-analytics-empty
+          key: *empty_disable_key
           expect:
             status: 202
             request_id: true
@@ -62,7 +62,7 @@ cases:
               - {path: data.id, equals: "${analytics_disable}"}
       - mcp:
           tool: instance-analytics-disable
-          arguments: {instance: "${analytics_instance}", Idempotency-Key: proof-analytics-empty}
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *empty_disable_key}
           is_error: false
           expect:
             request: none
@@ -103,7 +103,7 @@ cases:
     setup:
       - analytics_disable_input: {kind: empty, save: {instance: analytics_instance}}
     act:
-      - analytics_disable_access: {}
+      - analytics_disable_access: {key: proof-analytics-disable-owning-node-access}
     expect:
       - analytics_disable_facts: {expect: [{path: binding, equals: 0}]}
 
@@ -131,7 +131,7 @@ cases:
       - api: &delete_success
           method: DELETE
           path: "instances/${analytics_instance}/analytics"
-          key: proof-analytics-withdraw
+          key: &sibling_disable_key proof-analytics-disable-private-and-failed-enable-sibling
           save: {data.id: analytics_disable, meta.request_id: analytics_request}
           expect:
             status: 202
@@ -145,7 +145,7 @@ cases:
               - {path: result, equals: {ready: true, enabled: false, detached: true, domain: "${analytics_site}", timezone: UTC}}
       - mcp: &mcp_success
           tool: instance-analytics-disable
-          arguments: {instance: "${analytics_instance}", Idempotency-Key: proof-analytics-withdraw}
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *sibling_disable_key}
           is_error: false
           expect:
             request: none
@@ -185,8 +185,12 @@ cases:
             - {path: dns.record, equals: true}
       - events_listen: {}
     act:
-      - api: *delete_success
-      - mcp: *mcp_success
+      - api:
+          <<: *delete_success
+          key: &canonical_disable_key proof-analytics-disable-canonical-dns-catalog-withdrawal
+      - mcp:
+          <<: *mcp_success
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *canonical_disable_key}
     expect:
       - analytics_disable_facts: *withdrawn
       - database_facts: *rust_owner
@@ -202,7 +206,10 @@ cases:
       - analytics_disable_input: {kind: private, save: {instance: analytics_instance, site: analytics_site}}
       - events_listen: {operation_kind: analytics.disable}
     act:
-      - analytics_disable_receipt: {fault: receipt, save: {operation: analytics_disable, request: analytics_request}}
+      - analytics_disable_receipt:
+          fault: receipt
+          key: proof-analytics-disable-after-apply-lost-receipt
+          save: {operation: analytics_disable, request: analytics_request}
     expect:
       - analytics_disable_facts: *withdrawn
       - database_facts: *rust_owner
@@ -223,7 +230,10 @@ cases:
       - analytics_disable_input: {kind: transition, save: {instance: analytics_instance, site: analytics_site}}
       - events_listen: {operation_kind: analytics.disable}
     act:
-      - analytics_disable_receipt: {fault: busy, save: {operation: analytics_disable, request: analytics_request}}
+      - analytics_disable_receipt:
+          fault: busy
+          key: proof-analytics-disable-busy-and-authorized-replay
+          save: {operation: analytics_disable, request: analytics_request}
     expect:
       - analytics_disable_facts: *withdrawn
       - database_facts: *rust_owner
@@ -280,8 +290,12 @@ cases:
             - {path: caddy.app-prod.loaded, equals: true}
       - events_listen: {}
     act:
-      - api: *delete_success
-      - mcp: *mcp_success
+      - api:
+          <<: *delete_success
+          key: &public_disable_key proof-analytics-disable-public-ingress-withdrawal
+      - mcp:
+          <<: *mcp_success
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *public_disable_key}
     expect:
       - analytics_disable_facts: *withdrawn
       - analytics_disable_facts:
@@ -299,7 +313,10 @@ cases:
       - analytics_disable_input: {kind: private, save: {instance: analytics_instance, site: analytics_site}}
       - events_listen: {operation_kind: analytics.disable}
     act:
-      - analytics_disable_receipt: {fault: drift, save: {operation: analytics_disable, request: analytics_request}}
+      - analytics_disable_receipt:
+          fault: drift
+          key: proof-analytics-disable-placement-changed-after-admission
+          save: {operation: analytics_disable, request: analytics_request}
     expect:
       - analytics_disable_facts:
           expect:
@@ -327,7 +344,7 @@ cases:
       - api:
           method: DELETE
           path: "instances/${analytics_instance}/analytics"
-          key: proof-analytics-foreign
+          key: &foreign_disable_key proof-analytics-disable-foreign-shared-caddy-revision
           save: {data.id: analytics_disable}
           expect:
             status: 202
@@ -337,7 +354,7 @@ cases:
               - {path: error_code, equals: route.withdraw_failed}
       - mcp:
           tool: instance-analytics-disable
-          arguments: {instance: "${analytics_instance}", Idempotency-Key: proof-analytics-foreign}
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *foreign_disable_key}
           is_error: false
           expect:
             request: none

@@ -286,7 +286,7 @@ def provider_facts(run, helper):
 
 
 
-@registry.step('analytics_disable_access', ('act',), set(), set(), lock='global')
+@registry.step('analytics_disable_access', ('act',), {'key'}, set(), lock='global')
 def analytics_disable_access(run, args):
     helper = lane(run)
     target = int(run.names['analytics_instance'])
@@ -296,7 +296,7 @@ def analytics_disable_access(run, args):
     run.fleet.prepare_node_cli('app-prod')
     if call(run, 'PUT', access_path).get('status') != 200:
         raise Infra('the product grant to the Instance’s Node failed')
-    key = f'analytics-access-{target}'
+    key = args['key']
 
     def peer_request():
         return api_from(run, 'app-prod', {
@@ -336,13 +336,13 @@ def receipt_fault(helper, mode, operation):
     return answer['data']
 
 
-@registry.step('analytics_disable_receipt', ('act',), {'fault'}, {'save'}, lock='global')
+@registry.step('analytics_disable_receipt', ('act',), {'fault', 'key'}, {'save'}, lock='global')
 def analytics_disable_receipt(run, args):
     helper = lane(run)
     target = int(run.names['analytics_instance'])
     path = f'instances/{target}/analytics'
     step = f'caddy-{helper.node_id}-apply'
-    key = f'analytics-withdraw-{target}-{secrets.token_hex(4)}'
+    key = args['key']
     with ExitStack() as cleanup:
         helper.hold_publication()
         cleanup.callback(helper.release_publication)
