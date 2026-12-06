@@ -174,14 +174,17 @@ def only_route(run):
 
 def route_state(run):
     route = int(only_route(run)['id'])
-    return rows(run.fleet, f'''SELECT node_id, cluster_id, replacement_step, transition_node_id, transition_dns_moved_at
+    return rows(run.fleet, f'''SELECT node_id, cluster_id, replacement_step, transition_node_id, transition_cluster_id, transition_dns_moved_at
         FROM routes WHERE id={route}''')[0]
 
 
-def probe_route(run, ip):
+def probe_route(run, ip, node=None):
     domain = only_route(run)['domain']
-    probe = ['curl', '--noproxy', '*', '--max-time', '6', '-sS', '--cacert', fleet_module.outer_ca(),
+    ca = '/etc/ssl/certs/ca-certificates.crt' if node else fleet_module.outer_ca()
+    probe = ['curl', '--noproxy', '*', '--max-time', '6', '-sS', '--cacert', ca,
              '--resolve', f'{domain}:443:{ip}', '-o', '/dev/null', '-w', '%{http_code}', f'https://{domain}/']
+    if node:
+        return shell(run.fleet, node, shlex.join(probe)).strip()
     return run.fleet.must(probe, 'activated Route TLS probe', timeout=9).stdout.strip()
 
 
@@ -202,7 +205,7 @@ def cluster_activation_grace_timeout(run, _args):
     member = int(run.names['activation_member'])
     if placement['cluster_id'] != cluster or placement['transition_node_id'] != member or not placement['transition_dns_moved_at']:
         return failures + ['the Route must retain the old placement and the DNS move time when grace cannot finish']
-    member_ip = rows(run.fleet, f'SELECT wireguard_ip FROM nodes WHERE id={member}')[0]['wireguard_ip']
+    member_ip = str(ipaddress.IPv4Address(run.fleet.nodes['app-dev']['bridge']))
     if probe_route(run, member_ip) != '200':
         failures.append('the old placement no longer serves during DNS grace')
     return failures + check_activation(run, activate(run, 'retry'))
@@ -224,8 +227,10 @@ def cluster_activation_caddy_timeout(run, _args):
         checkpoint = route_state(run)
         run.evidence_text('cluster-activation-caddy-checkpoint.json', json.dumps({'route': checkpoint, 'builds': builds}, indent=2))
         if (len(builds) != 1 or builds[0]['status'] not in ('queued', 'running', 'waiting')
-                or checkpoint['replacement_step'] is None or checkpoint['node_id'] != run.names['activation_member']):
-            failures.append('expected one pending Caddy Operation and a committed Route checkpoint before Cluster cutover')
+                or checkpoint['replacement_step'] != 'workload-certificate'
+                or checkpoint['node_id'] != run.names['activation_member']
+                or checkpoint['transition_cluster_id'] != run.names['activation_cluster']):
+            failures.append('expected the staged Route placement and one forward Caddy Operation before Cluster cutover')
     finally:
         signal_publication_workers(run.fleet, 'CONT')
     if failures:
@@ -268,7 +273,8 @@ def cluster_activation_facts(run, _args):
     answer = shell(run.fleet, 'gateway', shlex.join(['dig', '+short', '+time=2', '+tries=1', f'@{fleet_module.NESTED_GATEWAY}', domain, 'A']))
     if router not in answer.splitlines():
         failures.append(f'private DNS did not select the Router for {domain}: {answer.strip()}')
-    reached = probe_route(run, router)
+    router_lan = str(ipaddress.IPv4Address(run.fleet.nodes[ROUTER]['bridge']))
+    reached = probe_route(run, router_lan, node='app-dev')
     if reached != '200':
         failures.append(f'the activated Route returned HTTP {reached}')
     return failures
