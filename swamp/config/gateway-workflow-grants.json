@@ -28,7 +28,6 @@
     {"vault": "orbit-control-inputs", "key_pattern": "^database-server-create-(intent|start|login)-[1-9][0-9]*$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^conn-pairing-create-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^nckrtl-conn-pairing-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}-issue-issued-pairing-[1-9][0-9]*-credential$", "actions": ["write", "read"]},
-    {"vault": "orbit-control-inputs", "key_pattern": "^conn-launch-dispatch-[1-9][0-9]*$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^conn-session-hold-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^nckrtl-conn-session-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}-(?:link-link-pairing-[1-9][0-9]*-credential|hold-held-pairing-[1-9][0-9]*-access_token)$", "actions": ["write", "read"]},
     {"vault": "orbit-control-inputs", "key_pattern": "^database-create-intent-[1-9][0-9]*$", "actions": ["write", "read"]},

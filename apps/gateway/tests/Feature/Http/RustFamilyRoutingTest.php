@@ -767,14 +767,3 @@ it('checks available PATCH bytes before refusing multipart', function (): void {
     expect($activity->command)->toBe('database:update')->and($activity->status)->toBe('failed')
         ->and($activity->error_code)->toBe('gateway.unhandled')->and(Operation::query()->count())->toBe(0);
 });
-
-it('preserves the PHP activity exclusion for oversized Conn launches', function (string $suffix, bool $switched): void {
-    config(['orbit.rust_families' => $switched ? 'conn' : '', 'orbit.rust_socket' => '/test/backend.sock']);
-    Http::fake();
-    $this->call('POST', '/api/v1/conn/launches'.$suffix, server: [
-        'CONTENT_TYPE' => 'application/json',
-        'CONTENT_LENGTH' => (string) (ini_parse_quantity((string) ini_get('post_max_size')) + 1),
-    ])->assertStatus(413);
-    Http::assertNothingSent();
-    expect(Activity::query()->count())->toBe(0)->and(Operation::query()->count())->toBe(0);
-})->with(['', '/1/cancel', '/1/retry'])->with([false, true]);

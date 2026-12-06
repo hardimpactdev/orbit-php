@@ -24,11 +24,11 @@ class SleepProofTest(unittest.TestCase):
         self.run.fleet.sh.return_value = CompletedProcess([], status, stdout=body, stderr='')
 
     def test_reads_json_after_diagnostics_and_preserves_null_while_polling(self):
-        self.reply('PHP diagnostic\n{"ok":true,"data":{"launch":24}}\n')
-        self.assertEqual(sleep.case_input(self.lane, 'conn-restore', 12, 'absent'), {'launch': 24})
+        self.reply('PHP diagnostic\n{"ok":true,"data":{"task":24}}\n')
+        self.assertEqual(sleep.case_input(self.lane, 'active-task', 12), {'task': 24})
         node, command = self.run.fleet.sh.call_args.args
         self.assertEqual(node, 'gateway')
-        self.assertIn('instance-sleep-fault.php conn-restore 12 absent', command)
+        self.assertIn('instance-sleep-fault.php active-task 12', command)
         self.reply('{"ok":true,"data":null}\n')
         self.assertIsNone(sleep.case_input(self.lane, 'drop-receipt', 2, 24, 12))
 

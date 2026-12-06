@@ -97,10 +97,6 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 | `GET /api/v1/conn/me` | conn | Forward configured | Peer identity and extension policy | Managed router has no matching public handler | M |
 | `GET /api/v1/conn/operations/{operation}` | conn | Forward configured | Conn operation ownership/visibility and polling envelope | Managed router has no matching public handler | M |
 | `POST /api/v1/conn/operations/{operation}/cancel` | conn | Forward configured | Conn ownership and cancellability, lock and cancellation | Managed router has no matching public handler | L |
-| `POST /api/v1/conn/launches` | conn | PHP admission + private provider/job | Profile, project, caller-scoped key, prompt and durable launch intent | Rust dispatch/inspect worker and private settlement. Public creation missing | L |
-| `GET /api/v1/conn/launches/{operation_id}` | conn | PHP read and settlement | Caller launch visibility and projection of private provider state | Rust launch inspection/settlement worker, no public GET | M |
-| `POST /api/v1/conn/launches/{operation_id}/cancel` | conn | PHP control and settlement | Caller, launch attempt and fence, private terminal observation; attempt cleanup | Rust private attempt provider, no public cancel | L |
-| `POST /api/v1/conn/launches/{operation_id}/retry` | conn | PHP control and settlement | Caller, durable request and attempt generation; retire prior attempts | Rust provider/recovery, no public retry | L |
 | `POST /api/v1/conn/environments/{environment}/pairings` | conn | Direct private /conn/pairing-create | Environment membership, Admin session and signed operation binding | Rust private pairing provider and receipt checks | L |
 | `POST /api/v1/conn/environments/{environment}/pairings/revoke` | conn | Direct private /conn/pairing-revoke | Environment and pairing selection, credential/authority, PHP projection | Rust private revocation provider | L |
 | `POST /api/v1/conn/environments/{environment}/sessions/cleanup` | conn | Direct private /conn/gateway-sessions-revoke | Identify obsolete sessions, caller grant and Admin credential | Rust bulk provider and terminal result | L |
@@ -285,7 +281,6 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 | `GET /api/v1/database-connections/{database_connection}/describe/{table}` | database | PHP · public route | Identifier validation and schema projection | No matching Rust public registration. Include only if planned for family cutover | M |
 | `GET /api/v1/database-servers` | database_server | PHP · public route | Gateway/Node list scope | No matching Rust public registration. Include only if planned for family cutover | M |
 | `GET /api/v1/database-servers/{database_server}` | database_server | PHP · public route | Bound server and credential-safe detail | No matching Rust public registration. Include only if planned for family cutover | M |
-| `GET /api/v1/conn/launches` | conn | PHP · public route | Caller visibility, extension policy and environment/profile scope | Private Rust providers leave these public reads in PHP | M |
 | `GET /api/v1/conn/environments` | conn | PHP · public route | Caller visibility, extension policy and environment/profile scope | Private Rust providers leave these public reads in PHP | M |
 | `GET /api/v1/conn/environments/{environment}/pairings` | conn | PHP · public route | Caller visibility, extension policy and environment/profile scope | Private Rust providers leave these public reads in PHP | M |
 | `GET /api/v1/conn/environments/{environment}/pairings/{pairing}` | conn | PHP · public route | Caller visibility, extension policy and environment/profile scope | Private Rust providers leave these public reads in PHP | M |

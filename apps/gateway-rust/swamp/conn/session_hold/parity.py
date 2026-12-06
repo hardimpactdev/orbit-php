@@ -91,94 +91,6 @@ def cancel(leg, mcp=False, expected=200):
     return data["sequence"], request_id
 
 
-def launch(leg, case, expected=202):
-    client = HTTPConnection(host, 18080, timeout=5)
-    request_id = str(uuid.uuid4())
-    client.request("POST", "/api/v1/conn/launches", json.dumps(case["body"]), {
-        "Accept": "application/json", "Content-Type": "application/json",
-        "Idempotency-Key": case["key"], "X-Orbit-Request-Id": request_id,
-    })
-    response = client.getresponse()
-    assert response.status == expected, (mode, leg, case["body"]["target"]["kind"], response.status)
-    payload = json.load(response)
-    client.close()
-    assert db.execute("select count(*) from activity_log where request_id = ?", (request_id,)).fetchone()[0] == 0
-    if expected == 503:
-        assert payload["error"]["code"] == "conn.gateway_unavailable"
-        return None
-    data = payload["data"]
-    assert data["launch_id"] == case["key"] and data["profile_id"] == fixture["profile_id"]
-    assert data["initiator_node_id"] == fixture["caller_id"]
-    assert data["phase"] == ("cancelling" if mode == "switchback" else "preparing")
-    target = case["body"]["target"]
-    assert data["instance_id"] == target.get("instance_id")
-    assert data["target_node_id"] == (fixture["default_node"] if target["kind"] == "new" else fixture["caller_id"])
-    return data
-
-
-
-def cancel_launch(case, expected=202):
-    operation = case["result"]["id"]
-    client = HTTPConnection(host, 18080, timeout=5)
-    request_id = str(uuid.uuid4())
-    client.request("POST", f"/api/v1/conn/launches/{operation}/cancel", "{}", {
-        "Accept": "application/json", "Content-Type": "application/json",
-        "X-Orbit-Request-Id": request_id,
-    })
-    response = client.getresponse()
-    assert response.status == expected, (mode, case["body"]["target"]["kind"], response.status)
-    payload = json.load(response)
-    client.close()
-    assert db.execute("select count(*) from activity_log where request_id = ?", (request_id,)).fetchone()[0] == 0
-    if expected == 503:
-        assert payload["error"]["code"] == "conn.gateway_unavailable"
-        return None
-    data = payload["data"]
-    assert data["id"] == operation and data["status"] == "waiting" and data["phase"] == "cancelling"
-    assert data["cancel_requested"] and data["stages"]["cleanup"]["status"] == "running"
-    return data
-
-
-def retry_launch(case, expected=202):
-    operation = case["result"]["id"]
-    client = HTTPConnection(host, 18080, timeout=5)
-    request_id = str(uuid.uuid4())
-    target = case.get("target", "launch")
-    client.request("POST", f"/api/v1/conn/launches/{operation}/retry", json.dumps({"target": target}), {
-        "Accept": "application/json", "Content-Type": "application/json",
-        "X-Orbit-Request-Id": request_id,
-    })
-    response = client.getresponse()
-    assert response.status == expected, (mode, operation, response.status)
-    payload = json.load(response)
-    client.close()
-    assert db.execute("select count(*) from activity_log where request_id = ?", (request_id,)).fetchone()[0] == 0
-    if expected == 503:
-        assert payload["error"]["code"] == "conn.gateway_unavailable"
-        return None
-    if expected == 409:
-        assert payload["error"]["code"] == "conn.launch_retry_unavailable"
-        return None
-    data = payload["data"]
-    assert data["id"] == operation
-    if target == "application":
-        assert data["status"] == "succeeded" and data["phase"] == "ready" and data["poll_after_seconds"] == 2
-        assert data["actions"]["retry_application"]["reason"] == "An application retry is already recorded."
-    else:
-        assert data["status"] == "waiting" and data["phase"] == "preparing"
-        assert data["actions"]["retry_launch"]["reason"] == "A launch retry is already recorded."
-    return data
-
-def launch_cases(leg):
-    targets = [{"kind": "existing", "instance_id": fixture["legs"][leg]["instance_id"]},
-               {"kind": "new", "name": f"proof-{leg}-{uuid.uuid4().hex[:8]}"}]
-    return [{"key": str(uuid.uuid4()), "body": {
-        "expected_profile_id": fixture["profile_id"], "expected_node_id": fixture["caller_id"],
-        "project_id": fixture["project_id"], "target": target, "prompt": "Launch parity fixture",
-        "source": "mobile", "command_id": str(uuid.uuid4()), "thread_id": str(uuid.uuid4()),
-        "message_id": str(uuid.uuid4()),
-    }} for target in targets]
-
 def frames(path):
     if not path.exists():
         return []
@@ -196,50 +108,17 @@ if mode == "capture":
     sequence, cancel_request = cancel(owner)
     assert cancel(owner, mcp=True)[0] == sequence
     capture.joinpath("cancel-case.json").write_text(json.dumps({"sequence": sequence, "request_id": cancel_request}))
-    launches = launch_cases(owner)
-    for case in launches:
-        case["result"] = launch(owner, case)
-        assert launch(owner, case) == case["result"]
-        case["cancelled"] = cancel_launch(case)
-        assert cancel_launch(case) == case["cancelled"]
-    capture.joinpath("launch-cases.json").write_text(json.dumps(launches))
-    retry_case = launch_cases(owner)[0]
-    retry_case["result"] = launch(owner, retry_case)
-    retry_launch(retry_case, expected=409)
-    capture.joinpath("retry-case.json").write_text(json.dumps(retry_case))
-    application = launch_cases(owner)[0]
-    application["target"] = "application"
-    application["result"] = launch(owner, application)
-    capture.joinpath("application-retry-case.json").write_text(json.dumps(application))
     capture.joinpath("held-case.json").write_text(json.dumps({"operation": operation, "request_id": request_id}))
-elif mode == "retry-capture":
-    for filename in ("retry-case.json", "application-retry-case.json"):
-        retry_case = json.loads((capture / filename).read_text())
-        retry_case["retried"] = retry_launch(retry_case)
-        assert retry_launch(retry_case) == retry_case["retried"]
-        capture.joinpath(filename).write_text(json.dumps(retry_case))
 elif mode == "switchback":
     for leg in ("php", "rust"):
         case = json.loads((root / leg / "held-case.json").read_text())
         assert call(fixture["legs"][leg]["selector"], mcp=True) == case["operation"]
         cancelled = json.loads((root / leg / "cancel-case.json").read_text())
         assert cancel(leg, mcp=True)[0] == cancelled["sequence"]
-        launches = json.loads((root / leg / "launch-cases.json").read_text())
-        for case in launches:
-            assert launch(leg, case) == case["cancelled"]
-            assert cancel_launch(case) == case["cancelled"]
-        for filename in ("retry-case.json", "application-retry-case.json"):
-            retry_case = json.loads((root / leg / filename).read_text())
-            assert retry_launch(retry_case) == retry_case["retried"]
     print("conn-held-switchback=matched")
 elif mode == "offline":
     call(fixture["legs"]["rust"]["selector"], expected=503)
     cancel("rust", expected=503)
-    launch("rust", launch_cases("rust")[0], expected=503)
-    cancelled = json.loads((root / "rust" / "launch-cases.json").read_text())
-    cancel_launch(cancelled[0], expected=503)
-    retry_case = json.loads((root / "rust" / "retry-case.json").read_text())
-    retry_launch(retry_case, expected=503)
     print("conn-held-backend-outage=matched")
 elif mode == "read-held":
     call(fixture["legs"]["rust"]["selector"], expected=200)
@@ -251,43 +130,12 @@ elif mode == "compare":
         notices[runtime, *json.loads(notice)] += 1
     normalized = []
     cancellations = []
-    launches = []
-    cancelled_launches = []
-    retries = []
     for leg in ("php", "rust"):
         path = root / leg
         case = json.loads((path / "held-case.json").read_text())
         batch = []
         cancellation = []
         cancelled = json.loads((path / "cancel-case.json").read_text())
-        launch_batch = []
-        cancelled_batch = []
-        for launch_case in json.loads((path / "launch-cases.json").read_text()):
-            data = launch_case["result"]
-            assert not any(key[2].startswith("operation.") and key[3] == data["id"] for key in notices)
-            for field in ("id", "launch_id", "target_node_id", "created_at"):
-                data.pop(field)
-            data["instance_id"] = "existing" if data["instance_id"] is not None else None
-            launch_batch.append(data)
-            control = launch_case["cancelled"]
-            for field in ("id", "launch_id", "target_node_id", "created_at", "started_at"):
-                control.pop(field)
-            control["stages"]["cleanup"]["started_at"] = "timestamp"
-            control["instance_id"] = "existing" if control["instance_id"] is not None else None
-            cancelled_batch.append(control)
-
-        launches.append(launch_batch)
-        cancelled_launches.append(cancelled_batch)
-        for filename in ("retry-case.json", "application-retry-case.json"):
-            retry_case = json.loads((path / filename).read_text())
-            retried = retry_case["retried"]
-            assert not any(key[2].startswith("operation.") and key[3] == retried["id"] for key in notices)
-            for field in ("id", "launch_id", "instance_id", "target_node_id", "created_at", "finished_at"):
-                retried.pop(field)
-            if retried["children"]["completion_operation_id"] is not None:
-                retried["children"]["completion_operation_id"] = "completion"
-                retried["stages"]["application_preview"]["finished_at"] = "timestamp"
-            retries.append(retried)
         for frame in frames(path / "frames.jsonl"):
             event = frame["event"]
             payload = json.loads(frame["data"])
@@ -332,11 +180,5 @@ elif mode == "compare":
     print("conn-held-admission-reverb=matched")
     assert cancellations[0] == cancellations[1], "cancel record frames differ"
     print("conn-cancel-reverb-switchback=matched")
-    assert launches[0] == launches[1], "launch admission snapshots differ"
-    print("conn-launch-http-switchback-and-reverb-silence=matched")
-    assert cancelled_launches[0] == cancelled_launches[1], "cancelled launch snapshots differ"
-    print("conn-launch-cancel-http-switchback-and-reverb-silence=matched")
-    assert retries[:2] == retries[2:], "launch retry snapshots differ"
-    print("conn-launch-retry-http-switchback-and-reverb-silence=matched")
 else:
     raise SystemExit("unknown proof step")

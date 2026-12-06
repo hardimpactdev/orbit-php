@@ -204,7 +204,6 @@ try {
         ? array_intersect_key(getenv(), array_flip([
             'ORBIT_HOME',
             'ORBIT_RUST_CONN_OPERATIONS_SOCKET', 'ORBIT_RUST_RECEIPT_PLANS',
-            'ORBIT_CONN_LAUNCH_RECIPIENTS',
             'ORBIT_RUST_NODE_SSH_CONTROL_NODE',
         ]))
         : getenv();

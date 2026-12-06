@@ -217,7 +217,6 @@ Operation events are notices that never carry inputs, steps, output, or results:
 
 On `private-operation.{id}`, output changes throttle to once per second while status and step transitions fire immediately. Clients drop events whose `sequence` is not greater than their last seen value and fetch updates with `after_sequence` ([Follow an operation over Reverb](/reference/operations#follow-an-operation-over-reverb)).
 
-[Conn launches](/reference/conn#durable-launches-v1) do not use Operation channels; launch invalidations reach only peers matching the profile binding and target Node access.
 
 ### Conn profile
 

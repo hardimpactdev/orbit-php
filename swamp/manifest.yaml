@@ -266,7 +266,6 @@ additionalFiles:
   - ansible/operation-instance-register-rust-member.yml
   - ansible/operation-process-upgrade.yml
   - ansible/tasks/process-upgrade-verify.yml
-  - ansible/conn-launch.yml
   - ansible/templates/t3-service-processes.j2
   - ansible/tasks/instance-container-power.yml
   - ansible/instance-connection-environment.yml

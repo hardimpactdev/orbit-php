@@ -227,8 +227,6 @@
         "Tests\\Feature\\Extensions\\Conn\\ConnEnvironmentUnregisterTest": 0.2576,
         "Tests\\Feature\\Extensions\\Conn\\ConnHeldSessionTest": 2.3474,
         "Tests\\Feature\\Extensions\\Conn\\ConnInstanceDestroyTest": 9.1819,
-        "Tests\\Feature\\Extensions\\Conn\\ConnLaunchProviderSelectionTest": 0.0145,
-        "Tests\\Feature\\Extensions\\Conn\\ConnLaunchesTest": 12.7057,
         "Tests\\Feature\\Extensions\\Conn\\ConnManagedRevocationTest": 2.7347,
         "Tests\\Feature\\Extensions\\Conn\\ConnNodeAccessTest": 0.8348,
         "Tests\\Feature\\Extensions\\Conn\\ConnPairingFailureTest": 0.1296,

@@ -1,0 +1,56 @@
+# Standalone retirement check. Run with runner.py job conn:launch:list --file <this file>.
+command: conn:launch:list
+chart: instance/create
+target: app-dev
+sources: [gateway]
+parallel: 1
+
+batches:
+  conn-launch-removal:
+    summary: A disposable Project with a seeded default and a Conn clone, made through the public API.
+    budget_seconds: 2400
+
+cases:
+  - id: durable-launch-removal
+    batch: conn-launch-removal
+    covers: []
+    summary: All launch requests are absent. A device can still reserve a clone and admit a normal Instance.
+    timeout: 1800
+    setup:
+      - renew_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
+      - api:
+          method: GET
+          path: "instances/${instance}"
+          expect: {status: 200}
+          save: {data.project_id: project_id}
+    act:
+      - api: {method: GET, path: conn/launches, expect: {status: 404, code: http.404, request: none}}
+      - api: {method: POST, path: conn/launches, body: {}, expect: {status: 404, code: http.404, request: none}}
+      - api: {method: GET, path: conn/launches/1, expect: {status: 404, code: http.404, request: none}}
+      - api: {method: POST, path: conn/launches/1/cancel, body: {}, expect: {status: 404, code: http.404, request: none}}
+      - api: {method: POST, path: conn/launches/1/retry, body: {}, expect: {status: 404, code: http.404, request: none}}
+      - mcp_list:
+          has: [conn-reservation-create, instance-create]
+          none: [conn-launch-list, conn-launch-create, conn-launch-show, conn-launch-cancel, conn-launch-retry]
+      - api:
+          method: POST
+          path: "conn/projects/${project_id}/reservations"
+          body: {}
+          expect: {status: 202}
+          save: {data.id: reservation_id, data.create_operation_id: reservation_operation}
+      - api:
+          method: POST
+          path: instances
+          key: proof-conn-removal-instance
+          body: {project_id: "${project_id}", node_id: "${app-dev.id}", name: launch-removal-core}
+          expect: {status: 202, json: [{path: data.kind, equals: instance.create}]}
+          save: {data.id: core_operation}
+    expect:
+      - api:
+          method: GET
+          path: "conn/reservations/${reservation_id}"
+          expect: {status: 200, json: [{path: data.create_operation_id, equals: "${reservation_operation}"}]}
+      - api:
+          method: GET
+          path: "operations/${core_operation}"
+          expect: {status: 200, json: [{path: data.kind, equals: instance.create}]}

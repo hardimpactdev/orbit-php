@@ -53,7 +53,6 @@ start worker swamp worker connect wss://127.0.0.1 --ca-cert "$bundle/ca.pem" --t
 ready swamp-worker bash -c 'swamp worker list --server wss://127.0.0.1 --ca-cert "$ORBIT_SWAMP_CA_PATH" --token-file "$SWAMP_SERVER_TOKEN_FILE" --json | grep -q "\""swamp"\""'
 swamp_pids=("${pids[@]}")
 owners=(rust stock)
-if [[ $proof == launch ]]; then owners=(stock rust); fi
 for owner in "${owners[@]}"; do
     (
         base="$bundle/$owner"
@@ -73,12 +72,6 @@ for owner in "${owners[@]}"; do
         if [[ $owner == rust ]]; then
             export ORBIT_RUST_ENGINE_SOCKET="$base/private/engine.sock"
             export ORBIT_ENGINE_KINDS=conn.environment_renew
-            if [[ $proof == launch ]]; then
-                export ORBIT_ENGINE_KINDS=conn.launch_inspect,conn.launch_dispatch
-                export ORBIT_RUST_CONN_OPERATIONS_SOCKET="$base/private/conn.sock"
-                export ORBIT_CONN_LAUNCH_RECIPIENTS
-                ORBIT_CONN_LAUNCH_RECIPIENTS=$(<"$bundle/conn-recipients.json")
-            fi
             export ORBIT_RUST_RECEIPT_PLANS="$ORBIT_ENGINE_KINDS"
             export SPIKE_NATS_URL="nats://$gateway_ip:14222" SPIKE_NATS_SEED_FILE="$base/worker.seed" SPIKE_NATIVE_DB="$base/native.sqlite"
             (cd "$bundle/apps/gateway"; "${php[@]}" "$bundle/scenario.php" bus "$base")
@@ -86,10 +79,6 @@ for owner in "${owners[@]}"; do
             ready nats bash -c 'exec 3<>/dev/tcp/"$1"/14222' _ "$gateway_ip"
             start rust "$bundle/rust-worker" engine:worker
             ready rust test -S "$ORBIT_RUST_ENGINE_SOCKET"
-            if [[ $proof == launch ]]; then
-                start conn "$bundle/rust-worker" serve
-                ready conn test -S "$ORBIT_RUST_CONN_OPERATIONS_SOCKET"
-            fi
             start engine "${php[@]}" "$bundle/apps/gateway/artisan" orbit:engine-consume
             ready capabilities bash -c 'cd "$1"; php -d zend.exception_ignore_args=1 "$2/scenario.php" capabilities "$3"' _ "$bundle/apps/gateway" "$bundle" "$base"
         fi
@@ -98,7 +87,7 @@ for owner in "${owners[@]}"; do
         start gateway "${php[@]}" -S "$gateway_ip:18431" -t "$bundle/apps/gateway/public" "$bundle/apps/gateway/public/index.php"
         ready gateway curl -sf "http://$gateway_ip:18431/up"
         cd "$bundle/apps/gateway"
-        if ! "${php[@]}" "$bundle/scenario.php" observe "$base" "$owner" "http://$gateway_ip:18431" "$proof" "$launch_case" >"$bundle/$owner.json"; then
+        if ! "${php[@]}" "$bundle/scenario.php" observe "$base" "$owner" "http://$gateway_ip:18431" >"$bundle/$owner.json"; then
             exit 1
         fi
     )
@@ -111,7 +100,6 @@ import sys
 
 bundle = Path(sys.argv[1])
 stock, rust = [json.loads((bundle / f"{owner}.json").read_text()) for owner in ("stock", "rust")]
-for operation in ("renewal", "launch"):
-    assert stock.get(operation) == rust.get(operation)
+assert stock["renewal"] == rust["renewal"]
 PYTHON
-if [[ $proof == launch ]]; then printf 'conn_launch_live=passed\n'; else printf 'conn_environment_live=passed\n'; fi
+printf 'conn_environment_live=passed\n'
