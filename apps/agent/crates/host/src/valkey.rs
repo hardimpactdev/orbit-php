@@ -53,6 +53,21 @@ enum AclMode {
     VerifyClosed,
 }
 
+#[derive(Clone, Copy)]
+enum DefaultSessions {
+    RequireEmpty,
+    Preserve,
+}
+
+impl DefaultSessions {
+    fn check(self, client: &mut Client) -> Result<(), Failure> {
+        match self {
+            Self::RequireEmpty => require_drained(client),
+            Self::Preserve => Ok(()),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rotation {
@@ -315,10 +330,12 @@ pub fn valkey_acl_user_ensure(
     let live = live_user(&mut client)?;
     let (flags, passwords) = acl_fields(&live)?;
     let closed = closed_password(flags, passwords, &hash)?;
-    let drain_required = input.mode == AclMode::Close || has_text(flags, "nopass");
-    if drain_required {
-        require_drained(&mut client)?;
-    }
+    let sessions = if input.mode == AclMode::Close || has_text(flags, "nopass") {
+        DefaultSessions::RequireEmpty
+    } else {
+        DefaultSessions::Preserve
+    };
+    sessions.check(&mut client)?;
     if closed && saved_user(&saved, Some(&hash)) {
         return read_saved(&run, &input.acl_file, &mut client, &hash);
     }
@@ -359,7 +376,7 @@ pub fn valkey_acl_user_ensure(
         &saved,
         &rotation.new_password,
         &hash,
-        drain_required,
+        sessions,
     )
 }
 
@@ -370,7 +387,7 @@ fn repair_acl(
     saved: &str,
     password: &str,
     hash: &str,
-    drain_required: bool,
+    sessions: DefaultSessions,
 ) -> Result<Value, Failure> {
     let candidate = replace_default_password(saved, hash)?;
     let live = client.command(&["ACL", "LIST"])?.array()?;
@@ -386,9 +403,7 @@ fn repair_acl(
             "another ACL user differs from its saved entry",
         ));
     }
-    if drain_required {
-        require_drained(client)?;
-    }
+    sessions.check(client)?;
     rewrite_acl(run, path, saved, &candidate)?;
     match client.command(&["ACL", "LOAD"])? {
         Resp::Error => {
@@ -411,9 +426,7 @@ fn repair_acl(
         }
         reply => {
             reply.ok()?;
-            if drain_required {
-                require_drained(client)?;
-            }
+            sessions.check(client)?;
             let mut verification = Client::login(run, password)?;
             read_saved(run, path, &mut verification, hash)
         }
