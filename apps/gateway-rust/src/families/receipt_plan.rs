@@ -704,6 +704,34 @@ async fn advance_with_transport(
                 tx.commit().await?;
                 continue;
             }
+            // A cleanup step outlives the Operation deadline and a journaled write has no read deadline, so its own budget is
+            // the one bound left: past it the step fails, typed, and the run ends. Before, a cleanup order that was never
+            // published (or never answered) resent forever and the Operation never ended.
+            if let Some(step) = steps.iter().find(|step| {
+                step.status == "sent"
+                    && step.node_id > 0
+                    && cleanup(step)
+                    && !reads_outside_journal(&step.action, spec(step))
+                    && !seed
+                    && !(transferring && transfer::is_local(step))
+                    && step
+                        .first_sent_ms
+                        .is_some_and(|first| now >= first.saturating_add(step.budget_ms))
+            }) {
+                let code = if step.first_order_expires_ms.is_none() {
+                    "engine.order_unpublished"
+                } else {
+                    "engine.step_budget_exceeded"
+                };
+                receipt_bound::record(
+                    &mut tx,
+                    step,
+                    receipt_bound::Receipt::Failed { code: code.into() },
+                )
+                .await?;
+                tx.commit().await?;
+                continue;
+            }
             let waiting = steps.iter().find(|step| {
                 step.status == "sent"
                     && (!stop
@@ -2112,6 +2140,101 @@ mod tests {
 
     async fn unexpected_schedule(_: i64, _: &str, _: i64, _: i64) -> laravel::Result<()> {
         panic!("unexpected deadline")
+    }
+
+    /// A dynamic `tasks.check` run that stopped after `stage` failed: its planner appended the recovery `recover`, which is
+    /// sent, first sent at `first_sent_ms`, with its order published (`published`) or not.
+    async fn stopped_with_recovery(first_sent_ms: i64, published: bool) -> laravel::Result<()> {
+        admit_test_plan(
+            "tasks.check",
+            json!({"action":"guest.dir.stage", "input":{}}),
+        )
+        .await?;
+        let db = gateway_db()?;
+        let state = json!({"swamp_run_id":"engine-1","engine":{
+            "owner":"rust", "deadline_ms":engine::now_ms() + 120_000,
+            "receipt_plan":{"kind":"tasks.check","fence":"instance:1","dynamic":true,"steps":{
+                "check":{"action":"guest.dir.stage","input":{},"node":1},
+                "recover":{"action":"guest.path.clear","input":{"path":"/tmp/s"},"receipt_expect":{},"rollback_recovery":true,"node":1}
+            }}
+        }});
+        db.query("update operations set status='running', state=? where id=1")
+            .bind(state.to_string())
+            .statement()
+            .await?;
+        db.query("update operation_engine_steps set status='failed', error_code='guest.stage_failed', sends=1 where id=1")
+            .statement().await?;
+        db.query("insert into operation_engine_steps (id,operation_id,name,node_id,action,target,after,status,sends,
+            budget_ms,resend_ms,first_sent_ms,resend_at_ms,first_order_expires_ms) values (2,1,'recover',1,'guest.path.clear','1','[]',
+            'sent',1,180000,10000,?,?,?)")
+            .bind(first_sent_ms).bind(first_sent_ms + 10_000).bind(published.then_some(first_sent_ms + 600_000))
+            .statement().await?;
+        Ok(())
+    }
+
+    fn stopping_planner(_: &Value, _: &[StepRow]) -> laravel::Result<Next> {
+        Ok(Next::Fail("tasks.repository_execution_unknown"))
+    }
+
+    #[tokio::test]
+    async fn a_recovery_order_after_a_failed_step_is_published() -> laravel::Result<()> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        test_app(&file)
+            .scope(async || {
+                stopped_with_recovery(engine::now_ms(), false).await?;
+                let mut tx = gateway_db()?.begin().await?;
+                let steps = engine::steps(&mut tx, 1).await?;
+                let recover = steps.iter().find(|step| step.name == "recover").unwrap();
+                let expiry = engine::now_ms() + 600_000;
+                // The recovery step may be sent although a step failed: before, the guard refused it, so the order never left.
+                assert_eq!(receipt_bound::stamp_publication(&mut tx, 1, recover, Some("instance:1"), expiry).await?, 1);
+                // A plain step after a failed step still may not start.
+                let mut plain = recover.clone();
+                tx.query("update operations set state=json_remove(state, '$.engine.receipt_plan.steps.recover.rollback_recovery') where id=1")
+                    .statement().await?;
+                tx.query("update operation_engine_steps set first_order_expires_ms=null where id=2").statement().await?;
+                plain.first_order_expires_ms = None;
+                assert_eq!(receipt_bound::stamp_publication(&mut tx, 1, &plain, Some("instance:1"), expiry).await?, 0);
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_recovery_step_past_its_budget_fails_typed_and_the_run_ends() -> laravel::Result<()> {
+        for (published, code) in [
+            (false, "engine.order_unpublished"),
+            (true, "engine.step_budget_exceeded"),
+        ] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            test_app(&file)
+                .scope(async || {
+                    stopped_with_recovery(engine::now_ms() - 181_000, published).await?;
+                    advance_with_transport(
+                        1,
+                        true,
+                        Some(stopping_planner),
+                        async |_, _, _, _| panic!("no read"),
+                        async |_, _, _, _| Ok(()),
+                    )
+                    .await?;
+                    let mut tx = gateway_db()?.begin().await?;
+                    let steps = engine::steps(&mut tx, 1).await?;
+                    let recover = steps.iter().find(|step| step.name == "recover").unwrap();
+                    assert_eq!(
+                        (recover.status.as_str(), recover.error_code.as_deref()),
+                        ("failed", Some(code))
+                    );
+                    let row = engine::operation(&mut tx, 1).await?.unwrap();
+                    assert!(
+                        engine::state_of(&row)["engine"]["finished_ms"].is_i64(),
+                        "the run ended ({code})"
+                    );
+                    Ok::<_, laravel::Error>(())
+                })
+                .await?;
+        }
+        Ok(())
     }
 
     #[tokio::test]

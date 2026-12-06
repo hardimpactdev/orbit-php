@@ -100,8 +100,11 @@ A deleting teardown is Rust-owned the same way (`vault.teardown.r1`): the worker
 | `engine.order_not_run` | The executor journal proved the published order expired without running. |
 | `engine.evidence_missing` | A step's `input_from` or `expect_from` names an earlier step that finished with no output, failed or was skipped. |
 | `engine.evidence_invalid` | A step's `input_from` or `expect_from` names an earlier step whose output lacks the referenced field. |
+| `engine.order_unpublished` | A cleanup or recovery step's order was never published within the step's budget. |
 
 A step that takes its input or expectation from an earlier step (`input_from`, `expect_from`) waits while that step is pending or sent. Once the earlier step has finished without the value, the dependent step fails with one of the two codes above. The run then stops through its normal failure and cleanup path, and the Operation fails.
+
+A cleanup step, and a recovery step that a planner appends while a run stops, may run after a failure, a cancel or the Operation deadline. Its order is published as any other. Only its own budget bounds it: past that budget it fails with `engine.order_unpublished` if its order never left, or `engine.step_budget_exceeded` if no receipt came. Then the run ends, and the Operation fails with a typed code.
 
 ### Instance sleep
 
