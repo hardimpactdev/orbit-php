@@ -390,16 +390,37 @@ def cluster_activation_facts(run, _args):
     route = route_state(run)
     if route['cluster_id'] != cluster or route['node_id'] is not None or route['transition_node_id'] is not None:
         failures.append(f'Route did not settle on the Cluster: {route}')
-    domain = only_route(run)['domain']
-    router = rows(run.fleet, f'SELECT wireguard_ip FROM nodes WHERE id={int(run.names["activation_router"])}')[0]['wireguard_ip']
+    failures += router_dns_facts(run, 'private')
     router_lan = str(ipaddress.IPv4Address(run.fleet.nodes[ROUTER]['bridge']))
-    query = shlex.join(['dig', '+short', '+time=2', '+tries=1', f'@{fleet_module.NESTED_GATEWAY}', domain, 'A'])
-    answers = {node: shell(run.fleet, node, query).splitlines() for node in ('gateway', 'app-dev')}
-    run.evidence_text('cluster-activation-dns-answers.json', json.dumps(answers, indent=2))
-    for node, expected in [('gateway', router), ('app-dev', router_lan)]:
-        if answers[node] != [expected]:
-            failures.append(f'private DNS did not select Router address {expected} for {node}: {answers[node]}')
     reached = probe_route(run, router_lan, node='app-dev')
     if reached != '200':
         failures.append(f'the activated Route returned HTTP {reached}')
     return failures
+
+
+def router_dns_facts(run, label):
+    domain = only_route(run)['domain']
+    router = rows(run.fleet, f'SELECT wireguard_ip FROM nodes WHERE id={int(run.names["activation_router"])}')[0]['wireguard_ip']
+    router_lan = str(ipaddress.IPv4Address(run.fleet.nodes[ROUTER]['bridge']))
+    external = shell(run.fleet, 'gateway', shlex.join(['dig', '+short', '+time=2', '+tries=1', f'@{fleet_module.NESTED_GATEWAY}', domain, 'A']))
+    # The member uses the real WireGuard resolver. The app-dev image has no dig binary.
+    member = shell(run.fleet, 'app-dev', shlex.join(['resolvectl', 'query', '--type=A', '--legend=no', '--cache=no', '--interface=orbit', domain]))
+    answers = {'gateway': external.splitlines(), 'app-dev': [line.split()[3] for line in member.splitlines()
+                                                           if line.split()[1:3] == ['IN', 'A']]}
+    run.evidence_text(f'cluster-activation-dns-answers-{label}.json', json.dumps(answers, indent=2))
+    return [f'private DNS did not select Router address {expected} for {node}: {answers[node]}'
+            for node, expected in [('gateway', router), ('app-dev', router_lan)] if answers[node] != [expected]]
+
+
+@registry.step('cluster_activation_shared_ingress_dns', ('expect',), set(), set(), lock='global')
+def cluster_activation_shared_ingress_dns(run, _args):
+    router = int(run.names['activation_router'])
+    succeeded(call(run.fleet, 'POST', f'nodes/{router}/roles', {'role': 'ingress'}, follow='data.id', seconds=180),
+              'assign Ingress to the Cluster Router')
+    route = int(only_route(run)['id'])
+    # Labelled case input: an already published public Route on this Router and Ingress.
+    # Only DNS is under test here. The private fixture already proved the live Caddy sites.
+    shell(run.fleet, 'gateway', shlex.join(['sqlite3', '-cmd', '.timeout 3000', SQLITE,
+                                          f"UPDATE routes SET publication='public', replacement_step='public-activated' WHERE id={route}"]))
+    failures = check_activation(run, activate(run, 'public-dns-retry'))
+    return failures + router_dns_facts(run, 'public')
