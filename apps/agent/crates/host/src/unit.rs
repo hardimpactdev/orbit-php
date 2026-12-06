@@ -157,7 +157,7 @@ pub fn unit_ensure_answer(system: &impl System, input: &serde_json::Value) -> Re
     if let Some(identity) = input.expected_identity.as_ref() {
         let activity = input.state.is_some() && input.try_restart.is_none();
         let restart = input.state.is_none() && input.try_restart == Some(true);
-        let allowed = match at {
+        let allowed = match at.as_ref() {
             Some(at) => at.pinned() && input.strict && activity,
             None => !input.strict && (input.state == Some(State::Stopped) || restart),
         };

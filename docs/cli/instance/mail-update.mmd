@@ -7,38 +7,38 @@ sequenceDiagram
   %% lane G icon=gateway pill=intent tone=blue
   %% lane N icon=server pill=target tone=amber
   participant C as Caller
-  participant G as Gateway<br/>Rust admission and engine
-  participant N as app-dev Node<br/>Executor and Instance container
-  C->>G: POST /api/v1/instances/{id}/mail
-  G->>N: Check live container and executor
+  participant G as Gateway<br/>Rust engine
+  participant N as app-dev Node<br/>Guest and executor
+  C->>G: Update Instance mail<br/>HTTP or MCP
+  G->>N: Check live guest<br/>Verify executor capability
   alt admission refused
     %% path: refusals
     G-->>C: Error with request ID
   else admitted
     G-->>C: 202 Accepted<br/>Operation record
-    G->>N: Read guest units and listeners
+    G->>N: Read units and listeners
     alt listener or unit conflict
       %% path: conflict
       N-->>G: Named skip
     else path ready
       %% path: main
-      G->>N: Resolve live DNAT and converge ACLs and units
-      G->>N: Inspect the exact workspace-root mailer line
+      G->>N: Resolve live DNAT<br/>Converge ACLs and units
+      G->>N: Inspect workspace .env
       alt exact log assignment
-        G->>N: Record refresh obligation and edit one line
-        G->>N: Verify app account, clear config and refresh running PHP units
+        G->>N: Record refresh work<br/>Edit the exact line
+        G->>N: Verify the app account<br/>Clear config and refresh PHP units
       else already SMTP or preserved line
         %% path: preserved
         N-->>G: Value-free mailer status
       end
       opt retry after a committed edit
         %% path: repeat
-        G->>N: Verify the committed revision and finish the recorded refresh
+        G->>N: Verify committed edit<br/>Finish the recorded refresh
       end
       opt operation fails
         %% path: failed
         N-->>G: Fixed failure code
       end
     end
-    G-->>C: Operation and Activity events
+    G-->>C: Operation events<br/>Activity event
   end

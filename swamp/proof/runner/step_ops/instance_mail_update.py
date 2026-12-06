@@ -1,9 +1,9 @@
 """SMTP and outside Mailpit faults for the development mail proof."""
 import json
-import secrets
 import re
-import time
+import secrets
 import shlex
+import time
 
 import registry
 from steps import Infra, check_json, fleet_module, json_value, listener_alive, nodes_of
@@ -313,7 +313,7 @@ def mail_operation_checkpoint(run, args):
     if type(seconds) is not int or not 1 <= seconds <= 120:
         raise Infra('mail_operation_checkpoint: seconds must be an integer from 1 to 120')
     end = time.monotonic() + seconds
-    while True:
+    while time.monotonic() < end:
         rows = checkpoint_rows(run, operation)
         actual = next((row['step'] for row in rows if row['name'] == step), None) if step else (
             rows[0]['operation'] if rows else None)
@@ -323,6 +323,7 @@ def mail_operation_checkpoint(run, args):
         if terminal or time.monotonic() >= end:
             return [f'Operation {operation} {step or "status"} was {actual!r}, expected held at {wanted!r}']
         run.sleep(0.25)
+    return [f'Operation {operation} did not reach {step or "status"}={wanted!r}']
 
 
 @registry.step('mail_guest_refresh_fault', ('setup', 'act'), {'instance', 'action'}, lock='global')
