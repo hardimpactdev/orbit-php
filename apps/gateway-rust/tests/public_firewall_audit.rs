@@ -1083,3 +1083,75 @@ async fn conn_instance_aliases_and_renew_refuse_unreadable_bodies() {
         assert_refused_input("POST", path, "text/plain", b"x").await;
     }
 }
+
+/// Global middleware runs before routing. The default SpoofMethods waited there for a form or multipart body, so a
+/// stalled body also held the route's running Activity, which the handler saves when the headers arrive.
+#[tokio::test]
+async fn stalled_form_bodies_reach_the_route_before_any_body_read() {
+    for framing in [
+        "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 20",
+        "Content-Type: multipart/form-data; boundary=example\r\nTransfer-Encoding: chunked",
+    ] {
+        let mut gateway = Gateway::start().await;
+        let mut stream = gateway.connect().await;
+        stream.write_all(format!(
+            "POST {ALLOW} HTTP/1.1\r\nHost: 127.0.0.1\r\n{framing}\r\nX-Orbit-Ingress-Peer: 127.0.0.2\r\nX-Orbit-Request-Id: {REQUEST_ID}\r\nConnection: close\r\n\r\n"
+        ).as_bytes()).await.unwrap();
+        let started = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let rows: Vec<(String, String, String)> =
+                    sqlx::query_as("SELECT request_id, command, status FROM activity_log")
+                        .fetch_all(&mut gateway.db)
+                        .await
+                        .unwrap();
+                if !rows.is_empty() {
+                    return rows;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{framing}: no running Activity while the body stalls"));
+        assert_eq!(
+            started,
+            [(REQUEST_ID.into(), "firewall:allow".into(), "running".into())],
+            "{framing}"
+        );
+        drop(stream);
+    }
+}
+
+/// The PHP relay sends the method it resolved, and the public listener classifies a request by its real method, so
+/// `_method` never reroutes a request inside the Gateway.
+#[tokio::test]
+async fn method_spoofing_does_not_reroute_a_public_request() {
+    let gateway = Gateway::start().await;
+    for (framing, path, body) in [
+        (
+            "application/json",
+            "/api/v1/database-servers/missing?_method=PATCH",
+            &br#"{"require_password":false}"#[..],
+        ),
+        (
+            "application/x-www-form-urlencoded",
+            "/api/v1/database-servers/missing",
+            b"_method=PATCH&require_password=0",
+        ),
+    ] {
+        let mut stream = gateway.connect().await;
+        stream.write_all(format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: {framing}\r\nContent-Length: {}\r\nX-Orbit-Ingress-Peer: 127.0.0.1\r\nX-Orbit-Request-Id: {REQUEST_ID}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ).as_bytes()).await.unwrap();
+        stream.write_all(body).await.unwrap();
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(3), stream.read_to_string(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 405 "),
+            "{framing}: {response}"
+        );
+    }
+}

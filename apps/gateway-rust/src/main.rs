@@ -626,6 +626,12 @@ fn main() -> ExitCode {
         // laravel-rust reads Laravel's variable names (LOG_CHANNEL, DB_*, REDIS_*, QUEUE_CONNECTION) with its own
         // allowed values. Pass only the Gateway's encryption settings and configure other services explicitly.
         .replace_env(encryption_env)
+        // The default SpoofMethods reads `_method` from form and multipart bodies before routing, so before any route
+        // records its Activity or checks the peer. The PHP relay already sends the resolved method, and the public
+        // listener classifies each request by that method before laravel's middleware, so the Gateway does no spoofing.
+        .with_middleware(|middleware, _| {
+            middleware.remove::<laravel::http::middleware::SpoofMethods>();
+        })
         .with_config(move |config, _| {
             config
                 .redis
