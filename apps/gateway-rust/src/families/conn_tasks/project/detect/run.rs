@@ -362,7 +362,8 @@ pub(crate) async fn run(
         let Some(entry) = super::policy::policy_entry(admitted.id) else {
             return Ok(Err(NOT_CONFIGURED));
         };
-        prepared.request = super::request::package_request(&project, &entry, &prepared.commit, &found.0);
+        prepared.request =
+            super::request::package_request(&project, &entry, &prepared.commit, &found.0);
     }
     prepared.updates = Some(found);
     prepared.registries_checked_at = Some(iso_string(now));

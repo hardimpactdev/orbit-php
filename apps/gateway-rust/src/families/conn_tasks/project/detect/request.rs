@@ -42,7 +42,11 @@ fn canonical(value: &Value) -> String {
             format!(
                 "{{{}}}",
                 keys.iter()
-                    .map(|key| format!("{}:{}", Value::String((*key).clone()), canonical(&map[*key])))
+                    .map(|key| format!(
+                        "{}:{}",
+                        Value::String((*key).clone()),
+                        canonical(&map[*key])
+                    ))
                     .collect::<Vec<_>>()
                     .join(",")
             )
@@ -65,7 +69,12 @@ fn deliverables(check: &str, targets: &[UpdateTarget]) -> Vec<Value> {
             let names: &[&str] = if target.manager == "composer" {
                 &["composer.lock"]
             } else {
-                &["bun.lock", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"]
+                &[
+                    "bun.lock",
+                    "package-lock.json",
+                    "npm-shrinkwrap.json",
+                    "pnpm-lock.yaml",
+                ]
             };
             for name in names {
                 let lock = if target.path == "." {
@@ -167,7 +176,10 @@ pub(crate) fn parsed_entry(entry: &Value) -> Value {
     }
     out.insert(
         "dependencyAutoMerge".into(),
-        entry.get("dependencyAutoMerge").cloned().unwrap_or(json!(false)),
+        entry
+            .get("dependencyAutoMerge")
+            .cloned()
+            .unwrap_or(json!(false)),
     );
     for key in ["projectId", "repository"] {
         out.insert(key.into(), entry[key].clone());

@@ -63,21 +63,40 @@ struct Child {
     assistance_question: Option<String>,
 }
 
-fn settled(requested: bool, kind: &Option<String>, reason: &Option<String>, question: &Option<String>) -> bool {
-    !requested && kind.is_none() && reason.as_deref().is_none_or(str::is_empty) && question.is_none()
+fn settled(
+    requested: bool,
+    kind: &Option<String>,
+    reason: &Option<String>,
+    question: &Option<String>,
+) -> bool {
+    !requested
+        && kind.is_none()
+        && reason.as_deref().is_none_or(str::is_empty)
+        && question.is_none()
 }
 
 /// `released()`: an ended group that holds nothing and asks for nothing.
 fn released(group: &Group, children: &[&Child]) -> bool {
     matches!(group.status.as_str(), "completed" | "cancelled")
         && group.taskable_id.is_none()
-        && settled(group.assistance_requested, &group.assistance_kind, &group.assistance_reason, &group.assistance_question)
+        && settled(
+            group.assistance_requested,
+            &group.assistance_kind,
+            &group.assistance_reason,
+            &group.assistance_question,
+        )
         && (group.status == "cancelled"
-            || (group.pr_url.as_deref().is_none_or(str::is_empty) && group.watched_pr_url.as_deref().is_none_or(str::is_empty))
+            || (group.pr_url.as_deref().is_none_or(str::is_empty)
+                && group.watched_pr_url.as_deref().is_none_or(str::is_empty))
             || group.watched_pr_state.as_deref() == Some("merged"))
         && children.iter().all(|child| {
             matches!(child.status.as_str(), "completed" | "failed" | "cancelled")
-                && settled(child.assistance_requested, &child.assistance_kind, &child.assistance_reason, &child.assistance_question)
+                && settled(
+                    child.assistance_requested,
+                    &child.assistance_kind,
+                    &child.assistance_reason,
+                    &child.assistance_question,
+                )
         })
 }
 
@@ -98,7 +117,10 @@ fn fixed_shape(group: &Group, children: &[&Child], request: &Value) -> bool {
 fn backlog_refused(group: &Group) -> bool {
     group.assistance_requested
         && group.assistance_kind.as_deref() == Some("failure")
-        && group.assistance_reason.as_deref().is_some_and(|reason| reason.starts_with(BACKLOG_REFUSAL))
+        && group
+            .assistance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with(BACKLOG_REFUSAL))
 }
 
 /// Plan the admission of `request` for Project `project`, reading inside the caller's write transaction. `Err` is the code the
@@ -126,12 +148,20 @@ pub(crate) async fn plan(
         .bind(project)
         .select_as::<Child>()
         .await?;
-    let of = |id: i64| children.iter().filter(|child| child.parent_id == id).collect::<Vec<_>>();
+    let of = |id: i64| {
+        children
+            .iter()
+            .filter(|child| child.parent_id == id)
+            .collect::<Vec<_>>()
+    };
     let key = request["key"].as_str().unwrap_or_default();
     let brief = request["input"]["brief"].as_str().unwrap_or_default();
     let matched: Vec<&Group> = groups
         .iter()
-        .filter(|group| group.orchestration.as_deref() == Some("external") && matches_schedule_brief(&group.brief, key, brief))
+        .filter(|group| {
+            group.orchestration.as_deref() == Some("external")
+                && matches_schedule_brief(&group.brief, key, brief)
+        })
         .collect();
     if matched.len() > 1 {
         return Ok(Err(AMBIGUOUS));
@@ -165,7 +195,10 @@ pub(crate) async fn plan(
         return Ok(Ok(Plan::Report { id: group.id }));
     }
     Ok(Ok(if fixed_shape(group, &of(group.id), request) {
-        Plan::AdmitExisting { id: group.id, clear_refusal: backlog_refused(group) }
+        Plan::AdmitExisting {
+            id: group.id,
+            clear_refusal: backlog_refused(group),
+        }
     } else {
         Plan::Refuse { id: group.id }
     }))
@@ -185,9 +218,13 @@ pub(crate) async fn models(
         .await?
         .unwrap_or((None, None));
     let resolve = |own: Option<String>, gateway: &Option<String>| {
-        own.or_else(|| gateway.clone()).unwrap_or_else(|| "claude-opus-5-5".to_owned())
+        own.or_else(|| gateway.clone())
+            .unwrap_or_else(|| "claude-opus-5-5".to_owned())
     };
-    Ok((resolve(own_implementer, implementer), resolve(own_reviewer, reviewer)))
+    Ok((
+        resolve(own_implementer, implementer),
+        resolve(own_reviewer, reviewer),
+    ))
 }
 
 /// `ExtensionStore::enabled('tasks')`: the gateway-scope setting is the text `1`.
@@ -225,10 +262,18 @@ pub(crate) async fn apply(
         crate::php_json::encode_assoc(&maintenance)
     };
     let id = match plan {
-        Plan::Blocked(reason) => return Ok(Admitted { group_ids: Vec::new(), blocked: Some(reason) }),
+        Plan::Blocked(reason) => {
+            return Ok(Admitted {
+                group_ids: Vec::new(),
+                blocked: Some(reason),
+            });
+        }
         Plan::Refuse { id } => {
             refuse(tx, id, now).await?;
-            return Ok(Admitted { group_ids: Vec::new(), blocked: None });
+            return Ok(Admitted {
+                group_ids: Vec::new(),
+                blocked: None,
+            });
         }
         Plan::Report { id } => id,
         Plan::Create => create(tx, project, request, &maintenance, models, now).await?,
@@ -255,12 +300,19 @@ pub(crate) async fn apply(
             id
         }
     };
-    Ok(Admitted { group_ids: vec![id], blocked: None })
+    Ok(Admitted {
+        group_ids: vec![id],
+        blocked: None,
+    })
 }
 
 /// `now` with microseconds, as the saving hook writes `auto_queued_at`.
 fn micro(now: &str) -> String {
-    if now.contains('.') { now.to_owned() } else { format!("{now}.000000") }
+    if now.contains('.') {
+        now.to_owned()
+    } else {
+        format!("{now}.000000")
+    }
 }
 
 /// `CreateTaskGroupAction` for Orbit's fixed maintenance shape, then its admission to todo, with every default the Task
@@ -417,11 +469,7 @@ async fn broadcast(tx: &mut AnyTransaction<'_>, id: i64, event: &str) -> laravel
         "insert into rust_broadcast_outbox (event, channel, snapshot)
          select ?, 'orbit', json_array(id, status, lines_added, lines_deleted, line_diff) from tasks where id = ?"
     };
-    tx.query(sql)
-    .bind(event)
-    .bind(id)
-    .statement()
-    .await?;
+    tx.query(sql).bind(event).bind(id).statement().await?;
     Ok(())
 }
 
@@ -439,28 +487,44 @@ mod tests {
 
     fn request() -> Value {
         serde_json::from_str(include_str!(
-            "../../../../../../../gateway/tests/Fixtures/project-maintenance/package-request.json"
+            "../../../../../../gateway/tests/Fixtures/project-maintenance/package-request.json"
         ))
         .unwrap()
     }
 
     fn pair() -> Value {
-        serde_json::from_str(include_str!("../../../../../swamp/project/admission/php-pair.json")).unwrap()
+        serde_json::from_str(include_str!(
+            "../../../../../swamp/project/admission/php-pair.json"
+        ))
+        .unwrap()
     }
 
-    async fn tables(tx: &mut AnyTransaction<'_>, extension: Option<&str>, access: &str) -> laravel::Result<()> {
-        tx.query(AssertSqlSafe(include_str!("../../../../../swamp/project/admission/tasks.sql").to_owned()))
-            .statement()
-            .await?;
+    async fn tables(
+        tx: &mut AnyTransaction<'_>,
+        extension: Option<&str>,
+        access: &str,
+    ) -> laravel::Result<()> {
+        tx.query(AssertSqlSafe(
+            include_str!("../../../../../swamp/project/admission/tasks.sql").to_owned(),
+        ))
+        .statement()
+        .await?;
         for statement in [
             "create table projects (id integer primary key, source_access text, task_implementer_model text, task_reviewer_model text)",
+            // The tables the tasks schema refers to.
+            "create table agent_threads (id integer primary key)",
+            "create table task_comments (id integer primary key)",
             "create table settings (scope_type text, scope_id integer, key text, value text, is_secret integer)",
             "create table activity_log (id integer primary key, log_name text, description text, subject_type text, subject_id integer,
              properties text, request_id text, command text, status text, created_at text, updated_at text)",
         ] {
             tx.query(statement).statement().await?;
         }
-        tx.query("insert into projects (id, source_access) values (?, ?)").bind(PROJECT).bind(access).statement().await?;
+        tx.query("insert into projects (id, source_access) values (?, ?)")
+            .bind(PROJECT)
+            .bind(access)
+            .statement()
+            .await?;
         if let Some(value) = extension {
             tx.query("insert into settings values ('gateway', 0, 'extension.tasks.enabled', ?, 0)")
                 .bind(value)
@@ -492,7 +556,11 @@ mod tests {
             .insert_returning_id()
             .await?
             .unwrap();
-        let work = if status == "completed" { "completed" } else { "todo" };
+        let work = if status == "completed" {
+            "completed"
+        } else {
+            "todo"
+        };
         tx.query(
             "insert into tasks (parent_id, type, position, title, brief, deliverables, status, assistance_requested, created_at, updated_at)
              values (?, 'work', 1, 'Planted', ?, ?, ?, 0, ?, ?)",
@@ -509,14 +577,19 @@ mod tests {
     }
 
     async fn row(tx: &mut AnyTransaction<'_>, id: i64) -> laravel::Result<Value> {
-        let columns: Vec<(String,)> = tx.query("select name from pragma_table_info('tasks')").select_as().await?;
+        let columns: Vec<(String,)> = tx
+            .query("select name from pragma_table_info('tasks')")
+            .select_as()
+            .await?;
         let pairs = columns
             .iter()
             .map(|(name,)| format!("'{name}', \"{name}\""))
             .collect::<Vec<_>>()
             .join(", ");
         let (text,): (String,) = tx
-            .query(AssertSqlSafe(format!("select json_object({pairs}) from tasks where id = ?")))
+            .query(AssertSqlSafe(format!(
+                "select json_object({pairs}) from tasks where id = ?"
+            )))
             .bind(id)
             .select_one_as()
             .await?
@@ -524,7 +597,9 @@ mod tests {
         Ok(serde_json::from_str(&text).unwrap())
     }
 
-    async fn admit(tx: &mut AnyTransaction<'_>) -> laravel::Result<(Result<Plan, &'static str>, Option<Admitted>)> {
+    async fn admit(
+        tx: &mut AnyTransaction<'_>,
+    ) -> laravel::Result<(Result<Plan, &'static str>, Option<Admitted>)> {
         let request = request();
         let planned = plan(tx, PROJECT, &request).await?;
         let models = ("claude-opus-5-5".to_owned(), "claude-opus-5-5".to_owned());
@@ -539,22 +614,28 @@ mod tests {
     }
 
     fn database() -> laravel::Result<laravel::db::AnyConnection> {
-        DatabaseManager::new(&Database::default(), ".").connect(ConnectionConfig::new("sqlite::memory:"))
+        DatabaseManager::new(&Database::default(), ".")
+            .connect(ConnectionConfig::new("sqlite::memory:"))
     }
 
     #[test]
     fn the_request_rust_builds_is_the_php_fixture() {
         let request = request();
         let entry = super::super::policy::policy_entry(PROJECT).unwrap();
-        let project: super::super::policy::DependencyProject = serde_json::from_value(entry.clone()).unwrap();
+        let project: super::super::policy::DependencyProject =
+            serde_json::from_value(entry.clone()).unwrap();
         let targets: Vec<super::super::updates::UpdateTarget> =
             serde_json::from_value(request["maintenance"]["targets"].clone()).unwrap();
         let commit = request["maintenance"]["source_commit"].as_str().unwrap();
-        assert_eq!(super::super::request::package_request(&project, &entry, commit, &targets), Some(request));
+        assert_eq!(
+            super::super::request::package_request(&project, &entry, commit, &targets),
+            Some(request)
+        );
     }
 
     #[tokio::test]
-    async fn a_created_group_and_work_row_equal_the_php_pair_column_by_column() -> laravel::Result<()> {
+    async fn a_created_group_and_work_row_equal_the_php_pair_column_by_column()
+    -> laravel::Result<()> {
         let db = database()?;
         let mut tx = db.begin().await?;
         tables(&mut tx, Some("1"), "github_app").await?;
@@ -563,12 +644,21 @@ mod tests {
         let admitted = admitted.unwrap();
         assert_eq!(admitted.blocked, None);
         let group = admitted.group_ids[0];
-        let (work,): (i64,) = tx.query("select id from tasks where parent_id = ?").bind(group).select_one_as().await?.unwrap();
+        let (work,): (i64,) = tx
+            .query("select id from tasks where parent_id = ?")
+            .bind(group)
+            .select_one_as()
+            .await?
+            .unwrap();
         let pair = pair();
         for (label, id) in [("group", group), ("work", work)] {
             let rust = row(&mut tx, id).await?;
             let php = pair[label].as_object().unwrap();
-            assert_eq!(rust.as_object().unwrap().len(), php.len(), "{label}: the column count differs");
+            assert_eq!(
+                rust.as_object().unwrap().len(),
+                php.len(),
+                "{label}: the column count differs"
+            );
             for (column, expected) in php {
                 let actual = &rust[column];
                 if expected.as_str().is_some_and(|text| text.starts_with('<')) {
@@ -586,6 +676,16 @@ mod tests {
         Ok(())
     }
 
+    /// A branch case: its label, the tasks extension setting, the Project's source access, the planted groups (brief, status,
+    /// deliverables, maintenance) and the plan expected.
+    type Branch<'a> = (
+        &'a str,
+        Option<&'a str>,
+        &'a str,
+        Vec<(String, &'a str, Value, Option<&'a str>)>,
+        Result<Plan, &'a str>,
+    );
+
     #[tokio::test]
     async fn each_admission_branch_plans_as_php_admit_did() -> laravel::Result<()> {
         let request = request();
@@ -593,19 +693,72 @@ mod tests {
         let deliverables = request["input"]["deliverables"].clone();
         let key = request["key"].as_str().unwrap().to_owned();
         let edited = brief.replacen("**Problem:**", "**Problem (edited):**", 1);
-        let cases: [(&str, Option<&str>, &str, Vec<(String, &str, Value, Option<&str>)>, Result<Plan, &str>); 9] = [
+        let cases: [Branch; 9] = [
             ("create", Some("1"), "github_app", vec![], Ok(Plan::Create)),
-            ("extension off", Some("0"), "github_app", vec![], Ok(Plan::Blocked(EXTENSION_OFF))),
-            ("extension unset", None, "github_app", vec![], Ok(Plan::Blocked(EXTENSION_OFF))),
-            ("no GitHub App", Some("1"), "gh_cli", vec![], Ok(Plan::Blocked(GITHUB_APP))),
-            ("unfinished work", Some("1"), "github_app", vec![("Other work".into(), "todo", json!([]), None)], Ok(Plan::Blocked(BLOCKED))),
-            ("ambiguous", Some("1"), "github_app",
-                vec![(brief.clone(), "backlog", deliverables.clone(), None), (edited.clone(), "backlog", deliverables.clone(), None)],
-                Err(AMBIGUOUS)),
-            ("ended reported", Some("0"), "gh_cli", vec![(brief.clone(), "completed", deliverables.clone(), None)], Ok(Plan::Report { id: 1 })),
-            ("admitted reported", Some("1"), "github_app",
-                vec![(brief.clone(), "todo", deliverables.clone(), Some("{\"mode\":\"package\"}"))], Ok(Plan::Report { id: 1 })),
-            ("changed shape", Some("1"), "github_app", vec![(edited.clone(), "backlog", deliverables.clone(), None)], Ok(Plan::Refuse { id: 1 })),
+            (
+                "extension off",
+                Some("0"),
+                "github_app",
+                vec![],
+                Ok(Plan::Blocked(EXTENSION_OFF)),
+            ),
+            (
+                "extension unset",
+                None,
+                "github_app",
+                vec![],
+                Ok(Plan::Blocked(EXTENSION_OFF)),
+            ),
+            (
+                "no GitHub App",
+                Some("1"),
+                "gh_cli",
+                vec![],
+                Ok(Plan::Blocked(GITHUB_APP)),
+            ),
+            (
+                "unfinished work",
+                Some("1"),
+                "github_app",
+                vec![("Other work".into(), "todo", json!([]), None)],
+                Ok(Plan::Blocked(BLOCKED)),
+            ),
+            (
+                "ambiguous",
+                Some("1"),
+                "github_app",
+                vec![
+                    (brief.clone(), "backlog", deliverables.clone(), None),
+                    (edited.clone(), "backlog", deliverables.clone(), None),
+                ],
+                Err(AMBIGUOUS),
+            ),
+            (
+                "ended reported",
+                Some("0"),
+                "gh_cli",
+                vec![(brief.clone(), "completed", deliverables.clone(), None)],
+                Ok(Plan::Report { id: 1 }),
+            ),
+            (
+                "admitted reported",
+                Some("1"),
+                "github_app",
+                vec![(
+                    brief.clone(),
+                    "todo",
+                    deliverables.clone(),
+                    Some("{\"mode\":\"package\"}"),
+                )],
+                Ok(Plan::Report { id: 1 }),
+            ),
+            (
+                "changed shape",
+                Some("1"),
+                "github_app",
+                vec![(edited.clone(), "backlog", deliverables.clone(), None)],
+                Ok(Plan::Refuse { id: 1 }),
+            ),
         ];
         for (label, extension, access, groups, expected) in cases {
             let db = database()?;
@@ -621,7 +774,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_fixed_group_is_admitted_and_its_refusal_cleared_and_a_changed_one_asks() -> laravel::Result<()> {
+    async fn a_refused_fixed_group_is_admitted_and_its_refusal_cleared_and_a_changed_one_asks()
+    -> laravel::Result<()> {
         let request = request();
         let brief = request["input"]["brief"].as_str().unwrap().to_owned();
         let deliverables = request["input"]["deliverables"].clone();
@@ -635,18 +789,45 @@ mod tests {
             .statement()
             .await?;
         let (planned, admitted) = admit(&mut tx).await?;
-        assert_eq!(planned, Ok(Plan::AdmitExisting { id: fixed, clear_refusal: true }));
+        assert_eq!(
+            planned,
+            Ok(Plan::AdmitExisting {
+                id: fixed,
+                clear_refusal: true
+            })
+        );
         assert_eq!(admitted.unwrap().group_ids, vec![fixed]);
         let group = row(&mut tx, fixed).await?;
-        assert_eq!((group["status"].clone(), group["assistance_requested"].clone(), group["assistance_reason"].clone()),
-            (json!("todo"), json!(0), Value::Null));
+        assert_eq!(
+            (
+                group["status"].clone(),
+                group["assistance_requested"].clone(),
+                group["assistance_reason"].clone()
+            ),
+            (json!("todo"), json!(0), Value::Null)
+        );
         assert!(!group["ready_at"].is_null() && !group["auto_queued_at"].is_null());
-        let maintenance: Value = serde_json::from_str(group["maintenance"].as_str().unwrap()).unwrap();
-        assert_eq!((maintenance["stage"].clone(), maintenance["admission_pending"].clone()), (json!("provision"), json!(true)));
-        let (cleared,): (String,) = tx.query("select description from activity_log where subject_id = ?").bind(fixed).select_one_as().await?.unwrap();
+        let maintenance: Value =
+            serde_json::from_str(group["maintenance"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (
+                maintenance["stage"].clone(),
+                maintenance["admission_pending"].clone()
+            ),
+            (json!("provision"), json!(true))
+        );
+        let (cleared,): (String,) = tx
+            .query("select description from activity_log where subject_id = ?")
+            .bind(fixed)
+            .select_one_as()
+            .await?
+            .unwrap();
         assert_eq!(cleared, "assistance cleared");
         // The same batch again reports the admitted group and changes nothing: a retry never opens a second one.
-        assert_eq!(plan(&mut tx, PROJECT, &request).await?, Ok(Plan::Report { id: fixed }));
+        assert_eq!(
+            plan(&mut tx, PROJECT, &request).await?,
+            Ok(Plan::Report { id: fixed })
+        );
 
         let db = database()?;
         let mut tx = db.begin().await?;
@@ -657,15 +838,24 @@ mod tests {
         let admitted = admitted.unwrap();
         assert!(admitted.group_ids.is_empty() && admitted.blocked.is_none());
         let group = row(&mut tx, changed).await?;
-        assert_eq!((group["status"].clone(), group["assistance_kind"].clone(), group["assistance_reason"].clone()),
-            (json!("backlog"), json!("failure"), json!(SHAPE_REFUSAL)));
+        assert_eq!(
+            (
+                group["status"].clone(),
+                group["assistance_kind"].clone(),
+                group["assistance_reason"].clone()
+            ),
+            (json!("backlog"), json!("failure"), json!(SHAPE_REFUSAL))
+        );
         // A direction request on the group stays: only an earlier backlog refusal or an observation is replaced.
         tx.query("update tasks set assistance_kind = 'direction', assistance_reason = 'Ask the owner.' where id = ?")
             .bind(changed)
             .statement()
             .await?;
-        admit(&mut tx).await?;
-        assert_eq!(row(&mut tx, changed).await?["assistance_kind"], json!("direction"));
+        let _ = admit(&mut tx).await?;
+        assert_eq!(
+            row(&mut tx, changed).await?["assistance_kind"],
+            json!("direction")
+        );
         Ok(())
     }
 
@@ -676,14 +866,23 @@ mod tests {
         tables(&mut tx, Some("1"), "github_app").await?;
         let none = (None, None);
         let gateway = (Some("gpt-gateway".to_owned()), None);
-        assert_eq!(models(&mut tx, PROJECT, &none).await?, ("claude-opus-5-5".into(), "claude-opus-5-5".into()));
-        assert_eq!(models(&mut tx, PROJECT, &gateway).await?, ("gpt-gateway".into(), "claude-opus-5-5".into()));
+        assert_eq!(
+            models(&mut tx, PROJECT, &none).await?,
+            ("claude-opus-5-5".into(), "claude-opus-5-5".into())
+        );
+        assert_eq!(
+            models(&mut tx, PROJECT, &gateway).await?,
+            ("gpt-gateway".into(), "claude-opus-5-5".into())
+        );
         // The Project's own default wins, even an empty one, as `is_string` does.
         tx.query("update projects set task_implementer_model = 'own-model', task_reviewer_model = '' where id = ?")
             .bind(PROJECT)
             .statement()
             .await?;
-        assert_eq!(models(&mut tx, PROJECT, &gateway).await?, ("own-model".into(), String::new()));
+        assert_eq!(
+            models(&mut tx, PROJECT, &gateway).await?,
+            ("own-model".into(), String::new())
+        );
         Ok(())
     }
 }

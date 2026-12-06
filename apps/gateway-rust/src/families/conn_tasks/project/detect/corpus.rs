@@ -486,8 +486,15 @@ fn package_group_requests_match_the_typescript_whole() {
             serde_json::from_value(case["targets"].clone()).unwrap();
         let commit = case["commit"].as_str().unwrap();
         let built = super::request::package_request(&project, entry, commit, &targets);
-        let label = format!("request({}, {}, {commit})", entry["projectId"], case["name"]);
-        out.check(label.clone(), case["request"].clone(), built.clone().unwrap_or(Value::Null));
+        let label = format!(
+            "request({}, {}, {commit})",
+            entry["projectId"], case["name"]
+        );
+        out.check(
+            label.clone(),
+            case["request"].clone(),
+            built.clone().unwrap_or(Value::Null),
+        );
         // The stored form must be the same text, key order included: groups compare briefs as text.
         out.check(
             format!("{label} as text"),
@@ -495,12 +502,14 @@ fn package_group_requests_match_the_typescript_whole() {
             Value::String(built.map(|request| request.to_string()).unwrap_or_default()),
         );
     }
-    assert!(super::request::package_request(
-        &serde_json::from_value(corpus["cases"][0]["entry"].clone()).unwrap(),
-        &corpus["cases"][0]["entry"],
-        "a",
-        &[]
-    )
-    .is_none());
+    assert!(
+        super::request::package_request(
+            &serde_json::from_value(corpus["cases"][0]["entry"].clone()).unwrap(),
+            &corpus["cases"][0]["entry"],
+            "a",
+            &[]
+        )
+        .is_none()
+    );
     out.assert_none("package group requests");
 }

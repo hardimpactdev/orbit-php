@@ -229,10 +229,10 @@ async fn admit(
             json!({}),
         ));
     }
-    if mode == Maintenance::Inspect {
-        if !worker_available || orbit_gateway::forge_urls::ForgeUrls::read().is_err() {
-            return Ok(executor_unavailable());
-        }
+    if mode == Maintenance::Inspect
+        && (!worker_available || orbit_gateway::forge_urls::ForgeUrls::read().is_err())
+    {
+        return Ok(executor_unavailable());
     }
     // The Gateway runs an inspection itself; a routine still names the swamp Node.
     let node_sql = if mode == Maintenance::Inspect {

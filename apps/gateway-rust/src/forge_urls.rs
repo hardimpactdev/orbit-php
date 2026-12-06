@@ -120,7 +120,11 @@ fn setting_in(path: &Path, key: &str) -> Option<String> {
     let metadata = source.metadata().ok()?;
     // SAFETY: geteuid has no preconditions or pointer arguments.
     let owner = unsafe { libc::geteuid() };
-    if !metadata.is_file() || metadata.uid() != owner || metadata.mode() & 0o022 != 0 || metadata.len() > MAX_ENV_BYTES {
+    if !metadata.is_file()
+        || metadata.uid() != owner
+        || metadata.mode() & 0o022 != 0
+        || metadata.len() > MAX_ENV_BYTES
+    {
         return None;
     }
     dotenvy::from_read_iter(source.take(MAX_ENV_BYTES + 1))

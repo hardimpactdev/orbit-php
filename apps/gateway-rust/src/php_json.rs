@@ -15,7 +15,11 @@ pub fn encode_assoc(value: &Value) -> String {
     fn assoc(value: &Value) -> Value {
         match value {
             Value::Object(map) if map.is_empty() => Value::Array(Vec::new()),
-            Value::Object(map) => Value::Object(map.iter().map(|(key, item)| (key.clone(), assoc(item))).collect()),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, item)| (key.clone(), assoc(item)))
+                    .collect(),
+            ),
             Value::Array(items) => Value::Array(items.iter().map(assoc).collect()),
             scalar => scalar.clone(),
         }
