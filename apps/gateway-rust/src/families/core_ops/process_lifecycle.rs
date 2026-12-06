@@ -10,9 +10,7 @@ pub(super) const HANDLER: EngineHandler = EngineHandler {
     supports: |kind| {
         matches!(
             kind,
-            "process.create"
-                | "process.install_instance_definitions"
-                | "process.upgrade"
+            "process.create" | "process.install_instance_definitions" | "process.upgrade"
         )
     },
     advance: |id, deadline| Box::pin(receipt_plan::advance(id, deadline)),
