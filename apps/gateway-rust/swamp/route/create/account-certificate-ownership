@@ -16,6 +16,7 @@ fx up
 fixture=$(fx path)
 # Start the system bus through its units inside the target's private system manager.
 fx target -- install -m 0644 /usr/lib/systemd/system/dbus.socket /usr/lib/systemd/system/dbus.service /etc/orbit/units/
+fx target -- install -m 0644 /usr/lib/systemd/system/sysinit.target /usr/lib/systemd/system/basic.target /etc/orbit/units/
 fx target -- systemctl daemon-reload
 fx target -- systemctl start dbus.service
 fx target -- /bin/kill -USR1 1
