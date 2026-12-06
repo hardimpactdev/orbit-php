@@ -184,6 +184,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `database.schema.create` | The planned databases of one owner and their grants on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The database and grant part of the `operation-database-create` batch |
 | `database.sql.read` | One bounded read as the connection's user, answered as text: a managed or external server's `READ ONLY` transaction, or a SQLite file opened read only | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
 | `database.sql.write` | One journaled SQL statement as the connection's user, with only a typed count in the receipt | Built ([contract](#database-writes)) | `database.write` |
+| `database.sql.write_drain` | Read whether one earlier MySQL write's exact session stopped | Built ([contract](#database-writes)) | `database.write` recovery |
 | `directory.create.private` | One vacant directory created with mode `0700` | Built; [its contract](#a-directory) | Stage a private archive |
 | `directory.discard` | One directory removed by device and inode | Built; [its contract](#a-directory) | Discard an introduced checkout after a failed transfer |
 | `directory.publish_if_absent` | Move one prepared directory to a vacant name on the same filesystem | Built; [its contract](#conditional-files-and-apt-observations) | Publish a checked release directory |
@@ -1395,7 +1396,9 @@ PostgreSQL and MySQL run one statement through sqlx. The SQLite helper drops to 
 
 The executor journals the claim before execution and the outcome before sending the receipt. The claim omits the sealed SQL and login. An identical Operation, step and target can recover the receipt without executing the statement again. A proven receipt contains only the bound target evidence and a typed count. The Gateway projects `backend: active`, `row_count` and `truncated: false`.
 
-PostgreSQL uses a 25-second server-side statement timeout. MySQL uses 25-second row and metadata lock timeouts. If MySQL loses the result or hits the client deadline, the executor uses the same login to cancel its own query and waits for that session to leave the server. An interrupted or unconfirmed write can settle with `database.write_outcome_unknown`. The Gateway waits for the drain deadline after an executor interruption. It keeps the MySQL fence if it cannot confirm the write session stopped.
+PostgreSQL uses a 25-second server-side statement timeout. MySQL uses 25-second row and metadata lock timeouts. Before it sends SQL, the executor syncs the connection ID, server UUID, server start time and session marker to the journal. If MySQL loses the result or hits the client deadline, the executor uses the same login to cancel the marked session's query and waits for the session to leave the server.
+
+After the drain deadline for an interrupted or unconfirmed MySQL write, `database.sql.write_drain` checks the original journal identity and process list. It accepts a sealed login and returns only `drained`. The Gateway retries the read with bounded backoff and releases the fence once it has proof the session stopped. A journal that proves the SQL was never sent can settle the write without a drain check. The Operation reports `database.write_outcome_unknown` when the original result is missing. See [Direct SQL writes](/reference/database-connections#direct-sql-writes) for a fence that needs operator action.
 
 ##### Managed database import
 

@@ -127,7 +127,13 @@ The public result contains `backend: active`, `row_count` and `truncated`. Postg
 
 A write holds its connection through settlement. A managed write shares the server fence with import and removal, so a write during an import returns `operation.target_busy` (409). A missing executor, recipient or Rust route returns `database.executor_unavailable` (409) before admission. A driver rejection fails the Operation with `database.query_failed`.
 
-After `database.write_outcome_unknown`, confirm the statement has stopped and check its effect before submitting a new write. MySQL may continue executing after its client stops. If Orbit cannot confirm that the MySQL session stopped, the failed Operation keeps its fence. Reusing the same idempotency key returns the original Operation.
+After `database.write_outcome_unknown`, confirm the statement has stopped and check its effect before submitting a new write. Reusing the same idempotency key returns the original Operation.
+
+MySQL may continue executing after its client stops. Orbit checks the original session after an interruption and releases the fence when the session is gone. If those checks cannot confirm it stopped, the failed Operation keeps its fence and Doctor reports `database_server.write_fence_held` with its ID. A database administrator can confirm the original connection ID is gone on the server identified by the executor journal, or that the original server restarted. After that check, an operator with Gateway shell access can release the failed Operation's fence from the Gateway application directory.
+
+```bash
+php artisan database:release-write-fence <operation-id> --confirm-stopped
+```
 
 ### Dump imports
 

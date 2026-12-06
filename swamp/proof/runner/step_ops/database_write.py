@@ -19,13 +19,35 @@ with sqlite3.connect(sys.argv[1]) as db:
     time.sleep(120)
 '''
 
-MYSQL_LOCK = '''
+MYSQL_LOGIN = '''
 $options = [PDO::ATTR_TIMEOUT => 5, Pdo\\Mysql::ATTR_SSL_CIPHER => 'HIGH', Pdo\\Mysql::ATTR_SSL_VERIFY_SERVER_CERT => false];
 $db = new PDO("mysql:host={$argv[1]};port={$argv[2]};dbname={$argv[3]}", $argv[3], $argv[4], $options);
+'''
+
+MYSQL_LOCK = MYSQL_LOGIN + '''
 $db->beginTransaction();
 $db->query('SELECT id FROM items WHERE id = 1 FOR UPDATE');
 echo "locked\\n";
 sleep(90);
+'''
+
+MYSQL_ACTIVE = MYSQL_LOGIN + '''
+$query = $db->prepare('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE ?');
+$end = microtime(true) + 10;
+do {
+    $query->execute(['%' . $argv[5] . '%']);
+    $active = (int) $query->fetchColumn() > 0;
+    $query->closeCursor();
+    if ($active === ($argv[6] === 'present')) {
+        sleep((int) $argv[7]);
+        exit(0);
+    }
+    if ($argv[6] === 'absent') {
+        exit(1);
+    }
+    usleep(100000);
+} while (microtime(true) < $end);
+exit(1);
 '''
 
 
@@ -71,20 +93,40 @@ def database_write_mysql_lock(run, args):
         return []
     if args['state'] != 'acquire' or handle is not None:
         raise Infra('database_write_mysql_lock needs a fresh acquire or a release')
-    host = str(ipaddress.IPv4Address(args['host']))
-    port = int(args['port'])
-    password = str(args['password'])
-    if not 0 < port <= 65535 or not re.fullmatch(r'dbw-synthetic-[a-z0-9-]+', password):
-        raise Infra('database_write_mysql_lock needs an external write-proof login')
     unit = 'orbit-proof-lock-' + database.replace('_', '-')
     command = shlex.join(['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '--unit', unit,
-                          '--uid=orbit', 'php', '-r', MYSQL_LOCK, host, str(port), database, password])
+                          '--uid=orbit', 'php', '-r', MYSQL_LOCK, *mysql_login(args)])
     handle = run.fleet.background('gateway', command, shlex.join(['systemctl', 'stop', unit]))
     run.background.append(handle)
     run.database_write_mysql_lock = handle
     if not handle.started(10) or handle.ended() is not None:
         raise Infra('the outside MySQL client did not acquire its lock')
     return []
+
+
+def mysql_login(args):
+    host = str(ipaddress.IPv4Address(args['host']))
+    port = int(args['port'])
+    database = str(args['database'])
+    password = str(args['password'])
+    if not 0 < port <= 65535 or not re.fullmatch(r'dbw_[a-z0-9_]+', database) or not re.fullmatch(r'dbw-synthetic-[a-z0-9-]+', password):
+        raise Infra('the MySQL fault needs an external write-proof login')
+    return [host, str(port), database, password]
+
+
+@registry.step('database_write_mysql_active', ('act', 'expect'), {'database', 'host', 'port', 'password', 'marker', 'state'}, {'quiet_seconds'}, lock='read')
+def database_write_mysql_active(run, args):
+    """Use the fixture login to check whether its own server still lists the marked write."""
+    state = args['state']
+    quiet = int(args.get('quiet_seconds', 0))
+    if state not in ('present', 'absent') or not 0 <= quiet <= 30 or not re.fullmatch(r'[a-z0-9 -]+', args['marker']):
+        raise Infra('database_write_mysql_active needs a fixture marker and a bounded state check')
+    command = shlex.join(['runuser', '-u', 'orbit', '--', 'php', '-r', MYSQL_ACTIVE,
+                          *mysql_login(args), args['marker'], state, str(quiet)])
+    done = run.fleet.sh('gateway', command, timeout=quiet + 25)
+    if done.returncode not in (0, 1):
+        raise Infra('the MySQL fixture login could not inspect its sessions')
+    return [f'the marked MySQL write was not {state}'] if done.returncode else []
 
 
 JOURNAL_FACTS = '''
@@ -116,15 +158,16 @@ while True:
 '''
 
 
-@registry.step('database_write_journal', ('act', 'expect'), {'operation', 'wait'}, {'interrupt'})
+@registry.step('database_write_journal', ('act', 'expect'), {'operation', 'wait'}, {'interrupt', 'on'})
 def database_write_journal(run, args):
     """Observe an order's journal state without exporting any order input or result. The crash is a case input."""
     operation = str(args['operation'])
     state = args['wait']
-    if not operation.isdecimal() or state not in ('open', 'done', 'absent'):
+    node = args.get('on', 'app-dev')
+    if not operation.isdecimal() or state not in ('open', 'done', 'absent') or node not in ('app-dev', 'gateway'):
         raise Infra('database_write_journal needs an Operation id and open, done or absent')
     command = shlex.join(['python3', '-I', '-c', JOURNAL_FACTS, operation, state])
-    result = run.fleet.sh('app-dev', command, timeout=20)
+    result = run.fleet.sh(node, command, timeout=20)
     if result.returncode:
         raise Infra('database_write_journal could not read the executor journal')
     facts = json.loads(result.stdout)
@@ -134,10 +177,10 @@ def database_write_journal(run, args):
     if args.get('interrupt'):
         if state != 'open':
             raise Infra('database_write_journal can only interrupt an open order')
-        stopped = run.fleet.sh('app-dev', 'systemctl kill --signal=SIGKILL orbit-executor.service')
+        stopped = run.fleet.sh(node, 'systemctl kill --signal=SIGKILL orbit-executor.service')
         if stopped.returncode:
             raise Infra('the executor crash fault could not be applied')
-        started = run.fleet.sh('app-dev', 'systemctl start orbit-executor.service')
+        started = run.fleet.sh(node, 'systemctl start orbit-executor.service')
         if started.returncode:
             raise Infra('the executor could not be restarted after its crash')
     return []

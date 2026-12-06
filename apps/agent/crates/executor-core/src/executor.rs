@@ -42,6 +42,8 @@ pub const ISSUE_OUTCOME_UNKNOWN: &str = "conn.issue_outcome_unknown";
 /// The code of an at-most-once order ([`Action::at_most_once`]) that start-up found open: it may have acted before the
 /// executor stopped, so it never runs again. The Gateway reads the resource to learn what happened.
 pub const RUN_INTERRUPTED: &str = "executor.run_interrupted";
+/// A recovered MySQL write whose open order never recorded its pre-send session witness.
+pub const DATABASE_WRITE_NOT_SENT: &str = "executor.database_write_not_sent";
 
 /// The longest answer a journaled read keeps ([`Replay::First`]), as its encoded outcome: the read of a run is a few short
 /// fields, so its `done` record stays small.
@@ -314,7 +316,12 @@ impl<R: Run> Executor<R> {
             let outcome = if key.action.issues_once() {
                 Outcome::failed(ISSUE_OUTCOME_UNKNOWN)
             } else if replay == Replay::AtMostOnce {
-                Outcome::failed(RUN_INTERRUPTED)
+                let code = if key.action == Action::DatabaseSqlWrite && open.input["driver"] == "mysql" && open.note.is_none() {
+                    DATABASE_WRITE_NOT_SENT
+                } else {
+                    RUN_INTERRUPTED
+                };
+                Outcome::failed(code)
             } else {
                 let order = VerifiedOrder::recovered(open.nonce, &open.key, open.power_check, open.input, open.note);
                 kept(replay, self.runner.run_noted(&order, &|note| self.note(&order, note)))

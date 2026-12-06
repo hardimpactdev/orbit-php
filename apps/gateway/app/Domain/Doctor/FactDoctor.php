@@ -29,6 +29,7 @@ use App\Models\Instance;
 use App\Models\InstanceRemoval;
 use App\Models\Node;
 use App\Models\NodeFact;
+use App\Models\Operation;
 use App\Models\ProcessArtifact;
 use Carbon\CarbonImmutable;
 use UnexpectedValueException;
@@ -95,8 +96,30 @@ final readonly class FactDoctor
             DoctorFamily::Firewall => $this->firewallFamily($inspect($family)),
             DoctorFamily::Instance => $this->instanceFamily($inspect($family), $instances),
             DoctorFamily::Tool => $this->tools->inspect($inspect($family)),
+            DoctorFamily::DatabaseServer => $this->databaseServerFamily($inspect($family)),
             default => DoctorFamilyReportData::fromIssues($family, 0, []),
         }, $families), $agent);
+    }
+
+    private function databaseServerFamily(DoctorFamilyInspection $check): DoctorFamilyReportData
+    {
+        $code = DatabaseServerDoctorIssueCode::WriteFenceHeld->value;
+        $writes = Operation::query()->where('node_id', $check->node->id)
+            ->where('kind', 'database.write')->where('error_code', 'database.write_outcome_unknown')
+            ->where(static fn ($query) => $query->where('state->engine->hold_resource', true)
+                ->orWhereNotNull('state->engine->write_fence_released_at'))->get();
+        foreach ($writes as $write) {
+            $check->read($write->id, [$code], static function () use ($check, $code, $write): void {
+                if ($write->lock_key !== null && ($write->state['engine']['hold_resource'] ?? false) === true) {
+                    $check->issue($code, $write->id, "Operation {$write->id}",
+                        'Orbit could not confirm the MySQL write session stopped. The database write fence is held.',
+                        'session stopped', 'unconfirmed');
+                }
+                $check->observed($write->id, $code);
+            });
+        }
+
+        return $check->report();
     }
 
     private function nodeFamily(DoctorFamilyInspection $check): DoctorFamilyReportData

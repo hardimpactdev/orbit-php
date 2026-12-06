@@ -86,7 +86,8 @@ fn unjournaled_read(kind: &str, step: &str) -> bool {
 
 /// Whether a step is a kind's polled read.
 fn polled(kind: &str, step: &str) -> bool {
-    extension(kind).is_some_and(|extension| extension.poll_step == step)
+    (kind == super::write::KIND && step == super::write::DRAIN_STEP)
+        || extension(kind).is_some_and(|extension| extension.poll_step == step)
 }
 
 #[derive(Clone, Copy)]
@@ -295,13 +296,22 @@ async fn load(
     }
     for (index, spec) in plan.iter().enumerate() {
         let original = step(tx, id, spec.name).await?;
-        let (spec, step) = if original.status == "skipped" && recovers(def) {
-            let recovery =
-                recovery_of(def, spec).ok_or_else(|| invalid("engine.step_state_invalid"))?;
-            (recovery, step(tx, id, recovery.name).await?)
-        } else {
-            (*spec, original)
-        };
+        let (spec, step) =
+            if original.status == "skipped" && spec.action == Action::DatabaseSqlWrite {
+                ready_ms = original
+                    .done_ms
+                    .ok_or_else(|| invalid("engine.evidence_missing"))?;
+                (
+                    super::write::DRAIN,
+                    step(tx, id, super::write::DRAIN_STEP).await?,
+                )
+            } else if original.status == "skipped" && recovers(def) {
+                let recovery =
+                    recovery_of(def, spec).ok_or_else(|| invalid("engine.step_state_invalid"))?;
+                (recovery, step(tx, id, recovery.name).await?)
+            } else {
+                (*spec, original)
+            };
         if step.node_id != op.node_id
             || step.action != spec.action.name()
             || step.target != node.as_str()
@@ -392,7 +402,10 @@ fn is_recovery(run: &Run) -> bool {
 
 fn can_stop_before_send(run: &Run) -> bool {
     // Role cleanup and create recovery finish an effect already issued.
-    run.spec.action != Action::PostgresRoleDrop && !is_recovery(run)
+    !matches!(
+        run.spec.action,
+        Action::PostgresRoleDrop | Action::DatabaseSqlWriteDrain
+    ) && !is_recovery(run)
 }
 
 fn write_drain_deadline(run: &Run) -> i64 {
@@ -402,6 +415,11 @@ fn write_drain_deadline(run: &Run) -> i64 {
 
 fn next(run: &Run, now: i64, deadline: bool) -> Next {
     let published = run.step.first_order_expires_ms;
+    if run.spec.action == Action::DatabaseSqlWriteDrain
+        && now >= run.ready_ms.saturating_add(run.spec.budget_ms)
+    {
+        return Next::Timeout;
+    }
     // A polled read changes nothing, so its budget ends the run even after it was sent.
     if published.is_some()
         && polled(&run.op.kind, run.spec.name)
@@ -470,6 +488,12 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
                 return Box::pin(advance(def, id, false)).await;
             }
             Next::WriteUnknown => {
+                if run.intent["driver"] == "mysql" {
+                    begin_write_drain(&mut tx, id, &run).await?;
+                    tx.commit().await?;
+                    drop(_writer);
+                    return Box::pin(advance(def, id, false)).await;
+                }
                 fail_undrained_write(&mut tx, id, def, &mut run).await?;
                 return tx.commit().await;
             }
@@ -480,6 +504,10 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
                 return bus::schedule_deadline(id, run.spec.name, run.step.sends, at).await;
             }
             Next::Cancel | Next::Timeout => {
+                if run.spec.action == Action::DatabaseSqlWriteDrain {
+                    fail_undrained_write(&mut tx, id, def, &mut run).await?;
+                    return tx.commit().await;
+                }
                 let cancelled = run.op.cancel_requested_at.is_some();
                 let (status, code) = if cancelled {
                     ("cancelled", "operation.cancelled")
@@ -532,7 +560,9 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         _ => None,
     };
     let secret = match run.spec.action {
-        Action::DatabaseSqlWrite => super::write::order_secret(&run.intent).await?,
+        Action::DatabaseSqlWrite | Action::DatabaseSqlWriteDrain => {
+            super::write::order_secret(run.spec.action, &run.intent).await?
+        }
         _ if def.kind == super::import::KIND => {
             super::import::order_secret(run.spec.action, &run.intent).await?
         }
@@ -655,6 +685,24 @@ async fn record_write_drain(
     Ok(())
 }
 
+async fn begin_write_drain(tx: &mut AnyTransaction<'_>, id: i64, run: &Run) -> laravel::Result<()> {
+    tx.query("update operation_engine_steps set status='skipped',resend_at_ms=null,done_ms=?,error_code=?,updated_at=? where id=?")
+        .bind(bus::now_ms())
+        .bind(super::write::UNKNOWN)
+        .bind(bus::now())
+        .bind(run.step.id)
+        .statement().await?;
+    record_steps(
+        tx,
+        id,
+        run.op.node_id,
+        &run.step.target,
+        Some(run.spec.name),
+        &[super::write::DRAIN],
+    )
+    .await
+}
+
 async fn fail_undrained_write(
     tx: &mut AnyTransaction<'_>,
     id: i64,
@@ -663,7 +711,7 @@ async fn fail_undrained_write(
 ) -> laravel::Result<()> {
     // MySQL's lock waits are individually bounded. A crashed executor cannot prove that the
     // whole statement or its rollback has stopped, so elapsed time alone cannot release its fence.
-    if run.intent["driver"] == "mysql" {
+    if run.spec.action == Action::DatabaseSqlWriteDrain {
         run.state["engine"]["hold_resource"] = json!(true);
     }
     fail_run(tx, id, def, run, "failed", super::write::UNKNOWN).await
@@ -892,6 +940,24 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
         let Some(outcome) = receipt::outcome(&line, &run) else {
             return Ok(());
         };
+        if run.spec.action == Action::DatabaseSqlWriteDrain {
+            if let Some(proof) = (run.spec.evidence)(&run.intent, run.previous.as_ref(), outcome) {
+                settle_step(&mut tx, &run, Some(&proof), None).await?;
+                let code = super::write::UNKNOWN;
+                let failed = failure_step(&mut tx, def, &run, "failed", code).await?;
+                finish_failure(&mut tx, id, &mut run, "failed", code, failed, None).await?;
+                return tx.commit().await;
+            }
+            let backoff = run.step.sends.saturating_sub(1).min(2);
+            let retry = run.spec.resend_ms.saturating_mul(1 << backoff).min(30_000);
+            let at = bus::now_ms()
+                .saturating_add(retry)
+                .min(run.ready_ms.saturating_add(run.spec.budget_ms));
+            record_write_drain(&mut tx, &run, at).await?;
+            tx.commit().await?;
+            drop(_writer);
+            return bus::schedule_deadline(id, run.spec.name, run.step.sends, at).await;
+        }
         if let Some(extension) = extension(def.kind) {
             match (extension.verdict)(run.spec.name, &run.intent, run.previous.as_ref(), outcome) {
                 Verdict::Proof(proof) => {
@@ -935,8 +1001,9 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
                 {
                     let at = write_drain_deadline(&run);
                     if bus::now_ms() >= at {
-                        fail_undrained_write(&mut tx, id, def, &mut run).await?;
-                        return tx.commit().await;
+                        drop(tx);
+                        drop(_writer);
+                        return advance(def, id, true).await;
                     }
                     record_write_drain(&mut tx, &run, at).await?;
                     tx.commit().await?;

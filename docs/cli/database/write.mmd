@@ -34,9 +34,13 @@ sequenceDiagram
       %%> - A known rejection projects database.query_failed.
     else outcome unconfirmed
       Note over GW: Hold the fence<br/>during recovery
+      opt MySQL session may still run
+        GW->>N: Check the recorded session<br/>after the drain deadline
+        N-->>GW: Proof the session stopped
+      end
       %%> Retry:
       %%> - Recover using the same Operation, step and target.
-      %%> - Check the database after database.write_outcome_unknown before submitting a new write.
+      %%> - Confirm the statement stopped and check its effect before submitting a new write.
     end
     CLI->>GW: Follow the Operation
     GW-->>CLI: Status and result

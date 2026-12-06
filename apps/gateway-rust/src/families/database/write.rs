@@ -1,7 +1,10 @@
 //! Public SQL writes use a journaled action and a count-only receipt.
 
 use laravel::{axum::http::StatusCode, db::AnyTransaction};
-use orbit_executor_core::{action::Action, executor::RUN_INTERRUPTED};
+use orbit_executor_core::{
+    action::Action,
+    executor::{DATABASE_WRITE_NOT_SENT, RUN_INTERRUPTED},
+};
 use orbit_nats::machine::NodeCapabilities;
 use serde_json::{Value, json};
 
@@ -16,7 +19,20 @@ pub(super) const KIND: &str = "database.write";
 pub(super) const STEP: &str = "run-write";
 pub(super) const UNKNOWN: &str = "database.write_outcome_unknown";
 pub(super) const DRAIN_UNCONFIRMED: &str = "database.write_drain_unconfirmed";
+pub(super) const DRAIN_STEP: &str = "drain-write";
 const FEATURE: &str = "database.sql.write_receipt";
+
+pub(super) static DRAIN: worker::StepDefinition = worker::StepDefinition {
+    name: DRAIN_STEP,
+    action: Action::DatabaseSqlWriteDrain,
+    budget_ms: 60_000,
+    resend_ms: 12_000,
+    order_input: |intent, previous| (ENGINE.steps[1].order_input)(intent, previous),
+    evidence: |_, _, receipt| {
+        (read::output(receipt)?["drained"] == true).then(|| json!({"drained":true}))
+    },
+    failure_code: |_| UNKNOWN,
+};
 
 pub(super) static ENGINE: worker::Definition = worker::Definition {
     kind: KIND,
@@ -55,7 +71,7 @@ pub(super) static ENGINE: worker::Definition = worker::Definition {
                 Some(json!({"backend":"active","row_count":count,"truncated":false}))
             },
             failure_code: |code| match code {
-                Some(UNKNOWN | RUN_INTERRUPTED) => UNKNOWN,
+                Some(UNKNOWN | RUN_INTERRUPTED | DATABASE_WRITE_NOT_SENT) => UNKNOWN,
                 _ => "database.query_failed",
             },
         },
@@ -69,7 +85,7 @@ pub(super) static ENGINE: worker::Definition = worker::Definition {
     project_failure: Some(|tx, intent, _, step, _| {
         Box::pin(async move {
             clear_intent(tx, intent).await?;
-            Ok(if step == STEP {
+            Ok(if matches!(step, STEP | DRAIN_STEP) {
                 "Run the statement"
             } else {
                 "Inspect the server"
@@ -108,6 +124,7 @@ pub(super) async fn availability(
     tx: &mut AnyTransaction<'_>,
     node: i64,
     server: Option<i64>,
+    mysql: bool,
 ) -> laravel::Result<Option<Answer>> {
     if let Some(server) = server
         && tx
@@ -133,19 +150,19 @@ pub(super) async fn availability(
         .ok()
         .and_then(Result::ok)
         .and_then(|report| serde_json::from_value::<NodeCapabilities>(report).ok());
-    let actions: &[Action] = if server.is_some() {
-        &[Action::DatabaseSqlWrite, Action::DockerContainerRead]
-    } else {
-        &[Action::DatabaseSqlWrite]
-    };
+    let mut actions = vec![Action::DatabaseSqlWrite];
+    if mysql {
+        actions.push(Action::DatabaseSqlWriteDrain);
+    }
     let mut features = vec![FEATURE];
     if server.is_some() {
+        actions.push(Action::DockerContainerRead);
         features.extend([
             "docker.container.read_membership",
             "docker.container.read_replay",
         ]);
     }
-    let ready = super::create::reports_actions(report.as_ref(), actions)
+    let ready = super::create::reports_actions(report.as_ref(), &actions)
         && report.as_ref().is_some_and(|report| {
             features
                 .iter()
@@ -228,7 +245,10 @@ pub(super) async fn record(
     ))
 }
 
-pub(super) async fn order_secret(intent: &Value) -> laravel::Result<Option<(String, Value)>> {
+pub(super) async fn order_secret(
+    action: Action,
+    intent: &Value,
+) -> laravel::Result<Option<(String, Value)>> {
     let id = intent["connection_id"]
         .as_i64()
         .ok_or_else(read::intent_invalid)?;
@@ -241,7 +261,10 @@ pub(super) async fn order_secret(intent: &Value) -> laravel::Result<Option<(Stri
     let recipient = super::credentials::recipient(node)
         .await?
         .ok_or_else(read::intent_invalid)?;
-    let secret = read::intent_payload(&gateway_db()?, intent_id, id, node).await?;
+    let mut secret = read::intent_payload(&gateway_db()?, intent_id, id, node).await?;
+    if action == Action::DatabaseSqlWriteDrain {
+        secret = json!({"password": secret["password"]});
+    }
     Ok(Some((recipient, secret)))
 }
 

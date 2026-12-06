@@ -196,8 +196,19 @@ cases:
       - api:
           method: POST
           path: database-connections/dbw-my-lock/query
+          key: dbw-mysql-late
           body: {sql: "update items set name = concat('late query ', sleep(60)) where id = 1", write: true}
-          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.write_outcome_unknown}]}
+          expect: {status: 202}
+          save: {data.id: late_op}
+      - database_write_mysql_active: {state: present, marker: 'late query', host: '${external_host}', port: '${external_port}', database: dbw_my_lock, password: dbw-synthetic-external-lock}
+      - api:
+          method: POST
+          path: database-connections/dbw-my-lock/query
+          key: dbw-mysql-late
+          body: {sql: "update items set name = concat('late query ', sleep(60)) where id = 1", write: true}
+          expect: {status: 202, json: [{path: data.id, equals: '${late_op}'}], operation: [{path: status, equals: failed}, {path: error_code, equals: database.write_outcome_unknown}]}
+      # Check immediately, then wait beyond the original statement's 60-second sleep before checking its effect.
+      - database_write_mysql_active: {state: absent, quiet_seconds: 30, marker: 'late query', host: '${external_host}', port: '${external_port}', database: dbw_my_lock, password: dbw-synthetic-external-lock}
       - use: {fixture: write, slug: dbw-my-lock, sql: "update items set name = 'after drain' where id = 2", count: 1}
     expect:
       - api:
@@ -205,6 +216,46 @@ cases:
           path: database-connections/dbw-my-lock/query
           body: {sql: 'select id, name from items order by id'}
           expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1', name: outside}, {id: '2', name: after drain}]}]}
+
+  - id: mysql-restart-drains-write
+    batch: database
+    covers: [mysql, executor-crash, outcome-unknown, drain-recovery]
+    summary: A journaled drain check releases the fence after an interrupted MySQL write's original session stops.
+    setup:
+      - use: {fixture: registered-external, slug: dbw-my-crash, driver: mysql, server: proof-mysql, database: dbw_my_crash, password: dbw-synthetic-external-crash}
+      # Fault input: keep the row locked while the executor stops. The SQL session's own lock timeout ends the blocked write.
+      - database_write_mysql_lock: {state: acquire, host: '${external_host}', port: '${external_port}', database: dbw_my_crash, password: dbw-synthetic-external-crash}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbw-my-crash/query
+          key: dbw-mysql-crash
+          body: {sql: "update items set name = 'crash drain' where id = 1", write: true}
+          expect: {status: 202}
+          save: {data.id: crash_op}
+      - database_write_mysql_active: {state: present, marker: 'crash drain', host: '${external_host}', port: '${external_port}', database: dbw_my_crash, password: dbw-synthetic-external-crash}
+      - database_write_journal: {operation: '${crash_op}', wait: open, interrupt: true, on: gateway}
+      - database_write_journal: {operation: '${crash_op}', wait: done, on: gateway}
+      - api:
+          method: POST
+          path: database-connections/dbw-my-crash/query
+          body: {sql: "update items set name = 'blocked' where id = 2", write: true}
+          expect: {status: 409, code: operation.target_busy, request: none}
+      - api:
+          method: POST
+          path: database-connections/dbw-my-crash/query
+          key: dbw-mysql-crash
+          body: {sql: "update items set name = 'crash drain' where id = 1", write: true}
+          expect: {status: 202, json: [{path: data.id, equals: '${crash_op}'}], operation: [{path: status, equals: failed}, {path: error_code, equals: database.write_outcome_unknown}]}
+      - database_write_mysql_lock: {state: release, database: dbw_my_crash}
+      - use: {fixture: write, slug: dbw-my-crash, sql: "update items set name = 'after recovery' where id = 2", count: 1}
+    expect:
+      - database_facts: {operation: '${crash_op}', expect: [{path: engine_owner, equals: rust}, {path: actions, equals: [database.sql.write, database.sql.write_drain]}, {path: lock_key, equals: null}]}
+      - api:
+          method: POST
+          path: database-connections/dbw-my-crash/query
+          body: {sql: 'select id, name from items order by id'}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{id: '1', name: outside}, {id: '2', name: after recovery}]}]}
 
   - id: sqlite-denied-file-access
     batch: database

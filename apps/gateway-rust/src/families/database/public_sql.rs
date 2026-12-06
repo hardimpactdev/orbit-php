@@ -815,7 +815,9 @@ async fn read_intent(
         return Ok(Err(sql_unavailable(mode, "credentials_unavailable")));
     }
     if mode == "write" {
-        if let Some(answer) = super::write::availability(tx, node, Some(server)).await? {
+        if let Some(answer) =
+            super::write::availability(tx, node, Some(server), driver == "mysql").await?
+        {
             return Ok(Err(answer));
         }
     } else if super::read::executor_ready(tx, server, node)
@@ -850,7 +852,7 @@ async fn sqlite_read_intent(
         Err(answer) => return Ok(Err(answer)),
     };
     if mode == "write" {
-        if let Some(answer) = super::write::availability(tx, node, None).await? {
+        if let Some(answer) = super::write::availability(tx, node, None, false).await? {
             return Ok(Err(answer));
         }
     } else if super::read::node_ready(tx, node).await?.is_none() {
@@ -902,7 +904,7 @@ async fn external_read_intent(
         )));
     };
     if mode == "write" {
-        if let Some(answer) = super::write::availability(tx, node, None).await? {
+        if let Some(answer) = super::write::availability(tx, node, None, driver == "mysql").await? {
             return Ok(Err(answer));
         }
     } else if super::read::node_ready(tx, node).await?.is_none() {

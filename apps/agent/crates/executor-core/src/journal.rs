@@ -214,7 +214,7 @@ impl Live {
                 self.nonces.insert(*nonce, (key.clone(), *expires_ms));
             }
             Record::Note { nonce, key, note } => {
-                if self.open.contains_key(nonce) {
+                if self.open.contains_key(nonce) || key.action == Action::DatabaseSqlWrite {
                     self.notes.insert(*nonce, (key.clone(), note.clone()));
                 }
             }
@@ -225,7 +225,9 @@ impl Live {
                 at_ms,
             } => {
                 self.open.remove(nonce);
-                self.notes.remove(nonce);
+                if key.action != Action::DatabaseSqlWrite {
+                    self.notes.remove(nonce);
+                }
                 if ends_operation(outcome, key.action) {
                     self.done.insert(key.clone(), (*nonce, outcome.clone(), *at_ms));
                 } else if Lookup::supports(key.action) {
@@ -248,7 +250,10 @@ impl Live {
         });
         let open = &self.open;
         let expired = &self.expired;
-        self.notes.retain(|nonce, _| open.contains_key(nonce));
+        self.notes.retain(|nonce, (key, _)| {
+            open.contains_key(nonce) || (key.action == Action::DatabaseSqlWrite
+                && done.get(key).is_some_and(|(original, _, at)| original == nonce && now_ms.saturating_sub(*at) < DONE_RETENTION_MS))
+        });
         self.nonces
             .retain(|nonce, (key, expires_ms)| {
                 *expires_ms > now_ms || open.contains_key(nonce)
@@ -898,6 +903,26 @@ mod tests {
 
     fn nonce(last: u8) -> Nonce {
         format!("{last:032x}").parse().expect("nonce")
+    }
+
+    #[test]
+    fn mysql_write_drain_witness_survives_compaction_with_its_receipt() {
+        let mut key = key("42:run-write");
+        key.action = Action::DatabaseSqlWrite;
+        let nonce = nonce(1);
+        let note = Record::Note { nonce, key: key.clone(), note: serde_json::json!({"mysql":{"id":12}}) };
+        let records = vec![
+            Record::Open { nonce, key: key.clone(), expires_ms: NOW + 8_000, power_check: PowerCheck::Default, input: serde_json::json!({"driver":"mysql"}) },
+            note.clone(),
+            Record::Done { nonce, key, outcome: Outcome::failed(crate::executor::RUN_INTERRUPTED), at_ms: NOW },
+        ];
+        let mut live = Live::from_records(records);
+        live.prune(NOW + 60_000);
+        let mut restored = Live::from_records(live.records());
+        assert!(restored.unfinished().is_empty());
+        assert!(restored.records().contains(&note));
+        restored.prune(NOW + DONE_RETENTION_MS);
+        assert!(!restored.records().contains(&note));
     }
 
     fn start(path: &Path, compaction: Compaction) -> Journal {
