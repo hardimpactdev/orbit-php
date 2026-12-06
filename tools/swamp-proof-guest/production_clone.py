@@ -135,7 +135,8 @@ class ProductionCloneLane(CloneLane):
 
     # Acts.
 
-    def clone_run(self, name, candidate='main', branch=None, fault=None, expect='succeeded', code=None, local_branch=None):
+    def clone_run(self, name, candidate='main', branch=None, fault=None, expect='succeeded', code=None, local_branch=None,
+                  *, expected_owner='rust', after_admit=None):
         """POST instances/{candidate}/clone onto app-prod and follow its Operation: on the Rust plan, to `expect`."""
         if candidate not in self.candidates:
             self.candidate(candidate, local_branch)
@@ -153,6 +154,8 @@ class ProductionCloneLane(CloneLane):
             # The reserved target is the fixture's to remove from admission on, whatever the run or the assertions find.
             target = int(self.db(f'SELECT target_id FROM operations WHERE id={operation}')[0]['target_id'])
             self.targets.setdefault(name, {'operation': operation, 'instance': target, 'domain': f'{preview}.nested-prod'})
+            if after_admit is not None:
+                after_admit(operation)
             done = self.terminal(operation, expect=expect, seconds=CLONE_SECONDS)
         finally:
             if fault == 'probe':
@@ -166,7 +169,7 @@ class ProductionCloneLane(CloneLane):
                  'result': json.loads(facts['result']) if facts['result'] else None, 'node': self.facts(target, domain)}
         self.targets[name] = state
         self.record(name + '-clone', state | {'steps': self.steps(operation)})
-        require(facts['owner'] == 'rust', f'{name}: the clone ran on {facts["owner"]}, not the Rust plan')
+        require(facts['owner'] == expected_owner, f'{name}: the clone ran on {facts["owner"]}, expected {expected_owner}')
         if expect == 'succeeded':
             result = state['result'] or {}
             same = branch is None or branch == source['branch']
@@ -185,7 +188,7 @@ class ProductionCloneLane(CloneLane):
                 require(node['site'] and self.answer(domain) == ('503', UNAVAILABLE), f'{name}: the preview site does not answer as unavailable')
             else:
                 require(route is None and not node['site'], f'{name}: a Project without a web root got a preview: {route}')
-        else:
+        elif code is not None:
             require(state['error_code'] == code, f'{name}: failed with {state["error_code"]}, expected {code}')
         return []
 
