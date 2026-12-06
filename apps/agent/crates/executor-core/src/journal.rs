@@ -919,7 +919,7 @@ mod tests {
         let mut live = Live::from_records(records);
         live.prune(NOW + 60_000);
         let mut restored = Live::from_records(live.records());
-        assert!(restored.unfinished().is_empty());
+        assert_eq!(restored.unfinished(), Vec::new());
         assert!(restored.records().contains(&note));
         restored.prune(NOW + DONE_RETENTION_MS);
         assert!(!restored.records().contains(&note));

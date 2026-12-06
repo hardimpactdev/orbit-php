@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Domain\DatabaseServers\DatabaseDestroySafety;
+use App\Domain\Doctor\DoctorFamily;
+use App\Domain\Doctor\FactDoctor;
 use App\Domain\Engine\Engine;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Shared\ResourceOperationException;
@@ -495,6 +497,24 @@ it('preserves a database creation hold after an ambiguous terminal result', func
     expect(fn () => $safety->assertNoRustMutation(72))->toThrow(ResourceOperationException::class, 'Another Operation owns this target.');
     $operation->update(['status' => 'failed', 'lock_key' => null]);
     $safety->assertNoRustMutation(72);
+});
+
+it('reports a held MySQL write fence and releases it only with operator confirmation', function (): void {
+    $operation = Operation::query()->create([
+        'kind' => 'database.write', 'target_type' => 'database_connection', 'target_id' => 81,
+        'node_id' => $this->target->id, 'status' => 'failed', 'lock_key' => 'database_server:72',
+        'triggered_by' => 'operator', 'input' => ['driver' => 'mysql'], 'error_code' => 'database.write_outcome_unknown',
+        'state' => ['engine' => ['owner' => 'rust', 'hold_resource' => true]],
+    ]);
+    $report = fn () => app(FactDoctor::class)->report([$this->target], [DoctorFamily::DatabaseServer])->nodes[0]->families[0];
+    expect($report()->issues[0]->code)->toBe('database_server.write_fence_held');
+    expect($report()->issues[0]->resourceId)->toBe($operation->id);
+    $this->artisan('database:release-write-fence', ['operation' => (string) $operation->id])->assertFailed();
+    expect($operation->fresh()->lock_key)->toBe('database_server:72');
+
+    $this->artisan('database:release-write-fence', ['operation' => (string) $operation->id, '--confirm-stopped' => true])->assertSuccessful();
+    expect($operation->fresh()->lock_key)->toBeNull();
+    expect($report()->issues)->toBe([]);
 });
 
 it('protects a foreign name in a Rust create reservation', function (): void {
