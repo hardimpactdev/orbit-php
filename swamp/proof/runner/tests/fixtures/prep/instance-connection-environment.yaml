@@ -136,6 +136,12 @@ cases:
       body: {role: database}
       key: prep-remote-endpoint-0
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - api:
+      method: POST
+      path: nodes/${app-prod.id}/converge
+      body: {base: true}
+      key: prep-remote-endpoint-converge
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
   - process_image_fixture_facts: {'on': app-prod, images: ['busybox:1.36']}
   - api:
       method: POST
