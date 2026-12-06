@@ -1744,9 +1744,10 @@ class SyncLane(CloneLane):
     def copy(self, name, sibling):
         self.create(sibling, 'engine')
         self.set_capability(True)
-        code, group, error = self.api('POST', 'tasks', {'project_id': self.project, 'title': 'Sync proof ' + name, 'brief': 'Task-copy sync proof.',
+        code, group, error = self.api('POST', 'tasks', {'project_id': self.project, 'title': 'Sync proof ' + name, 'brief': '**Problem:**\n- The sync proof needs a started task copy.\n\n**Expected outcome:**\n- The copy starts, so the proof can run task:sync on it.\n\n**Guardrails:**\n- Decided: proof only; no change lands.',
                                                         'status': 'todo', 'orchestration': 'external',
-                                                        'deliverables': [{'id': 'sync', 'type': 'file', 'description': 'Sync proof.', 'path': 'proof-sync.txt', 'change': 'created'}]})
+                                                        'deliverables': [{'id': 'sync', 'type': 'file', 'description': 'Sync proof.', 'path': 'proof-sync.txt', 'change': 'created'},
+                                                                         {'id': 'sync-check', 'type': 'command', 'description': 'Proof command.', 'command': 'true'}]})
         require(code == 201, f'task group admission: HTTP {code} {error}')
         group = int(group['id'])
         self.groups[name] = group
@@ -2206,9 +2207,10 @@ class CancelLane(SyncLane):
 
     def start_copy(self, name):
         self.set_capability(True)
-        code, group, error = self.api('POST', 'tasks', {'project_id': self.project, 'title': 'Cancel proof ' + name, 'brief': 'Task cancel proof.',
+        code, group, error = self.api('POST', 'tasks', {'project_id': self.project, 'title': 'Cancel proof ' + name, 'brief': '**Problem:**\n- The cancel proof needs a started task copy.\n\n**Expected outcome:**\n- The copy starts, so the proof can run task:cancel on it.\n\n**Guardrails:**\n- Decided: proof only; no change lands.',
                                                         'status': 'todo', 'orchestration': 'external',
-                                                        'deliverables': [{'id': 'cancel', 'type': 'file', 'description': 'Cancel proof.', 'path': 'proof-cancel.txt', 'change': 'created'}]})
+                                                        'deliverables': [{'id': 'cancel', 'type': 'file', 'description': 'Cancel proof.', 'path': 'proof-cancel.txt', 'change': 'created'},
+                                                                         {'id': 'cancel-check', 'type': 'command', 'description': 'Proof command.', 'command': 'true'}]})
         require(code == 201, f'task group admission: HTTP {code} {error}')
         group = int(group['id'])
         self.groups[name] = group
