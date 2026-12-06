@@ -85,8 +85,8 @@ it('admits the weekly routine first, and the hourly inspection once the routine 
     fireTick([tickEntry($project)], startedAt: '2026-11-04T11:30:00Z');
 
     expect($starts->calls)->toBe([[$project->id, 'routine'], [$project->id, 'detect']])
-        // An inspection from the Schedule never opens a group (slice B); `open` is false for every start.
-        ->and($starts->opens)->toBe([false, false])
+        // The Schedule asks every start to open its group; only an inspection uses it.
+        ->and($starts->opens)->toBe([true, true])
         ->and(maintenanceState()['admissions'])->toMatchArray([$project->id.':routine' => ['key' => $project->id.'-routine-2026-11-02', 'operation_id' => Operation::query()->where('kind', 'project.routine')->value('id')],
             $project->id.':detect' => ['key' => $project->id.'-detect-2026-11-04T10:00', 'operation_id' => Operation::query()->where('kind', 'project.detect')->value('id')]]);
 });

@@ -350,7 +350,7 @@
     - name: Keep deferred T3 restart identities
       when: folder_name == 'agent'
       ansible.builtin.set_fact:
-        instance_t3_restart_deferred: >-
+        instance_conn_server_restart_deferred: >-
           {{ (folder_t3_restart.stdout | from_json).deferred
              | map(attribute='project') | zip((folder_t3_restart.stdout | from_json).deferred | map(attribute='name'))
              | map('join', '/') | list }}

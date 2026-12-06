@@ -747,7 +747,7 @@ fn stored_password(ciphertext: Option<&str>) -> laravel::Result<String> {
     }
 }
 
-async fn intent_payload(
+pub(super) async fn intent_payload(
     db: &laravel::db::AnyConnection,
     intent_id: i64,
     connection: i64,

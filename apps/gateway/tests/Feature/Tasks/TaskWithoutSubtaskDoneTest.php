@@ -28,11 +28,13 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\SwampNodeFixture;
+use Tests\Support\TaskCheckExecutor;
 use Tests\Support\TaskDoneFixture;
 
 uses(LazilyRefreshDatabase::class);
 
 beforeEach(function (): void {
+    TaskCheckExecutor::install($this->beforeApplicationDestroyed(...));
     SwampNodeFixture::ensure();
     Queue::fake([StartAdmittedSwampRun::class]);
     app(TaskExtensionState::class)->enable();
@@ -146,7 +148,13 @@ it('takes a task with no subtask by its own id from a passed handoff check throu
     // Completed work whose newest handoff check is newer than the reviewed commit is not approved.
     $this->getJson("/api/v1/tasks/{$id}")->assertOk()->assertJsonPath('data.work_review', 'not_approved');
     $work->update(['status' => TaskStatus::Running]);
-    soloEnd($check, result: ['outcome' => 'passed', 'check_id' => $c1->id, 'commit' => $merged, 'head' => $merged, 'tree' => str_repeat('5', 40), 'ci' => null]);
+    // The handoff check on the executor first waited for its base sync, which ended before the check; the result keeps its id.
+    $base = $check->result['base_operation_id'] ?? null;
+    if (is_int($base)) {
+        soloEnd(Operation::query()->findOrFail($base), result: []);
+    }
+    soloEnd($check, result: ['outcome' => 'passed', 'check_id' => $c1->id, 'commit' => $merged, 'head' => $merged, 'tree' => str_repeat('5', 40), 'ci' => null,
+        ...(is_int($base) ? ['base_operation_id' => $base] : [])]);
     $round->execute();
     $reviewed = soloStep($group, $publish, 'review');
     expect($reviewed->input['subtask'])->toBe($work->id)->and($reviewed->input['check'])->toBe($c1->id);

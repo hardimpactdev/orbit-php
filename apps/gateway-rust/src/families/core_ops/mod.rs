@@ -1,3 +1,4 @@
+pub(crate) mod analytics_disable;
 pub(crate) mod analytics_http;
 pub(crate) mod analytics_update;
 pub(crate) mod metrics_credential_admission;
@@ -8,6 +9,7 @@ mod metrics_disable;
 mod metrics_enable;
 pub(crate) mod metrics_exporter;
 pub(crate) mod metrics_packages;
+mod process_destroy;
 mod process_lifecycle;
 mod process_restart;
 mod process_start;
@@ -22,7 +24,6 @@ pub(crate) mod schedule_install;
 pub(crate) mod schedule_run;
 mod vault_catalog;
 pub(crate) mod vault_public;
-mod vault_retention;
 pub(crate) mod websocket_admission;
 
 #[cfg(test)]
@@ -39,6 +40,10 @@ use crate::{firewall, firewall_deny, firewall_list, firewall_remove, route_creat
 pub(crate) fn register(routing: &mut Routing) {
     routing.api(|route| {
         route.post("/v1/analytics/update", analytics_http::update);
+        route.delete(
+            "/v1/instances/{instance}/analytics",
+            analytics_disable::disable,
+        );
         route.post("/v1/nodes/{node}/firewall-rules/allow", firewall::allow);
         route.post("/v1/nodes/{node}/firewall-rules/deny", firewall_deny::deny);
         route.post(
@@ -88,15 +93,6 @@ pub(crate) fn trace_websocket_queries() {
     }
 }
 
-pub(crate) fn register_analytics_disable(routing: &mut Routing) {
-    routing.api(|route| {
-        route.post(
-            "/v1/analytics-disable-r2",
-            crate::analytics_disable_r2::admit,
-        );
-    });
-}
-
 pub(crate) fn register_vault(routing: &mut Routing) {
     routing.api(|route| {
         route.put("/v1/vault", vault_public::dispatch);
@@ -112,8 +108,9 @@ pub(crate) fn container_schedule_power_plan(
 ) -> bool {
     matches!(kind, "instance.sleep" | "instance.wake")
         && state["engine"]["receipt_plan"]["kind"] == kind
-        && serde_json::from_str::<serde_json::Value>(input)
-            .is_ok_and(|input| input["container_schedule_power"] == true)
+        && serde_json::from_str::<serde_json::Value>(input).is_ok_and(|input| {
+            input["container_schedule_power"] == true && input["sleep_plan"].is_null()
+        })
 }
 
 pub(crate) fn container_schedule_plan(kind: &str, input: &str, state: &serde_json::Value) -> bool {
@@ -184,7 +181,7 @@ pub(super) const ENGINE_HANDLERS: &[super::EngineHandler] = &[
     super::EngineHandler {
         supports: |kind| {
             matches!(kind, "firewall.allow" | "firewall.deny" | "firewall.remove")
-                || crate::route_engine::for_kind(kind)
+                || crate::route_engine::route_kind(kind)
                 || host_control(kind)
         },
         advance: |id, deadline| Box::pin(crate::engine::advance_core(id, deadline)),

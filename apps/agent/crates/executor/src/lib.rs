@@ -60,6 +60,7 @@ impl Run for Families {
     // Restarts and guarded database effects record evidence through the journal callback before they act.
     fn run_noted(&self, order: &VerifiedOrder, note: &dyn Fn(&serde_json::Value) -> Result<(), String>) -> Outcome {
         match order.action() {
+            Action::DatabaseSqlWrite => database(order, |key| orbit_executor_host::database_sql_write(order, key, note)),
             Action::DirectoryPublishIfAbsent => directory_publish(order, note),
             Action::DockerContainerEnsure => docker_ensure(order),
             Action::DockerContainerRestart => docker_restart(order, note),
@@ -134,6 +135,8 @@ impl Run for Families {
             Action::DotenvEnsure => host(order, orbit_executor_host::dotenv_ensure, applied),
             Action::DotenvGuestMerge => host(order, orbit_executor_host::guest_dotenv_merge, json),
             Action::ExecutableInspect => host(order, orbit_executor_host::executable_inspect, json),
+            // The core serves this from the same journal that accepts and completes orders.
+            Action::ExecutorJournalRead => Outcome::failed("executor.journal_unavailable"),
             Action::FileCreateIfAbsent => host(order, orbit_executor_host::file_create_if_absent, applied),
             Action::FileDeleteIfDigest => host(order, orbit_executor_host::file_delete_if_digest, applied),
             Action::FileDownloadEnsure => host(order, orbit_executor_host::download_ensure, json),
@@ -145,7 +148,6 @@ impl Run for Families {
             Action::FileRead => host(order, orbit_executor_host::file_read, json),
             Action::FileSealedEnsure => host(order, orbit_executor_host::sealed_file_ensure, applied),
             Action::ProcessEnvironmentEnsure => host(order, orbit_executor_host::process_environment_ensure, applied),
-            Action::ProcessEnvironmentPrune => host(order, orbit_executor_host::process_environment_prune, json),
             Action::ProcessUnitConverge => host(order, orbit_executor_host::process_unit_converge, json),
             Action::FileStat => host(order, orbit_executor_host::file_stat, json),
             Action::FirewallPolicyApply => firewall(order, |store, input| store.apply(&policy_input(input, bus::read_blob)?).map(applied)),
@@ -166,6 +168,7 @@ impl Run for Families {
                 orbit_executor_git::fetch_with_private(system, input, orbit_executor_host::NodeSystem::private_order_blob)
             }),
             Action::GitHistoryRead => git(order, orbit_executor_git::history_read),
+            Action::GitTreeExport => git(order, orbit_executor_git::tree_export),
             Action::GitMerge => git(order, orbit_executor_git::worktree_merge),
             Action::GitRefEnsure => git(order, orbit_executor_git::ref_ensure),
             Action::GitRefPush => git(order, orbit_executor_git::ref_push),
@@ -248,6 +251,8 @@ impl Run for Families {
             Action::DatabaseLoginRead => database(order, |key| orbit_executor_host::database_login_read(order, key)),
             Action::DatabaseOwnerCreate => database(order, |key| orbit_executor_host::database_owner_create(order, key)),
             Action::DatabaseSqlRead => database(order, |key| orbit_executor_host::database_sql_read(order, key)),
+            Action::DatabaseSqlWrite => Outcome::failed("database.write_journal_required"),
+            Action::DatabaseSqlWriteDrain => database(order, |key| orbit_executor_host::database_sql_write_drain(order, key, Path::new(JOURNAL_PATH))),
             Action::DatabaseOwnerRead => database(order, |key| orbit_executor_host::database_owner_read(order, key)),
             Action::DatabaseRemovalDrop => database(order, |key| orbit_executor_host::database_removal_drop(order, key)),
             Action::DatabaseRemovalRead => database(order, |key| orbit_executor_host::database_removal_read(order, key)),
@@ -272,8 +277,9 @@ impl Run for Families {
             Action::PostgresRoleRead => database(order, |key| orbit_executor_host::postgres_role_read(order, key)),
             Action::PostgresRowUpdate => database(order, |key| orbit_executor_host::postgres_row_update(order, key, &|_| Err("no journal".to_owned()))),
             Action::PostgresSchemaAclRead => database(order, |key| orbit_executor_host::postgres_schema_acl_read(order, key)),
-            Action::ProofNoop => Outcome::Done,
+            Action::ProcessEnvironmentPrune => host(order, orbit_executor_host::process_environment_prune, json),
             Action::ProgramVersionRead => host(order, orbit_executor_host::program_version_read, json),
+            Action::ProofNoop => Outcome::Done,
             Action::ResolvedQueryRead => host(order, orbit_executor_host::resolved_query_read, json),
             Action::ResolvedLinkEnsure => host(order, orbit_executor_host::link_ensure, applied),
             Action::Sleep => self.sleep(order),
@@ -305,6 +311,8 @@ impl Run for Families {
                 orbit_executor_instance::t3_thread_send(&system, order, std::path::Path::new(&recipient))
                     .map_or_else(|failure| Outcome::failed(failure.code), json)
             }
+            Action::GuestDirStage => host(order, orbit_executor_host::guest_dir_stage, json),
+            Action::GuestFileWrite => host(order, orbit_executor_host::guest_file_write, json),
             Action::GuestOutputRead => host(order, orbit_executor_host::guest_output_read, json),
             Action::GuestPathClear => host(order, orbit_executor_host::guest_path_clear, json),
             Action::GuestReceiptRead => host(order, orbit_executor_host::guest_receipt_read, json),
@@ -312,6 +320,7 @@ impl Run for Families {
             Action::TcpListenRead => host(order, orbit_executor_host::tcp_listen_read, json),
             Action::TcpSendQueueRead => host(order, orbit_executor_host::tcp_send_queue_read, json),
             Action::TlsEnsureCsr => route(order, orbit_executor_route::ensure_csr, output),
+            Action::TlsLeafRetire => host(order, orbit_executor_host::tls_leaf_retire, applied),
             Action::UfwEnsureRule => ufw(order),
             Action::UfwRuleList => ufw_list(order),
             Action::UserTtyRead => host(order, orbit_executor_host::user_tty_read, json),
@@ -339,12 +348,17 @@ impl Families {
     fn sleep(&self, order: &VerifiedOrder) -> Outcome {
         let started = std::time::Instant::now();
         let target = order.target().as_str();
-        let checked = if order.power_check() == PowerCheck::Route {
-            self.0.require_sleep_route(target)
+        let route = order.power_check() == PowerCheck::Route;
+        let result = if order.input().is_null() {
+            // Orders already issued before the cutover still reconcile through the same primitive.
+            let checked = if route { self.0.require_sleep_route(target) } else { Ok(()) };
+            checked.and_then(|()| self.0.sleep(target, order.operation().as_str()))
         } else {
-            Ok(())
+            serde_json::from_value::<orbit_executor_power::SleepGuest>(order.input().clone())
+                .map_err(|_| std::io::Error::other(orbit_executor_power::SLEEP_TARGET_CHANGED))
+                .and_then(|guest| self.0.sleep_bound(target, order.operation().as_str(), &guest, order.power_check()))
         };
-        match checked.and_then(|()| self.0.sleep(target, order.operation().as_str())) {
+        match result {
             Ok(receipt) => {
                 // This includes receipt and marker fsync, which cannot time their own publication.
                 log(&format!(
@@ -362,6 +376,7 @@ impl Families {
                 Outcome::failed(match error.to_string().as_str() {
                     code @ ("instance.container_frozen_unmanaged"
                         | orbit_executor_power::SLEEP_INCOMPLETE
+                        | orbit_executor_power::SLEEP_TARGET_CHANGED
                         | orbit_executor_power::ROUTE_UNREADY
                         | orbit_executor_power::READERS_BUSY) => code,
                     _ => "instance.container_freeze_failed",
@@ -941,6 +956,11 @@ fn docker_process_replace(order: &VerifiedOrder) -> Outcome {
 /// `docker.container.read` of the docker family (ADR 0271 N3): one container's run, status and image as JSON in the receipt's
 /// output. It changes nothing.
 fn docker_read(order: &VerifiedOrder) -> Outcome {
+    if order.input().get("owner_labels").is_some() {
+        return orbit_executor_docker::container_read_owned(order.input())
+            .map_or_else(|failure| docker_failed(order, &failure), json);
+    }
+
     if order.input().get("presence").is_some() {
         return orbit_executor_docker::container_read_presence(order.input())
             .map_or_else(|failure| docker_failed(order, &failure), json);

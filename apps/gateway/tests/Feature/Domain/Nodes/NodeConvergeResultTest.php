@@ -506,7 +506,18 @@ it('renews the recorded host approval only when the converge that captured it su
     'successful role converge' => [false, null],
 ]);
 
-it('retains the deferred T3 receipt without crediting its role, then credits an idle retry', function (): void {
+it('reads a stored t3_restart_deferred list as conn_server_restart_deferred', function (): void {
+    $deferred = ['orbit-instances/instance-7'];
+    $stored = NodeConvergeResult::parse(converge_receipt() + ['t3_restart_deferred' => $deferred]);
+
+    expect($stored['conn_server_restart_deferred'])->toBe($deferred)
+        ->and($stored)->not->toHaveKey('t3_restart_deferred')
+        ->and(NodeConvergeResult::parse(converge_receipt() + ['conn_server_restart_deferred' => $deferred])['conn_server_restart_deferred'])->toBe($deferred)
+        ->and(fn () => NodeConvergeResult::parse(converge_receipt() + ['conn_server_restart_deferred' => $deferred, 't3_restart_deferred' => ['orbit-instances/instance-8']]))
+        ->toThrow(ResourceOperationException::class, 'terminal result is invalid');
+});
+
+it('retains the deferred Conn Server receipt without crediting its role, then credits an idle retry', function (): void {
     $role = $this->node->roles()->create(['role' => 'app-dev', 'status' => 'active']);
     $snapshot = $this->operation->input['_converge'] + ['release_inputs' => ['roles' => [$role->id => str_repeat('a', 64)], 'host' => null]];
     $this->operation->update(['input' => ['_converge' => $snapshot]]);
@@ -517,26 +528,27 @@ it('retains the deferred T3 receipt without crediting its role, then credits an 
 
     $operation = $projection->apply($this->operation, [...$this->native, 'result' => $result + ['t3_restart_deferred' => $deferred]]);
     expect($operation->status)->toBe(OperationStatus::Succeeded)
-        ->and($operation->result['t3_restart_deferred'])->toBe($deferred)
+        ->and($operation->result['conn_server_restart_deferred'])->toBe($deferred)
+        ->and($operation->result)->not->toHaveKey('t3_restart_deferred')
         ->and($this->node->refresh()->release_inputs)->toBeNull()
         ->and($this->node->converge_digests)->toBeNull();
 
     $retry = $this->operation->replicate(['result', 'finished_at'])->forceFill(['status' => OperationStatus::Running]);
     $retry->save();
-    $projection->apply($retry, [...$this->native, 'result' => $result + ['t3_restart_deferred' => []]]);
+    $projection->apply($retry, [...$this->native, 'result' => $result + ['conn_server_restart_deferred' => []]]);
     expect($this->node->refresh()->release_inputs)->toBe(['roles' => [$role->id => str_repeat('a', 64)]])
         ->and($this->node->converge_digests)->toBe(['roles' => str_repeat('b', 64)])
         ->and($this->node->converge_deferral)->toBeNull();
 });
 
-it('keeps the first T3 deferral time until a converge restarts every container', function (): void {
+it('records and keeps the first deferral time until a converge restarts every container', function (string $field): void {
     $this->travelTo(now()->startOfSecond());
     $observations = $this->tools->map(fn (Tool $tool): array => ['id' => $tool->id, 'status' => 'installed', 'installed_version' => '2.3.4'])->all();
     $result = converge_receipt(null, $observations);
     $projection = app(NodeConvergeProjection::class);
     $deferred = ['orbit-instances/instance-7'];
 
-    $projection->apply($this->operation, [...$this->native, 'result' => $result + ['t3_restart_deferred' => $deferred]]);
+    $projection->apply($this->operation, [...$this->native, 'result' => $result + [$field => $deferred]]);
     $since = $this->node->refresh()->converge_deferral['since'] ?? null;
     expect($since)->toBe(now()->utc()->toIso8601ZuluString())
         ->and($this->node->converge_deferral['containers'])->toBe($deferred)
@@ -545,7 +557,7 @@ it('keeps the first T3 deferral time until a converge restarts every container',
     $this->travel(NodeConvergeDeferral::DeadlineSeconds - 1)->seconds();
     $again = $this->operation->replicate(['result', 'finished_at'])->forceFill(['status' => OperationStatus::Running]);
     $again->save();
-    $projection->apply($again, [...$this->native, 'result' => $result + ['t3_restart_deferred' => ['orbit-instances/instance-8']]]);
+    $projection->apply($again, [...$this->native, 'result' => $result + [$field => ['orbit-instances/instance-8']]]);
     expect($this->node->refresh()->converge_deferral['since'])->toBe($since)
         ->and($this->node->converge_deferral['containers'])->toBe(['orbit-instances/instance-8'])
         ->and(app(NodeConvergeDeferral::class)->expired($this->node))->toBeFalse();
@@ -554,10 +566,13 @@ it('keeps the first T3 deferral time until a converge restarts every container',
     expect(app(NodeConvergeDeferral::class)->expired($this->node->refresh()))->toBeTrue();
     $idle = $again->replicate(['result', 'finished_at'])->forceFill(['status' => OperationStatus::Running]);
     $idle->save();
-    $projection->apply($idle, [...$this->native, 'result' => $result + ['t3_restart_deferred' => []]]);
+    $projection->apply($idle, [...$this->native, 'result' => $result + [$field => []]]);
     expect($this->node->refresh()->converge_deferral)->toBeNull()
         ->and(app(NodeConvergeDeferral::class)->expired($this->node))->toBeFalse();
-});
+})->with([
+    'current field' => 'conn_server_restart_deferred',
+    'legacy field' => 't3_restart_deferred',
+]);
 
 it('records each apt repository by its own reported publication, and leaves one the report does not name', function (?string $failure, array $reported, string $status, ?string $code): void {
     $source = ['uris' => ['https://example.test/apt'], 'suites' => ['1'], 'components' => ['main'],

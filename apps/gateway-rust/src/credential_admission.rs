@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use crate::activity_http::{self, Answer};
 use crate::families::conn_tasks::conn::public::relay::Deadline;
 use crate::families::core_ops::vault_public;
-use crate::families::core_ops::{analytics_http, analytics_update, metrics_credential_admission};
+use crate::families::core_ops::{
+    analytics_disable, analytics_http, analytics_update, metrics_credential_admission,
+};
 use crate::families::database::{
     public_create, public_destroy, public_server_create, public_sql, public_update, server_close,
     server_create, user_create,
@@ -50,6 +52,9 @@ pub(crate) struct Replay {
 pub(crate) enum Operation {
     AnalyticsUpdate {
         version: String,
+    },
+    AnalyticsDisable {
+        instance: i64,
     },
     MetricsCredentialReset {},
     CaddyContributions {
@@ -126,13 +131,21 @@ pub(crate) enum Operation {
     },
 }
 
-async fn request_worker(request: &Request) -> Option<reqwest::Response> {
-    let socket = std::env::var_os("ORBIT_RUST_ENGINE_SOCKET").filter(|p| !p.is_empty())?;
+enum WorkerError {
+    Unreachable,
+    Unconfirmed,
+}
+
+async fn request_worker(request: &Request) -> Result<reqwest::Response, WorkerError> {
+    let socket = std::env::var_os("ORBIT_RUST_ENGINE_SOCKET")
+        .filter(|p| !p.is_empty())
+        .ok_or(WorkerError::Unreachable)?;
     let client = reqwest::Client::builder()
         .unix_socket(std::path::PathBuf::from(socket))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(match &request.operation {
+            Operation::AnalyticsDisable { .. } => Duration::from_secs(12),
             Operation::ProjectMergeEvidence { .. } => Duration::from_secs(120),
             Operation::ConnAliasCreate { deadline, .. }
             | Operation::ConnAliasDestroy { deadline, .. }
@@ -140,13 +153,19 @@ async fn request_worker(request: &Request) -> Option<reqwest::Response> {
             _ => Duration::from_secs(8),
         })
         .build()
-        .ok()?;
+        .map_err(|_| WorkerError::Unreachable)?;
     client
         .post(format!("http://127.0.0.1{PATH}"))
         .json(request)
         .send()
         .await
-        .ok()
+        .map_err(|error| {
+            if error.is_connect() {
+                WorkerError::Unreachable
+            } else {
+                WorkerError::Unconfirmed
+            }
+        })
 }
 
 #[allow(
@@ -192,6 +211,7 @@ async fn contribution_bytes(
 ) -> laravel::Result<Vec<u8>> {
     let mut response = request_worker(request)
         .await
+        .ok()
         .filter(|reply| reply.status() == StatusCode::OK)
         .ok_or_else(unavailable)?;
     let mut bytes = Vec::new();
@@ -209,9 +229,23 @@ fn contributions_unavailable() -> laravel::Error {
 }
 
 pub(crate) async fn send(request: &Request) -> Option<Answer> {
-    let Some(response) = request_worker(request).await else {
-        eprintln!("Credential admission worker did not answer");
-        return None;
+    let response = match request_worker(request).await {
+        Ok(response) => response,
+        Err(WorkerError::Unreachable)
+            if matches!(
+                request.operation,
+                Operation::DatabaseSql {
+                    input: public_sql::Sql::Write { .. },
+                    ..
+                }
+            ) =>
+        {
+            return Some(public_sql::write_worker_unavailable());
+        }
+        Err(_) => {
+            eprintln!("Credential admission worker did not answer");
+            return None;
+        }
     };
     let status = response.status();
     match response.json().await {
@@ -247,6 +281,16 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                 analytics_update::admit(&version, &request.request_id, request.replay).await
             }
             Operation::AnalyticsUpdate { .. } => Ok(invalid()),
+            Operation::AnalyticsDisable { instance } if instance > 0 => {
+                analytics_disable::commit(
+                    &request.request_id,
+                    request.caller,
+                    request.replay,
+                    instance,
+                )
+                .await
+            }
+            Operation::AnalyticsDisable { .. } => Ok(invalid()),
             Operation::MetricsCredentialReset {} => {
                 metrics_credential_admission::commit(&request.request_id, request.replay).await
             }

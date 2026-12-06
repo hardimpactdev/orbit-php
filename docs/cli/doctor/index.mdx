@@ -21,6 +21,8 @@ On a Gateway that runs in a release container, Doctor checks host Caddy and Incu
 
 The Tool family checks each managed package against the active Gateway policy and its agent's package facts. An old or missing observation is unverifiable, not evidence that the package is absent. A host Conn Server and a `release` Tool are checked against the version their own runs last verified.
 
+The Database Server family reports failed MySQL writes whose fence is still held. Each issue names the Operation. See [Direct SQL writes](/reference/database-connections#direct-sql-writes) for the operator release.
+
 ## Commands
 
 | Command | Result |

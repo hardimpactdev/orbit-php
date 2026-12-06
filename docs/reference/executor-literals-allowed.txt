@@ -4,4 +4,4 @@
 orbit-agent The binary the executor ships in, which its usage and error text name as the command to run.
 orbit-agent.service The agent binary's own systemd unit, which the caller check names in its refusal.
 0::/system.slice/orbit-agent.service The cgroup of the agent binary's own unit, which the caller check compares with the caller's.
-/etc/orbit/processes The dedicated directory owned by the shared Process environment prune action.
+/etc/orbit/processes The dedicated Process environment namespace for process.environment.prune.

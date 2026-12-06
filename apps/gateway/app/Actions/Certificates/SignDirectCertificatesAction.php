@@ -102,7 +102,7 @@ final readonly class SignDirectCertificatesAction
             'route.update' => $restoring ? [] : ['route_update.plan.leaves'],
             'route.target_set' => $restoring ? [] : ['route_target.plan.leaves'],
             'cluster.router_set', 'cluster.router_unset' => ['certificates'],
-            'analytics.enable', 'analytics.disable' => ['tracking.certificates'],
+            'analytics.enable' => ['tracking.certificates'],
             'metrics.enable' => ['certificates.leaves'],
             'node.role_add', 'node.role_converge' => ['_role.certificates.leaves'],
             'node.add' => $restoring ? [] : ['_node_enrollment.certificates'],

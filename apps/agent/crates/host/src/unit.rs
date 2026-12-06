@@ -54,6 +54,9 @@ struct Input {
     /// The `InvocationID` `try_restart` still has to replace. Required with `try_restart`, and only then.
     #[serde(default)]
     from_invocation: Option<String>,
+    /// Require this Incus incarnation before changing a strict guest unit.
+    #[serde(default)]
+    expect_uuid: Option<String>,
     /// Converge activity without changing how the unit is enabled.
     #[serde(default)]
     preserve_enabled: bool,
@@ -116,6 +119,10 @@ pub fn unit_ensure(system: &impl System, input: &serde_json::Value) -> Result<u3
 /// `host.input_invalid` for a unit name, budget or field outside the admitted shape, and `unit.ensure_failed` for a failed
 /// change, a unit still in transition when its budget ends, or a read-back that differs. A strict order answers its own codes.
 pub fn unit_ensure_answer(system: &impl System, input: &serde_json::Value) -> Result<Ensured, Failure> {
+    if input.get("guarded_stop").is_some() {
+        return crate::unit_guarded_stop::apply(system, input).map(|changes| Ensured { changes, report: None });
+    }
+
     // `null` is not absence: only an omitted field takes its default. The positional form keeps its four fields, so a
     // new field is only ever named.
     if ["enabled", "state", "report", "final_stop", "reset_failed", "try_restart", "from_invocation", "preserve_enabled", "expected_identity"]
@@ -127,6 +134,12 @@ pub fn unit_ensure_answer(system: &impl System, input: &serde_json::Value) -> Re
     }
     let (input, at) = crate::at::take(input)?;
     let input: Input = parse(&input)?;
+    if input.expect_uuid.as_ref().is_some_and(|uuid| {
+        at.is_none() || !input.strict || input.try_restart == Some(true)
+            || uuid.len() != 36 || !uuid.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    }) {
+        return Err(invalid("expect_uuid"));
+    }
     if input.preserve_enabled && (!input.strict || input.enabled == Some(true) || (input.state.is_none() && input.reset_failed != Some(true))) {
         return Err(invalid("preserve_enabled requires strict activity or reset"));
     }
@@ -279,6 +292,14 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
     }
     let commands = UnitCommands { system, input, at };
     commands.require_running()?;
+    if let (Some(at), Some(uuid)) = (at, &input.expect_uuid) {
+        let guest = At::query_local(system, Duration::from_millis(input.budget_ms), &at.info())
+            .ok().and_then(|output| serde_json::from_str::<serde_json::Value>(&output).ok());
+        if !guest.is_some_and(|guest| guest["config"]["volatile.uuid"] == *uuid) {
+            return Err(Failure::new("unit.guest_changed", "the Incus guest no longer has the expected UUID"));
+        }
+    }
+
     let systemctl = |args: &[&str], code| commands.systemctl(args, code);
     let mut changes = 0;
     let mut before = shown(&systemctl, input, at, "unit.apply_failed")?;

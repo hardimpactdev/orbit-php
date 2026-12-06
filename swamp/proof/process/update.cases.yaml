@@ -72,7 +72,7 @@ cases:
       expect:
       - {path: state, equals: active}
       save: {invocation: old}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -216,7 +216,7 @@ cases:
       name: orbit-process-${pid}-proof-stopped.service
       expect:
       - {path: state, equals: inactive}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - mcp:
       tool: process-update
@@ -330,7 +330,7 @@ cases:
       - path: volumes
         equals: [proof-process-data]
       save: {id: old}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -481,7 +481,7 @@ cases:
       name: orbit-process-${pid}-proof-to-docker.service
       expect:
       - {path: state, equals: active}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -591,7 +591,7 @@ cases:
       expect:
       - {path: state, equals: running}
       save: {id: old}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -705,7 +705,7 @@ cases:
       - {path: healthcheck, equals: true}
       - {path: health, equals: healthy}
       save: {id: container, image_id: image}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -773,7 +773,7 @@ cases:
       'on': app-dev
       path: /etc/caddy/Caddyfile
       save: {fingerprint: caddy}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -903,7 +903,7 @@ cases:
       runtime: docker
       name: orbit-process-${pid}-proof-validate
       save: {id: old}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -983,7 +983,7 @@ cases:
       expect:
       - {path: state, equals: active}
       save: {invocation: old}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -1053,7 +1053,7 @@ cases:
       key: prep-busy-2
       expect: {status: 202}
       save: {data.id: held}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -1121,7 +1121,7 @@ cases:
   - executor_families:
       'on': app-dev
       without: [host]
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -1196,7 +1196,7 @@ cases:
       expect:
       - {path: state, equals: active}
       save: {invocation: old}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   # Keep the start event queued until Reverb acknowledges the private subscription.
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
@@ -1305,7 +1305,7 @@ cases:
       expect:
       - {path: state, equals: active}
       save: {invocation: old}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   # Keep the start event queued until Reverb acknowledges the private subscription.
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
@@ -1410,7 +1410,7 @@ cases:
       runtime: docker
       name: orbit-process-${pid}-proof-replaced
       save: {id: foreign}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -1494,7 +1494,7 @@ cases:
         - {path: status, equals: succeeded}
       save: {data.target_id: pid}
   - process_unit_start_fault: {'on': app-dev, process: '${pid}', name: proof-incomplete, action: install}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -1642,7 +1642,7 @@ cases:
         operation:
         - {path: status, equals: succeeded}
       save: {data.target_id: pid}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   - process_unread_reply: {'on': app-dev, process: '${pid}', name: proof-replay, method: PATCH, key: prep-drop-update}
   act:
   - api:
@@ -1763,7 +1763,7 @@ cases:
       - {path: present, equals: true}
       - {path: digests, equals: 2}
       - {path: other, equals: 0}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH
@@ -1890,7 +1890,7 @@ cases:
       - {path: present, equals: true}
       - {path: digests, equals: 2}
       - {path: other, equals: 0}
-  - events_listen: {follow: process.update}
+  - events_listen: {operation_kind: process.update}
   act:
   - api:
       method: PATCH

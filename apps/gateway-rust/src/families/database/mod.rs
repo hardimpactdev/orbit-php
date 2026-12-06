@@ -95,6 +95,7 @@ async fn bound_definition(id: i64) -> laravel::Result<Option<&'static engine::De
 }
 
 pub(crate) use create::object;
+pub(crate) use write::check_held as check_held_write;
 
 #[cfg(test)]
 mod tests {

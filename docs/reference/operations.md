@@ -214,6 +214,7 @@ When the `websocket` role is active, subscribe to `private-operation.{id}` (auth
 Two special rules protect data integrity:
 
 - **PHP Index before worker claim:** The Gateway can cancel an admitted Rust refresh before any orders are sent. Once claimed, the worker settles in-flight orders and resumes the admitted units before releasing the Instance hold.
+- **Database write:** The worker can cancel an unsent SQL order. After a possible send, it keeps the fence until a receipt settles the write or recovery times out. [Direct SQL writes](/reference/database-connections#direct-sql-writes)
 - **Database fill (`server-database-fill`):** Cancellation waits until the fill step finishes (up to its 600-second limit plus 60-second grace) before forwarding cancel so an orphaned dump cannot keep running on the database server.
 - **Started `tasks.publish` push:** Cancellation keeps the task group held until the push records success or failure.
 
@@ -249,6 +250,8 @@ A `route.create` or `route.update` also holds every other Node of its plan, its 
 Removals share Nodes with other removals and release their Route hold early right after `Withdraw the Route` via `operation:direct:route-release`. A removal whose admission rendered an engine plan (`route_engine`) holds its Nodes alone instead, because the engine writes whole files. Waiting creates, clones, restores, and `route.create` Operations re-capture their Caddyfile from the current catalog when promoted by `PromoteRouteWrites`. A waiting receipt-bound restore binds its steps from that refreshed publication only after acquiring the Node holds.
 
 An `instance.register` takes its hold after setup. Its final Route step uses the [current publication plan](/reference/routes#coordinate-publication). The terminal transaction releases the Nodes and records the Route result together.
+
+An [Instance sleep](/cli/instance/sleep) with a published order keeps its Instance hold while receipt delivery is unresolved. A matching receipt or proven absence from the owning Node's journal lets the Operation settle.
 
 ## Errors
 

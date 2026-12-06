@@ -1,5 +1,4 @@
 # Kinds whose Swamp workflow step names must equal the Swamp steps in their chart.
-analytics.disable
 analytics.enable
 cluster.router_set
 cluster.router_unset
@@ -8,7 +7,6 @@ conn.pairing_create
 conn.pairing_revoke
 conn.session_hold
 database.update
-database.write
 database_server.close
 database_server.create
 database_server.destroy
@@ -44,11 +42,8 @@ route.target_set
 route.update
 schedule.install_instance_definitions
 schedule.run
-tasks.check
 tasks.dependency_merge
 tasks.pr_merge
 tasks.pr_ready
 tasks.publish
 tasks.sync
-vault.sync
-vault.teardown

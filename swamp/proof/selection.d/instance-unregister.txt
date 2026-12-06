@@ -1,1 +1,8 @@
 apps/gateway-rust/src/families/instance_fleet/unregister.rs instance:unregister
+apps/gateway/app/Domain/Instances/InstanceUnregisterCleanup.php instance:unregister
+apps/gateway/app/Domain/Instances/InstanceUnregisterProjection.php instance:unregister
+apps/gateway/app/Domain/Instances/RustInstanceUnregister.php instance:unregister
+swamp/proof/runner/step_ops/instance_unregister.py instance:unregister
+tools/swamp-proof-guest/instance-unregister.php instance:unregister
+tools/swamp-proof-guest/instance-unregister-host.sh instance:unregister
+apps/gateway/database/migrations/2027_04_08_000000_allow_verified_commitless_instance_unregister.php instance:unregister

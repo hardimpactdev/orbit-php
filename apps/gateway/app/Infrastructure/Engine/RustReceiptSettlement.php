@@ -5,16 +5,20 @@ declare(strict_types=1);
 namespace App\Infrastructure\Engine;
 
 use App\Domain\Engine\EngineRun;
+use App\Domain\Executor\ExecutorOrderSigner;
 use App\Domain\Instances\InstanceFinalize;
+use App\Domain\Instances\Power\InstanceSleep;
 use App\Domain\Instances\RustInstanceFinalize;
 use App\Domain\Nodes\NodeSettingsProjection;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\DirectOperationReceiptProjection;
+use App\Domain\Processes\RustProcessDestroy;
 use App\Domain\Proof\ProofSeeds;
 use App\Domain\Tools\AptRepositoryProjection;
 use App\Domain\Tools\ReleaseToolProjection;
 use App\Domain\Tools\RustAptToolSettlement;
 use App\Infrastructure\Executor\ExecutorJournalLookup;
+use App\Infrastructure\Executor\SignedExecutorJournal;
 use App\Models\Operation;
 use App\Models\OperationEngineStep;
 use App\Support\ValidatedData;
@@ -42,7 +46,9 @@ final readonly class RustReceiptSettlement
         if ($step === null || $step->first_order_expires_ms === null) {
             return;
         }
-        if ($now < $deadline && $operation->cancel_requested_at === null
+        $sleep = $operation->kind === InstanceSleep::Kind;
+        $due = $sleep && $step->resend_at_ms !== null && $now >= $step->resend_at_ms;
+        if ($now < $deadline && $operation->cancel_requested_at === null && ! $due
             && ($operation->kind !== ProofSeeds::Kind || $step->first_sent_ms === null || $now < $step->first_sent_ms + $step->budget_ms)) {
             return;
         }
@@ -53,14 +59,30 @@ final readonly class RustReceiptSettlement
             return;
         }
         try {
-            $result = app(ExecutorJournalLookup::class)->findStep($step, $expiry);
+            $result = $sleep
+                ? app(SignedExecutorJournal::class)->find($step->node_id, $operation->id.':'.$name, $step->action, $step->target,
+                    $expiry - ExecutorOrderSigner::StepExpiresAfterMs, $expiry)
+                : app(ExecutorJournalLookup::class)->findStep($step, $expiry);
         } catch (RuntimeException) {
             return;
         }
-        if ($result === ExecutorJournalLookup::Open) {
+        if ($result === ExecutorJournalLookup::Open || $result === 'unknown') {
             return;
         }
-        DB::transaction(static function () use ($operation, $publication, $result): void {
+        if ($operation->kind === RustProcessDestroy::Kind && $step->name === 'stop-unit'
+            && is_array($result) && ($result['code'] ?? null) === 'unit.stop_unconfirmed') {
+            $unit = data_get($plan, 'steps.stop-unit.input.unit');
+            if (! is_string($unit) || ! app(RustProcessDestroy::class)->stopSettled($step->node_id, $unit)) {
+                return;
+            }
+            // This stop's signed read shows no running service or pending systemd job. The expired or
+            // cancelled Operation can release its fence, and a fresh destroy will read the live state again.
+            $result = 'process_stop_settled';
+        }
+        DB::transaction(static function () use ($operation, $publication, $result, $sleep): void {
+            if ($sleep) {
+                DB::table('operations')->where('id', 0)->update(['id' => 0]);
+            }
             $current = Operation::query()->lockForUpdate()->findOrFail($operation->id);
             $state = $current->state ?? [];
             $engine = ValidatedData::object($state['engine'] ?? []);

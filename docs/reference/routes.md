@@ -24,6 +24,8 @@ A Route has one of three immutable kinds:
 | `custom_proxy` | A Node or Cluster | A service on a Node's loopback address or a Node Process. See [Custom proxy Routes](#custom-proxy-routes). |
 | `analytics_tracking` | One Instance | Plausible script and event paths. See [Analytics](/reference/analytics#publish-a-tracking-host). |
 
+Route publication includes confirmed Analytics tracking sites in the Caddy snapshot of each Node that wrote them. This preserves sibling Route writes after an Analytics enable fails before marking its tracking Routes published.
+
 An `app` Route of a production clone that no release has served yet answers HTTP `503` `Orbit Route unavailable` and serves no file; see [Instance cloning](/reference/instance-cloning#preview-route).
 
 Each active Instance of a web-serving Project has exactly one Route without a `web_root` (its own Route). It can also have extra Routes with a `web_root` to [serve additional directories](#serve-several-web-roots).
@@ -230,7 +232,7 @@ Private DNS points at the workload Node, where Caddy terminates Orbit CA TLS and
 
 #### Caddy access
 
-Development TLS leaves live under `/etc/caddy/orbit-certificates/<scope>` (`root:caddy`, mode `0750`). For host checkouts, the Node agent updates ACLs as the managed user. It denies the checkout and `.git` first, grants read on the web root and Laravel public storage target, and grants traverse on parent directories while preserving masks so `0600` `.env` files stay private. Saved ACL snapshots live under `/var/tmp` and restore automatically on failure (`instance.caddy_access_failed` / `instance.caddy_access_recovery_failed`).
+Development TLS leaves live under `/etc/caddy/orbit-certificates/<scope>` (`root:caddy`, mode `0750`). On the Rust publication path, Route create and update repair the managed account directory tree under `~/.orbit/certificates` before copying a leaf. The account owns its copy, and its key and certificate files use mode `0600`. For host checkouts, the Node agent updates ACLs as the managed user. It denies the checkout and `.git` first, grants read on the web root and Laravel public storage target, and grants traverse on parent directories while preserving masks so `0600` `.env` files stay private. Saved ACL snapshots live under `/var/tmp` and restore automatically on failure (`instance.caddy_access_failed` / `instance.caddy_access_recovery_failed`).
 
 ### Cluster scope
 

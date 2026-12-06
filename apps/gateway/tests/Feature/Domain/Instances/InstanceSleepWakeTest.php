@@ -5,6 +5,8 @@ declare(strict_types=1);
 use App\Actions\GatewayReleases\WaitForGatewayReleaseIdleAction;
 use App\Actions\Operations\StartOperationAction;
 use App\Data\Operations\OperationListItemData;
+use App\Domain\Engine\NodeReadBus;
+use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Instances\InstanceContainer;
 use App\Domain\Instances\InstanceLifecycleContribution;
 use App\Domain\Instances\InstanceLifecycleContributions;
@@ -14,6 +16,7 @@ use App\Domain\Instances\InstanceThreadContribution;
 use App\Domain\Instances\InstanceThreadContributions;
 use App\Domain\Instances\Power\ContainerIdleSweep;
 use App\Domain\Instances\Power\ContainerResume;
+use App\Domain\Instances\Power\ExecutorFence;
 use App\Domain\Instances\Power\InstanceSleep;
 use App\Domain\Instances\Power\InstanceWake;
 use App\Domain\Nodes\RoleName;
@@ -38,6 +41,7 @@ use App\Models\Instance;
 use App\Models\InstanceRuntime;
 use App\Models\Node;
 use App\Models\Operation;
+use App\Models\OperationEngineStep;
 use App\Models\Route;
 use App\Models\Task;
 use Carbon\CarbonInterval;
@@ -45,10 +49,12 @@ use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Defer\DeferredCallbackCollection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Sleep;
 use Illuminate\Testing\TestResponse;
+use Tests\Support\InstanceSleepFixture;
 
 uses(LazilyRefreshDatabase::class);
 require_once __DIR__.'/ContainerInstanceHelpers.php';
@@ -56,13 +62,18 @@ require_once __DIR__.'/ContainerInstanceHelpers.php';
 beforeEach(function (): void {
     Queue::fake();
     Http::preventStrayRequests();
+    InstanceSleepFixture::install();
 });
 
 /** A running development clone of a container default, with its own T3 port. */
-function sleepingClone(bool $taskOwned = false, string $agent = 'done'): Instance
+function sleepingClone(bool $taskOwned = false, string $agent = 'done', bool $nested = false): Instance
 {
     $node = containerDefaultNode();
     $project = containerDefaultProject(ProjectType::LaravelApp, '8.5');
+    if ($nested) {
+        $node->update(['settings' => [...($node->settings ?? []), 'nested_fleet' => true]]);
+        $project->forceFill(['nested_fleet' => true])->save();
+    }
     $default = Instance::query()->create(['node_id' => $node->id, 'project_id' => $project->id, 'name' => 'default',
         'checkout_path' => '/workspace/default', 'root' => 'public', 'status' => 'active', 'first_setup_pending' => false, 'source_is_laravel' => true]);
     app(InstanceContainer::class)->reserve($default, $node)->update(['power_state' => 'running', 'seed_commit' => str_repeat('a', 40)]);
@@ -94,10 +105,10 @@ it('puts a default Instance to sleep, says it has no T3 server, and keeps the sw
     $default = Instance::query()->where('name', 'default')->firstOrFail();
 
     $sleep = app(InstanceSleep::class)->start($default, $trigger === 'sweep' ? ContainerIdleSweep::TriggeredBy : null, null);
-    $done = powerRun($sleep, 'succeeded', ['sleep' => 'frozen', 'swap_subtree' => 0]);
+    $done = InstanceSleepFixture::settle($sleep, ['sleep' => 'frozen', 'swap_subtree' => 0]);
 
     expect($sleep->kind)->toBe(InstanceSleep::Kind)
-        ->and($done->result)->toBe(['power_state' => 'stopped', 't3_turn' => 'no_server', 'sleep' => 'frozen', 'swap_subtree' => 0])
+        ->and($done->result)->toMatchArray(['power_state' => 'stopped', 't3_turn' => 'no_server', 'sleep' => 'frozen', 'swap_subtree' => 0])
         ->and($default->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Stopped);
 })->with(['command', 'sweep']);
 
@@ -115,7 +126,7 @@ function activationPoll(Instance $instance, string $uri = '/'): TestResponse
         ->get('/api/v1/runtime-activations/app-instance/'.$instance->id);
 }
 
-it('admits a sleep with the container intent and the asleep marker under the Instance lock', function (): void {
+it('admits a sleep with the live guest identity and the asleep marker under the Instance lock', function (): void {
     $clone = sleepingClone();
 
     $operation = app(InstanceSleep::class)->start($clone, 'node:1', null);
@@ -123,10 +134,62 @@ it('admits a sleep with the container intent and the asleep marker under the Ins
     expect($operation->kind)->toBe('instance.sleep')
         ->and($operation->lock_key)->toBe(OperationStore::lockKey('instance', $clone->id))
         ->and($operation->input['marker'])->toBe('/data/caddy/orbit/hibernation/app-instance-'.$clone->id.'.asleep')
-        ->and($operation->input['container']['name'])->toBe('instance-'.$clone->id)
-        ->and($operation->input['container']['clone']['t3']['unit'])->toBe(InstanceContainer::T3Unit)
+        ->and($operation->input['sleep_plan']['name'])->toBe('instance-'.$clone->id)
+        ->and($operation->input['sleep_plan']['uuid'])->toBe(InstanceSleepFixture::GuestUuid)
+        ->and($operation->state['engine']['owner'])->toBe('rust')
         ->and(OperationRunBudgets::seconds($operation->forceFill(['state' => ['swamp_run_id' => 'r']])))->toBe(150);
 });
+
+it('releases the sleep fence when the worker settles the exact expired order as absent', function (bool $absent): void {
+    $clone = sleepingClone();
+    $sleep = app(InstanceSleep::class)->start($clone, null, null);
+    $now = now()->getTimestampMs();
+    $sleep->forceFill(['status' => 'running', 'state' => [...$sleep->state, ExecutorFence::Issued => true,
+        'engine' => [...$sleep->state['engine'], 'started_ms' => $now, 'finished_ms' => $now,
+            'receipt_outcome' => ['status' => 'failed']]]])->save();
+    OperationEngineStep::query()->where('operation_id', $sleep->id)->where('name', 'sleep')->update([
+        'status' => 'failed', 'error_code' => 'engine.order_not_run', 'first_order_expires_ms' => $absent ? null : $now,
+    ]);
+
+    app(InstanceSleep::class)->applyReceipt($sleep);
+
+    expect($sleep->refresh()->status->value)->toBe($absent ? 'failed' : 'interrupted')
+        ->and($sleep->error_code)->toBe($absent ? 'engine.order_not_run' : 'executor.result_unknown')
+        ->and($sleep->lock_key)->toBe($absent ? null : OperationStore::lockKey('instance', $clone->id))
+        ->and($sleep->state[ExecutorFence::Absent] ?? false)->toBe($absent)
+        ->and($clone->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Running);
+})->with(['absence proven' => [true], 'publication still unresolved' => [false]]);
+
+it('allows an independent SQLite writer during the live guest read and rechecks the runtime before admission', function (bool $changed): void {
+    $clone = sleepingClone();
+    $runtime = $clone->runtime()->firstOrFail();
+    $database = DB::connection()->getDatabaseName();
+    $wrote = false;
+    $this->mock(NodeReadBus::class)->shouldReceive('readAll')->once()
+        ->andReturnUsing(function (int $node, array $orders) use ($database, $runtime, $changed, &$wrote): array {
+            $writer = new PDO('sqlite:'.$database);
+            $writer->exec('PRAGMA busy_timeout = 0');
+            $update = $writer->prepare('UPDATE instance_runtimes SET power_state = ? WHERE id = ?');
+            $update->execute([$changed ? InstanceRuntimePowerState::Stopped->value : $runtime->power_state->value, $runtime->id]);
+            $wrote = $update->rowCount() === 1;
+
+            expect($orders)->toHaveCount(1);
+            $order = $orders[0];
+            expect($order)->toBeInstanceOf(SignedExecutorOrder::class);
+
+            return [['status' => 'output', 'action' => 'incus.instance.read', 'operation' => $order->operation, 'target' => (string) $node,
+                'stdout' => json_encode(['state' => 'present', 'config' => ['volatile.uuid' => InstanceSleepFixture::GuestUuid]], JSON_THROW_ON_ERROR)]];
+        });
+
+    $start = fn (): Operation => app(InstanceSleep::class)->start($clone, null, null);
+    if ($changed) {
+        expect($start)->toThrow(fn (ResourceOperationException $error) => expect($error->errorCode)->toBe('instance.executor_unavailable'));
+        expect(Operation::query()->where('kind', InstanceSleep::Kind)->exists())->toBeFalse();
+    } else {
+        expect($start()->input['sleep_plan']['uuid'])->toBe(InstanceSleepFixture::GuestUuid);
+    }
+    expect($wrote)->toBeTrue();
+})->with(['same runtime' => false, 'changed power state' => true]);
 
 it('tells the sleep whether a published Route has a Caddy site to check, so an Instance without one sleeps with nothing to check', function (string $case, bool $site): void {
     $clone = sleepingClone();
@@ -202,7 +265,7 @@ it('refuses a sleep that the Instance does not allow, before any run', function 
     ['task', 'instance.lifecycle_busy'], ['instance.deploy', 'operation.target_busy'], ['instance.wake', 'operation.target_busy'],
 ]);
 
-it('refuses sleep while a task agent is live and admits a running task whose agent is dead or stale', function (string $agent, bool $blocks): void {
+it('refuses sleep while a task agent is live and admits Rust sleep when the running task agent is dead or stale', function (string $agent, bool $blocks): void {
     $clone = sleepingClone(taskOwned: true, agent: $agent);
     $task = Task::topLevel()->findOrFail($clone->task_workspace_owner_id);
 
@@ -211,7 +274,9 @@ it('refuses sleep while a task agent is live and admits a running task whose age
             fn (ResourceOperationException $error) => expect($error->errorCode)->toBe('instance.lifecycle_busy'));
         expect(Operation::query()->where('kind', InstanceSleep::Kind)->count())->toBe(0);
     } else {
-        expect(app(InstanceSleep::class)->start($clone, null, null)->kind)->toBe(InstanceSleep::Kind);
+        $sleep = app(InstanceSleep::class)->start($clone, null, null);
+        expect($sleep->kind)->toBe(InstanceSleep::Kind)
+            ->and($sleep->state['engine']['owner'])->toBe('rust');
     }
     expect($task->refresh()->status)->toBe(TaskGroupStatus::Running);
 })->with([
@@ -222,6 +287,22 @@ it('refuses sleep while a task agent is live and admits a running task whose age
     'stale' => ['stale', false],
     'no session yet' => ['none', true],
 ]);
+
+it('rechecks a task that reports done during the live guest read before admitting Rust sleep', function (): void {
+    $clone = sleepingClone(taskOwned: true, agent: 'dead');
+    $this->mock(NodeReadBus::class)->shouldReceive('readAll')->once()
+        ->andReturnUsing(function (int $node, array $orders) use ($clone): array {
+            AgentThread::query()->where('task_group_id', $clone->task_workspace_owner_id)->sole()
+                ->update(['state' => AgentThreadState::Done, 'observed_at' => now()->subDay()]);
+
+            return [['status' => 'output', 'action' => 'incus.instance.read', 'operation' => $orders[0]->operation, 'target' => (string) $node,
+                'stdout' => json_encode(['state' => 'present', 'config' => ['volatile.uuid' => InstanceSleepFixture::GuestUuid]], JSON_THROW_ON_ERROR)]];
+        });
+
+    expect(fn () => app(InstanceSleep::class)->start($clone, null, null))->toThrow(
+        fn (ResourceOperationException $error) => expect($error->errorCode)->toBe('instance.lifecycle_busy'));
+    expect(Operation::query()->where('kind', InstanceSleep::Kind)->exists())->toBeFalse();
+});
 
 it('treats an unfinished turn inside its bound as a live agent and an older turn as stale', function (int $age, bool $blocks): void {
     $clone = sleepingClone(taskOwned: true, agent: 'dead');
@@ -256,50 +337,14 @@ it('refuses to freeze during Schedule trigger submission and permits sleep after
     expect(app(InstanceSleep::class)->start($clone, null, null)->kind)->toBe(InstanceSleep::Kind);
 });
 
-/** The power helper's plan of the sleep (docs/reference/prepared-restore.md#results): its typed fields join the existing keys. */
-it('keeps every existing sleep key and adds the typed prepared restore of the helper, dropping what the contract does not name', function (): void {
+it('projects only the documented prepared restore measurements', function (): void {
     $clone = sleepingClone();
     $sleep = app(InstanceSleep::class)->start($clone, null, null);
-    expect($sleep->input['container']['web_port'])->toBe(8080);
-
-    $done = powerRun($sleep, 'succeeded', ['sleep' => 'frozen', 'swap_subtree' => 2, 'prepared_restore' => ['version' => 1, 'status' => 'ready',
-        'generation' => '6f1c1d1e-0000-4000-8000-000000000001', 'processes' => 18, 'resident_mapping_bytes' => 336117760, 'metadata_bytes' => 1357673,
-        'prepare_seconds' => 0.291, 'residual_anon_bytes' => 0, 'residual_file_bytes' => 4096, 'host_pid' => 4242, 'ranges' => [[1, 2]]]]);
-
-    expect($done->result)->toBe(['power_state' => 'stopped', 't3_turn' => 'not_checked', 'sleep' => 'frozen', 'swap_subtree' => 2,
-        'prepared_restore' => ['version' => 1, 'status' => 'ready', 'generation' => '6f1c1d1e-0000-4000-8000-000000000001', 'processes' => 18,
-            'resident_mapping_bytes' => 336117760, 'metadata_bytes' => 1357673, 'prepare_seconds' => 0.291, 'residual_anon_bytes' => 0,
-            'residual_file_bytes' => 4096]]);
-});
-
-it('projects a skipped, unsupported or not applicable plan with its closed reason, and leaves out a status or reason outside the contract', function (array $prepared, ?array $expected): void {
-    $clone = sleepingClone();
-
-    $done = powerRun(app(InstanceSleep::class)->start($clone, null, null), 'succeeded', ['sleep' => 'stopped', 'swap_subtree' => 0, 'prepared_restore' => $prepared]);
-
-    expect($done->result)->toBe(['power_state' => 'stopped', 't3_turn' => 'not_checked', 'sleep' => 'stopped', 'swap_subtree' => 0,
-        ...($expected === null ? [] : ['prepared_restore' => $expected])]);
-})->with([
-    'stop path' => [['version' => 1, 'status' => 'skipped', 'reason' => 'stopped', 'residual_anon_bytes' => 314572800, 'residual_file_bytes' => 0],
-        ['version' => 1, 'status' => 'skipped', 'reason' => 'stopped', 'residual_anon_bytes' => 314572800, 'residual_file_bytes' => 0]],
-    'nested fleet' => [['version' => 1, 'status' => 'skipped', 'reason' => 'placement_unproven'], ['version' => 1, 'status' => 'skipped', 'reason' => 'placement_unproven']],
-    'no capability' => [['version' => 1, 'status' => 'unsupported', 'reason' => 'unsupported'], ['version' => 1, 'status' => 'unsupported', 'reason' => 'unsupported']],
-    'stopped container' => [['version' => 1, 'status' => 'not_applicable'], ['version' => 1, 'status' => 'not_applicable']],
-    'unknown reason' => [['version' => 1, 'status' => 'skipped', 'reason' => 'trained_route'], null],
-    'a wake reason' => [['version' => 1, 'status' => 'skipped', 'reason' => 'deadline'], null],
-    'ready without its numbers' => [['version' => 1, 'status' => 'ready', 'generation' => 'not-a-uuid'], null],
-    'wake status' => [['version' => 1, 'status' => 'complete'], null],
-]);
-
-it('keeps the helper\'s failure code and no prepared restore on a failed sleep', function (): void {
-    $clone = sleepingClone();
-
-    $failed = powerRun(app(InstanceSleep::class)->start($clone, null, null), 'failed', ['error_code' => 'instance.power_helper_busy']);
-
-    expect($failed->status->value)->toBe('failed')
-        ->and($failed->error_code)->toBe('instance.power_helper_busy')
-        ->and($failed->result)->toBe(['error_code' => 'instance.power_helper_busy'])
-        ->and($clone->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Running);
+    $done = InstanceSleepFixture::settle($sleep, ['sleep' => 'frozen', 'plan' => 'ready', 'processes' => 18,
+        'mapping_bytes' => 336117760, 'residual_anon_bytes' => 0, 'residual_file_bytes' => 4096,
+        'host_pid' => 4242, 'ranges' => [[1, 2]]]);
+    expect($done->result['prepared_restore'])->toBe(['version' => 1, 'status' => 'ready',
+        'processes' => 18, 'resident_mapping_bytes' => 336117760, 'residual_anon_bytes' => 0, 'residual_file_bytes' => 4096]);
 });
 
 it('records a sleeping container as stopped, says that the command did not check T3, and names how it sleeps', function (): void {
@@ -308,10 +353,10 @@ it('records a sleeping container as stopped, says that the command did not check
     $sleep = app(InstanceSleep::class)->start($clone, null, null);
     expect($sleep->input['freeze'])->toBe(['resident_anon_mib' => 32]);
 
-    $operation = powerRun($sleep, 'succeeded', ['sleep' => 'frozen']);
+    $operation = InstanceSleepFixture::settle($sleep, ['sleep' => 'frozen']);
 
     expect($operation->status->value)->toBe('succeeded')
-        ->and($operation->result)->toBe(['power_state' => 'stopped', 't3_turn' => 'not_checked', 'sleep' => 'frozen'])
+        ->and($operation->result)->toMatchArray(['power_state' => 'stopped', 't3_turn' => 'not_checked', 'sleep' => 'frozen'])
         ->and($operation->lock_key)->toBeNull()
         ->and($clone->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Stopped);
 });
@@ -321,7 +366,9 @@ it('keeps the power state after a failed sleep or wake, with the phase error cod
     $clone->runtime()->update(['power_state' => $state]);
     $action = $kind === 'sleep' ? app(InstanceSleep::class) : app(InstanceWake::class);
 
-    $operation = powerRun($action->start($clone, null, null), 'failed', ['error_code' => $code]);
+    $started = $action->start($clone, null, null);
+    $operation = $kind === 'sleep' ? InstanceSleepFixture::settle($started, [], $code)
+        : powerRun($started, 'failed', ['error_code' => $code]);
 
     expect($operation->status->value)->toBe('failed')
         ->and($operation->error_code)->toBe($code)
@@ -336,7 +383,7 @@ it('keeps the power state after a failed sleep or wake, with the phase error cod
 it('records a wake whose T3 stayed silent as failed but running, because the container runs and its site serves', function (): void {
     $clone = sleepingClone();
     $clone->runtime()->update(['power_state' => 'stopped']);
-    powerRun(app(InstanceSleep::class)->start($clone, null, null), 'succeeded');
+    InstanceSleepFixture::historical($clone, []);
 
     $wake = app(InstanceWake::class)->start($clone, null, null);
     expect($wake->input['web'])->toBe(['port' => InstanceContainer::WebPort, 'ready_seconds' => 30, 'settle_seconds' => 5, 'resume_seconds' => 10])
@@ -377,7 +424,7 @@ it('wakes a default too', function (): void {
 it('holds Route visits on one wake behind the asleep marker, answers a plain 503 at its deadline, and wakes again on a reload after a failure', function (): void {
     $clone = sleepingClone();
     $clone->runtime()->update(['power_state' => 'stopped']);
-    powerRun(app(InstanceSleep::class)->start($clone, null, null), 'succeeded');
+    InstanceSleepFixture::historical($clone, []);
 
     activationPoll($clone, '/dashboard')->assertStatus(503)->assertHeader('Content-Type', 'text/plain; charset=UTF-8')
         ->assertSee('The Instance is still waking. Reload the page in a moment.')->assertDontSee('<script', false);
@@ -395,7 +442,7 @@ it('holds Route visits on one wake behind the asleep marker, answers a plain 503
 it('answers a plain 503 with the failure of a wake that ends failed while the visit waits', function (): void {
     $clone = sleepingClone();
     $clone->runtime()->update(['power_state' => 'stopped']);
-    powerRun(app(InstanceSleep::class)->start($clone, null, null), 'succeeded');
+    InstanceSleepFixture::historical($clone, []);
     Sleep::fake();
     Sleep::whenFakingSleep(function (): void {
         $wake = Operation::query()->where('kind', InstanceWake::Kind)->first();
@@ -549,7 +596,7 @@ function frozenClone(string $sleep = 'frozen'): Instance
 {
     Sleep::fake(syncWithCarbon: true);
     $clone = sleepingClone();
-    powerRun(app(InstanceSleep::class)->start($clone, null, null), 'succeeded', ['sleep' => $sleep]);
+    InstanceSleepFixture::historical($clone, ['sleep' => $sleep]);
     Queue::fake();
 
     return $clone->refresh();
@@ -558,7 +605,7 @@ function frozenClone(string $sleep = 'frozen'): Instance
 it('tries the Node\'s fast wake whatever swap the sleep opened, since the helper\'s restore closes every limit', function (): void {
     Sleep::fake(syncWithCarbon: true);
     $clone = sleepingClone();
-    powerRun(app(InstanceSleep::class)->start($clone, null, null), 'succeeded', ['sleep' => 'frozen', 'swap_subtree' => 3]);
+    InstanceSleepFixture::historical($clone, ['sleep' => 'frozen', 'swap_subtree' => 3]);
     Queue::fake();
     $state = wakeNode($clone->refresh());
 
@@ -867,4 +914,113 @@ it('leaves a Node without the worker out of the fast path for ten minutes, then 
 
     $this->travel(ContainerResume::MissingScriptSeconds + 1)->seconds();
     expect(Cache::has(ContainerResume::missingScriptKey($clone->node_id)))->toBeFalse();
+});
+
+it('refuses sleep without the signed journal capability and records neither an Operation nor Activity', function (): void {
+    $fixture = InstanceSleepFixture::install();
+    $fixture->actions = array_values(array_diff($fixture->actions, ['executor.journal.read']));
+    $clone = sleepingClone();
+
+    $caller = containerDefaultNode('operator', '10.44.0.90', listed: false);
+    $caller->accessibleNodes()->attach($clone->node_id);
+    $response = $this->withServerVariables(['REMOTE_ADDR' => $caller->wireguard_ip])
+        ->postJson('/api/v1/instances/'.$clone->id.'/sleep')
+        ->assertConflict()->assertJsonPath('error.code', 'instance.executor_unavailable');
+    expect($response->headers->get('X-Orbit-Request-Id'))->not->toBeNull()
+        ->and(Operation::query()->where('kind', InstanceSleep::Kind)->exists())->toBeFalse()
+        ->and(\App\Models\Activity::query()->where('command', 'instance:sleep')->exists())->toBeFalse();
+});
+
+it('keeps the stopped outcome and the signed reclaim measurements for an ordinary guest', function (): void {
+    $clone = sleepingClone();
+    $sleep = app(InstanceSleep::class)->start($clone, null, null);
+    $done = InstanceSleepFixture::settle($sleep, ['sleep' => 'stopped', 'plan' => 'skipped', 'reason' => 'stopped',
+        'processes' => 17, 'residual_anon_bytes' => 39731200, 'residual_file_bytes' => 11628544, 'swap_subtree' => 1]);
+    expect($done->result)->toMatchArray(['sleep' => 'stopped', 'power_state' => 'stopped', 'swap_subtree' => 1])
+        ->and($done->result['prepared_restore'])->toMatchArray(['status' => 'skipped', 'reason' => 'stopped',
+            'processes' => 17, 'residual_anon_bytes' => 39731200, 'residual_file_bytes' => 11628544])
+        ->and(ContainerResume::frozenSleep($clone))->toBeNull();
+});
+
+it('binds a nested clone to its live identity and preserves its freeze lineage and fleet state', function (): void {
+    $clone = sleepingClone(nested: true);
+    $runtime = $clone->runtime()->firstOrFail();
+    $runtime->update(['fleet_start_pending' => true]);
+
+    $sleep = app(InstanceSleep::class)->start($clone, null, null);
+    $step = OperationEngineStep::query()->where('operation_id', $sleep->id)->sole();
+    expect($sleep->state['engine']['owner'])->toBe('rust')
+        ->and($sleep->input['sleep_plan'])->toBe(['project' => InstancePlacement::NestedProject, 'name' => $runtime->container_name,
+            'uuid' => InstanceSleepFixture::GuestUuid, 'runtime_id' => $runtime->id, 'power_state' => 'running'])
+        ->and($step->action)->toBe('sleep')
+        ->and($step->target)->toBe((string) $clone->id);
+
+    $done = InstanceSleepFixture::settle($sleep, ['sleep' => 'frozen', 'plan' => 'ready', 'swap_subtree' => 1]);
+    InstanceSleepFixture::historical($clone, [], signed: true, code: 'instance.container_freeze_failed');
+
+    expect($done->status->value)->toBe('succeeded')
+        ->and($done->result)->toMatchArray(['sleep' => 'frozen', 'power_state' => 'stopped', 'swap_subtree' => 1])
+        ->and($runtime->refresh()->power_state)->toBe(InstanceRuntimePowerState::Stopped)
+        ->and($runtime->fleet_start_pending)->toBeTrue()
+        ->and(ContainerResume::frozenSleep($clone)?->id)->toBe($sleep->id);
+});
+
+it('settles nested sleep failures according to whether the freeze took effect', function (string $code, bool $frozen): void {
+    $clone = sleepingClone(nested: true);
+    $runtime = $clone->runtime()->firstOrFail();
+    $runtime->update(['fleet_start_pending' => true]);
+    $sleep = app(InstanceSleep::class)->start($clone, null, null);
+
+    $done = InstanceSleepFixture::settle($sleep, [], $code);
+
+    expect($done->status->value)->toBe('failed')
+        ->and($done->error_code)->toBe($code)
+        ->and($done->lock_key)->toBeNull()
+        ->and($done->result['sleep'] ?? null)->toBe($frozen ? 'incomplete' : null)
+        ->and($runtime->refresh()->power_state)->toBe($frozen ? InstanceRuntimePowerState::Stopped : InstanceRuntimePowerState::Running)
+        ->and($runtime->fleet_start_pending)->toBeTrue()
+        ->and(ContainerResume::frozenSleep($clone)?->id)->toBe($frozen ? $sleep->id : null);
+})->with([
+    'swap pressure or a refused freeze' => ['instance.container_freeze_failed', false],
+    'guest UUID changed' => ['instance.sleep_target_changed', false],
+    'capture failed after freezing' => [InstanceSleep::IncompleteFreeze, true],
+]);
+
+it('projects incomplete sleep for the same runtime and refuses to change a replaced row', function (bool $replaced): void {
+    $clone = sleepingClone();
+    $sleep = app(InstanceSleep::class)->start($clone, null, null);
+    if ($replaced) {
+        $runtime = $clone->runtime()->firstOrFail();
+        $runtime->delete();
+        InstanceRuntime::query()->forceCreate(Arr::except($runtime->getAttributes(), ['id']));
+    }
+    $done = InstanceSleepFixture::settle($sleep, [], InstanceSleep::IncompleteFreeze);
+
+    expect($done->error_code)->toBe($replaced ? 'instance.sleep_target_changed' : InstanceSleep::IncompleteFreeze)
+        ->and($clone->runtime()->firstOrFail()->power_state)
+        ->toBe($replaced ? InstanceRuntimePowerState::Running : InstanceRuntimePowerState::Stopped);
+})->with([false, true]);
+
+it('retries the journal with a fresh nonce and checks the exact sleep identity', function (): void {
+    $nonces = [];
+    $deadlines = [];
+    $sleep = ['state' => 'receipt', 'line' => ['operation' => '42:sleep', 'action' => 'sleep', 'target' => '11', 'status' => 'done']];
+    $this->mock(\App\Domain\Engine\NodeReadBus::class)->shouldReceive('read')->twice()
+        ->andReturnUsing(function (int $node, \App\Domain\Executor\SignedExecutorOrder $order, float $deadline) use (&$nonces, &$deadlines, $sleep): ?array {
+            $nonces[] = $order->nonce;
+            $deadlines[] = $deadline;
+            $payload = json_decode(base64_decode(explode('.', $order->wire)[0]), true, flags: JSON_THROW_ON_ERROR);
+            expect($payload['input'])->toMatchArray(['operation' => '42:sleep', 'target' => '11', 'action' => 'sleep']);
+            if (count($nonces) === 1) {
+                return null;
+            }
+
+            return ['status' => 'output', 'operation' => $order->operation, 'target' => (string) $node,
+                'action' => 'executor.journal.read', 'stdout' => json_encode($sleep, JSON_THROW_ON_ERROR)];
+        });
+
+    expect(app(\App\Infrastructure\Executor\SignedExecutorJournal::class)->find(3, '42:sleep', 'sleep', '11', 1000, 9000))
+        ->toBe($sleep['line']);
+    expect($nonces[0])->not->toBe($nonces[1])
+        ->and($deadlines[1] - $deadlines[0])->toBeLessThanOrEqual(2.0);
 });

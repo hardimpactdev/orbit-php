@@ -413,6 +413,9 @@ pub(crate) async fn commit(
     {
         return Ok(answer);
     }
+    if super::write::pending(&mut tx, connection).await? {
+        return Ok(super::write::busy());
+    }
     let exists = validation::reference_exists(&mut tx, &fields, "node_id").await?;
     if let Err(answer) = validate(&fields, exists) {
         return Ok(answer);

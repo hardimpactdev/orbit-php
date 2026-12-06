@@ -19,6 +19,7 @@ use Orbit\Extensions\Vault\Actions\TeardownVaultAction;
 use Orbit\Extensions\Vault\Data\VaultStatusData;
 use Orbit\Extensions\Vault\Http\Requests\DestroyVaultRequest;
 use Orbit\Extensions\Vault\Http\Requests\SetupVaultRequest;
+use Orbit\Extensions\Vault\Http\Requests\SyncVaultRequest;
 
 #[RequiresNodeAccess(ServingNode::Gateway)]
 final class VaultController extends Controller
@@ -35,9 +36,9 @@ final class VaultController extends Controller
     }
 
     #[StartsOperation('vault.sync')]
-    public function sync(Request $request, SyncVaultAction $action): JsonResponse
+    public function sync(SyncVaultRequest $request, SyncVaultAction $action): JsonResponse
     {
-        return $this->operationResponse($request, $action->execute());
+        return $this->operationResponse($request, $action->execute(confirmDeletes: $request->confirmDeletes()));
     }
 
     #[StartsOperation('vault.teardown')]

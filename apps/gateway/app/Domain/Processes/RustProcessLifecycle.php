@@ -25,7 +25,7 @@ use SodiumException;
 /**
  * Selects and binds the signed host-unit steps within ordinary Process admission. `process.create` of a Node-owned systemd
  * unit or Docker container runs only on the executor (docs/cli/process/create.mmd): a Node that cannot run it refuses with
- * 409 `process.executor_unavailable` before anything is recorded. Destroy keeps its opt-in plan.
+ * 409 `process.executor_unavailable` before anything is recorded. Update and destroy bind their own plans.
  */
 final readonly class RustProcessLifecycle
 {
@@ -70,32 +70,12 @@ final readonly class RustProcessLifecycle
      */
     public function steps(string $kind, Process $process, array $input): array
     {
-        if ($kind === 'process.create') {
-            return $this->createSteps($process, $input);
-        }
-        if (in_array($kind, self::ControlKinds, true)) {
-            return $this->controlSteps($kind, $process, $input);
-        }
-        if ($kind !== 'process.destroy'
-            || ! in_array($kind, config()->array('orbit.rust_receipt_plans'), true)
-            || $process->owner_type !== Node::class || $process->owner_id !== $input['node_id']
-            || $process->source_definition_id !== null || isset($process->runtime_config['preset'])
-            || $input['runtime'] !== 'systemd' || $input['variant'] !== 'systemd' || $input['on_demand'] !== false
-            || $input['preserve_record'] !== false
-            || isset($input['container']) || isset($input['retired_runtime'])
-            || $process->status !== LifecycleStatus::Active || $input['desired'] !== 'running') {
-            return [];
-        }
-        $node = Node::query()->findOrFail(ValidatedData::integer($input['node_id']));
-        if ($node->platform !== 'linux' || $node->status !== LifecycleStatus::Active || $node->placementEnvironment() !== 'development') {
-            return [];
-        }
-        $features = ['systemd.unit.strict_parity', 'systemd.manager.ensure_files', 'systemd.unit.read_runtime', 'systemd.unit.ensure_reset_failed'];
-        if (! $this->receipts->available($kind, $node->id, ['file.ensure', 'file.read', 'systemd.manager.ensure', 'systemd.unit.ensure', 'systemd.unit.read'], $features)) {
-            return [];
-        }
-
-        return self::destroy(ValidatedData::string($input['name']), $process->id);
+        return match (true) {
+            $kind === 'process.create' => $this->createSteps($process, $input),
+            in_array($kind, self::ControlKinds, true) => $this->controlSteps($kind, $process, $input),
+            $kind === RustProcessDestroy::Kind => app(RustProcessDestroy::class)->steps($process, $input),
+            default => [],
+        };
     }
 
     /**
@@ -407,33 +387,6 @@ final readonly class RustProcessLifecycle
         return $plan;
     }
 
-    /** @return array<string,array<string,mixed>> */
-    private static function destroy(string $unit, int $id): array
-    {
-        $path = '/etc/systemd/system/'.$unit;
-        $marker = self::marker($id);
-        $read = ['action' => 'systemd.unit.read', 'input' => ['unit' => $unit, 'budget_ms' => self::Budget, 'runtime' => true]];
-        $unloaded = ['load_state' => 'not-found', 'unit_file_state' => '', 'main_pid' => 0, 'control_pid' => 0, 'control_group' => '', 'job' => ''];
-        $clean = ['active_state' => ['inactive', 'unknown'], 'sub_state' => ['dead', 'unknown']];
-
-        return [
-            'stop-unit' => ['action' => 'systemd.unit.ensure', 'input' => [
-                'unit' => $unit, 'budget_ms' => self::Budget, 'strict' => true, 'enabled' => false, 'state' => 'stopped', 'final_stop' => true,
-            ]],
-            'remove-unit' => self::absent($path),
-            'remove-environment' => self::absent('/etc/orbit/processes/'.$id, recursive: true),
-            'reload-manager' => self::manager($unit, $marker),
-            'read-unloaded-unit' => [...$read, 'expect' => $unloaded, 'capture' => true],
-            'verify-unit-path' => self::readFile($path, ['state' => 'absent']),
-            'verify-boot-link' => self::readFile('/etc/systemd/system/multi-user.target.wants/'.$unit, ['state' => 'absent']),
-            'clear-failed-cache' => ['action' => 'systemd.unit.ensure', 'input' => [
-                'unit' => $unit, 'budget_ms' => self::Budget, 'strict' => true, 'enabled' => false, 'reset_failed' => true,
-            ], 'when' => ['step' => 'read-unloaded-unit', 'expect' => ['active_state' => 'failed', 'sub_state' => 'failed']]],
-            'verify-unloaded-unit' => [...$read, 'expect' => $unloaded, 'expect_one_of' => $clean],
-            'clear-reload-marker' => self::absent($marker),
-        ];
-    }
-
     private static function marker(int $id): string
     {
         return '/run/orbit-process-reload-'.$id;
@@ -476,7 +429,7 @@ final readonly class RustProcessLifecycle
         }
         // A unit file or container that is not this Process's own: the publish or the create refused to replace it.
         $code = $failedStep === null ? null : OperationEngineStep::query()->where('operation_id', $operation->id)->where('name', $failedStep)->value('error_code');
-        $foreign = match ([$failedStep, $code]) {
+        $foreign = $operation->kind === RustProcessDestroy::Kind ? RustProcessDestroy::failureCode(is_string($code) ? $code : null) : match ([$failedStep, $code]) {
             ['publish-unit', 'file.owner_mismatch'] => 'process.unit_foreign',
             ['create-container', 'docker.container_exists'], ['retire-container', 'docker.container_exists'] => 'process.container_foreign',
             ['activate-unit', 'process.unit_foreign'], ['retire-unit', 'process.unit_foreign'] => 'process.unit_foreign',
@@ -490,7 +443,7 @@ final readonly class RustProcessLifecycle
             'status' => $status,
             'error_code' => $timedOut ? 'operation.timed_out' : ($foreign ?? ($failed ? 'operation.native_failed' : null)),
             ...($failed && ! $timedOut ? ['failure' => [
-                'failed_step' => self::stepName(ValidatedData::string($outcome['failed_step'])),
+                'failed_step' => self::stepName(ValidatedData::string($outcome['failed_step']), $operation->kind),
                 'stderr_recorded' => false,
             ]] : []),
         ];
@@ -515,7 +468,7 @@ final readonly class RustProcessLifecycle
             'failure' => ProcessControlEngineFlow::failure($operation, $failedStep, $step->action, (string) $step->error_code)];
     }
 
-    private static function stepName(string $name): string
+    private static function stepName(string $name, string $kind): string
     {
         if (str_starts_with($name, 'check-mount')) {
             return 'Check required mounts';
@@ -528,7 +481,8 @@ final readonly class RustProcessLifecycle
             'pull-image' => 'Pull the image',
             'create-container' => 'Run the container',
             'stop-container' => 'Stop the container',
-            'verify-container' => 'Check the container',
+            'verify-container', 'check-container', 'verify-absent-container' => 'Check the container',
+            'remove-container' => 'Remove the container',
             'publish-unit', 'load-unit-file', 'pin-invocation', 'apply-unit' => 'Apply the unit',
             'activate-unit-file', 'reload-manager', 'clear-reload-marker' => 'Reload systemd',
             'restart-pinned-run' => 'Restart if changed',
@@ -536,9 +490,12 @@ final readonly class RustProcessLifecycle
             'verify-unit', 'verify-unloaded-unit' => 'Check the unit',
             'activate-unit' => 'Activate the unit',
             'retire-unit', 'retire-container' => 'Remove the retired runtime',
-            'prune-environment' => 'Remove old environment files',
+            'prune-environment' => $kind === RustProcessDestroy::Kind ? 'Remove the environment' : 'Remove old environment files',
             'remove-unit' => 'Remove the unit',
             'remove-environment' => 'Remove the environment',
+            'check-unit-file' => 'Check ownership of the unit',
+            'check-boot-link' => 'Check ownership of the boot link',
+            'remove-boot-link' => 'Remove the boot link',
             'read-unloaded-unit' => 'Read removed unit state',
             'verify-unit-path' => 'Check unit removal',
             'verify-boot-link' => 'Check boot removal',

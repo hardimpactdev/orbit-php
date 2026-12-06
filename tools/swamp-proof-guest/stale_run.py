@@ -91,12 +91,12 @@ class StaleRunLane(CancelLane):
         before = self.server_run(name)
         result = self.cli('node:converge', str(self.node_id), '--full')
         require(result['rc'] == 0, f'node:converge failed: rc {result["rc"]} {result["stderr"]}')
-        operation = self.db("SELECT id, status, json_extract(result, '$.t3_restart_deferred') AS deferred FROM operations "
+        operation = self.db("SELECT id, status, json_extract(result, '$.conn_server_restart_deferred') AS deferred FROM operations "
                             f"WHERE kind='node.converge' AND target_id={self.node_id} ORDER BY id DESC LIMIT 1")[0]
         deferred = json.loads(operation['deferred'] or '[]')
         after = wait_for(lambda: (run := self.server_run(name)) and 'ActiveState=active' in run and run, f'copy {name} T3 is not active', 120, 2)
         pending = json.loads(self.guest(self.node, 'sh', '-c', f'cat {RESTART_LIST} 2>/dev/null || echo "[]"') or '[]')
-        self.record(f'{name}-converge-{expect}', {'operation': operation['id'], 'status': operation['status'], 't3_restart_deferred': deferred,
+        self.record(f'{name}-converge-{expect}', {'operation': operation['id'], 'status': operation['status'], 'conn_server_restart_deferred': deferred,
                                                   'restart_list': pending, 'server_before': before, 'server_after': after, 'expect': expect})
         held = f'{project}/{container}' in deferred
         if expect == 'restarted':

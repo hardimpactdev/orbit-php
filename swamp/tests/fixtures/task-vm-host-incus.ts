@@ -34,6 +34,13 @@ const file = `${folder}/${remote ? "remote-state" : "state"}.json`;
 const state = JSON.parse(Deno.readTextFileSync(file));
 state.profiles ??= {};
 state.instances ??= [];
+// Converge asks whether conn-server.service is already active, then restarts that unit or the installed t3.service.
+// The question is not a converge change, so it stays out of `calls`.
+if (args[0] === "exec" && args.at(-2) === "is-active" && args.at(-1) === "conn-server.service") {
+  const active = (state.conn_server_units ?? []).includes(args[1]);
+  console.log(active ? "active" : "inactive");
+  Deno.exit(active ? 0 : 3);
+}
 Deno.writeTextFileSync(`${folder}/calls`, JSON.stringify(Deno.args) + "\n", {
   append: true,
 });

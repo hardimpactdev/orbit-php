@@ -37,6 +37,11 @@ def process_runtime_facts(run, args):
         if done.returncode and values.get('LoadState') != 'not-found':
             raise Infra(f'process_runtime_facts: systemd read failed on {node} (exit {done.returncode})')
         facts = {field: values.get(key) for key, field in SYSTEMD_PROPERTIES.items()}
+        boot = f'/etc/systemd/system/multi-user.target.wants/{name}'
+        check_link = run.fleet.sh(node, shlex.join(['sh', '-c', 'test -L "$1" || test -e "$1"', 'sh', boot]))
+        if check_link.returncode not in (0, 1):
+            raise Infra('process_runtime_facts: could not read the boot link')
+        facts['boot_link'] = check_link.returncode == 0
         for field in ('main_pid', 'control_pid'):
             facts[field] = int(facts[field] or 0)
     elif runtime == 'docker':

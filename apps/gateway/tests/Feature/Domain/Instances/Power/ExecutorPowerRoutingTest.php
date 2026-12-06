@@ -23,7 +23,6 @@ use App\Domain\Instances\RustInstanceSettlement;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
-use App\Domain\Schedules\ContainerSchedulePower;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Executor\ExecutorJournalLookup;
 use App\Infrastructure\Executor\ExecutorReply;
@@ -48,6 +47,7 @@ use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Tests\Support\InstanceSleepFixture;
 
 require_once __DIR__.'/ExecutorWakeTestHelpers.php';
 
@@ -132,42 +132,23 @@ function onlyJournalReads(ArrayObject $commands): void
     }
 }
 
-it('projects a signed sleep and keeps its engine for the wake after disabling new admissions', function (): void {
+it('keeps the signed freeze lineage for wake with both power flags off', function (): void {
     $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => InstanceRuntimePowerState::Running]);
-    $this->publisher->publishing = function (ExecutorOrderBroadcast $event) use ($instance): void {
-        powerLine($event, ['status' => 'accepted']);
-        powerLine($event, ['status' => 'done', 'action' => 'sleep', 'target' => (string) $instance->id,
-            'operation' => $event->order->operation, 'receipt' => ['sleep' => 'frozen', 'plan' => 'ready', 'processes' => 12, 'swap_subtree' => 3]]);
-    };
-
-    $sleep = app(InstanceSleep::class)->start($instance, 'runtime-hibernator', null);
-    $join = app(InstanceSleep::class)->start($instance, 'cli', null);
-    expect($join->id)->toBe($sleep->id);
-    Queue::pushed(DispatchExecutorWake::class)->sole()->handle(app(ExecutorWake::class));
-
-    expect($sleep->refresh())->kind->toBe(InstanceSleep::Kind)->status->toBe(OperationStatus::Succeeded);
-    expect($sleep->result)->toMatchArray(['sleep' => 'frozen', 'swap_subtree' => 3, 'power_state' => 'stopped']);
-    expect($sleep->result['executor']['delivery'])->toBe('websocket');
-    expect($instance->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Stopped);
-    Queue::assertNotPushed(StartAdmittedSwampRun::class);
+    InstanceSleepFixture::historical($instance, signed: true);
     config(['orbit.executor.power_enabled' => false]);
     expect(app(InstanceWake::class)->admitDeferred($instance, 'conn', null)->input[ExecutorPowerIntent::Managed])->toBeTrue();
 });
 
-it('refuses to freeze a scheduled guest when managed executor power is disabled', function (): void {
+it('refuses a scheduled sleep when the worker or Node cannot quiesce its timers', function (): void {
     $instance = managedPowerFixture();
-    $runtime = $instance->runtime()->firstOrFail();
-    $runtime->update(['power_state' => InstanceRuntimePowerState::Running]);
+    $instance->runtime()->update(['power_state' => InstanceRuntimePowerState::Running]);
     Schedule::query()->create([
         'target_type' => $instance->getMorphClass(), 'target_id' => $instance->id, 'host_node_id' => $instance->node_id,
         'name' => 'scheduled-work', 'calendar' => '*-*-* *:*:00', 'command' => 'true', 'timeout_seconds' => 60,
         'status' => 'active', 'desired_timer_state' => 'enabled', 'trigger' => 'container',
     ]);
-    config(['orbit.executor.power_enabled' => false]);
-
-    expect(fn () => app(ContainerSchedulePower::class)->admit('sleep', $instance, $runtime, [], 'cli', null))
-        ->toThrow(ResourceOperationException::class, 'Managed executor power is required');
+    expect(fn () => app(InstanceSleep::class)->start($instance, 'cli', null))->toThrow(
+        fn (ResourceOperationException $error) => expect($error->errorCode)->toBe('instance.executor_unavailable'));
     expect(Operation::query()->where('kind', InstanceSleep::Kind)->exists())->toBeFalse();
 });
 
@@ -188,28 +169,6 @@ it('keeps lifecycle ownership for a receipt-bound freeze after disabling new sig
         ]);
 });
 
-it('projects the residual-memory safety stop as stopped, with no frozen plan for the next wake', function (): void {
-    $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => InstanceRuntimePowerState::Running]);
-    $this->publisher->publishing = function (ExecutorOrderBroadcast $event) use ($instance): void {
-        powerLine($event, ['status' => 'accepted']);
-        powerLine($event, ['status' => 'done', 'action' => 'sleep', 'target' => (string) $instance->id, 'operation' => $event->order->operation,
-            'receipt' => ['sleep' => 'stopped', 'plan' => 'skipped', 'reason' => 'stopped', 'processes' => 17,
-                'residual_anon_bytes' => 39731200, 'residual_file_bytes' => 11628544, 'swap_bytes' => 0, 'swap_subtree' => 1]]);
-    };
-
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    Queue::pushed(DispatchExecutorWake::class)->sole()->handle(app(ExecutorWake::class));
-
-    expect($sleep->refresh())->status->toBe(OperationStatus::Succeeded);
-    expect($sleep->result)->toMatchArray(['sleep' => 'stopped', 'power_state' => 'stopped', 'swap_subtree' => 1]);
-    expect($sleep->result['prepared_restore'])->toMatchArray(['status' => 'skipped', 'reason' => 'stopped',
-        'processes' => 17, 'residual_anon_bytes' => 39731200, 'residual_file_bytes' => 11628544]);
-    $runtime = $instance->runtime()->firstOrFail();
-    expect($runtime->power_state)->toBe(InstanceRuntimePowerState::Stopped);
-    expect(ExecutorPowerIntent::frozenSleep($instance, $runtime))->toBeNull();
-    Queue::assertNotPushed(StartAdmittedSwampRun::class);
-});
 
 it('fails a wake the Node never accepted once its journal shows no record after expiry, with no relay and no Swamp run', function (): void {
     $instance = managedPowerFixture();
@@ -423,25 +382,6 @@ it('does not sign after a queued cancellation or release the hold of a started n
     expect($wake->refresh())->status->toBe(OperationStatus::Running)->lock_key->not->toBeNull();
 });
 
-it('requires a matching frozen or stopped receipt when projecting recovered sleep', function (bool $matched): void {
-    $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => InstanceRuntimePowerState::Running]);
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    $run = (string) Str::uuid();
-    $sleep->update(['status' => OperationStatus::Running,
-        'state' => [...$sleep->state, ExecutorWake::Recovery => true, 'swamp_run_id' => $run]]);
-
-    app(InstanceSleep::class)->apply($sleep, ['run_id' => $run, 'status' => 'succeeded',
-        'started_at' => now()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
-        'result' => ['executor' => ['status' => 'done', 'action' => 'sleep', 'delivery' => 'swamp',
-            'target' => (string) $instance->id, 'operation' => (string) ($sleep->id + ($matched ? 0 : 1)),
-            'receipt' => ['sleep' => 'frozen', 'plan' => 'ready']]]]);
-
-    expect($sleep->refresh())->status->toBe($matched ? OperationStatus::Succeeded : OperationStatus::Failed)
-        ->error_code->toBe($matched ? null : 'executor.result_unproven');
-    expect($instance->runtime()->firstOrFail()->power_state)
-        ->toBe($matched ? InstanceRuntimePowerState::Stopped : InstanceRuntimePowerState::Running);
-})->with(['matching' => [true], 'other Operation' => [false]]);
 
 it('permits a stopped wake only when its recovery actually boots the ordinary container', function (string $path): void {
     $instance = managedPowerFixture();
@@ -520,18 +460,6 @@ it('does not replace a recorded refusal with a conflicting recovery success', fu
     expect($instance->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Stopped);
 });
 
-it('keeps the signed sleep outcome instead of an outer frozen claim', function (): void {
-    $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => 'running']);
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    $run = (string) Str::uuid();
-    $sleep->update(['status' => OperationStatus::Running, 'state' => [...$sleep->state, ExecutorWake::Recovery => true, 'swamp_run_id' => $run]]);
-
-    app(InstanceSleep::class)->apply($sleep, ['run_id' => $run, 'status' => 'succeeded', 'started_at' => now()->toIso8601String(),
-        'finished_at' => now()->toIso8601String(), 'result' => ['sleep' => 'frozen', 'executor' => ['status' => 'done',
-            'action' => 'sleep', 'target' => (string) $instance->id, 'operation' => (string) $sleep->id, 'receipt' => ['sleep' => 'stopped']]]]);
-    expect($sleep->refresh()->result['sleep'])->toBe('stopped');
-});
 
 it('rejects a successful signed resume wrapper with no successful executor receipt', function (?string $verdict, string $code): void {
     $instance = managedPowerFixture();
@@ -548,32 +476,6 @@ it('rejects a successful signed resume wrapper with no successful executor recei
     expect($instance->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Stopped);
 })->with(['refused' => ['refused', 'executor.order_refused'], 'missing' => [null, 'executor.result_unproven']]);
 
-it('interrupts an accepted sleep under its fence while the Node is unreachable, then projects its lost reply from the Node journal', function (): void {
-    $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => InstanceRuntimePowerState::Running]);
-    $this->publisher->publishing = fn (ExecutorOrderBroadcast $event) => powerLine($event, ['status' => 'accepted']);
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    Queue::pushed(DispatchExecutorWake::class)->sole()->handle(app(ExecutorWake::class));
-    expect($sleep->refresh())->status->toBe(OperationStatus::Running)->executor_accepted_us->not->toBeNull();
-
-    $this->travel(7)->seconds();
-    $commands = journalAnswers([null, [journalRecord($sleep, 'sleep', 'done', ['status' => 'slept',
-        'receipt' => ['sleep' => 'frozen', 'plan' => 'ready', 'processes' => 12, 'swap_subtree' => 3]])]]);
-    app(ExecutorWake::class)->completeHandoff($sleep);
-    expect($sleep->refresh())->status->toBe(OperationStatus::Interrupted)->error_code->toBe('executor.result_unknown')
-        ->lock_key->not->toBeNull()->executor_result->toBeNull();
-    expect(fn () => app(InstanceWake::class)->start($instance, 'cli', null))->toThrow(ResourceOperationException::class);
-
-    $this->travel(10)->seconds();
-    expect(app(ExecutorWake::class)->recoverPendingCompletions())->toBe(1);
-    runQueuedJournalRead($sleep);
-    expect($sleep->refresh())->status->toBe(OperationStatus::Succeeded)->lock_key->toBeNull();
-    expect($sleep->result)->toMatchArray(['sleep' => 'frozen', 'power_state' => 'stopped']);
-    expect($instance->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Stopped);
-    expect($commands)->toHaveCount(2);
-    onlyJournalReads($commands);
-    Queue::assertNotPushed(StartAdmittedSwampRun::class);
-});
 
 it('frees an interrupted wake once the reachable journal shows the Node never acted', function (): void {
     $instance = managedPowerFixture();
@@ -611,8 +513,7 @@ it('interrupts rather than releasing the target when recovery ends without a rec
 it('keeps a recorded Python freeze on Python when the standalone wake flag is on', function (): void {
     $instance = managedPowerFixture();
     config(['orbit.executor.power_enabled' => false, 'orbit.executor.wake_enabled' => true]);
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    $sleep->update(['status' => OperationStatus::Succeeded, 'lock_key' => null, 'result' => ['sleep' => 'frozen']]);
+    InstanceSleepFixture::historical($instance);
 
     expect(ExecutorWake::owns(app(InstanceWake::class)->admitDeferred($instance, 'cli', null)))->toBeFalse();
 });
@@ -620,9 +521,7 @@ it('keeps a recorded Python freeze on Python when the standalone wake flag is on
 it('R3: wakes, starts and deploys a Python freeze through Python after both flags go on', function (): void {
     $instance = managedPowerFixture();
     config(['orbit.executor.power_enabled' => false, 'orbit.executor.wake_enabled' => false]);
-    $sleep = app(InstanceSleep::class)->start($instance, 'runtime-hibernator', null);
-    expect(ExecutorPowerIntent::managed($sleep))->toBeFalse();
-    $sleep->update(['status' => OperationStatus::Succeeded, 'lock_key' => null, 'result' => ['sleep' => 'frozen']]);
+    InstanceSleepFixture::historical($instance);
 
     config(['orbit.executor.power_enabled' => true, 'orbit.executor.wake_enabled' => true]);
     $runtime = $instance->runtime()->firstOrFail();
@@ -632,19 +531,9 @@ it('R3: wakes, starts and deploys a Python freeze through Python after both flag
         ->toBe([false, false, 'node']);
 });
 
-it('records a signed freeze that failed after freezing and wakes it with the same engine', function (): void {
+it('wakes an incomplete signed freeze through the engine that owns it', function (): void {
     $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => 'running']);
-    $this->publisher->publishing = function (ExecutorOrderBroadcast $event) use ($instance): void {
-        powerLine($event, ['status' => 'accepted']);
-        powerLine($event, ['status' => 'failed', 'code' => 'instance.container_sleep_incomplete', 'action' => 'sleep',
-            'target' => (string) $instance->id, 'operation' => $event->order->operation]);
-    };
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    app(ExecutorWake::class)->continueHandoff($sleep->id);
-    app(ExecutorWake::class)->completeHandoff($sleep->refresh());
-    expect($sleep->refresh()->status)->toBe(OperationStatus::Failed);
-    expect($instance->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Stopped);
+    InstanceSleepFixture::historical($instance, ['sleep' => 'incomplete'], signed: true, code: InstanceSleep::IncompleteFreeze);
     config(['orbit.executor.power_enabled' => false]);
     expect(ExecutorPowerIntent::managed(app(InstanceWake::class)->admitDeferred($instance, 'cli', null)))->toBeTrue();
 });
@@ -695,18 +584,6 @@ function signedLifecycleStart(Instance $instance, string $phase): array
     return [$operation->refresh(), $run];
 }
 
-it('R1: keeps a recorded freeze when the later Swamp transport fails', function (): void {
-    $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => 'running']);
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    $run = inRecoveryRun($sleep);
-    executorWakeReply($sleep, ['status' => 'done', 'action' => 'sleep', 'receipt' => ['sleep' => 'frozen']]);
-    app(InstanceSleep::class)->apply($sleep, runEnded($run, ['error_code' => 'executor.relay_transport']));
-    expect($sleep->refresh())->status->toBe(OperationStatus::Succeeded)->lock_key->toBeNull();
-    expect($instance->runtime()->firstOrFail()->power_state)->toBe(InstanceRuntimePowerState::Stopped);
-    config(['orbit.executor.power_enabled' => false]);
-    expect(ExecutorPowerIntent::managed(app(InstanceWake::class)->admitDeferred($instance, 'cli', null)))->toBeTrue();
-});
 
 it('R1: reports the boot and its readiness failure after a stopped-container handoff', function (): void {
     $instance = managedPowerFixture();
@@ -752,7 +629,7 @@ it('R1/R2: frees an issued boot discard that ended under its fence when its late
     expect($operation->refresh())->status->toBe(OperationStatus::Interrupted)->error_code->toBe('executor.result_unknown')->lock_key->toBeNull()
         ->and($operation->executor_result)->toMatchArray(['status' => 'done', 'action' => 'discard', 'delivery' => 'websocket'])
         ->and($operation->state[ExecutorFence::Settled])->toMatchArray(['by' => 'websocket', 'status' => 'done']);
-    expect(app(InstanceSleep::class)->start($instance, 'cli', null))->lock_key->not->toBeNull();
+    expect(app(InstanceWake::class)->admitDeferred($instance, 'cli', null))->lock_key->not->toBeNull();
 });
 
 it('R2: settles a cancel between the running claim and the signature at once', function (): void {
@@ -769,11 +646,8 @@ it('R2: settles a cancel between the running claim and the signature at once', f
 
 it('R3: keeps the freeze with its engine past a cancelled later sleep', function (): void {
     $instance = managedPowerFixture();
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    $sleep->update(['status' => OperationStatus::Succeeded, 'lock_key' => null, 'result' => ['sleep' => 'frozen']]);
-    $again = app(InstanceSleep::class)->start($instance, 'cli', null);
-    app(CancelOperationAction::class)->execute($again);
-    expect($again->refresh()->status)->toBe(OperationStatus::Cancelled);
+    InstanceSleepFixture::historical($instance, signed: true);
+    InstanceSleepFixture::historical($instance, [], signed: true)->update(['status' => OperationStatus::Cancelled]);
     config(['orbit.executor.power_enabled' => false]);
     expect(ExecutorPowerIntent::managed(app(InstanceWake::class)->admitDeferred($instance, 'cli', null)))->toBeTrue();
 });
@@ -790,25 +664,7 @@ it('R4: shows an interrupted wake as failed to a visit and to its reload under i
     expect(Operation::query()->where('kind', InstanceWake::Kind)->count())->toBe(1);
 });
 
-it('R1: keeps a durable freeze when Swamp returns no command output', function (): void {
-    $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => 'running']);
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    $run = inRecoveryRun($sleep);
-    executorWakeReply($sleep, ['status' => 'done', 'action' => 'sleep', 'receipt' => ['sleep' => 'frozen']]);
-    app(InstanceSleep::class)->apply($sleep, runEnded($run, ['error_code' => 'operation.native_failed']));
-    expect([$sleep->refresh()->executor_result['status'], $sleep->status->value, $instance->runtime()->firstOrFail()->power_state->value])->toBe(['done', 'succeeded', 'stopped']);
-});
 
-it('R1: keeps a recorded freeze when the recovery start is refused', function (): void {
-    $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => 'running']);
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    $sleep->update(['state' => [...$sleep->state, ExecutorWake::PublishedAt => now()->subSeconds(7)->getTimestampMs(), ExecutorWake::Recovery => true]]);
-    executorWakeReply($sleep, ['status' => 'done', 'action' => 'sleep', 'receipt' => ['sleep' => 'frozen']]);
-    app(StartSwampRun::class)->refuse($sleep, new ResourceOperationException('swamp.start_unavailable', 'Start unavailable.', 503));
-    expect([$sleep->refresh()->executor_result['status'], $sleep->status->value, $instance->runtime()->firstOrFail()->power_state->value])->toBe(['done', 'succeeded', 'stopped']);
-});
 
 it('R1/R2: settles a held wake and frees its lock when the missing receipt arrives late', function (): void {
     $instance = managedPowerFixture();
@@ -824,10 +680,7 @@ it('R1/R2: settles a held wake and frees its lock when the missing receipt arriv
 
 it('R3: ends Rust freeze ownership with its discard receipt even when the ordinary boot fails', function (): void {
     $instance = managedPowerFixture();
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    $run = inRecoveryRun($sleep);
-    executorWakeReply($sleep, ['status' => 'done', 'action' => 'sleep', 'receipt' => ['sleep' => 'frozen']]);
-    app(InstanceSleep::class)->apply($sleep, runEnded($run, [], 'succeeded'));
+    InstanceSleepFixture::historical($instance, signed: true);
     config(['orbit.executor.power_enabled' => false]);
     $wake = app(InstanceWake::class)->admitDeferred($instance, 'cli', null);
     $run = inRecoveryRun($wake);
@@ -928,16 +781,6 @@ it('ends a failed wake on its visit without relaying its notices there', functio
     Queue::assertNotPushed(BroadcastOperationNotice::class);
 });
 
-it('R1: keeps a durable freeze when its bound recovery times out', function (): void {
-    $instance = managedPowerFixture();
-    $instance->runtime()->update(['power_state' => 'running']);
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    inRecoveryRun($sleep);
-    $sleep->update(['started_at' => now()->subDay()]);
-    executorWakeReply($sleep, ['status' => 'done', 'action' => 'sleep', 'receipt' => ['sleep' => 'frozen']]);
-    app(ExpireOperationAction::class)->execute($sleep->refresh());
-    expect([$sleep->refresh()->executor_result['status'], $sleep->status->value, $sleep->error_code, $instance->runtime()->firstOrFail()->power_state->value])->toBe(['done', 'succeeded', null, 'stopped']);
-});
 
 it('R2: forwards a cancel once the stopped-container receipt ended the fence', function (): void {
     $instance = managedPowerFixture();
@@ -986,8 +829,6 @@ it('completes a receipt that the journal finds after an interruption exactly as 
 })->with([
     'a stopped container goes to the ordinary boot' => ['wake', ['status' => 'failed', 'code' => 'instance.container_stopped'],
         OperationStatus::Queued, 'executor.result_unknown', InstanceRuntimePowerState::Stopped, true],
-    'an incomplete freeze unlocks and reports the container stopped' => ['sleep', ['status' => 'failed', 'code' => InstanceSleep::IncompleteFreeze],
-        OperationStatus::Failed, InstanceSleep::IncompleteFreeze, InstanceRuntimePowerState::Stopped, false],
     'a wake whose web check failed fails' => ['wake', ['status' => 'failed', 'code' => 'instance.web_unready'],
         OperationStatus::Failed, 'instance.web_unready', InstanceRuntimePowerState::Stopped, false],
     'a wake that finished succeeds' => ['wake', ['status' => 'done'], OperationStatus::Succeeded, null, InstanceRuntimePowerState::Running, false],
@@ -1148,7 +989,7 @@ it('R1/R2: frees an interrupted Swamp recovery whose Node journal holds the done
 
     expect($operation->refresh())->lock_key->toBeNull()->and($operation->executor_result)->toMatchArray(['status' => 'failed', 'action' => $kind])
         ->and($operation->state[ExecutorFence::Settled])->toMatchArray(['by' => 'journal', 'status' => 'failed']);
-})->with(['wake', 'sleep']);
+})->with(['wake']);
 
 it('R1/R2: applies the late receipt of a Swamp recovery expired by its budget once its native end is recorded, and only then', function (string $kind, bool $receiptFirst): void {
     Queue::fake();
@@ -1191,4 +1032,4 @@ it('R1/R2: applies the late receipt of a Swamp recovery expired by its budget on
         ->and($operation->finished_at->equalTo($ended))->toBeTrue()
         ->and($instance->runtime()->firstOrFail()->power_state->value)->toBe($kind === 'sleep' ? 'stopped' : 'running')
         ->and($swampFrames)->toContain('workflow.history.get');
-})->with(['wake', 'sleep'])->with(['native end first' => false, 'receipt first' => true]);
+})->with(['wake'])->with(['native end first' => false, 'receipt first' => true]);

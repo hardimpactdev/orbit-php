@@ -33,6 +33,13 @@ pub(crate) enum BusRequest {
     NodeReport {
         node: i64,
     },
+    AnalyticsPublicationProbe {
+        node: i64,
+        dns: bool,
+    },
+    DatabaseWriteDrain {
+        operation: i64,
+    },
     Start {
         operation: i64,
     },
@@ -69,6 +76,22 @@ impl BusRequest {
         use serde_json::json;
         let (subject, id, body) = match self {
             Self::NodeReport { node } if node > 0 => return engine::read_node_report(node).await,
+            Self::DatabaseWriteDrain { operation } if operation > 0 => {
+                return crate::families::database::check_held_write(operation).await;
+            }
+            Self::AnalyticsPublicationProbe { node, dns } if node > 0 => {
+                let path = if dns {
+                    "/etc/dnsmasq.d/orbit-records.conf"
+                } else {
+                    crate::route_engine::CADDYFILE
+                };
+                let receipt =
+                    Box::pin(engine::request_file(i64::MAX, node, json!({"path":path}))).await?;
+                return Ok(json!(
+                    receipt.is_some_and(|line| line["status"] == "output")
+                ));
+            }
+
             Self::Start { operation } if operation > 0 => (
                 ENGINE_START,
                 format!("start-{operation}"),

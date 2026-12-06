@@ -238,14 +238,19 @@ fn refuse_overwrites(system: &NodeSystem, tree: &Path, work: &str, created: &str
     let added = system.bytes(CODE, tree, &["diff-tree", "-r", "--no-renames", "--name-only", "-z", "--diff-filter=A", work, created])?;
     let names: Vec<String> = added.split(|byte| *byte == 0).filter(|name| !name.is_empty())
         .map(|name| String::from_utf8_lossy(name).into_owned()).collect();
+    // `find` with `-maxdepth 0` names each argument that exists, a link included, and never follows one; `./` keeps a name
+    // from reading as an option. A missing path makes it exit 1.
     for batch in names.chunks(200) {
-        let mut argv = vec!["/bin/sh", "-c", r#"for p do if [ -e "$p" ] || [ -L "$p" ]; then exit 3; fi; done"#, "sh"];
-        argv.extend(batch.iter().map(String::as_str));
+        let relative: Vec<String> = batch.iter().map(|name| format!("./{name}")).collect();
+        let mut argv = vec!["/usr/bin/find"];
+        argv.extend(relative.iter().map(String::as_str));
+        argv.extend(["-maxdepth", "0", "-print0"]);
         let ran = system.guest_program(tree, &argv)?;
-        match ran.code {
-            Some(0) => {}
-            Some(3) => return Err(Failure::new("git.merge_refused", "an added path lands on an untracked or ignored entry")),
-            _ => return Err(failed("the path check", &ran)),
+        if !matches!(ran.code, Some(0 | 1)) && ran.stdout.is_empty() {
+            return Err(failed("the path check", &ran));
+        }
+        if !ran.stdout.is_empty() {
+            return Err(Failure::new("git.merge_refused", "an added path lands on an untracked or ignored entry"));
         }
     }
     Ok(())
@@ -404,6 +409,45 @@ fn patch_id(system: &NodeSystem, tree: &Path, base: &str, candidate: &str) -> Re
         return Err(failed("patch-id", &ran));
     }
     Ok(String::from_utf8_lossy(&ran.stdout).split_whitespace().next().map(str::to_owned))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportInput {
+    worktree: String,
+    at: crate::At,
+    /// The tree or commit to export.
+    tree: String,
+    /// Where `git archive` writes the tar file first.
+    archive: String,
+    /// The folder the tree is extracted into; it must not exist yet.
+    target: String,
+}
+
+/// `git.tree.export`: one tree of a guest repository extracted into a new folder, as the instance's user:
+/// `git archive --format=tar --output=<archive> <tree>`, `mkdir <target>`, `tar -x -f <archive> -C <target>`, then the
+/// archive goes. Nothing streams through the executor. Paths `export-ignore` names are left out, as `git archive` does.
+///
+/// # Errors
+///
+/// The input, instance, user or repository is not what the order names, the target exists, or a call failed.
+pub fn tree_export(system: &NodeSystem, input: &Value) -> Result<Value, Failure> {
+    let input: ExportInput = parse(input)?;
+    let tree = path(&input.worktree, "worktree")?;
+    crate::trustable(Some(&input.at), &tree)?;
+    let oid = commit(&input.tree)?.to_owned();
+    let archive = path(&input.archive, "archive")?.display().to_string();
+    let target = path(&input.target, "target")?.display().to_string();
+    let system = &guest(system, &input.at, &tree)?;
+    crate::identified(system, CODE, &tree, Kind::WorkTree)?;
+    system.bytes(CODE, &tree, &["archive", "--format=tar", &format!("--output={archive}"), &oid])?;
+    let result = (|| {
+        program(system, &tree, &["/usr/bin/mkdir", "--", &target])?;
+        program(system, &tree, &["/usr/bin/tar", "-x", "-f", &archive, "-C", &target])
+    })();
+    let _ = system.guest_program(&tree, &["/usr/bin/rm", "-f", "--", &archive]);
+    result?;
+    Ok(serde_json::json!({"target": target}))
 }
 
 fn guest(system: &NodeSystem, at: &crate::At, tree: &Path) -> Result<NodeSystem, Failure> {

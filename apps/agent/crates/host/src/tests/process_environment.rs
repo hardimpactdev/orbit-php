@@ -86,15 +86,21 @@ fn prune_removes_abandoned_sealed_writer_files_in_both_modes() {
     // The writer can stop after writing just part of the Process marker.
     fs::write(&scratch, "# Orbit Process ").unwrap();
     let update = json!({"process_id": 23, "keep_digest": DIGEST_A});
-    {
-        let writer = fs::File::open(&folder).unwrap();
-        writer.try_lock().unwrap();
+    let inherited_writer = {
+        let mut writer = crate::conditional::Entry::at(
+            fs::File::open(&folder).unwrap(),
+            std::ffi::OsStr::new("entry"),
+        );
+        writer.lock_folder().unwrap();
+        // A fork can retain the writer's open file description after the writer returns.
+        let inherited = writer.folder.try_clone().unwrap();
         assert_eq!(
             process_environment_prune(&fake, &update).unwrap_err().code,
             "file.ensure_failed"
         );
         assert!(scratch.exists());
-    }
+        inherited
+    };
 
     assert_eq!(
         process_environment_prune(&fake, &update).unwrap(),
@@ -103,6 +109,7 @@ fn prune_removes_abandoned_sealed_writer_files_in_both_modes() {
             removed_directory: false,
         }
     );
+    drop(inherited_writer);
     assert!(kept.is_file());
     assert!(!scratch.exists());
 
@@ -176,4 +183,36 @@ fn prune_refuses_unexpected_entries_before_unlinking_any_file() {
             }
         }
     }
+}
+
+#[test]
+fn guarded_file_remove_requires_the_pinned_inode_and_ownership() {
+    let fake = Fake::new();
+    let path = "/unit.service";
+    let dest = fake.path(path);
+    let read = json!({"path": path, "owned_revision": {"type": "file", "line": "X-Owner=23"}});
+    fs::write(&dest, "X-Owner=42\n").unwrap();
+    assert_eq!(
+        file_read(&fake, &read).unwrap_err().code,
+        "owned_revision_conflict"
+    );
+
+    fs::write(&dest, "X-Owner=23\n").unwrap();
+    let revision =
+        serde_json::to_value(file_read(&fake, &read).unwrap()).unwrap()["revision"].clone();
+    let order = json!({"path": path, "state": "absent", "expected_revision": revision});
+    let replacement = fake.path("/replacement");
+    fs::write(&replacement, "X-Owner=23\n").unwrap();
+    fs::rename(replacement, &dest).unwrap();
+    assert_eq!(
+        file_ensure(&fake, &order).unwrap_err().code,
+        "owned_revision_conflict"
+    );
+    assert!(dest.exists());
+
+    let revision =
+        serde_json::to_value(file_read(&fake, &read).unwrap()).unwrap()["revision"].clone();
+    let order = json!({"path": path, "state": "absent", "expected_revision": revision});
+    assert_eq!(file_ensure(&fake, &order).unwrap(), 1);
+    assert_eq!(file_ensure(&fake, &order).unwrap(), 0);
 }

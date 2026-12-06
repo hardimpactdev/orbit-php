@@ -9,8 +9,8 @@ use Carbon\CarbonImmutable;
 use Throwable;
 
 /**
- * How long an open Conn Server run may hold a Node's T3 restart (docs/reference/node-provisioning.md#skip-a-phase-whose-input-did-not-change).
- * The first deferral is stored on the Node, beside its phase digests. The fleet pass reconverges until the deadline, then stops.
+ * The deadline for a container server restart deferred by an open Conn Server run (docs/reference/node-provisioning.md#skip-a-phase-whose-input-did-not-change).
+ * The Node stores the first deferral beside its phase digests. Past the deadline, a fresh deferral ends the current fleet pass for that Node.
  */
 final readonly class NodeConvergeDeferral
 {
@@ -18,7 +18,7 @@ final readonly class NodeConvergeDeferral
     public const int DeadlineSeconds = 3600;
 
     /**
-     * @param  list<string>  $containers  the `t3_restart_deferred` identities of this converge
+     * @param  list<string>  $containers  the `conn_server_restart_deferred` identities of this converge
      */
     public function remember(int $nodeId, array $containers): void
     {
@@ -63,7 +63,7 @@ final readonly class NodeConvergeDeferral
     {
         $names = implode(', ', $containers !== [] ? array_values(array_filter($containers, is_string(...))) : $this->containers($node));
 
-        return 'An open Conn Server run on '.($names !== '' ? $names : 'this Node').' has deferred the Node T3 restart past one hour.';
+        return 'An open Conn Server run on '.($names !== '' ? $names : 'this Node').' has deferred the container server restart past one hour.';
     }
 
     private function since(Node $node): ?CarbonImmutable

@@ -6,6 +6,8 @@
 //! With `at`, the read runs the same calls inside one Incus instance on the Node, as root through `incus exec`, each with the
 //! same limit there too, once `incus query` has read the instance as running ([`crate::at::At::exec`]).
 
+use std::ffi::OsStr;
+use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -226,6 +228,11 @@ pub fn unit_read(system: &impl System, input: &Value) -> Result<String, Failure>
         Some(Value::Bool(true)) => true,
         Some(_) => return Err(invalid("effective: true")),
     };
+    let wait_idle = match input.as_object_mut().and_then(|fields| fields.remove("wait_idle")) {
+        None => false,
+        Some(Value::Bool(true)) if effective && at.is_none() => true,
+        Some(_) => return Err(invalid("wait_idle requires an effective Node service read")),
+    };
     let stability = match input.as_object_mut().and_then(|fields| fields.remove("stability")) {
         None => false,
         Some(Value::Bool(true)) if !runtime => true,
@@ -250,6 +257,12 @@ pub fn unit_read(system: &impl System, input: &Value) -> Result<String, Failure>
         let supported = [".service", ".socket", ".timer"].into_iter().any(|suffix| input.unit.ends_with(suffix));
         if runtime || input.processes || !supported {
             return Err(invalid("effective service, socket or timer read"));
+        }
+        if wait_idle {
+            if !input.unit.ends_with(".service") {
+                return Err(invalid("wait_idle requires an effective Node service read"));
+            }
+            return wait_for_idle(system, input);
         }
         return effective_snapshot(system, at.as_ref(), &input);
     }
@@ -414,6 +427,23 @@ fn active_services_requires_a_complete_loaded_active_service_listing() {
     assert!(parse_active_services(b"app-web.service loaded failed failed Web\n", "app-").is_none());
 }
 
+fn wait_for_idle(system: &impl System, mut input: ReadInput) -> Result<String, Failure> {
+    let deadline = system.now() + Duration::from_millis(input.budget_ms);
+    loop {
+        let left = deadline.saturating_duration_since(system.now());
+        if left.is_zero() {
+            return Err(Failure::new("unit.still_running", "the service has an in-flight invocation"));
+        }
+        input.budget_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX).clamp(1, 2000);
+        let snapshot = effective_snapshot(system, None, &input)?;
+        let value: Value = serde_json::from_str(&snapshot).map_err(|_| invalid("unit snapshot"))?;
+        if value["job"] == "" && matches!(value["active_state"].as_str(), Some("inactive" | "failed")) {
+            return Ok(snapshot);
+        }
+        system.sleep(Duration::from_millis(250).min(left));
+    }
+}
+
 fn effective_snapshot(system: &impl System, at: Option<&At>, input: &ReadInput) -> Result<String, Failure> {
     let code = "unit.read_failed";
     let limit = Duration::from_millis(input.budget_ms);
@@ -461,9 +491,27 @@ fn effective_snapshot(system: &impl System, at: Option<&At>, input: &ReadInput) 
             (None, None) if matches!(property, "Listen" | "Result") => "",
             _ => return Err(failed()),
         };
+        if property == "DropInPaths" {
+            answer.insert("unit_drop_in_paths".to_owned(), unit_drop_in_paths(&input.unit, value).into());
+        }
         answer.insert(key.to_owned(), value.into());
     }
     Ok(Value::Object(answer).to_string())
+}
+
+/// Keep unit, template and prefix drop-ins. Only the type-wide directory applies to every unit of this type.
+fn unit_drop_in_paths(unit: &str, paths: &str) -> String {
+    let Some((_, unit_type)) = unit.rsplit_once('.') else {
+        return paths.to_owned();
+    };
+    let type_dir = format!("{unit_type}.d");
+    paths.split_ascii_whitespace()
+        .filter(|path| {
+            let path = Path::new(path);
+            !path.is_absolute() || path.parent().and_then(Path::file_name) != Some(OsStr::new(&type_dir))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// One fresh read of a unit's runtime properties, including those of a unit systemd no longer loads.

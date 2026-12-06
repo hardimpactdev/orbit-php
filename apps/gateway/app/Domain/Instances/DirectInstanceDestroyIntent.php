@@ -58,6 +58,16 @@ final readonly class DirectInstanceDestroyIntent
         $ids = $this->memberIds($input, $members);
         $databases = $this->databases->snapshot(Instance::query()->with('node')->findOrFail(ValidatedData::integer($input['instance_id'])), $ids);
         [, $attached] = $this->routes($input, $members, $ids);
+        if (isset($input['rust_unregister'])) {
+            if ($attached->isNotEmpty() || $databases['servers'] !== []) {
+                throw InstanceUnregisterCleanup::conflict();
+            }
+            $runtime = ValidatedData::object($input['unregister_runtime']);
+            $logical = [...Arr::except($input, ['unregister_runtime']), 'environment' => 'development',
+                'direct_destroy' => ['node_id' => $input['node_id'], 'runtime' => $runtime, 'routes' => [],
+                    'database' => ['owner_instance_id' => $input['instance_id'], ...$databases]]];
+            return [$logical, $attached];
+        }
         [$beforeSites, $previousRoutes] = $this->routeInputs($attached);
         if ($stored !== null && ($stored->requested_instance_id !== $input['instance_id'] || $stored->inventory_digest !== $input['inventory_digest'])) {
             throw new ResourceOperationException('instance.removal_conflict', 'The admitted removal set changed.', 409);
@@ -124,6 +134,8 @@ final readonly class DirectInstanceDestroyIntent
             'requested_instance_id' => $input['instance_id'], 'requested_name' => $input['name'], 'kind' => $kind,
             'force' => $input['force'], 'inventory_digest' => $input['inventory_digest'], 'total' => count($members),
             'status' => InstanceRemovalStatus::Removing, 'current_step' => InstanceRemovalStep::SourcePreparation,
+            // The member constraint needs the signed checkout evidence before it accepts a missing starting commit.
+            ...($kind === InstanceRemovalKind::Unregister && isset($input['rust_unregister']) ? ['native_intent' => $input] : []),
         ]);
         if ($removal->requested_instance_id !== $input['instance_id'] || $removal->inventory_digest !== $input['inventory_digest'] || $removal->kind !== $kind) {
             throw new ResourceOperationException('instance.removal_conflict', 'The admitted removal set changed.', 409);

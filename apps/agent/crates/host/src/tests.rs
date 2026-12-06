@@ -12,8 +12,8 @@ use super::*;
 mod acl_hard_links;
 mod conditional;
 mod json;
-mod identity_network;
 mod process_environment;
+mod identity_network;
 mod transient;
 
 /// What a command answers: its exit code, `None` for a signal, and its output bytes.
@@ -1567,6 +1567,38 @@ fn guarded_sealed_file_read_checks_owner_type_and_whole_file_size() {
     let mut unsealed = input("/etc/private", uid, 7);
     unsealed.as_object_mut().expect("object").remove("seal_to");
     assert_eq!(file_read(&fake, &unsealed).expect_err("unsealed guard").code, "host.input_invalid");
+}
+
+#[test]
+fn guarded_removal_reads_only_the_owner_marker_and_removes_only_the_observed_link() {
+    let fake = Fake::new();
+    let (uid, gid) = me();
+    let path = "/etc/orbit-schedule-probe.service";
+    let marker = "X-Orbit-Schedule-ID=registered";
+    let bytes = b"[Unit]\nX-Orbit-Schedule-ID=registered\nprivate text\n";
+    fake.write(path, bytes);
+    let read = json!({"path": path, "owner_line": marker});
+    let facts = serde_json::to_value(file_read(&fake, &read).unwrap()).unwrap();
+    assert_eq!(facts["owner_matches"], true);
+    assert_eq!(facts["sha256"], sha256(bytes));
+    assert!(facts.get("content").is_none());
+
+    fake.write(path, b"X-Orbit-Schedule-ID=registered\nX-Orbit-Schedule-ID=foreign\n");
+    let facts = serde_json::to_value(file_read(&fake, &read).unwrap()).unwrap();
+    assert_eq!(facts["owner_matches"], false);
+
+    let link = "/etc/timer-link";
+    std::os::unix::fs::symlink("foreign.service", fake.path(link)).unwrap();
+    let remove = json!({"path": link, "state": "absent", "from_link": {
+        "sha256": sha256(path.as_bytes()), "uid": uid, "gid": gid
+    }});
+    assert!(file_ensure(&fake, &remove).is_err());
+    assert_eq!(fs::read_link(fake.path(link)).unwrap(), std::path::Path::new("foreign.service"));
+    fs::remove_file(fake.path(link)).unwrap();
+    std::os::unix::fs::symlink(path, fake.path(link)).unwrap();
+    assert_eq!(file_ensure(&fake, &remove).unwrap(), 1);
+    assert_eq!(file_ensure(&fake, &remove).unwrap(), 0);
+    assert!(fake.path(path).is_file());
 }
 
 #[test]

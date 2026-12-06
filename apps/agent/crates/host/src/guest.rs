@@ -332,6 +332,11 @@ impl Guest {
         }
     }
 
+    /// The guest's root folder, for read-only walks beneath it.
+    pub(crate) fn root(&self) -> &OwnedFd {
+        &self.root
+    }
+
     /// The folder at `path`, reached from the root with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`: no link on the way and
     /// never above the root, but crossing mounts, so a folder on the guest's own `/tmp` mount is reached too. `None` when missing.
     pub(crate) fn folder_across_mounts(&self, path: &str) -> Result<Option<OwnedFd>, String> {

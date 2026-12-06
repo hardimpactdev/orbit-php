@@ -9,6 +9,9 @@ covers:
 
 `bin/docs-openapi` generates `docs/openapi.json` for the Gateway API (rendered on the [API tab](/api/overview)) and updates the generated API navigation groups in `docs/docs.json`.
 
+`DELETE /api/v1/processes/{process}` returns 202 and an Operation. For an app-dev Node Process, `process.executor_unavailable` (409) means the Gateway recorded no Operation. If a runtime belongs to another owner or the environment directory has an unexpected entry, the Operation reports `process.unit_foreign`, `process.container_foreign`, or `process.env_entry_invalid`. [Process destroy](/cli/process/destroy)
+
+
 ## Commands and outputs
 
 Run the API generators and fixture verification from the repository root:
@@ -21,6 +24,8 @@ composer api-fixtures   # runs bin/api-fixtures --check
 `composer docs-openapi` runs `bin/docs-openapi` directly; `bin/docs-openapi --check` validates without writing. In `apps/web`, `bun run types` (or `bun run check`) regenerates `apps/web/src/api/schema.d.ts` from `docs/openapi.json`.
 
 All generated files stay ignored by Git: `docs/openapi.json`, `docs/docs.json`, `apps/gateway/resources/mcp/tools.json`, and `apps/web/src/api/schema.d.ts`. Both `composer check` (`bin/review-check`) and CI run `bin/build-api` and `bin/api-fixtures --check`.
+
+The [Instance sleep endpoint](/cli/instance/sleep) returns `202` with an Operation after admission. `409 instance.executor_unavailable` means the Gateway could not bind a signed sleep plan for the owning Node.
 
 ## The document each release serves
 
@@ -85,3 +90,5 @@ When a Form Request switches on `$this->route()?->getName()` with a PHP `match` 
 A field that only repeats another for an older client is marked `deprecated: true`: `RealtimeConfig.relay_url` and `ConnManagedRealtime.relay_url` repeat `nats_url` for `conn-server 0.6.6`.
 
 Every Data schema in this set emits a `required` list containing every non-`Optional` constructor property that the Gateway always sends. Closed value sets are declared as JSON Schema `enum`s (`ConnEnvironment.status`, `ConnEnvironment.power_state`, `ConnReservation.state`, `ConnThread.state`, `ConnHeldSession.token_type`, `Operation.status`, `OperationStep.status`, `TaskInsights.period`, and the Conn task, work, and managed schemas). Bare Pusher auth routes (`realtime:auth` and `conn:managed:broadcasting-auth`) document their bare `{auth}` envelope without a `{data, meta}` wrapper. Under the accepted limits, `Operation.input`, `Operation.result`, `Operation.error`, `Operation.assistance`, `ConnProfileSettings.settings`, and `ConnProfileSettings.sections` remain open objects (`additionalProperties: true`); PHP-array fields that can serialize as `[]` when empty (`Operation.input`, `Operation.result`, `Operation.error`, `Operation.assistance`, and `ConnProfileSettings.settings`) use the same object-or-empty-array `oneOf` as `Error.details` (with `null` added for nullable fields), while `ConnProfileSettings.sections` always casts empty arrays to `{}`.
+
+`POST /api/v1/instances/{instance}/unregister` returns HTTP 202 with the full Operation. A route-free checkout requires the Rust worker and all participating executors. The response distinguishes an unavailable executor (`instance.executor_unavailable`, 409), an unverifiable removal (`instance.removal_conflict`, 409), and an unsupported placement (`operation.kind_unavailable`, 503). [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout)

@@ -59,6 +59,8 @@ mod guest_conn_project;
 mod guest_conn_transport;
 mod guest_file_move;
 mod guest_check;
+mod guest_stage;
+pub use guest_stage::{guest_dir_stage, guest_file_write};
 pub use guest_check::{guest_output_read, guest_path_clear, guest_receipt_read};
 mod guest_dotenv_merge;
 mod guest_task;
@@ -73,11 +75,9 @@ mod dotenv;
 mod apt;
 mod conditional;
 mod directory;
+mod leaf_retire;
 mod observe;
 mod private_file;
-mod file_revision;
-// Temporary copy from process.destroy. Use the shared module once #4760 lands.
-mod process_environment;
 mod process_unit;
 mod phpactor_index;
 pub use phpactor_index::{phpactor_index_ensure, PhpactorIndex};
@@ -90,6 +90,8 @@ mod download;
 mod file_version;
 mod executable;
 mod file;
+mod file_revision;
+mod process_environment;
 mod file_stat;
 mod guest_metadata;
 mod guest_directory;
@@ -119,6 +121,7 @@ mod trust;
 mod unit;
 mod unit_active;
 mod unit_failed;
+mod unit_guarded_stop;
 mod unit_once;
 mod unit_executable;
 mod unit_parity;
@@ -138,6 +141,7 @@ mod sql_create;
 mod sql_dump;
 mod sql_load;
 mod sql_read;
+mod sql_write;
 mod sqlite_read;
 mod valkey;
 mod snapshot;
@@ -227,11 +231,11 @@ pub use apt::{apt_apply, apt_candidates_install, apt_index_refresh, apt_manager_
 pub use conditional::{file_create_if_absent, file_delete_if_digest, symlink_publish_if_absent};
 mod directory_publish;
 pub use directory_publish::publish_directory;
+pub use leaf_retire::tls_leaf_retire;
 pub use observe::{platform_read, private_dns_query, symlink_digest_read};
 pub use guest_conn_message::{guest_thread_read, guest_thread_recipient, guest_thread_send};
 pub use guest_conn_project::guest_project_inspect;
 pub use private_file::{authorized_key_ensure, private_file_match, process_container_definition, process_environment_ensure, process_environment_read, sealed_file_ensure};
-pub use process_environment::{process_environment_prune, PrunedEnvironment};
 pub use process_unit::process_unit_converge;
 pub use wireguard::{wireguard_dns_hook_ensure, wireguard_key_read, wireguard_link_read, wireguard_peers_ensure, wireguard_peers_read};
 pub use package::{package_ensure, package_read, PackageRead};
@@ -246,6 +250,7 @@ pub use grafana::grafana_admin_password_rotate;
 pub use probe::{body_output, probe, Probed, MAX_BODY as PROBE_MAX_BODY};
 pub use executable::{executable_inspect, Inspection};
 pub use read::{file_read, Content, Read};
+pub use process_environment::{process_environment_prune, PrunedEnvironment};
 pub use program_version::{php_extensions_read, program_version_read};
 pub use resolved::{link_ensure, query_read as resolved_query_read};
 pub use trust::trust_ensure;
@@ -273,6 +278,7 @@ pub use sql_create::{
 };
 pub use sql_load::{database_dump_load_read, database_dump_load_start};
 pub use sql_read::database_sql_read;
+pub use sql_write::{database_sql_write, database_sql_write_drain};
 pub use sqlite_read::{helper as sqlite_read_helper, SUBCOMMAND as SQLITE_READ_SUBCOMMAND};
 pub use postgres_managed::{postgres_catalog_read, postgres_row_update};
 pub use postgres_removal::{postgres_database_drop, postgres_database_guard, postgres_role_drop, postgres_role_read};
@@ -600,6 +606,33 @@ pub trait System {
         Box::new(orbit_executor_incus::Local::default())
     }
 
+    /// Look up the uid a config validator or file needs.
+    ///
+    /// # Errors
+    ///
+    /// The account does not exist.
+    fn config_user(&self, name: &str) -> Result<u32, String> {
+        self.user(name)
+    }
+
+    /// Look up the gid a config file needs.
+    ///
+    /// # Errors
+    ///
+    /// The group does not exist.
+    fn config_group(&self, name: &str) -> Result<u32, String> {
+        self.group(name)
+    }
+
+    /// Run one service-owned configuration validator within its deadline.
+    ///
+    /// # Errors
+    ///
+    /// The validator refused the configuration or its deadline elapsed.
+    fn run_config_validation(&self, argv: &[String]) -> Result<String, String> {
+        self.run(60, argv)
+    }
+
     /// The host's systemd for the read primitives, through its D-Bus API on the system bus: no `systemctl` process.
     fn unit_bus(&self) -> Box<dyn UnitBus + '_> {
         Box::new(systemd_bus::SystemdBus::default())
@@ -695,6 +728,20 @@ thread_local! {
 impl System for NodeSystem {
     fn root(&self) -> &Path {
         Path::new("/")
+    }
+
+    fn config_user(&self, name: &str) -> Result<u32, String> {
+        account::native_passwd(name).map_err(|error| error.to_string())?
+            .map(|entry| entry.uid).ok_or_else(|| format!("no user {name}"))
+    }
+
+    fn config_group(&self, name: &str) -> Result<u32, String> {
+        account::native_gid(name).map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("no group {name}"))
+    }
+
+    fn run_config_validation(&self, argv: &[String]) -> Result<String, String> {
+        config::run_validator(argv)
     }
 
     fn http_get(&self, url: &str, limit: Duration) -> Option<Result<(u16, Vec<u8>), String>> {
@@ -991,6 +1038,7 @@ pub(crate) fn strings(values: &[&str]) -> Vec<String> {
 
 /// The table that [`features`] answers. A static, so a new feature adds a line here and never lengthens the function.
 static FEATURES: &[(u8, &str, &[&str])] = &[
+    (5, "database.sql.write", &["database.sql.write_receipt"]),
     // `account.ensure` takes `assign` when a uid or gid is omitted, and `state: group` for one standalone group.
     (5, "account.ensure", &["account.ensure_assigned"]),
     (5, "account.ensure", &["account.ensure_guest_member"]),
@@ -1006,7 +1054,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     // `posix.acl.ensure` takes `hard_links: change`: the tree walk changes a plain file of more than one name, as `setfacl -R`.
     (5, "posix.acl.ensure", &["posix.acl.tree_hard_links"]),
     // `config.apply` takes a `sudoers` validator: `visudo -c -f` on the candidate set, before any live write, with no command from the order.
-    (5, "config.apply", &["config.apply_sudoers", "config.caddy_staged_publication", "config.apply_guarded_link"]),
+    (5, "config.apply", &["config.apply_sudoers", "config.caddy_staged_publication", "config.apply_guarded_link", "config.apply_native_reload"]),
     // `systemd.unit.ensure` takes `strict` and its fields `report` and `final_stop`, and an absent `state` with it. A strict
     // order runs the process family's calls, each with its own limit (`strict_parity`), which an executor without it does not.
     (5, "systemd.unit.ensure", &["systemd.unit.strict", "systemd.unit.strict_parity"]),
@@ -1021,7 +1069,8 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "systemd.unit.read", &["systemd.unit.read_stability_at"]),
     (5, "file.download.ensure", &["file.download.ensure_expected_digest"]),
     (5, "systemd.unit.read", &["systemd.unit.read_guest_diagnostics"]),
-    (5, "systemd.unit.read", &["systemd.unit.read_effective"]),
+    (5, "systemd.unit.read", &["systemd.unit.read_effective", "systemd.unit.read_unit_drop_ins"]),
+    (5, "systemd.unit.read", &["systemd.unit.read_effective_timer", "systemd.unit.wait_idle"]),
     (5, "tcp.listen.read", &["tcp.listen.read_at"]),
     (5, "systemd.unit.read", &["systemd.unit.read_guest_runtime"]),
     (5, "systemd.unit.read", &["systemd.unit.read_guest_active_services"]),
@@ -1049,9 +1098,11 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "file.read", &["file.read_guest_prefix"]),
     (5, "file.ensure", &["file.ensure_metadata"]),
     // `file.ensure` takes `expect_absent` for publication and `from_revision` for removal.
-    (5, "file.ensure", &["file.ensure.path_guard"]),
+    (5, "file.ensure", &["file.ensure.path_guard", "file.ensure.absent_link_revision"]),
+    (5, "file.read", &["file.read.owner_line"]),
     // `file.ensure` takes `owner_line`: a live file must hold that line (the order's own marker), a missing one is written.
-    (5, "file.ensure", &["file.ensure.owner_line"]),
+    (5, "file.ensure", &["file.ensure.owner_line", "file.ensure.expected_revision"]),
+    (5, "file.read", &["file.read.owned_revision"]),
     (5, "file.sealed.ensure", &["file.sealed.ensure_numeric_owner"]),
     // `file.sealed.ensure` opens a recipient file in base64 text, as converge writes it, beside the raw 32 bytes.
     (5, "file.sealed.ensure", &["file.sealed.ensure_recipient_base64"]),
@@ -1087,11 +1138,11 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "json.ensure", &["json.ensure_at", "json.ensure_stopped"]),
     // `systemd.unit.ensure` takes `at` with `strict`: the unit inside one running Incus instance, through `incus exec`, with
     // `daemon-reload` there when systemd reports `NeedDaemonReload=yes` for it.
-    (5, "systemd.unit.ensure", &["systemd.unit.ensure_at"]),
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_at", "systemd.unit.ensure_uuid"]),
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_activity_at"]),
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_preserve_enabled"]),
     // `systemd.unit.ensure` takes `reset_failed`: a failed unit is cleared and not started, including one systemd has not loaded.
-    (5, "systemd.unit.ensure", &["systemd.unit.ensure_reset_failed", "systemd.unit.ensure_expected_identity"]),
+    (5, "systemd.unit.ensure", &["systemd.unit.ensure_reset_failed", "systemd.unit.ensure_expected_identity", "systemd.unit.ensure_guarded_stop"]),
     // `systemd.unit.ensure` takes `try_restart` and `from_invocation`: the read immediately before `try-restart` must still be
     // that invocation. The command itself is not conditional on it, and a stopped unit stays stopped.
     (5, "systemd.unit.ensure", &["systemd.unit.ensure_try_restart", "systemd.unit.ensure_try_restart_at"]),

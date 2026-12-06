@@ -2218,6 +2218,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2227,6 +2228,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-tungstenite 0.26.2",
+ "x509-parser",
  "zbus",
  "zeroize",
 ]

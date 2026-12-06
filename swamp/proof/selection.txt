@@ -36,7 +36,7 @@ apps/gateway-rust/src/families/instance_fleet/power.rs instance:sleep instance:w
 apps/gateway-rust/src/families/core_ops/websocket_admission.rs  websocket:app:create websocket:app:destroy websocket:app:rotate websocket:sync
 apps/gateway-rust/src/families/database/import.rs  none: database:import has no runnable fleet cases yet (swamp/proof/database/import.cases.yaml has cases: [])
 apps/gateway-rust/src/families/database/public_create.rs  database:create database:destroy
-apps/gateway-rust/src/families/database/public_sql.rs  database:query database:import
+apps/gateway-rust/src/families/database/public_sql.rs  database:query database:import database:write
 apps/gateway-rust/src/families/core_ops/analytics_update.rs  analytics:update
 apps/agent/crates/docker/src/process*.rs                      analytics:update
 apps/gateway-rust/swamp/release/**                 skip
@@ -47,8 +47,17 @@ swamp/**                                         none: no case yet
 # The firewall commands. Shared code lists every command that uses it.
 swamp/extensions/behaviors/operations/firewall/**          firewall:allow firewall:deny firewall:remove
 swamp/ansible/tasks/firewall*.yml                          firewall:allow firewall:deny firewall:remove
-tools/swamp-proof-guest/vault-facts.php                    vault:setup
+tools/swamp-proof-guest/vault-facts.php                    vault:setup vault:sync vault:destroy
 tools/swamp-proof-guest/vault-seed.mjs                     vault:setup
+# The Vault engine worker and the pinned CLI serve vault:setup, vault:sync and vault:destroy; each command's own lines are in selection.d/.
+apps/gateway-rust/src/families/core_ops/vault_public.rs  vault:setup vault:sync vault:destroy
+apps/gateway-rust/src/families/core_ops/vault_worker.rs  vault:setup vault:sync vault:destroy
+apps/gateway-rust/src/families/core_ops/vault_session.rs vault:setup vault:sync vault:destroy
+apps/gateway-rust/src/families/core_ops/vault_result.rs  vault:setup vault:sync
+swamp/ansible/files/gateway-web/orbit-bw-install         vault:setup vault:sync vault:destroy
+# The case steps and checker of vault:sync that the vault:destroy cases also use.
+swamp/proof/runner/step_ops/vault_sync.py                vault:sync vault:destroy
+tools/swamp-proof-guest/vault-items.py                   vault:sync vault:destroy
 # process:create of a Node Docker Process and a managed systemd environment (slice A2): the tag pull, and the sealed environment
 # the analytics replacement container shares.
 apps/agent/crates/docker/src/process*.rs                   analytics:update process:create process:update

@@ -36,6 +36,8 @@ Managed PostgreSQL creation also needs the database read and create actions and 
 
 Database reads (`database.read`) require `database.sql.read` from the host family. A managed MySQL or PostgreSQL read also needs a Docker family report that supports journaled container inspection. An external database's read runs on the Gateway Node, and a SQLite read runs as the file's owner in a helper process. The read itself runs outside the journal and keeps no answer on the Node. A Node without them answers `database.executor_unavailable`. [Database reads](/reference/executor#database-reads)
 
+SQL writes require the host family to report `database.sql.write` and `database.sql.write_receipt`. Managed writes also need the Docker family's exact-run inspection. The owner-dropped SQLite helper handles writes on the file's Node. An older executor receives no write order. [Database writes](/reference/executor#database-writes)
+
 Managed PostgreSQL create recovery requires both `postgres.role.create_attempt` and `postgres.database.create_attempt` in the Node capability report. The executor checks the attempt and exact ownership before accepting a prior write as part of the current Operation.
 
 A host executor reporting `config.caddy_staged_publication` can validate a staged Caddyfile, promote it under a revision guard, and reload the named service. [Staged Caddy publication](/reference/executor#staged-caddy-publication)
@@ -269,6 +271,8 @@ The observer tails Instance, Process, or Schedule logs only while an active [liv
 The observer fetches `GET /api/v1/agent/log-streams` (up to 16 active streams) on channel join, on `log-streams.changed`, and every 15 seconds while streaming. If the list cannot be fetched for 60 seconds, all active streams end with `list_unavailable`.
 
 Supported sources are `laravel` (`storage/logs/laravel*.log`, rejecting symlinks and root-owned files), `journal` (`journalctl --unit <unit> --output short-iso --utc` for `orbit-process-*` and `orbit-schedule-*` units), and `docker` (containers matching `orbit-process-{id}-{name}` with `orbit.managed=true`). Lines are redacted with the Gateway's secret patterns before transmission and bounded to 8 KiB per line, 256 KiB initial batch, 32 KiB/s per stream, and 256 KiB/s per agent. The same Node redactor also sanitizes signed removal diagnostics before the executor journals them.
+
+The executor on app-dev runs [Instance sleep](/reference/executor#rust-sleep-and-discard) through signed NATS orders. The Gateway can read one order's result through the executor's signed journal read.
 
 ## Commands
 

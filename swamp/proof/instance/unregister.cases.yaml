@@ -3,21 +3,300 @@ chart: instance/unregister
 target: app-dev
 sources: [gateway]
 baseline: [operations]
+rust_families: [instance]
+parallel: 1
+
 uncovered:
-  refused: "Need a container Instance fixture and a host Instance that owns a server database. Refuse each with instance.unregister_container and instance.unregister_owned_database, request none, unchanged Operations, Schedules and Route."
-  main: "Need a registered host checkout Instance fixture with a Process and a Schedule. Unregister it with --yes; the Instance, Process, Schedule, auto-deploy and environment records are gone, the unit and hibernation files are absent, and the checkout folder with its files, Git data and .env is unchanged."
-  route: "Same fixture with a published Route: the site, PHP pool, certificate and private DNS records are gone and other sites on the Node stay."
-  unregistered: "Repeat the command after success; it is refused with http.404 and starts no Operation."
-  failed: "Inject a Process removal failure: the Instance stays removing with a failed removal; a rerun converges and skips the held withdrawal."
+  route: "U1 leaves every routed checkout with the existing Swamp workflow. U2 proves the route shapes when it moves them to Rust."
+
+batches:
+  unregister-capabilities:
+    summary: A timer participant without the host executor family, isolated from the successful timer case.
+    budget_seconds: 1800
+
 cases:
-  - id: invalid-id
+  - id: bare-legacy-mcp
     batch: fresh-fleet
-    covers: []
-    summary: Reject a nonnumeric Instance locally.
+    covers: ["path:main", "path:unregistered"]
+    summary: MCP admits a planted app-dev checkout with real Git metadata and no recorded starting commit. Rust forgets it and keeps its files.
+    setup:
+      # Legacy case input: the Git checkout exists, but its active row has no starting_commit.
+      - unregister_checkout: {name: bare, save: checkout, commitless: true}
+      - events_listen: {}
     act:
-      - cli:
-          run: [instance:unregister, invalid]
-          forms: [json, human]
-          expect: {exit: 1, code: instance.id_invalid, request: none}
+      - mcp:
+          tool: instance-unregister
+          arguments: {instance: "${checkout}", Idempotency-Key: u1-bare}
+          is_error: false
+          save: {operation.id: op}
+          expect:
+            json: [{path: operation.kind, equals: instance.unregister}]
+            operation: [{path: status, equals: succeeded}, {path: result.removed, equals: true}]
     expect:
-      - unchanged: {since: act, what: [operations]}
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${op}"
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+      - unregister_checkout_kept: {path: "${checkout_path}"}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "instance:unregister"}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: "${checkout}"}]}
+
+  - id: populated-checkout
+    batch: fresh-fleet
+    covers: ["path:main", "path:unregistered"]
+    summary: A running unit and an owned Docker ID go with their records. The SQLite database, Git and environment files stay.
+    setup:
+      - unregister_checkout: {name: populated, save: checkout, records: true}
+      - api:
+          method: POST
+          path: processes
+          key: u1-host-process
+          body: {target_type: instance, target_id: "${checkout}", name: runner, runtime: systemd,
+                 command: [/bin/sleep, infinity], start: true, keep_alive: true, restart_policy: always}
+          save: {data.target_id: process}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - api:
+          method: POST
+          path: processes
+          key: u1-docker-process
+          body: {target_type: instance, target_id: "${checkout}", name: keepworker, runtime: docker,
+                 image: "busybox:1.36", command: [sleep, infinity], start: true, environment: {PROOF_KEY: value}}
+          save: {data.target_id: docker_process}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_docker_id: {process: "orbit-process-${docker_process}-keepworker", save: docker_id}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-populated
+          save: {data.id: op}
+          expect:
+            status: 202
+            json: [{path: data.kind, equals: instance.unregister}, {path: data.target_id, equals: "${checkout}"}]
+            operation: [{path: status, equals: succeeded}, {path: result.removed, equals: true}]
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-populated
+          expect: {status: 202, json: [{path: data.id, equals: "${op}"}]}
+      - unregister_refusal: {instance: "${checkout}", key: u1-populated-fresh, status: 404, code: http.404}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${op}"
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: processes, equals: 0}
+            - {path: sqlite, equals: 0}
+            - {path: environment, equals: 0}
+            - {path: attempts, equals: 1}
+      - unregister_process_absent: {unit: "orbit-process-${process}-runner.service", docker: "${docker_id}"}
+      - container_facts: {on: app-dev, name: "orbit-process-${docker_process}-keepworker", expect: [{path: container, equals: absent}]}
+      - unregister_checkout_kept: {path: "${checkout_path}"}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: process.deleted, where: [{path: data.id, equals: "${process}"}]}
+            - {event: process.deleted, where: [{path: data.id, equals: "${docker_process}"}]}
+
+  - id: timer-and-cron
+    batch: fresh-fleet
+    timeout: 600
+    covers: ["path:main", "path:unregistered"]
+    summary: Withdraw a Node timer from its recorded app-prod host and an Instance cron trigger from Swamp. Neither fires after its next due time.
+    setup:
+      - unregister_checkout: {name: scheduled, save: checkout}
+      # Case input: a retained Node timer, installed and fired through the Schedule API.
+      - unregister_timer: {instance: "${checkout}", on: app-prod, save: timer}
+      - api:
+          method: POST
+          path: schedules
+          key: u1-legacy-cron
+          body: {target_type: instance, target_id: "${checkout}", name: keepcron, calendar: "* * * * *",
+                 command: "echo fired >> ${checkout_path}/cron.fires", timeout_seconds: 15}
+          save: {data.input.id: cron}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_cron_fire: {instance: "${checkout}", schedule: "${cron}", path: "${checkout_path}", phase: before}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-scheduled
+          save: {data.id: op}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${op}"
+          expect: [{path: operation.owner, equals: rust}, {path: schedules, equals: 0}]
+      - unregister_timer_check: {schedule: "${timer}"}
+      - unregister_cron_fire: {instance: "${checkout}", schedule: "${cron}", path: "${checkout_path}", phase: after}
+      - unregister_checkout_kept: {path: "${checkout_path}"}
+      - events:
+          has:
+            - {event: schedule.deleted, where: [{path: data.id, equals: "${timer}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: foreign-timer-marker
+    batch: fresh-fleet
+    covers: ["path:refused"]
+    summary: A foreign marker at the exact timer path refuses before admission and preserves the timer.
+    setup:
+      - unregister_checkout: {name: foreign, save: checkout}
+      # Case input: a retained Node timer with a foreign ownership marker.
+      - unregister_timer: {instance: "${checkout}", on: app-prod, save: timer, foreign: true}
+      - events_listen: {}
+    act:
+      - unregister_refusal: {instance: "${checkout}", key: u1-foreign, status: 409, code: instance.removal_conflict}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          expect: [{path: instance, equals: active}, {path: attempts, equals: 0}, {path: removal, equals: null}]
+      - unregister_timer_check: {schedule: "${timer}", digest: "${timer_digest}"}
+      - events:
+          has: []
+          none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}]
+
+  - id: retry-after-partial-cleanup
+    batch: fresh-fleet
+    timeout: 360
+    covers: ["path:failed", "path:main", "path:unregistered"]
+    summary: A Process unit changes during stop. The first Process stays gone and retry uses the same removal with only the unfinished groups.
+    setup:
+      - unregister_checkout: {name: retry, save: checkout}
+      - api:
+          method: POST
+          path: processes
+          key: u1-retry-first
+          body: {target_type: instance, target_id: "${checkout}", name: first, runtime: systemd,
+                 command: [/bin/sleep, infinity], start: true}
+          save: {data.target_id: first}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - api:
+          method: POST
+          path: processes
+          key: u1-retry-second
+          body: {target_type: instance, target_id: "${checkout}", name: second, runtime: systemd,
+                 command: [/bin/sleep, infinity], start: true}
+          save: {data.target_id: second}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_fault: {phase: inject, unit: "orbit-process-${second}-second.service"}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-retry-first-attempt
+          save: {data.id: failed_op}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: instance.removal_incomplete}]}
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${failed_op}"
+          save: {removal: removal}
+          expect: [{path: instance, equals: removing}, {path: removal_status, equals: failed}, {path: "complete[0]", equals: "process-${first}"}]
+      - unregister_fault: {phase: restore, unit: "orbit-process-${second}-second.service"}
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-retry-second-attempt
+          save: {data.id: retry_op}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${retry_op}"
+          expect:
+            - {path: instance, equals: null}
+            - {path: removal, equals: "${removal}"}
+            - {path: operation.removal, equals: "${removal}"}
+            - {path: operation.owner, equals: rust}
+            - {path: "operation.cleanup_groups[0]", equals: "process-${second}"}
+            - {path: attempts, equals: 2}
+      - unregister_checkout_kept: {path: "${checkout_path}"}
+      - events:
+          has:
+            - event: operation.updated
+              where:
+                - {path: channel, equals: "private-operation.${failed_op}"}
+                - {path: data.data.status, equals: failed}
+
+
+  - id: timer-executor-unavailable
+    batch: unregister-capabilities
+    covers: ["path:refused"]
+    summary: A missing host executor on the recorded timer Node refuses before touching the Schedule or recording a removal.
+    setup:
+      - unregister_checkout: {name: unavailable, save: checkout}
+      # Case input: a retained Node timer on a Node whose host executor will be disabled.
+      - unregister_timer: {instance: "${checkout}", on: app-prod, save: timer}
+      - executor_families: {on: app-prod, without: [host]}
+    act:
+      - unregister_refusal: {instance: "${checkout}", key: u1-unavailable, status: 409, code: instance.executor_unavailable}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          expect: [{path: instance, equals: active}, {path: schedules, equals: 1}, {path: attempts, equals: 0}]
+
+  - id: production-and-container-refusals
+    batch: fresh-fleet
+    covers: ["path:refused"]
+    summary: The host executor on app-prod does not make production eligible. The ready container default refuses with its own code.
+    setup:
+      - unregister_checkout: {name: production, save: production, production: true}
+      - api: {method: GET, path: instances, save: {"data[name=default].id": container}, expect: {status: 200}}
+    act:
+      - unregister_refusal: {instance: "${production}", key: u1-production, status: 503, code: operation.kind_unavailable}
+      - unregister_refusal: {instance: "${container}", key: u1-container, status: 409, code: instance.unregister_container}
+    expect:
+      - unregister_facts: {instance: "${production}", expect: [{path: attempts, equals: 0}]}
+      - unregister_facts: {instance: "${container}", expect: [{path: attempts, equals: 0}]}
+
+  - id: process-holds-checkout
+    batch: fresh-fleet
+    covers: ["path:refused"]
+    summary: A Process stop in flight holds the checkout before the unregister can record a removal.
+    setup:
+      - unregister_checkout: {name: busy, save: checkout}
+      - api:
+          method: POST
+          path: processes
+          key: u1-busy-process
+          body: {target_type: instance, target_id: "${checkout}", name: held, runtime: systemd,
+                 command: [/bin/sleep, infinity], start: true}
+          save: {data.target_id: process}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_fault: {phase: hold, unit: "orbit-process-${process}-held.service"}
+    act:
+      - api: {method: POST, path: "processes/${process}/stop", key: u1-busy-stop, expect: {status: 202}}
+      - unregister_refusal: {instance: "${checkout}", key: u1-busy, status: 409, code: operation.target_busy}
+    expect:
+      - unregister_facts: {instance: "${checkout}", expect: [{path: processes, equals: 1}, {path: attempts, equals: 0}]}
+
+  - id: owned-server-database-refusal
+    batch: database
+    covers: ["path:refused"]
+    summary: Unregister refuses an app-dev checkout that owns a real managed server database.
+    setup:
+      - unregister_checkout: {name: database, save: checkout}
+      - api:
+          method: POST
+          path: database-connections
+          key: u1-owned-database
+          body: {slug: u1-owned, server: proof-mysql, instance_id: "${checkout}"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - unregister_refusal: {instance: "${checkout}", key: u1-owned, status: 409, code: instance.unregister_owned_database}
+    expect:
+      - api: {method: GET, path: database-connections/u1-owned, expect: {status: 200}}
+      - unregister_checkout_kept: {path: "${checkout_path}"}

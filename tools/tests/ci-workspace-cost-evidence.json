@@ -27,22 +27,6 @@
         "test_exact_branch_export_and_corrupt_transfer_cleanup": 10.469
       }
     },
-    "swamp/tests/task_instance_check_dependencies_test.py": {
-      "case_seconds": {
-        "test_project_closures_keep_base_source_and_writes_private_between_commands": 13.599,
-        "test_ignored_linked_installations_are_present_and_writable_without_false_base_failures": 10.399,
-        "test_external_dependency_link_refuses_and_cleans_up_without_running_commands": 2.950
-      }
-    },
-    "swamp/tests/task_instance_check_test.py": {
-      "case_seconds": {
-        "test_check_runs_in_the_guest_and_commits_the_exact_candidate": 10.987,
-        "test_only_a_clean_recorded_candidate_makes_no_commit": 15.888,
-        "test_failed_setup_keeps_output_skips_the_check_and_commits_nothing": 5.22,
-        "test_a_moved_branch_refuses_before_any_command_and_leaves_no_scratch": 1.676,
-        "test_check_phases_need_their_check_and_candidate": 0.977
-      }
-    },
     "swamp/tests/task_instance_workspace_base_test.py": {
       "case_seconds": {
         "test_a_copy_behind_main_gets_only_what_it_lacks_as_origin_main": 5.744,
@@ -97,22 +81,6 @@
         "test_a_nested_copy_without_its_inner_machines_is_unchecked": 3.127
       }
     },
-    "swamp/tests/task_instance_workspace_merge_test.py": {
-      "case_seconds": {
-        "test_a_clean_merge_commits_the_uncommitted_work_first_then_merges_the_head": 3.103,
-        "test_a_branch_that_holds_the_head_merges_nothing": 6.103,
-        "test_a_conflict_names_the_paths_and_leaves_the_workspace_exactly_as_it_was": 3.633,
-        "test_a_merge_that_would_overwrite_an_ignored_file_refuses_and_changes_nothing": 1.657,
-        "test_a_main_only_workflow_change_merges_and_is_never_the_copys_own": 3.603,
-        "test_only_a_copy_handoff_check_brings_in_the_base": 1.586
-      }
-    },
-    "swamp/tests/task_instance_check_merge_base_test.py": {
-      "case_seconds": {
-        "test_after_a_merge_of_main_the_deliverable_diff_is_the_subtasks_own": 6.377,
-        "test_a_recheck_whose_head_already_holds_main_compares_with_the_start_plus_that_head": 11.866
-      }
-    },
     "swamp/tests/task_instance_workspace_base_work_test.py": {
       "case_seconds": {
         "test_a_squash_merged_branch_reads_clean": 7.806,
@@ -123,19 +91,6 @@
         "test_an_untracked_file_and_a_stash_stay_dirty": 0.566,
         "test_a_published_commit_counts_and_holds_the_approved_commit": 0.574,
         "test_a_copy_that_changed_nothing_is_empty": 0.799
-      }
-    },
-    "swamp/tests/task_instance_check_receipt_test.py": {
-      "case_seconds": {
-        "test_the_check_keeps_the_part_table_of_its_own_receipt_and_removes_every_receipt": 31.576
-      }
-    },
-    "swamp/tests/task_instance_check_receipt_failure_test.py": {
-      "case_seconds": {
-        "test_a_project_command_that_moves_the_handed_off_work_ends_changed_only_at_the_delivery_gate": 11.252,
-        "test_a_guest_failure_after_the_table_keeps_the_table": 1.840,
-        "test_a_transfer_failure_after_the_guest_succeeded_keeps_the_table": 3.541,
-        "test_a_check_whose_candidate_was_not_pinned_keeps_its_part_table": 0.065
       }
     }
   }

@@ -30,7 +30,7 @@ mod history;
 mod push;
 mod read;
 mod merge;
-pub use merge::{worktree_commit, worktree_merge, Committed, MergeFacts, Merged};
+pub use merge::{tree_export, worktree_commit, worktree_merge, Committed, MergeFacts, Merged};
 mod snapshot;
 pub use snapshot::{worktree_snapshot, Snapshot};
 mod ref_move;

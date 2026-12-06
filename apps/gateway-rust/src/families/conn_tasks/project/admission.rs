@@ -229,19 +229,10 @@ async fn admit(
             json!({}),
         ));
     }
-    if mode == Maintenance::Inspect {
-        // Opening maintenance groups from an inspection comes with slice B; until then nothing is recorded.
-        if open {
-            return Ok(error(
-                StatusCode::CONFLICT,
-                "project.open_unavailable",
-                "An inspection cannot open maintenance groups yet; inspect without open.",
-                json!({}),
-            ));
-        }
-        if !worker_available || orbit_gateway::forge_urls::ForgeUrls::read().is_err() {
-            return Ok(executor_unavailable());
-        }
+    if mode == Maintenance::Inspect
+        && (!worker_available || orbit_gateway::forge_urls::ForgeUrls::read().is_err())
+    {
+        return Ok(executor_unavailable());
     }
     // The Gateway runs an inspection itself; a routine still names the swamp Node.
     let node_sql = if mode == Maintenance::Inspect {

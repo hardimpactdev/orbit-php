@@ -112,7 +112,7 @@ it('keeps the stored output within 16 KiB, the oldest lines giving way and the o
         ->and(mb_check_encoding($output, 'UTF-8'))->toBeTrue();
 });
 
-it('leaves every shape but a single-line baseline to the existing path', function (array $change): void {
+it('leaves every shape but a baseline the executor can run to the existing path', function (array $change): void {
     $intent = ['phase' => 'baseline', 'setup' => [], 'deliverables' => [], 'check_name' => null, 'check_id' => 9, 'command' => 'composer test',
         'node_id' => 1, 'workspace' => ['runtime' => ['project' => 'copies', 'name' => 'copy-1']], ...$change];
 
@@ -121,8 +121,8 @@ it('leaves every shape but a single-line baseline to the existing path', functio
     'handoff' => [['phase' => 'handoff']],
     'setup' => [['setup' => [['name' => 'install', 'command' => 'true', 'timeout_seconds' => 60]]]],
     'deliverables' => [['deliverables' => [['id' => 'a', 'type' => 'command', 'command' => 'true']]]],
-    'multi-line command' => [['command' => "composer test\ncomposer lint"]],
-    'long command' => [['command' => str_repeat('a', 1025)]],
+    'command over 32 KiB' => [['command' => str_repeat('a', 32769)]],
+    'command with a NUL' => [['command' => "composer\0test"]],
 ]);
 
 it('names one private scratch and unit per check, and passes exactly the check environment', function (): void {
