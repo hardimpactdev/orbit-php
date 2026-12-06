@@ -415,6 +415,7 @@ cases:
   - events_listen: {operation_kind: database_user.create}
   act:
   - database_user_case_api: {connection: proof-dbuc-reserved, username: postgres, http: 422, code: database.user_reserved, request: none}
+  - database_user_case_api: {connection: proof-dbuc-reserved, username: invalid-name, http: 422, code: validation.failed, request: none}
   expect:
   - events:
       has: []
@@ -649,7 +650,7 @@ cases:
 - id: idempotency-replay
   batch: fresh-fleet
   covers: []
-  summary: Settle an actual keyed login and replay with the same in-memory credential.
+  summary: Replay a keyed login and refuse a change to the request under the same key.
   setup:
   - api:
       method: POST
@@ -665,6 +666,8 @@ cases:
   act:
   - database_user_case_api: {connection: proof-dbuc-replay, username: proof_user_replay, http: 202, key: proof-dbuc-key, replay: true,
       request: none}
+  - database_user_case_api: {connection: proof-dbuc-replay, username: proof_user_replay, http: 409, key: proof-dbuc-key,
+      read_only: true, code: operation.idempotency_conflict, request: none}
   - mcp_list:
       has:
       - database-user-create

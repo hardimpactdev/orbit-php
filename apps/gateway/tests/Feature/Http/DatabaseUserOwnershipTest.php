@@ -7,6 +7,7 @@ use App\Domain\DatabaseServers\DatabaseStatements;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Swamp\SwampDispatch;
+use App\Models\Activity;
 use App\Models\DatabaseConnection;
 use App\Models\DatabaseExecutionIntent;
 use App\Models\DatabaseServer;
@@ -113,7 +114,8 @@ it('refuses a name that is not a plain identifier before any run', function (str
 it('refuses HTTP user creation without the Rust route before recording anything', function (string $driver) use ($create): void {
     $create($driver, 'reporting')->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
 
-    expect(Operation::query()->count())->toBe(0)
+    expect(Activity::query()->where('command', 'database:user:create')->exists())->toBeFalse()
+        ->and(Operation::query()->count())->toBe(0)
         ->and(DatabaseExecutionIntent::query()->count())->toBe(0)
         ->and(DatabaseUser::query()->where('username', 'reporting')->exists())->toBeFalse();
 })->with(['mysql', 'pgsql']);
@@ -125,6 +127,7 @@ it('refuses MCP user creation without the Rust route before recording anything',
         ]],
     ])->assertOk()->assertJsonPath('result.isError', true);
     expect($reply->getContent())->toContain('database.executor_unavailable')
+        ->and(Activity::query()->where('command', 'database:user:create')->exists())->toBeFalse()
         ->and(Operation::query()->count())->toBe(0)
         ->and(DatabaseExecutionIntent::query()->count())->toBe(0)
         ->and(DatabaseUser::query()->where('username', 'reporting')->exists())->toBeFalse();

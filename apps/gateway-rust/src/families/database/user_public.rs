@@ -67,10 +67,6 @@ async fn public(
             .await;
         }
     };
-    let audit = match CommandAudit::start(COMMAND, &id, peer, &uri, &input.fields).await {
-        Ok(audit) => audit,
-        Err(error) => return activity_http::gateway_response(COMMAND, &id, Err(error)),
-    };
     let answer = prepare(peer, slug, &headers, &input.bytes, &id).await;
     let (status, body, _) = answer.unwrap_or_else(|_| {
         reject(
@@ -79,8 +75,15 @@ async fn public(
             "The gateway could not complete the request.",
         )
     });
-    if audit.finish(None, status.as_u16(), &body).await.is_err() {
-        tracing::error!("Database user Activity completion failed");
+    if status != StatusCode::CONFLICT || body["error"]["code"] != "database.executor_unavailable" {
+        match CommandAudit::start(COMMAND, &id, peer, &uri, &input.fields).await {
+            Ok(audit) => {
+                if audit.finish(None, status.as_u16(), &body).await.is_err() {
+                    tracing::error!("Database user Activity completion failed");
+                }
+            }
+            Err(_) => tracing::error!("Database user Activity creation failed"),
+        }
     }
     activity_http::respond(status, &id, body)
 }

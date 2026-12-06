@@ -50,6 +50,13 @@ function plantLogin(PDO $pdo, string $username, string $password): void {
 
 $input = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
 $mode = $input['mode'];
+if ($mode === 'record-counts') {
+    echo json_encode([
+        'activity' => App\Models\Activity::query()->where('command', 'database:user:create')->count(),
+        'intent' => App\Models\DatabaseExecutionIntent::query()->count(),
+    ], JSON_THROW_ON_ERROR);
+    exit;
+}
 $slug = (string) ($input['connection'] ?? '');
 $username = (string) ($input['username'] ?? '');
 if (($slug !== '' && !preg_match('/\Aproof-dbuc-[a-z0-9-]+\z/D', $slug)) ||
@@ -222,6 +229,8 @@ def user_api(run, args):
     credential = args.get("credential", "current")
     password = candidate_passwords(run).setdefault(credential, secrets.token_urlsafe(27))
     last_id = newest_operation(run) if args.get("request") == "none" else None
+    counts_before = (php_facts(run, {"mode": "record-counts"})
+                     if args.get("code") == "database.executor_unavailable" else None)
     body = {"username": username, "password": password, "read_only": args.get("read_only", False),
             "replication": args.get("replication", False)}
     if args.get("mcp"):
@@ -256,6 +265,8 @@ def user_api(run, args):
         failures.append("idempotency replay did not return the same operation")
     if last_id is not None and newest_operation(run) > last_id:
         failures.append("database-user admission created an unexpected operation")
+    if counts_before is not None and php_facts(run, {"mode": "record-counts"}) != counts_before:
+        failures.append("database-user executor refusal recorded Activity or an execution intent")
     run.user_fixture_last_operation = facts["operation_id"]
     return failures
 
