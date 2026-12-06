@@ -43,7 +43,7 @@ The [create flow](/cli/database/server-create#how-it-works) runs signed orders o
 Orbit creates a MySQL server in four steps:
 
 1. Generates a random root password and stores it encrypted on the server record.
-2. Creates a Docker Node Process named `<slug>` with image `mysql:<tag>`, port published to container port `3306`, and volume `orbit-<slug>-data` at `/var/lib/mysql`.
+2. Creates a Docker Node Process named `<slug>` with the pinned image `mysql@sha256:…`, port published to container port `3306`, and volume `orbit-<slug>-data` at `/var/lib/mysql`.
 3. Starts the container with `MYSQL_ROOT_PASSWORD` delivered in a sealed executor order and waits until MySQL accepts a root login over TCP.
 4. Removes the password variable and recreates the container. The data volume keeps the root password.
 

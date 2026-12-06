@@ -787,10 +787,16 @@ mod tests {
 
     #[test]
     fn failure_does_not_repeat_server_text() {
-        let error = response(&mut b"-ERR sensitive inline credential\r\n".as_slice(), 0)
-            .err()
-            .expect("error");
-        assert_eq!(error.detail, "the guarded Valkey request failed");
+        let reply = response(&mut b"-ERR sensitive inline credential\r\n".as_slice(), 0)
+            .expect("typed command error");
+        assert!(matches!(reply, super::Resp::CommandError));
+        for error in [
+            reply.text().expect_err("command error has no text"),
+            reply.ok().expect_err("command failed"),
+        ] {
+            assert_eq!(error.code, "valkey.request_failed");
+            assert_eq!(error.detail, "the guarded Valkey request failed");
+        }
         assert!(response(&mut b"$65536\r\n".as_slice(), 0).is_err());
     }
 
