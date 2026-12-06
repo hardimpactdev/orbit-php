@@ -6,7 +6,7 @@ use App\Domain\Executor\ExecutorOrderBroadcast;
 use App\Domain\Instances\InstanceContainer;
 use App\Domain\Instances\InstanceLifecycleContribution;
 use App\Domain\Instances\Power\ExecutorWake;
-use App\Domain\Instances\Power\InstanceSleep;
+use Tests\Support\InstanceSleepFixture;
 use App\Domain\Instances\Power\InstanceWake;
 use App\Domain\Operations\OperationStatus;
 use App\Jobs\Operations\CompleteExecutorWake;
@@ -186,8 +186,7 @@ it('does not inherit the multi-second SQLite busy timeout for a visitor', functi
 it('keeps the visitor bound for a signed freeze after the signed settings went off', function (): void {
     $instance = executorWakeInstance();
     config(['orbit.executor.power_enabled' => true, 'orbit.executor.wake_enabled' => false]);
-    $sleep = app(InstanceSleep::class)->start($instance, 'cli', null);
-    $sleep->update(['status' => OperationStatus::Succeeded, 'lock_key' => null, 'result' => ['sleep' => 'frozen']]);
+    InstanceSleepFixture::historical($instance, signed: true);
     config(['orbit.executor.power_enabled' => false, 'orbit.executor.visit_wait_seconds' => 0.1]);
     $writer = new PDO('sqlite:'.$this->database);
     $writer->exec('BEGIN IMMEDIATE');

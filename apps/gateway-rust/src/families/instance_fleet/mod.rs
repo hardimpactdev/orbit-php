@@ -10,7 +10,7 @@ mod instance_readiness;
 pub(crate) mod instance_sync_environment;
 mod node_steps;
 pub(crate) mod peer_dns;
-mod power;
+pub(super) mod power;
 mod power_bus;
 pub(crate) mod reboot;
 mod register;

@@ -103,7 +103,7 @@
         dest: "{{ orbit_run }}/roles-result.json"
         content: >-
           {{ {'browser_trust': instance_browser_trust | default([]),
-              't3_restart_deferred': instance_t3_restart_deferred | default([])} | to_json }}
+              'conn_server_restart_deferred': instance_conn_server_restart_deferred | default([])} | to_json }}
         mode: "0600"
       delegate_to: localhost
       become: false

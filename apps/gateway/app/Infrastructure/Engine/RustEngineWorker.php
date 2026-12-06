@@ -31,6 +31,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 /** The PHP durable consumer acknowledges a Rust-owned delivery only after the worker commits it. */
@@ -52,6 +53,7 @@ final readonly class RustEngineWorker
             || (self::owns($operation) && in_array($operation->kind, [
                 'firewall.allow', 'firewall.deny', 'firewall.remove',
                 'route.create', 'route.update', 'route.destroy', 'route.caddy_converge', 'route.target_set',
+                'analytics.disable',
             ], true)));
     }
 
@@ -280,6 +282,35 @@ final readonly class RustEngineWorker
             ->post('http://127.0.0.1/engine/receipt', ['node' => $step->node_id, 'line' => $line])->status() !== 204) {
             throw new RuntimeException('engine.rust_delivery_unconfirmed');
         }
+    }
+
+    /**
+     * Admits the scheduler's Vault sync on the worker, through the same credential admission as the public route: the worker builds
+     * the catalogue and seals it. Returns the HTTP status, and the error code and reason of a refusal; status 0 when the worker
+     * cannot be reached.
+     *
+     * @return array{status: int, id: int|null, code: string|null, reason: string|null}
+     */
+    public function admitScheduledVaultSync(int $gateway): array
+    {
+        $socket = config()->string('orbit.rust_engine_socket');
+        if ($socket === '') {
+            return ['status' => 0, 'id' => null, 'code' => null, 'reason' => null];
+        }
+        try {
+            $reply = $this->client($socket)->timeout(10)->post('http://127.0.0.1/engine/credential-admission', [
+                'request_id' => (string) Str::uuid(), 'caller' => $gateway, 'replay' => null,
+                'operation' => ['kind' => 'vault', 'input' => ['action' => 'sync', 'scheduled' => true]],
+            ]);
+        } catch (ConnectionException) {
+            return ['status' => 0, 'id' => null, 'code' => null, 'reason' => null];
+        }
+        $id = $reply->json('data.id');
+        $code = $reply->json('error.code');
+        $reason = $reply->json('error.details.reason');
+
+        return ['status' => $reply->status(), 'id' => is_int($id) ? $id : null,
+            'code' => is_string($code) ? $code : null, 'reason' => is_string($reason) ? $reason : null];
     }
 
     private function client(string $socket): PendingRequest

@@ -169,9 +169,3 @@ Deno.test({ name: "seed copy: the copies of two targets overlap; they run after 
     before(run.calls, "Read its Incus certificate", "Copy the seed");
     before(run.calls, "Copy the seed", "Check the holder");
 } });
-
-Deno.test({ name: "task-check-ci: a tick without a pending check runs only its collect step", ignore: !binary, async fn() {
-    await pinned();
-    const run = await renderedRun("workflow-task-check-ci.yaml", {});
-    assertEquals([run.status, ran(run.calls)], ["succeeded", ["collect"]], run.stderr);
-} });

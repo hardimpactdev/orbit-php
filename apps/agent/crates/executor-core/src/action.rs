@@ -293,6 +293,8 @@ actions! {
     DotenvGuestMerge = "dotenv.guest.merge", Host, Node, fenced;
     /// Inspect a named executable using fixed version and self-update help probes.
     ExecutableInspect = "executable.inspect", Host, Node, read_only;
+    /// Read one published order from this Node's executor journal without taking its target lock.
+    ExecutorJournalRead = "executor.journal.read", Host, Node, read_only;
     /// Publish one file at a vacant name. Its target is the Node.
     FileCreateIfAbsent = "file.create_if_absent", Host, Node, fenced;
     /// Delete one plain file matching a digest. Its target is the Node.
@@ -358,6 +360,9 @@ actions! {
     GitRefEnsure = "git.ref.ensure", Git, Node, fenced;
     /// Fast-forward one remote Git branch under an expected-head lease.
     GitRefPush = "git.ref.push", Git, Node, fenced;
+    /// Extract one tree of a guest repository into a new folder as the instance's non-root user: `git archive --output`, then
+    /// `tar -x`, with nothing streamed through the executor. Its target is the Node.
+    GitTreeExport = "git.tree.export", Git, Node, fenced;
     /// Read bounded pages of the original directory path bytes of one Git commit.
     GitTreeRead = "git.tree.read", Git, Node, read_only;
     /// Read the HEAD, branch and change counts of one work tree (ADR 0271 N3). Read-only. Its target is the Node.
@@ -368,6 +373,12 @@ actions! {
     /// Rotate one Grafana administrator password on this machine over loopback, both generations sealed to its recipient key:
     /// a change only after a definite refusal of the pending one, then a confirming login. Its target is the Node.
     GrafanaAdminPasswordRotate = "grafana.admin_password.rotate", Host, Node, fenced, at_most_once;
+    /// Stage one folder of a task check inside a verified guest as the check's account: a reflink copy of a base, the copy's
+    /// installed dependency closure and an overlay. Its target is the Node.
+    GuestDirStage = "guest.dir.stage", Host, Node, fenced;
+    /// Write one file of a task check from a content-store blob inside a verified guest as the check's account, with `dd`.
+    /// Its target is the Node.
+    GuestFileWrite = "guest.file.write", Host, Node, fenced;
     /// Read the redacted tail of one task check command's output file, owned by the check's guest account. Its target is the
     /// Node.
     GuestOutputRead = "guest.output.read", Host, Node, read_only;
@@ -634,6 +645,8 @@ actions! {
     TcpSendQueueRead = "tcp.send_queue.read", Host, Node, read_only;
     /// Make a Route leaf's key once and answer a certificate request for it (ADR 0271). Its target is the Node.
     TlsEnsureCsr = "tls.ensure_csr", Route, Node, fenced;
+    /// Retire an owned TLS leaf scope after its guarded configuration has been withdrawn.
+    TlsLeafRetire = "tls.leaf.retire", Host, Node, fenced;
     /// Converge one ufw rule to its desired state (ADR 0271). Its target is the Node itself, so the Node's firewall
     /// changes run one at a time.
     UfwEnsureRule = "ufw.ensure_rule", Firewall, Node, fenced;

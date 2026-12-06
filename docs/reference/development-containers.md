@@ -451,7 +451,7 @@ A task copy runs Orbit's turns, and its user may also run turns of their own in 
 
 Each is named by identity only, the way the next turn's settle names the run it stops: its T3 thread and the run it recorded. A turn cut before it recorded its run names none, because no identity ties a run in the copy to it. The Conn Server keeps no message ID of Orbit's: `thread send` takes none and makes its own, so a message cannot name the turn either. The list holds no time and is sorted. It changes only when a turn ends that way or a later turn settles it.
 
-The converge's T3 restart ignores an open run only when its thread and run ID are on that list ([Skip a phase whose input did not change](/reference/node-provisioning#skip-a-phase-whose-input-did-not-change)). A run with the same text, or with a new ID on the same thread, is not the turn's run, and it defers.
+The converge's Conn Server restart ignores an open run only when its thread and run ID are on that list ([Skip a phase whose input did not change](/reference/node-provisioning#skip-a-phase-whose-input-did-not-change)). A run with the same text, or with a new ID on the same thread, is not the turn's run, and it defers.
 
 ### Turn model and effort
 
@@ -567,7 +567,7 @@ Container Schedule mutations require a running guest and return `schedule.target
 
 Container checkout waits for the guest to accept a command before it touches the workspace. A guest that stays unavailable fails with `instance.container_checkout_not_ready`. Checkout attempts to remove the staged bundle only after the guest accepts commands, and gives that cleanup 10 seconds before terminating it.
 
-Idle development containers sleep by freezing and reclaiming memory to swap (via either the [Rust executor](/reference/executor#rust-sleep-and-discard) when signed power is enabled or the [Python power helper](/reference/prepared-restore)).
+Idle development containers sleep through the [Rust executor](/reference/executor#rust-sleep-and-discard). It freezes the guest and reclaims memory to swap. The same signed plan serves manual sleep and Conn's restoration of a cancelled launch.
 
 ### The Node resumes a frozen container
 

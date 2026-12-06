@@ -49,7 +49,7 @@ cases:
       save: {data.target_id: pid}
   - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-unit-running.service',
       expect: [{path: state, equals: active}]}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
@@ -132,7 +132,7 @@ cases:
       save: {data.target_id: pid}
   - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-unit-stopped.service',
       expect: [{path: state, equals: inactive}]}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
@@ -223,7 +223,7 @@ cases:
   - {process_unit_start_fault: {'on': app-dev, process: '${pid}', name: proof-unit-failed, action: clear}}
   - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-unit-failed.service',
       expect: [{path: state, equals: failed}]}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
@@ -321,7 +321,7 @@ cases:
       expect:
       - {path: volumes, equals: [proof-process-data]}
       save: {id: original}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
@@ -408,7 +408,7 @@ cases:
       expect:
       - {path: volumes, equals: [proof-process-data]}
       save: {id: original}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - mcp:
@@ -491,7 +491,7 @@ cases:
       key: proof-destroy-other-process
       save: {data.target_id: sibling}
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
@@ -589,7 +589,7 @@ cases:
         {path: other, equals: 0}]}
   - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-docker-historical-env',
       save: {id: original}}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
@@ -663,7 +663,7 @@ cases:
   - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 0},
         {path: other, equals: 1}]}
   - path_facts: {'on': app-dev, path: /etc/hostname, save: {fingerprint: outside_env}}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - api:
       method: DELETE
@@ -730,7 +730,7 @@ cases:
   - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-digest-directory, kind: digest-directory}}
   - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 0},
         {path: other, equals: 1}]}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - api:
       method: DELETE
@@ -789,7 +789,7 @@ cases:
   - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-unexpected-name, kind: unexpected-file}}
   - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 0},
         {path: other, equals: 1}]}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   stages:
   - act:
     - api:
@@ -909,7 +909,7 @@ cases:
         {path: state, equals: active}]}
   - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-retired', expect: [{path: state,
           equals: running}]}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
@@ -1272,7 +1272,7 @@ cases:
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       save: {data.target_id: pid}
   - {unit_plant: {'on': app-dev, unit: 'orbit-process-${pid}-proof-foreign.service', kind: strip_marker}}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - api:
       method: DELETE
@@ -1339,7 +1339,7 @@ cases:
       save: {data.target_id: pid}
   - {container_plant: {'on': app-dev, name: 'orbit-process-${pid}-proof-replaced', kind: foreign}}
   - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-replaced', save: {id: outside_id}}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - api:
       method: DELETE
@@ -1399,7 +1399,7 @@ cases:
   - {service: {'on': app-dev, name: 'orbit-process-${pid}-proof-partial.service', state: stop}}
   - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 2},
         {path: other, equals: 0}]}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - api:
@@ -1482,7 +1482,7 @@ cases:
       save: {data.target_id: pid}
   - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-cancel, kind: historic-digest}}
   - {process_stop_hold: {'on': app-dev, process: '${pid}', name: proof-cancel, action: install}}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   act:
   - api:
       method: DELETE
@@ -1548,7 +1548,7 @@ cases:
       key: prep-destroy-replay-0
       expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       save: {data.target_id: pid}
-  - {events_listen: {follow: process.destroy}}
+  - {events_listen: {operation_kind: process.destroy}}
   - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
   - {process_unread_reply: {'on': app-dev, process: '${pid}', name: proof-destroy-replay, method: DELETE, key: prep-drop-destroy}}
   - process_destroy_facts: {process: '${pid}', expect: [{path: operations, equals: 1}], save: {operation_id: original_operation}}

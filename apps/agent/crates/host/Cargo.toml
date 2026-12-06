@@ -19,13 +19,15 @@ orbit-executor-incus = { path = "../incus" }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 libc = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+x509-parser = { version = "0.18", features = ["verify-aws"] }
 rustix = { version = "1", features = ["fs", "process", "system", "thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "time"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
 tokio-postgres = { version = "0.7.15", default-features = false }
 # database.create: one sqlx code path for PostgreSQL and MySQL, rustls (ring) for MySQL's first caching_sha2 login.
@@ -38,6 +40,8 @@ crypto_box = { version = "0.9", default-features = false, features = ["seal", "s
 # Signs a Gateway-shaped order for the json.ensure wire test.
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 # Raises the open-file limit for the large-tree test.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+x509-parser = { version = "0.18", features = ["verify-aws"] }
 rustix = { version = "1", features = ["fs", "process", "system", "thread"] }
 
 [lints]

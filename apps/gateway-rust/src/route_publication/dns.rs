@@ -300,6 +300,7 @@ pub(crate) async fn read_contributions() -> laravel::Result<Vec<Hostname>> {
 }
 
 /// A site from the caller's stored or prospective Route publication.
+#[derive(Clone, Copy)]
 pub struct Site<'a> {
     pub domain: &'a str,
     pub node: i64,
@@ -358,6 +359,15 @@ pub async fn capture(
     tx: &mut AnyTransaction<'_>,
     sites: &[Site<'_>],
     contributions: &[Hostname],
+) -> laravel::Result<Publication> {
+    capture_excluding(tx, sites, contributions, &BTreeSet::new()).await
+}
+
+pub(crate) async fn capture_excluding(
+    tx: &mut AnyTransaction<'_>,
+    sites: &[Site<'_>],
+    contributions: &[Hostname],
+    excluded: &BTreeSet<&str>,
 ) -> laravel::Result<Publication> {
     let nodes = tx
         .query(
@@ -442,7 +452,9 @@ pub async fn capture(
         };
         let mut current: Vec<_> = tld.into_iter().collect();
         let mut retired = Vec::new();
-        for name in names.iter().filter(|name| name.cluster_id == cluster.id) {
+        for name in names.iter().filter(|name| {
+            name.cluster_id == cluster.id && !excluded.contains(name.domain.as_str())
+        }) {
             if name.kind == "custom_proxy" {
                 retired.push(normalize(&name.domain));
             } else {
@@ -452,7 +464,9 @@ pub async fn capture(
         current.extend(
             candidates
                 .iter()
-                .filter(|name| name.cluster_id == cluster.id)
+                .filter(|name| {
+                    name.cluster_id == cluster.id && !excluded.contains(name.domain.as_str())
+                })
                 .map(|name| normalize(&name.domain)),
         );
         retired.retain(|name| !current.contains(name));

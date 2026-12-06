@@ -231,7 +231,11 @@ VAULT_NAMES = tuple(f'vault_{key}' for key in ('url', 'client_id', 'client_secre
 def bound_names(steps, extra):
     """Names the listener steps bind, plus the names the case brings."""
     names = set(extra)
+    definitions = registry.table()
     for step in steps:
+        definition = definitions.get(step.name)
+        if definition is not None and definition.binds is not None:
+            names.update(definition.binds(step.args))
         if step.name == 'node_fixture':
             names.update(f"{step.args['as']}.{part}" for part in ('id', 'name', 'cluster_name', 'tld'))
         saved = step.args.get('save')
@@ -257,6 +261,10 @@ def bound_names(steps, extra):
             names.add('project')
         if step.name == 'detect_facts':
             names.update((step.args.get('save') or {}).values())
+        if step.name == 'detect_plant' and isinstance(step.args.get('group'), dict) and not step.args['group'].get('clear'):
+            names.add('batch_key')
+            if step.args['group'].get('as'):
+                names.update((step.args['group']['as'], step.args['group']['as'] + '_ids'))
         if step.name == 'analytics_fixture':
             names.update(('plausible', 'analytics_node', 'analytics_health'))
         if step.name == 'vault_credentials':

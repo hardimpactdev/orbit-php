@@ -21,6 +21,7 @@ use Illuminate\Support\Carbon;
  * @property string $inventory_digest
  * @property array<string,mixed>|null $native_sources
  * @property array<string,mixed>|null $native_intent
+ * @property array<string,mixed>|null $unregister_progress
  * @property int $total
  * @property InstanceRemovalStatus $status
  * @property InstanceRemovalStep|null $current_step
@@ -60,6 +61,7 @@ final class InstanceRemoval extends Model
         'inventory_digest',
         'total',
         'native_intent',
+        'unregister_progress',
         'native_sources',
         'status',
         'current_step',
@@ -84,6 +86,7 @@ final class InstanceRemoval extends Model
             'force' => 'boolean',
             'kind' => InstanceRemovalKind::class,
             'native_intent' => 'array',
+            'unregister_progress' => 'array',
             'native_sources' => 'array',
             'status' => InstanceRemovalStatus::class,
             'current_step' => InstanceRemovalStep::class,

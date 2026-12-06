@@ -106,6 +106,9 @@ final readonly class RouteRustFamily
         'POST' => [
             'analytics:update' => ['analytics', 'analytics.update'],
         ],
+        'DELETE' => [
+            'instance:analytics:disable' => ['analytics', 'analytics.disable'],
+        ],
     ];
 
     private const array METRICS_OPERATIONS = [

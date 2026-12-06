@@ -238,6 +238,14 @@ impl DependencyProject {
     }
 }
 
+/// The checked-in policy entry of `project_id`, as written.
+pub(crate) fn policy_entry(project_id: i64) -> Option<serde_json::Value> {
+    let entries: Vec<serde_json::Value> = serde_json::from_str(POLICY).ok()?;
+    entries
+        .into_iter()
+        .find(|entry| entry["projectId"].as_i64() == Some(project_id))
+}
+
 /// `configuredProject`: the checked-in policy of the admitted Project, when its repository, branch and check still match.
 pub(crate) fn configured_project(
     project_id: i64,

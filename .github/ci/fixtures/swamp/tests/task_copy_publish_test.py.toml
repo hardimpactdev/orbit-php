@@ -3,7 +3,6 @@ cases = [
   "test_a_publication_export_refuses_missing_or_unrelated_start_commit",
   "test_an_empty_publication_exports_the_environment_and_proposed_body_without_a_bundle",
   "test_a_publication_export_refuses_a_copy_without_a_regular_environment_file",
-  "test_the_candidate_holds_no_environment_file_that_the_create_excluded",
   "test_the_native_end_check_runs_after_a_copy_success",
   "test_the_export_names_the_task_branch_proposed_body_and_its_worker_path",
   "test_the_environment_file_never_leaves_a_copy_in_any_commit_of_the_range",
@@ -41,8 +40,6 @@ inputs = [
   "swamp/extensions/behaviors/operations/task-repository/**",
   "swamp/tests/fixtures/task-instance-workspace.json",
   "swamp/tests/_support/task_instance_workspace.py",
-  "swamp/workflows/workflow-operation-task-check.yaml",
   "swamp/workflows/workflow-operation-task-publish.yaml",
-  "swamp/workflows/workflow-task-instance-check.yaml",
   "swamp/workflows/workflow-task-instance-workspace.yaml",
 ]

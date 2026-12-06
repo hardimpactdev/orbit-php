@@ -3,9 +3,8 @@ name: '@nckrtl/task-repository-scripts'
 version: 2026.11.19.1
 visibility: private
 license: MIT
-description: Public Tasks repository metadata, native check/publication argv
+description: Public Tasks repository metadata, native publication argv
   and result shaping; ships no scripts.
 behaviors:
 - operations/task-repository/assets.ts
 - operations/task-repository/publication.ts
-- operations/task-repository/check.ts

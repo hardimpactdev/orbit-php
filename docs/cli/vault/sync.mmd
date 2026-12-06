@@ -1,108 +1,70 @@
 sequenceDiagram
-  %% Target design: ADR 0244 task, DECISIONS R2-R4, swamp-vault-design (Vaultwarden = human copy). docs/reference/vaultwarden.md#sync.
-  %% Tightened: flow-tighten 2026-11-02, rule 22 (direct pinned CLI primitives, private environment and stdin; no shipped scripts).
+  %% Target design: ADR 0244 task, DECISIONS R2-R4 (Vaultwarden = human copy). docs/reference/vaultwarden.md#sync.
+  %% Engine flow (phase 1): the Gateway's own Rust engine worker runs the sync with the pinned Bitwarden CLI (plan vault.sync.r1); no executor order and no Node target. Without the CLI or the plan, 409 vault.worker_unavailable before anything is recorded. No Swamp path.
   %% status: draft
   %% command: vault:sync
   %% kind: vault.sync
   autonumber
   %% lane CLI icon=terminal pill=caller tone=gray
-  %% lane GW icon=gateway pill=intent tone=blue
-  %% lane SW icon=workflow pill=executes tone=green
+  %% lane GW icon=gateway pill=executes tone=blue
   %% lane VW icon=server pill=target tone=purple
   participant CLI as CLI / MCP<br/>orbit · MCP tools
-  participant GW as Gateway<br/>Laravel API
-  participant SW as Swamp<br/>serve on Node 209
+  participant GW as Gateway<br/>Rust engine worker
   participant VW as Vaultwarden<br/>vault.orbit Route
   CLI->>GW: vault:sync
   %%> Command:
   %%> - `orbit vault:sync`
-  %%> - syntax: `[--idempotency-key=KEY] [--json]`
+  %%> - syntax: `[--confirm-deletes] [--idempotency-key=KEY] [--json]`
   %%> When:
-  %%> - the Gateway admits the same sync itself when a database credential changes, and once an hour to repair drift
-  %%> - run the command to see the result at once
-  %%> Not included:
-  %%> - no per-minute poll; nothing runs while nothing changed, except the hourly check
-  Note over GW: Build the wanted items<br/>task #5168 · items to vault
+  %%> - the Gateway's scheduler admits the same sync itself, over the worker's admission socket, when a credential changed and once an hour
+  %%> - run the command to see the result at once; the MCP tool `vault-sync` sends the same request
+  Note over GW: Check, build the items<br/>task #5168 · sealed snapshot
   %%> Requirements:
-  %%> - the `vault` extension is on and Vaultwarden is set up, else `vault.not_configured`
-  %%> - no other setup, sync or teardown runs; a busy sync waits briefly, then returns `vault.sync_busy`
+  %%> - the `vault` extension is on (`extension.disabled`) and Vaultwarden is set up (`vault.not_configured`)
+  %%> - one active Gateway Node (`vault.gateway_missing`)
+  %%> - the engine worker advertises `vault.sync.r1` and runs the pinned CLI; otherwise `vault.worker_unavailable` (409, `details.reason`) before anything is recorded; a scheduled run records the reason once in the last error instead
+  %%> - no other setup, sync or teardown runs (`vault.sync_busy`)
   %%> What it does:
-  %%> - builds one Database item per MySQL and PostgreSQL connection and Database user with a stored password; others are listed as skipped
-  %%> - pushes the wanted items and the account secrets to the Swamp vault as `vault-sync-5168` after commit (R3)
-  %%> Result:
-  %%> - task #5168 recorded with the publishing ledger as input
-  GW->>SW: Start run, full intent<br/>operation-vault-sync
-  %%> What it does:
-  %%> - starts one Swamp run on serve (Node 209); no Node is a target
-  %%> Inputs:
-  %%> - the setup, the ledger of published item IDs and sources, and the vault key names; never a password
+  %%> - builds one Database item per MySQL and PostgreSQL connection and Database user with a stored password, each marked with its source and this installation
+  %%> - seals the stored setup, the wanted items and the ledger in a snapshot encrypted with the application key; the Operation keeps sources and keyed fingerprints only
   GW-->>CLI: 202 Accepted<br/>task #5168
   %%> What you get:
-  %%> - the task number, at once
+  %%> - the task, at once
   %%> Next:
-  %%> - the CLI follows the task with `operation:show`, then prints `vault:status`
-  %% Worker-side actions use the pinned official CLI directly. No scripts are shipped or copied.
-  Note over SW: Prepare public data
+  %%> - the CLI follows the task with `operation:show`
+  GW->>VW: Log in, read items<br/>pinned CLI
+  %%> How:
+  %%> - logs in as the stored device, reads the organization's live and trashed items once
+  %%> - settles any write an earlier delivery sent without a reply, from this read only; it never sends one again
+  Note over GW: Decide per source
+  %%> What it decides:
+  %%> - create a missing item, rewrite a changed or hand-edited one, adopt this installation's one marked item in Orbit's collection
+  %%> - trash the item of a source whose record is gone; keep the item of an incomplete source; replace an item a person trashed
+  %%> - skip a source whose item is also in another collection (`vault.item_shared`) or is ambiguous (`vault.effect_ambiguous`); the others go on
+  %%> - more than 5 removals that are also more than half the ledger: the removals are held (`vault.mass_delete_held`) and the other sources go on; a sync with `confirm_deletes` removes them
+  loop each source with a write, one at a time
+    GW->>VW: Create, rewrite or trash<br/>journalled first
+    %%> What it does:
+    %%> - journals the claim for the source, sends the item over stdin, and confirms it from the reply
+    %%> - a large sync hands the rest to the next delivery
+  end
+  GW->>VW: Read the collection again
   %%> What it does:
-  %%> - compares the frozen public and private configuration, then stores credentials as native sensitive fields
-  Note over SW: workspace
-  Note over SW: Prepare session file
-  SW->>VW: configure
-  SW->>VW: login
-  SW->>VW: unlock
-  Note over SW: Resolve the session
-  %%> What it does:
-  %%> - shapes private CLI data; credentials stay in native vault storage and cipher stdin stays in the 0700 scratch directory
-  SW->>VW: sync
-  SW->>VW: Read private inventory
-  Note over SW: inventory
-  SW->>VW: Read private trash
-  Note over SW: trash
-  Note over SW: plan
-  SW->>VW: delete
-  %%> For each:
-  %%> - one action per admitted cipher; native receipts preserve completed work on resume
-  Note over SW: encode
-  %%> What it does:
-  %%> - shapes private CLI data; credentials stay in native vault storage and cipher stdin stays in the 0700 scratch directory
-  %%> For each:
-  %%> - one action per admitted cipher; native receipts preserve completed work on resume
-  SW->>VW: Apply cipher
-  %%> For each:
-  %%> - one action per admitted cipher; native receipts preserve completed work on resume
-  Note over SW: write
-  %%> For each:
-  %%> - one action per admitted cipher; native receipts preserve completed work on resume
-  SW->>VW: logout
-  Note over SW: remove-cache
-  Note over SW: result
-  Note over SW: Confirm the sync
-  %% Each command step runs one pinned CLI command. Typed shapers expose only bounded public metadata.
-  alt every change made
-    VW-->>SW: items match
-    %%> Returns:
-    %%> - each item's ID and source
-    SW-->>GW: Run succeeded<br/>terminal event · item IDs
-    %%> How the Gateway learns it:
-    %%> - its shared run reader sees the terminal event; Swamp never calls the Gateway
-    Note over GW: Update the ledger<br/>last_synced_at · task done
+  %%> - settles every write still open, and takes each item's ID and revision for the ledger from this read
+  %%> - checks every wanted item against its confirmed write and its content
+  alt every source settled
+    VW-->>GW: items match
+    Note over GW: Store the ledger<br/>synced · verified
     %%> Result:
-    %%> - the publishing ledger records each item ID; `vault:status` shows the new `last_synced_at`
-    %%> - task #5168 succeeds
-  else a change fails
-    VW--xSW: refused or no answer
-    %%> When:
-    %%> - login or unlock fails, Vaultwarden is down, or a create, edit or delete fails
-    SW--xGW: Run failed<br/>error_code, failed step
-    %%> The Gateway reads:
-    %%> - which step failed and its safe error code
-    Note over GW: Keep the ledger<br/>last_error · vault.sync_failed
+    %%> - in one transaction: the ledger, `last_synced_at` and `last_verified_at`, the skipped sources in the last error or none, the deleted snapshot
+    %%> - task #5168 succeeds with `backend: synced`, the ledger and the skipped sources
+  else a write did not apply, or a refusal
+    VW--xGW: refused or no answer
+    Note over GW: Merge what was confirmed<br/>task failed · next run repairs
     %%> Result:
-    %%> - the ledger stays unchanged; `vault:status` shows `last_error`; task #5168 fails
-    %%> In Vaultwarden:
-    %%> - changes made before the failure stay
+    %%> - the ledger still takes every confirmed write; the task fails with its error code, which is also the last error
     %%> Retry:
-    %%> - safe: the next sync reads the collection again and adopts items a lost reply created
+    %%> - the next scheduled or manual sync reconciles from the collection
   end
   loop every 2 s until terminal
     CLI->>GW: operation:show #5168

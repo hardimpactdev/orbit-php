@@ -419,7 +419,7 @@ fn unlink(read: FileRead, path: &str) -> Result<Option<Value>> {
 fn file(path: &str, content: &str, from: Option<String>, group: &str, mode: &str) -> Value {
     json!({"path":path,"content":{"blob":{"content":content}},"from_sha256":from,"owner":{"user":"root","group":group,"mode":mode}})
 }
-fn canonical_catalog(value: &mut Value) {
+pub(crate) fn canonical_catalog(value: &mut Value) {
     match value {
         Value::Array(a) if a.is_empty() => *value = json!({}),
         Value::Array(a) => a.iter_mut().for_each(canonical_catalog),
@@ -550,7 +550,7 @@ pub(crate) fn identity(plan: &Value, outputs: &Outputs) -> Result<String> {
 
 // A secondary removes complete rendered blocks. Check the names in a live top-level site address,
 // including a renamed marker or a different scheme/port. Quoted braces and comments do not nest blocks.
-fn serves(text: &str, domain: &str) -> bool {
+pub(crate) fn serves(text: &str, domain: &str) -> bool {
     let mut depth = 0_i32;
     for line in text.lines() {
         let mut bare = String::new();

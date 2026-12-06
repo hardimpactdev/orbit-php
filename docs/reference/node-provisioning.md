@@ -198,9 +198,11 @@ Both `node.converge` and `node:role:add` (with or without `--converge`) compute 
 
 A succeeded full `node:converge` or role Operation records its phase digests in `nodes.converge_digests` (with `nodes.converge_digests_full` distinguishing full converges). When a subsequent run's phase digest matches the recorded digest, Swamp skips that phase (`skipped` in steps, `unchanged` in `result.phases`) without connecting to the Node.
 
-Phases run in full whenever the digest changes, no record exists (first run, after failure, or after another locked Node Operation), the Node has a failed agent pin, a T3 restart was deferred, or `--full` is passed. Because `check` always runs, detected drift fails the converge and clears the record so the next run repairs it. Pass `--full` to repair drift outside `check`.
+Phases run in full whenever the digest changes, no record exists (first run, after failure, or after another locked Node Operation), the Node has a failed agent pin, a Conn Server restart was deferred, or `--full` is passed. Because `check` always runs, detected drift fails the converge and clears the record so the next run repairs it. Pass `--full` to repair drift outside `check`.
 
-A T3 restart is deferred while the container's server has an open run of any thread. The one exception is a run that an ended copy turn recorded. A task copy's `t3_files` entry names such runs in `abandoned` ([Idle task copies](/reference/development-containers#idle-task-copies)), and the restart ignores an open run whose thread and run ID match. A cancelled, timed-out or parked turn's recorded run then holds no converge.
+A Conn Server restart is deferred while the container's server has an open run of any thread. The result lists those containers in `conn_server_restart_deferred`. A stored result that still has `t3_restart_deferred` is read as that list. The restart uses `conn-server.service` when that unit is active. Otherwise it restarts the container's installed `t3.service`. It does not stop, disable or replace that unit.
+
+The one exception is a run that an ended copy turn recorded. A task copy's `t3_files` entry names such runs in `abandoned` ([Idle task copies](/reference/development-containers#idle-task-copies)), and the restart ignores an open run whose thread and run ID match. A cancelled, timed-out or parked turn's recorded run then holds no converge.
 
 Every other open run still defers the restart as before. That covers an interactive turn, a resend of the same text, a side chat, a child, a new run on the reused thread, and the run of a turn that recorded none. The summary has a `stale` list, naming the threads whose runs a restart ignored, only when it ignored one.
 

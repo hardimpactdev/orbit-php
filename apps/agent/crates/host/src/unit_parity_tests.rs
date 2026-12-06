@@ -232,6 +232,32 @@ fn read_pins_the_run_with_two_shows_each_under_its_budget() {
 }
 
 #[test]
+fn effective_unit_read_distinguishes_type_wide_and_unit_specific_drop_ins() {
+    let type_wide = "/run/systemd/system/service.d/zzz-lxc-service.conf";
+    let unit_specific = "/etc/systemd/system/orbit-process-7-web.service.d/override.conf";
+    let prefix = "/etc/systemd/system/orbit-process-.service.d/override.conf";
+    let show = &[
+        "show",
+        "--property=LoadState,ActiveState,SubState,UnitFileState,InvocationID,Job,Result,FragmentPath,DropInPaths,Listen",
+    ];
+    for (drop_ins, expected) in [
+        (type_wide.to_owned(), String::new()),
+        (format!("{type_wide} {unit_specific} {prefix}"), format!("{unit_specific} {prefix}")),
+    ] {
+        let output = format!(
+            "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nInvocationID={A}\nJob=\nResult=success\nFragmentPath=/etc/systemd/system/{UNIT}\nDropInPaths={drop_ins}\n",
+        );
+        let script = Script::new(vec![(show, Answer::Out(output))]);
+        let answer: Value = serde_json::from_str(
+            &unit_read(&script, &json!({"unit": UNIT, "budget_ms": 2000, "effective": true})).expect("read"),
+        )
+        .expect("JSON");
+        assert_eq!(answer["drop_in_paths"], drop_ins);
+        assert_eq!(answer["unit_drop_in_paths"], expected);
+    }
+}
+
+#[test]
 fn read_with_replay_first_reads_the_same_two_shows_and_answers_the_same() {
     let script = Script::new(vec![shown("loaded", "active", "enabled"), id(A)]);
     let first = unit_read(&script, &json!({"unit": UNIT, "budget_ms": 20_000, "replay": "first"})).expect("read");

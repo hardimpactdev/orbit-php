@@ -18,6 +18,33 @@ struct CheckoutTarget {
     eligible: i64,
 }
 
+pub(crate) async fn capture_caddy(
+    tx: &mut AnyTransaction<'_>,
+    node_id: i64,
+) -> laravel::Result<Vec<RouteSite>> {
+    let mut sites = capture(tx, node_id).await?;
+    if tx.query("select id from routes where kind='analytics_tracking' and sites_published=0 and status<>'retiring' limit 1")
+        .scalar::<i64>().await?.is_none() {
+        return Ok(sites);
+    }
+    #[derive(laravel::db::FromRow)]
+    struct Confirmed {
+        id: i64,
+    }
+    let confirmed = tx
+        .query(
+            "select r.id from analytics_confirmed_caddy c join routes r on r.id=c.route_id
+        where c.node_id=? and r.sites_published=0 and r.status<>'retiring' order by r.id",
+        )
+        .bind(node_id)
+        .select_as::<Confirmed>()
+        .await?;
+    for route in confirmed {
+        sites.extend(super::catalog_tracking::capture_confirmed(tx, route.id, node_id).await?);
+    }
+    Ok(sites)
+}
+
 /// Qualify every stored Route before a whole-Node publication. A Node with a Route
 /// that the Rust projectors cannot resolve must retain its last published build.
 pub(crate) async fn capture(

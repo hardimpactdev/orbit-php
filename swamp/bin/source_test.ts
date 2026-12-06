@@ -61,7 +61,6 @@ Deno.test("workflow queue bounds have measured per-kind budgets", async () => {
             "operation-instance-complete": 10,
             "operation-instance-mail-update": 10,
             "operation-instance-php-index": 10,
-            "operation-instance-sleep": 10,
             "operation-instance-wake": 10,
             "operation-instance-start": 10,
             "operation-instance-connection-environment": 10,

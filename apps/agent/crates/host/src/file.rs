@@ -57,7 +57,16 @@ enum Input {
         recursive: bool,
         from_revision: Option<FileRevision>,
         expected_revision: Option<String>,
+        from_link: Option<OwnedLink>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnedLink {
+    sha256: String,
+    uid: u32,
+    gid: u32,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -289,7 +298,13 @@ pub fn file_ensure(system: &impl System, input: &serde_json::Value) -> Result<u3
             }
             link(system, &dest, &target, uid, gid).map_err(failed)
         }
-        Input::Absent { path, recursive, from_revision, expected_revision } => {
+        Input::Absent { path, recursive, from_revision, expected_revision, from_link } => {
+            if let Some(link) = from_link {
+                if recursive || from_revision.is_some() || expected_revision.is_some() {
+                    return Err(invalid("guarded symlink absence"));
+                }
+                return conditional::delete_link(system, &path, &link.sha256, link.uid, link.gid);
+            }
             if let Some(expected) = expected_revision {
                 if recursive || from_revision.is_some() {
                     return Err(invalid("expected_revision requires non-recursive removal"));

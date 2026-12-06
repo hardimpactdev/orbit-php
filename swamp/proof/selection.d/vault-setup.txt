@@ -1,7 +1,2 @@
-apps/gateway-rust/src/families/core_ops/vault_public.rs  vault:setup
-apps/gateway-rust/src/families/core_ops/vault_worker.rs  vault:setup
-apps/gateway-rust/src/families/core_ops/vault_session.rs vault:setup
-apps/gateway-rust/src/families/core_ops/vault_result.rs  vault:setup
 swamp/proof/vault/setup.cases.yaml                       vault:setup
-swamp/ansible/files/gateway-web/orbit-bw-install         vault:setup
 swamp/ansible/files/gateway-web/orbit-bw/**              vault:setup

@@ -283,7 +283,6 @@ try {
         $environment['ORBIT_RUST_BROADCAST_PHP'] = PHP_BINARY;
     }
     $layout = $app->make(GatewayReleaseLayout::class);
-    $environment['SPIKE_ANALYTICS_DISABLE_GATEWAY'] = $app->basePath();
     $environment['ORBIT_RUST_CADDY_PROVIDER'] = __FILE__;
     $environment['ORBIT_RUST_CADDY_PHP'] = PHP_BINARY;
     $environment['ORBIT_RUST_SWAMP_ENVIRONMENT'] = $layout->isPlainCheckout()

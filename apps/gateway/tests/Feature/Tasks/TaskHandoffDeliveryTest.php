@@ -68,7 +68,7 @@ function deliveryReceipt(string $tree, array $parts, string $commit = HandedHead
     return ['commit' => $commit, 'tree' => $tree, 'parts' => array_map(static fn (array $part): array => ['name' => $part[0], 'result' => $part[1], 'seconds' => 1.5], $parts)];
 }
 
-/** The handoff check of the world's subtask ends with this result, as the check workflows write it. */
+/** The handoff check of the world's subtask ends with this result, as its planner decided it. */
 function deliveryChecked(TaskDoneFixture $world, string $status, array $result): TaskCheck
 {
     $check = TaskCheck::query()->create(['task_id' => $world->subtask->id, 'kind' => TaskCheckKind::Handoff, 'status' => TaskCheckStatus::Running, 'pid' => 1,
@@ -76,7 +76,7 @@ function deliveryChecked(TaskDoneFixture $world, string $status, array $result):
     $operation = deliveryCheckOperation($world, $check);
     app(TaskCheckProjection::class)->apply($operation, ['run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a', 'status' => $status,
         'started_at' => now()->subMinute()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
-        'result' => ['instance_receipt' => ['result_json' => json_encode(['check_id' => $check->id, ...$result], JSON_THROW_ON_ERROR)]]]);
+        'result' => ['check_id' => $check->id, ...$result]]);
 
     return $check->refresh();
 }
@@ -85,7 +85,8 @@ function deliveryCheckOperation(TaskDoneFixture $world, TaskCheck $check): Opera
 {
     return Operation::query()->create(['kind' => OperationKinds::TasksCheck, 'target_type' => OperationKinds::TaskGroupTarget, 'target_id' => $world->group->id,
         'node_id' => null, 'input' => ['subtask' => $world->subtask->id, 'phase' => 'handoff', 'check_id' => $check->id, 'group_id' => $world->group->id],
-        'status' => OperationStatus::Running, 'sequence' => 1, 'attempts' => 1, 'state' => ['swamp_run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a']]);
+        'status' => OperationStatus::Running, 'sequence' => 1, 'attempts' => 1, 'state' => ['swamp_run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a',
+            'engine' => ['owner' => 'rust', 'receipt_plan' => ['kind' => 'tasks.check']]]]);
 }
 
 /** @param list<array{0: string, 1: string}> $parts */
@@ -138,20 +139,6 @@ it('rejects a delivery with one reason', function (mixed $receipt, string $statu
         'base' => 'current', 'default_commit' => str_repeat('9', 40), 'merged_default' => null, 'conflicting_paths' => ['a.php'], 'conflicting_more' => 0], TaskHandoffs::CheckFailed],
     'a passed part that failed in the check' => [deliveryReceipt(HandedTree, [['pest', 'passed']]), 'succeeded', deliveryPassed([['pest', 'FAILED']], 'failed'), TaskHandoffs::ClaimDisproved],
 ]);
-
-it('rejects the delivery and ends the check failed when Swamp refuses to start it', function (): void {
-    $world = deliveryWorld(deliveryReceipt(HandedTree, [['pest', 'passed']]));
-    $check = TaskCheck::query()->create(['task_id' => $world->subtask->id, 'kind' => TaskCheckKind::Handoff, 'status' => TaskCheckStatus::Running, 'pid' => 1,
-        'process_started' => 'x', 'head_before' => '', 'tree_before' => '', 'started_at' => now()]);
-
-    app(TaskCheckProjection::class)->refused(deliveryCheckOperation($world, $check));
-
-    expect(TaskHandoff::query()->sole()->only(['rejected', 'rejection_reason', 'task_check_id']))
-        ->toBe(['rejected' => true, 'rejection_reason' => TaskHandoffs::CheckFailed, 'task_check_id' => $check->id])
-        // The check ends failed, as its Operation did.
-        ->and($check->refresh()->status)->toBe(TaskCheckStatus::Failed)
-        ->and($check->finished_at)->not->toBeNull();
-});
 
 it('writes one row per delivery: none for a second check of the same turn, before the first turn, or after a newer question or failed turn', function (): void {
     $world = deliveryWorld(deliveryReceipt(HandedTree, [['pest', 'passed']]));

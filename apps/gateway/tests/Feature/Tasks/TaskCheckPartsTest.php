@@ -17,7 +17,7 @@ use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 
 uses(LazilyRefreshDatabase::class);
 
-/** A check of a fresh subtask that ends with RESULT, as the check workflows write its receipt. */
+/** A check of a fresh subtask that ends with RESULT, as its planner decided it. */
 function partsChecked(array $result, ?Closure $json = null): TaskCheck
 {
     $project = Project::query()->create(['name' => 'Trial', 'slug' => 'trial', 'repository_url' => 'https://github.com/example/trial.git', 'default_branch' => 'main', 'root' => 'public']);
@@ -27,13 +27,14 @@ function partsChecked(array $result, ?Closure $json = null): TaskCheck
         'process_started' => 'x', 'head_before' => '', 'tree_before' => '', 'started_at' => now()]);
     $operation = Operation::query()->create(['kind' => OperationKinds::TasksCheck, 'target_type' => OperationKinds::TaskGroupTarget, 'target_id' => $group->id,
         'node_id' => null, 'input' => ['subtask' => $subtask->id, 'phase' => 'handoff', 'check_id' => $check->id, 'group_id' => $group->id],
-        'status' => OperationStatus::Running, 'sequence' => 1, 'attempts' => 1, 'state' => ['swamp_run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a']]);
+        'status' => OperationStatus::Running, 'sequence' => 1, 'attempts' => 1, 'state' => ['swamp_run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a',
+            'engine' => ['owner' => 'rust', 'receipt_plan' => ['kind' => 'tasks.check']]]]);
     app(TaskCheckProjection::class)->apply($operation, ['run_id' => '6b69badf-4f06-4f2e-82d7-21b62c1f587a', 'status' => 'succeeded',
         'started_at' => now()->subMinute()->toIso8601String(), 'finished_at' => now()->toIso8601String(),
-        'result' => ['instance_receipt' => ['result_json' => json_encode(['check_id' => $check->id, 'outcome' => 'failed', 'exit_code' => 1, 'output' => 'Task check FAILED',
+        'result' => json_decode(json_encode(['check_id' => $check->id, 'outcome' => 'failed', 'exit_code' => 1, 'output' => 'Task check FAILED',
             'head_before' => str_repeat('a', 40), 'tree_before' => str_repeat('b', 40), 'head' => str_repeat('a', 40), 'tree' => str_repeat('b', 40),
             'changed_paths' => [], 'failed_step' => null, 'evidence' => null, 'phase' => 'handoff', 'deliverables' => [], 'ci' => null, ...$result], JSON_THROW_ON_ERROR)
-        |> ($json ?? static fn (string $text): string => $text)]]]);
+        |> ($json ?? static fn (string $text): string => $text), true, flags: JSON_THROW_ON_ERROR)]);
 
     return $check->refresh();
 }
