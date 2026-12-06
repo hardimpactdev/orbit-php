@@ -281,11 +281,12 @@ function copyLaunchFixtureToFile(string $path): void
 }
 
 beforeEach(function (): void {
-    if (str_contains($this->name(), 'restores_only_a_launch_owned_wake') || str_contains($this->name(), 'orders_wake_restoration')) {
+    $signedSleep = str_contains($this->name(), 'restores_only_a_launch_owned_wake') || str_contains($this->name(), 'orders_wake_restoration');
+    if ($signedSleep) {
         InstanceSleepFixture::install();
     }
     Queue::fake();
-    InstancePool::answer();
+    InstancePool::answer(keepOtherReads: $signedSleep);
     Http::preventStrayRequests();
     app(ExtensionStore::class)->set('conn', true);
     $this->host = containerDefaultNode('fixture-host');
