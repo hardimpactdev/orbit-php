@@ -14,7 +14,7 @@ covers:
 
 # Vaultwarden
 
-The Gateway can publish the database credentials it holds into one collection of a [Vaultwarden](https://github.com/dani-garcia/vaultwarden) organization. Each credential becomes a **Database item** that the Vault app and Conn can read, so people get current credentials without asking Orbit. Orbit stays the source of truth: it creates, rewrites, and permanently deletes items. [`vault`](/cli/vault) lists the commands.
+The Gateway can publish the database credentials it holds into one collection of a [Vaultwarden](https://github.com/dani-garcia/vaultwarden) organization. Each credential becomes a **Database item** that the Vault app and Conn can read, so people get current credentials without asking Orbit. Orbit stays the source of truth: it creates and rewrites items, moves an item to the trash when its source is deleted, and permanently deletes its items when the setup is torn down. [`vault`](/cli/vault) lists the commands.
 
 Vaultwarden publishing is the `vault` [extension](/reference/extensions). While the switch is off, its API endpoints and MCP tools return `extension.disabled` (409), the CLI hides its commands, and scheduled sync pauses. Turning the switch off keeps the stored setup and publishing ledger intact. New installs start with the switch off, and upgrades preserve its state.
 
@@ -116,11 +116,13 @@ The scheduler admits its sync through the same Rust worker. When the worker cann
 
 ## Tear down
 
-[`vault:destroy`](/cli/vault/destroy) permanently deletes every published item whose recorded ID and decrypted `orbit.source` still match in the configured organization and collection, then clears the stored configuration and publishing ledger. Unrecorded copies and items with mismatched sources stay untouched.
+[`vault:destroy`](/cli/vault/destroy) runs on the Gateway's Rust engine worker with the pinned CLI, like setup and sync. It permanently deletes every published item whose recorded ID and decrypted `orbit.source` still match in the configured organization, and whose installation mark, if it has one, is this Gateway's. An item of Orbit's already in the trash is deleted too: Vaultwarden keeps its trash until someone empties it, unless `TRASH_AUTO_DELETE_DAYS` is set.
 
-Before deleting anything, teardown refuses with `vault.item_shared` if any selected item also belongs to another visible collection (Vaultwarden deletes the whole item across collections). Sync uses the same guard. Note that Vaultwarden's `collectionIds` lists only collections visible to the Gateway account.
+Then teardown clears the stored configuration and the publishing ledger. It keeps the installation ID. Unrecorded copies, items with another source or another installation's mark, and items in other collections stay untouched; teardown lists an item it left alone in its result.
 
-Pass `--keep-items` (API body `{"keep_items": true}`) to clear Orbit's configuration and ledger immediately without contacting Vaultwarden. The API returns HTTP 202 with a succeeded Operation and `backend` set to `absent`. Repeating the same request with the same idempotency key returns the original Operation even after the configuration is cleared. A later setup on the same collection adopts wanted items during sync. If Vaultwarden fails to delete some items, teardown keeps the configuration and removes only the ledger entries that succeeded so you can retry.
+Before removing anything, teardown refuses with `vault.item_shared` if any recorded item also belongs to another visible collection (Vaultwarden deletes the whole item across collections). Note that Vaultwarden's `collectionIds` lists only collections visible to the Gateway account. When the worker cannot run, teardown is refused with `vault.worker_unavailable` before anything is recorded.
+
+Pass `--keep-items` (API body `{"keep_items": true}`) to clear Orbit's configuration and ledger immediately without contacting Vaultwarden. The API returns HTTP 202 with a succeeded Operation and `backend` set to `absent`. Repeating the same request with the same idempotency key returns the original Operation even after the configuration is cleared. A later setup on the same collection adopts wanted items during sync. If Vaultwarden fails to delete some items, teardown fails with `vault.teardown_failed`, keeps the configuration, and removes only the ledger rows of items it deleted, so you can retry.
 
 ## API
 
@@ -144,6 +146,7 @@ The API returns these errors synchronously before admitting an Operation:
 | `vault.sync_busy` | 409 | Another setup, sync, or teardown Operation is running. |
 | `vault.gateway_missing` | 409 | The Gateway Node record is missing. |
 | `vault.executor_unavailable` | 409 | `vault` is absent from `ORBIT_RUST_FAMILIES` and the local worker lacks the CLI or plan. The response omits `error.details.reason`. Nothing is recorded. |
+| `vault.executor_unavailable` (Operation) | — | An Operation queued before Vault left Swamp, still waiting for its Swamp copy. The worker fails it at start and releases the Vault lock; run the command again. |
 | `vault.worker_unavailable` | 409 | `vault` is selected in `ORBIT_RUST_FAMILIES` and the worker lacks the CLI or plan. `error.details.reason` says why ([the pinned CLI](#the-pinned-cli-on-the-gateway)). |
 | `validation.failed` | 422 | Invalid field length, or `url` is not an HTTPS origin on a `.orbit` host. |
 
@@ -167,6 +170,7 @@ These codes appear on failed Vault Operations:
 | `vault.effect_ambiguous` | Setup found an item with its probe's name that it did not create, and touched nothing. In a sync, the source is skipped. |
 | `vault.mass_delete_held` | A skipped source whose removal a sync held back as a possible mass delete ([Sync](#sync)). A sync with `--confirm-deletes` removes it. |
 | `vault.cipher_missing` | A sync could not find an item it had just written. |
+| `vault.teardown_failed` | Teardown could not delete one or more items. The configuration stays. |
 | `vault.setup_cleanup_failed` | Setup could not confirm that its probe item was deleted. |
 
 ## Why it works this way
@@ -226,4 +230,4 @@ The worker keeps the stock CLI because no maintained native Rust Bitwarden clien
 
 ### Scheduled sync with the official CLI
 
-Running sync from the scheduler keeps database writes independent of Vaultwarden availability, and pausing sync while the `vault` extension is off stops credential publishing immediately. Delegating login, encryption, and item writes to the pinned `@bitwarden/cli` package avoids maintaining a custom Vaultwarden client. Removed items go to the trash rather than being purged, so a sync can never destroy a person's data; the installation mark keeps one Gateway from adopting another's items.
+Running sync from the scheduler keeps database writes independent of Vaultwarden availability, and pausing sync while the `vault` extension is off stops credential publishing immediately. Delegating login, encryption, and item writes to the pinned `@bitwarden/cli` package avoids maintaining a custom Vaultwarden client. A sync moves removed items to the trash rather than purging them, so it can never destroy a person's data; only `vault:destroy` deletes permanently, as its confirmation says; the installation mark keeps one Gateway from adopting another's items.

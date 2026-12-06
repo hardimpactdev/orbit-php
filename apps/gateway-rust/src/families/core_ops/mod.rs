@@ -22,7 +22,6 @@ pub(crate) mod schedule_install;
 pub(crate) mod schedule_run;
 mod vault_catalog;
 pub(crate) mod vault_public;
-mod vault_retention;
 pub(crate) mod websocket_admission;
 
 #[cfg(test)]

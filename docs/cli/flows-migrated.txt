@@ -50,4 +50,3 @@ tasks.pr_merge
 tasks.pr_ready
 tasks.publish
 tasks.sync
-vault.teardown

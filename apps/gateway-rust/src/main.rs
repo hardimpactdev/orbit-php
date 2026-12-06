@@ -706,22 +706,6 @@ fn main() -> ExitCode {
             config.server.port = http_port;
         })
         .with_services(move |services| {
-            if worker
-                && let (Some(environment), Ok(address), Some(ca)) = (
-                    std::env::var_os("ORBIT_RUST_SWAMP_ENVIRONMENT"),
-                    std::env::var("ORBIT_SWAMP_ADDRESS"),
-                    std::env::var_os("ORBIT_SWAMP_CA_PATH"),
-                )
-            {
-                services.singleton(move |_| {
-                    let transport = orbit_gateway::swamp_vault::VaultTransport::new(
-                        address.clone(),
-                        ca.clone().into(),
-                        environment.clone().into(),
-                    );
-                    async move { Ok::<_, laravel::Error>(transport) }
-                });
-            }
             if let Some(socket) = extension_boot {
                 services.singleton(move |_| {
                     let store = extension_store.clone();

@@ -1,34 +1,28 @@
-//! Public Vault admission. Setup uses the Rust worker. Sync and teardown can stage a sealed Swamp copy.
-use std::{net::SocketAddr, time::Duration};
+//! Public Vault admission. The key-holding worker records each Operation with its sealed snapshot for the Rust engine worker.
+use std::net::SocketAddr;
 
 use laravel::axum::{
-    Extension,
     body::Bytes,
     extract::ConnectInfo,
     http::{HeaderMap, Method, StatusCode, Uri},
     response::Response,
 };
 use laravel::db::AnyTransaction;
-use orbit_gateway::swamp_vault::VaultTransport;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     activity_http::{self, Answer, gateway_db},
     credential_admission::{self, Operation, Replay, Request},
-    engine, firewall,
-    firewall_ingress::PhpIngress,
-    firewall_notices,
+    engine, firewall, firewall_notices,
     public_http::{CommandAudit, PublicInput},
-    swamp_start,
 };
 
 use super::{vault_catalog, vault_session};
 
-const VAULT: &str = "orbit-control-inputs";
 // The queued admission budget in OperationRunBudgets::AdmissionSeconds.
 const ADMISSION_SECONDS: i64 = 600;
-/// The engine worker's plans for vault.setup and vault.sync (`/engine/local-plans`, vault_worker.rs).
+/// The engine worker's plans for vault.setup, vault.sync and vault.teardown (`/engine/local-plans`, vault_worker.rs).
 fn local_plan(kind: &str) -> String {
     format!("{kind}.r1")
 }
@@ -71,38 +65,15 @@ impl Admission {
             Self::Teardown { .. } => "vault.teardown",
         }
     }
-
-    fn swamp_workflow(&self) -> Option<&'static str> {
-        match self {
-            Self::Setup { .. } => None,
-            Self::Sync { .. } => Some("operation-vault-sync"),
-            Self::Teardown { .. } => Some("operation-vault-teardown"),
-        }
-    }
 }
 
 pub(super) async fn dispatch(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    legacy: Option<Extension<PhpIngress>>,
     uri: Uri,
     method: Method,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(legacy) = legacy
-        && method == Method::DELETE
-    {
-        return match serde_json::from_slice(&body) {
-            Ok(capture) => {
-                super::vault_retention::retain(legacy, headers, laravel::axum::Json(capture)).await
-            }
-            Err(_) => activity_http::respond(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                &activity_http::request_id(&headers),
-                validation("body", "The request body must be a JSON object.").1,
-            ),
-        };
-    }
     let id = activity_http::request_id(&headers);
     let response_id = id.clone();
     laravel::task::spawn(async move {
@@ -191,7 +162,7 @@ async fn prepare(
         Ok(input) => input,
         Err(answer) => return Ok(answer),
     };
-    if matches!(input, Admission::Setup { .. } | Admission::Sync { .. }) {
+    if !matches!(input, Admission::Teardown { keep_items: true }) {
         // The serving process holds no key, so it checks the Gateway and asks the worker for the plan before admission.
         let mut tx = gateway_db()?.begin().await?;
         if active_gateway(&mut tx).await?.is_none() {
@@ -547,7 +518,8 @@ pub(crate) async fn commit(
     let Some(gateway) = active_gateway(&mut tx).await? else {
         return Ok(gateway_missing());
     };
-    let local = matches!(input, Admission::Setup { .. } | Admission::Sync { .. });
+    // Every Vault Operation that contacts Vaultwarden runs on the Rust engine worker; keep-items teardown contacts nothing.
+    let local = !matches!(input, Admission::Teardown { keep_items: true });
     let trigger = if matches!(
         input,
         Admission::Sync {
@@ -590,11 +562,6 @@ pub(crate) async fn commit(
             message,
             json!({}),
         ));
-    }
-    let workflow = input.swamp_workflow();
-    let keep = matches!(input, Admission::Teardown { keep_items: true });
-    if !keep && !local && laravel::resolve::<VaultTransport>().await.is_err() {
-        return Ok(unavailable());
     }
     let now = engine::now();
     let (intent, secret) = match input {
@@ -671,21 +638,14 @@ pub(crate) async fn commit(
                 secret["ca_file"] = json!(ca_file()?);
             } else {
                 secret["keep_items"] = json!(false);
+                secret["installation"] = json!(installation);
+                secret["ca_file"] = json!(ca_file()?);
             }
             (intent, Some(secret))
         }
     };
-    let mut public = json!({"intent":intent});
-    let state = if local {
-        json!([])
-    } else if let Some(workflow) = workflow.filter(|_| secret.is_some()) {
-        let key = format!("{kind}-{}", uuid::Uuid::new_v4()).replace('.', "-");
-        public["intent"]["ca_file"] = json!("/usr/local/share/ca-certificates/orbit-root.crt");
-        public["execution_secrets"] = json!({"configuration":{"vault":VAULT,"key":key}});
-        json!({"vault_copy_pending":workflow})
-    } else {
-        json!([])
-    };
+    let public = json!({"intent":intent});
+    let state = json!([]);
     let operation = tx.query("insert into operations (operation_version,kind,target_type,target_id,node_id,lock_key,
         input,state,child_versions,status,sequence,attempts,triggered_by,request_id,idempotency_key,idempotency_fingerprint,created_at,updated_at)
         values (1,?,'vault',?,?,?, ?,?,'[]','queued',1,0,?,?,?,?,?,?) returning id")
@@ -759,79 +719,29 @@ fn ca_file() -> laravel::Result<String> {
     Ok(format!("{}/ca/root.pem", home.trim_end_matches('/')))
 }
 
-#[derive(laravel::db::FromRow)]
-struct Pending {
-    id: i64,
-    node: i64,
-    kind: String,
-    workflow: String,
-    key: String,
-    sealed: String,
-    expired: bool,
-}
-
-pub(crate) async fn drain_copies() {
-    let Ok(transport) = laravel::resolve::<VaultTransport>().await else {
-        return;
-    };
-    loop {
-        if drain_one(&transport).await.is_err() {
-            tracing::warn!("Swamp Vault execution copy remains pending");
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        } else {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-    }
-}
-
-async fn drain_one(transport: &VaultTransport) -> laravel::Result<()> {
-    let Some(pending) = gateway_db()?.query("select o.id,o.node_id as node,o.kind,
-        json_extract(o.state,'$.vault_copy_pending') as workflow,
-        json_extract(o.input,'$.execution_secrets.configuration.key') as key,s.value as sealed,
-        (unixepoch('now') - unixepoch(o.created_at) >= ?) as expired
-        from operations o join settings s on s.scope_type='gateway' and s.scope_id=0 and s.is_secret
-          and s.key='vault.operation.' || o.id
-        where o.status='queued' and o.cancel_requested_at is null and o.kind in ('vault.setup','vault.sync','vault.teardown')
-          and json_type(o.state,'$.vault_copy_pending')='text' order by o.id limit 1")
-        .bind(ADMISSION_SECONDS).select_one_as::<Pending>().await?
-    else { return Ok(()) };
-    let refusal = if pending.kind == "vault.setup" {
-        Some("vault.executor_unavailable")
-    } else if pending.expired {
-        Some("swamp.vault_sync_unavailable")
-    } else {
-        None
-    };
-    if refusal.is_none() {
-        let secret = laravel::crypt::decrypt_string(&pending.sealed)?;
-        transport
-            .put(VAULT, &pending.key, &secret)
-            .await
-            .map_err(|stage| {
-                tracing::debug!(?stage, "Swamp Vault execution copy was not confirmed");
-                std::io::Error::other("Swamp execution copy unavailable")
-            })?;
-    }
+/// An Operation queued before Vault left Swamp may still wait for its Swamp copy (`state.vault_copy_pending`). Nothing uploads or
+/// starts it now, so the worker fails each one once at start, deletes its sealed snapshot and releases the Vault lock; otherwise it
+/// would hold the lock and every later Vault Operation would answer `vault.sync_busy`.
+pub(crate) async fn settle_legacy_copies() -> laravel::Result<()> {
     let _writer = engine::WRITER.lock().await;
     let mut tx = gateway_db()?.begin().await?;
-    tx.query("update operations set id=id where 0")
-        .statement()
+    let pending = tx
+        .query(
+            "select id from operations where status='queued' and kind in ('vault.setup','vault.sync','vault.teardown')
+            and json_type(state,'$.vault_copy_pending')='text' order by id",
+        )
+        .select_as::<(i64,)>()
         .await?;
-    if tx.query("select id from operations where id=? and status='queued' and cancel_requested_at is null
-        and json_extract(state,'$.vault_copy_pending')=?")
-        .bind(pending.id).bind(&pending.workflow).scalar::<i64>().await?.is_some()
-    {
-        if let Some(code) = refusal {
-            let at = engine::now();
-            tx.query("update operations set status='failed',sequence=sequence+1,finished_at=?,updated_at=?,
-                state='[]',lock_key=null,error_code=?,result=json_object('error_code',?) where id=?")
-                .bind(&at).bind(&at).bind(code).bind(code).bind(pending.id).statement().await?;
-            tx.query("delete from settings where scope_type='gateway' and scope_id=0 and key=?")
-                .bind(format!("vault.operation.{}", pending.id)).statement().await?;
-            firewall_notices::committed_operation(&mut tx, pending.id, false, true).await?;
-        } else {
-            swamp_start::start(&mut tx, pending.id, pending.node, Some(&pending.workflow)).await?;
-        }
+    let at = engine::now();
+    for (id,) in pending {
+        tx.query("update operations set status='failed',sequence=sequence+1,finished_at=?,updated_at=?,state='[]',lock_key=null,
+            error_code='vault.executor_unavailable',result=json_object('error_code','vault.executor_unavailable') where id=?")
+            .bind(&at).bind(&at).bind(id).statement().await?;
+        tx.query("delete from settings where scope_type='gateway' and scope_id=0 and key=?")
+            .bind(format!("vault.operation.{id}"))
+            .statement()
+            .await?;
+        firewall_notices::committed_operation(&mut tx, id, false, true).await?;
     }
     tx.commit().await
 }
@@ -839,6 +749,7 @@ async fn drain_one(transport: &VaultTransport) -> laravel::Result<()> {
 // Rust broadcasts the Activity of these commands (firewall_notices::activity_hooks).
 crate::firewall_notices::activity_command!("vault:setup");
 crate::firewall_notices::activity_command!("vault:sync");
+crate::firewall_notices::activity_command!("vault:destroy");
 
 #[cfg(test)]
 mod tests {
@@ -913,7 +824,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_legacy_queued_setup_is_settled_without_uploading_or_starting_swamp() {
+    async fn legacy_queued_swamp_copies_are_failed_and_release_the_lock() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let uri = format!("sqlite://{}", file.path().display());
         let app = laravel::Application::configure()
@@ -937,18 +848,26 @@ mod tests {
                     values (1,'vault.setup',1,'vault',1,
                     json_object('execution_secrets',json_object('configuration',json_object('key','fixture-key'))),
                     json_object('vault_copy_pending','operation-vault-setup'),'queued',1,'vault:1',datetime('now'))",
+                "insert into operations (id,kind,node_id,target_type,target_id,input,state,status,sequence,lock_key,created_at)
+                    values (2,'vault.teardown',1,'vault',1,'{}',
+                    json_object('vault_copy_pending','operation-vault-teardown'),'queued',1,'vault:1',datetime('now'))",
+                // A Rust-owned run has no Swamp copy and stays queued for the worker.
+                "insert into operations (id,kind,node_id,target_type,target_id,input,state,status,sequence,lock_key,created_at)
+                    values (3,'vault.sync',1,'vault',1,'{}',json_object('engine',json_object('owner','rust')),'queued',1,'vault:1',datetime('now'))",
                 "insert into settings values ('gateway',0,'vault.operation.1','not a ciphertext',1)",
+                "insert into settings values ('gateway',0,'vault.operation.2','not a ciphertext',1)",
+                "insert into settings values ('gateway',0,'vault.operation.3','not a ciphertext',1)",
             ] {
                 db.query(sql).statement().await.unwrap();
             }
-            // An upload attempt would fail before reaching Swamp: this copy has no valid ciphertext or transport config.
-            let transport = VaultTransport::new("unused.invalid".into(), "".into(), "".into());
-            drain_one(&transport).await.unwrap();
+            // Nothing is uploaded or decrypted: the copies are not ciphertext, and there is no Swamp transport.
+            settle_legacy_copies().await.unwrap();
             let failed = db.query("select count(*) from operations where status='failed' and lock_key is null
                 and error_code='vault.executor_unavailable' and json_extract(result,'$.error_code')=error_code
                 and json_extract(state,'$.vault_copy_pending') is null").scalar::<i64>().await.unwrap();
             let settings = db.query("select count(*) from settings").scalar::<i64>().await.unwrap();
-            assert_eq!((failed, settings), (Some(1), Some(0)));
+            let queued = db.query("select count(*) from operations where id=3 and status='queued'").scalar::<i64>().await.unwrap();
+            assert_eq!((failed, settings, queued), (Some(2), Some(1), Some(1)));
         })
         .await;
     }

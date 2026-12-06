@@ -1,0 +1,287 @@
+# The cases of vault:destroy (kind vault.teardown). Format: docs/reference/verification-cases.
+# They assert outcomes and events only: the HTTP and MCP reply, the Operation result and who ran it, what Vaultwarden holds after the
+# teardown (the test-only checker, tools/swamp-proof-guest/vault-items.py, which prints no field value), the Gateway's stored setup
+# and status, and that no account secret or database password leaks.
+#
+# The `vault-teardown` batch has the Vault fixture of vault:setup and stops the nested scheduler. Each case sets Vaultwarden up again
+# and publishes its sources with a sync first; sources are external Database connections registered through the API. Case inputs
+# (vault_plant): a share into the fixture's second collection, a marked copy there, and another installation's item. The cases build
+# on each other, so they run one at a time in this order.
+command: vault:destroy
+chart: vault/destroy
+target: gateway
+sources: [gateway]
+parallel: 1
+
+
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  vault-teardown:
+    summary: >-
+      As vault, for vault:destroy: the Vault fixture and the scheduler stopped. Apart from vault-sync so teardown cases never meet the
+      sync cases' items and ledger.
+    budget_seconds: 2400
+    setup:
+      - vault_fixture: {}
+      - service: {on: gateway, name: orbit-gateway-schedule.service, state: stop}
+
+fixtures:
+  configured:
+    summary: The fixture account set up, so a teardown can run.
+    steps:
+      - vault_credentials: {}
+      - api:
+          method: PUT
+          path: vault
+          body:
+            url: "${vault_url}"
+            client_id: "${vault_client_id}"
+            client_secret: "${vault_client_secret}"
+            master_password: "${vault_master_password}"
+            organization: "${vault_organization}"
+            collection: "${vault_collection}"
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  source:
+    summary: An external MySQL connection registered through the API, a source of one item.
+    # The slug is kebab-case; `key` (snake_case) names the database, the user and the saved ID.
+    params: {slug: proof-x, key: proof_x, password: proof-password}
+    steps:
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: "${slug}", driver: mysql, host: db.proof.test, port: 3306, database: "${key}", username: "${key}", password: "${password}"}
+          save: {data.id: "${key}_id"}
+          expect: {status: 201}
+  known:
+    summary: The ID of a connection an earlier case registered.
+    params: {slug: proof-x, key: proof_x}
+    steps:
+      - api: {method: GET, path: "database-connections/${slug}", save: {data.id: "${key}_id"}, expect: {status: 200}}
+  published:
+    summary: A sync that publishes every registered source.
+    steps:
+      - api: {method: POST, path: vault/sync, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
+
+uncovered:
+  "code:vault.worker_unavailable": "The product install always provides the CLI and the plan; the Rust tests of vault:setup prove the refusal, which teardown shares (vault_public::tests)."
+  "code:vault.teardown_failed": "Needs Vaultwarden to refuse a delete without a reply; the claim rules are proven by vault_worker::tests (a lost purge reply settled from the live list and the trash)."
+  "path:cancelled": "Needs a cancel between two removals of one run."
+
+cases:
+
+  - id: not-configured
+    batch: vault-teardown
+    covers: [refused]
+    summary: Before any setup, a teardown is refused with vault.not_configured and starts nothing.
+    act:
+      - api:
+          method: DELETE
+          path: vault
+          expect: {status: 409, code: vault.not_configured, request: none}
+    expect:
+      - vault_facts:
+          expect:
+            - {path: configuration, equals: null}
+
+  - id: keep-items
+    batch: vault-teardown
+    timeout: 360
+    covers: [main, succeeded]
+    summary: >-
+      With keep_items the Gateway clears its setup and ledger at once, without contacting Vaultwarden; the items stay, and a repeat
+      with the same key answers the same Operation.
+    setup:
+      - use: configured
+      - use: {fixture: source, slug: proof-k, key: proof_k, password: proof-password-k}
+      - use: published
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: vault
+          key: vault-proof-keep
+          body: {keep_items: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: vault.teardown}
+              - {path: data.status, equals: succeeded}
+              - {path: data.result.data.backend, equals: absent}
+    expect:
+      - vault_items:
+          passwords:
+            - {source: "database-connection:${proof_k_id}", password: proof-password-k}
+          expect:
+            - {path: "sources.database-connection:${proof_k_id}.live", equals: 1}
+            - {path: "sources.database-connection:${proof_k_id}.password_matches", equals: true}
+      - vault_facts:
+          expect:
+            - {path: configuration, equals: null}
+            - {path: snapshots, equals: 0}
+      - api:
+          method: GET
+          path: vault
+          expect: {status: 200, json: [{path: data.configured, equals: false}, {path: data.items, equals: 0}]}
+      - api:
+          method: DELETE
+          path: vault
+          key: vault-proof-keep
+          body: {keep_items: true}
+          expect: {status: 202, request: none, json: [{path: data.id, equals: "${op}"}]}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "vault:destroy"}]}
+
+  - id: shared-item-refused
+    batch: vault-teardown
+    timeout: 360
+    covers: [refused]
+    summary: >-
+      An item Orbit published that a person also shared into another collection stops the teardown before anything is removed; the
+      setup, the ledger and every item stay.
+    setup:
+      - use: configured
+      - use: {fixture: source, slug: proof-s, key: proof_s, password: proof-password-s}
+      - use: published
+      - vault_plant: {share: {source: "database-connection:${proof_s_id}", collections: [orbit, Proof other collection]}}
+    act:
+      - api:
+          method: DELETE
+          path: vault
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: failed}
+              - {path: error_code, equals: vault.item_shared}
+    expect:
+      - vault_items:
+          expect:
+            - {path: "sources.database-connection:${proof_s_id}.live", equals: 1}
+      - vault_facts:
+          operation: "${op}"
+          expect:
+            - {path: operation.engine_owner, equals: rust}
+            - {path: operation.local_plan, equals: vault.teardown.r1}
+            - {path: configuration.collection_name, equals: "${vault_collection}"}
+            - {path: last_error.code, equals: vault.item_shared}
+      - api:
+          method: GET
+          path: vault
+          expect: {status: 200, json: [{path: data.configured, equals: true}]}
+
+  - id: busy-and-mcp
+    batch: vault-teardown
+    timeout: 360
+    covers: [main, refused]
+    summary: The MCP tool vault-destroy starts the Rust teardown; a second teardown while it runs is refused with vault.sync_busy.
+    setup:
+      - use: configured
+      # Undo the person's share of the case before, so this teardown can run.
+      - use: {fixture: known, slug: proof-s, key: proof_s}
+      - vault_plant: {share: {source: "database-connection:${proof_s_id}", collections: [orbit]}}
+      - use: published
+    act:
+      - mcp:
+          tool: vault-destroy
+          arguments: {}
+          is_error: false
+          save: {operation.id: op}
+          expect:
+            json:
+              - {path: operation.kind, equals: vault.teardown}
+      - api:
+          method: DELETE
+          path: vault
+          expect: {status: 409, code: vault.sync_busy, request: none}
+    expect:
+      - api:
+          method: GET
+          path: "operations/${op}"
+          expect: {status: 200, operation: [{path: status, equals: succeeded}, {path: result.data.backend, equals: absent}]}
+      - vault_facts:
+          operation: "${op}"
+          expect:
+            - {path: operation.engine_owner, equals: rust}
+            - {path: configuration, equals: null}
+
+  - id: deletes-orbits-items-only
+    batch: vault-teardown
+    timeout: 360
+    covers: [main, succeeded]
+    summary: >-
+      The teardown permanently deletes every item Orbit published, including one a person already moved to the trash, clears the
+      setup and ledger, and leaves a marked copy in another collection and another installation's item untouched.
+    setup:
+      - use: configured
+      - use: {fixture: source, slug: proof-t, key: proof_t, password: proof-password-t}
+      - use: {fixture: source, slug: proof-u, key: proof_u, password: proof-password-u}
+      - use: published
+      - vault_plant: {trash: {source: "database-connection:${proof_u_id}"}}
+      - vault_items:
+          expect:
+            - {path: "sources.database-connection:${proof_u_id}.trashed", equals: 1}
+      - vault_plant: {item: {source: "database-connection:${proof_t_id}", password: a-copy, installation: this, collections: [Proof other collection]}}
+      - vault_plant: {item: {source: "database-connection:${proof_t_id}", password: another-gateway, installation: other, collections: [orbit]}}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: vault
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: vault.teardown}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.data.backend, equals: absent}
+    expect:
+      - vault_items:
+          expect:
+            # Gone from the trash too: Orbit's item, and the one a person trashed.
+            - {path: "sources.database-connection:${proof_t_id}.trashed", equals: 0}
+            - {path: "sources.database-connection:${proof_u_id}", absent: true}
+            # The marked copy elsewhere and the other installation's item stay live.
+            - {path: "sources.database-connection:${proof_t_id}.live", equals: 2}
+            - {path: "sources.database-connection:${proof_t_id}.installations", equals: [other, this]}
+      - vault_facts:
+          operation: "${op}"
+          wrong: [proof-password-t, proof-password-u]
+          expect:
+            - {path: operation.engine_owner, equals: rust}
+            - {path: operation.local_plan, equals: vault.teardown.r1}
+            - {path: configuration, equals: null}
+            - {path: snapshots, equals: 0}
+            - {path: leaks.tables, equals: []}
+            - {path: leaks.journal, equals: false}
+            - {path: leaks.events, equals: false}
+            - {path: leaks.logs, equals: false}
+      - api:
+          method: GET
+          path: vault
+          expect: {status: 200, json: [{path: data.configured, equals: false}, {path: data.items, equals: 0}]}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "vault:destroy"}]}
+
+  - id: keep-items-invalid
+    batch: vault-teardown
+    covers: [refused]
+    summary: A keep_items that is not a boolean is refused with 422 naming it and starts nothing.
+    act:
+      - api:
+          method: DELETE
+          path: vault
+          body: {keep_items: "yes"}
+          expect:
+            status: 422
+            code: validation.failed
+            request: none
+            json:
+              - {path: "error.details.keep_items[0]", equals: The keep items field must be true or false.}
+    expect:
+      - api: {method: GET, path: vault, expect: {status: 200}}

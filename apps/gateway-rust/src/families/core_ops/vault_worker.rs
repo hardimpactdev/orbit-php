@@ -20,7 +20,7 @@ const DELIVERY_WAIT: Duration = Duration::from_secs(1);
 const WORKER_BUDGET: Duration = Duration::from_secs(120);
 
 pub(super) fn for_kind(kind: &str) -> bool {
-    matches!(kind, "vault.setup" | "vault.sync")
+    matches!(kind, "vault.setup" | "vault.sync" | "vault.teardown")
 }
 
 fn invalid() -> laravel::Error {
@@ -246,6 +246,8 @@ impl Run {
         let started = engine["started_ms"].as_i64().unwrap_or(now);
         if self.kind == "vault.sync" {
             self.project_sync(&mut tx, status, error, now).await?;
+        } else if self.kind == "vault.teardown" {
+            self.project_teardown(&mut tx, status, error).await?;
         } else {
             self.project_setup(&mut tx, status, error, &result).await?;
         }
@@ -326,6 +328,43 @@ impl Run {
                 .await?;
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// VaultOperationCompletion for a deleting teardown: on success the setup, the ledger and the sync state go (the installation ID
+    /// stays, so a later setup can adopt items kept elsewhere); otherwise only the confirmed removals leave the ledger, and a
+    /// failure becomes the last error.
+    async fn project_teardown(
+        &self,
+        tx: &mut laravel::db::AnyTransaction<'_>,
+        status: &str,
+        error: Option<&str>,
+    ) -> laravel::Result<()> {
+        if status == "succeeded" {
+            tx.query("delete from vault_items").statement().await?;
+            tx.query("delete from settings where scope_type='gateway' and scope_id=0 and
+                key in ('vault.configuration','vault.last_synced_at','vault.last_verified_at','vault.last_error')")
+                .statement().await?;
+            return Ok(());
+        }
+        let rows = merged_ledger(self, &BTreeMap::new());
+        let at = engine::now();
+        tx.query("delete from vault_items").statement().await?;
+        for row in &rows {
+            tx.query("insert into vault_items (source,cipher_id,fingerprint,revision_date,created_at,updated_at) values (?,?,?,?,?,?)")
+                .bind(row["source"].as_str()).bind(row["cipher_id"].as_str()).bind(row["fingerprint"].as_str())
+                .bind(row["revision_date"].as_str()).bind(&at).bind(&at).statement().await?;
+        }
+        if let ("failed", Some(code)) = (status, error) {
+            let message = format!("The Vault Operation failed. Read Operation {}.", self.id);
+            put_setting(
+                tx,
+                "vault.last_error",
+                &crate::php_json::encode(&json!({"code": code, "message": message})),
+                false,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -735,6 +774,12 @@ fn in_collection(item: &Value, collection: &str) -> bool {
         .is_some_and(|ids| ids.iter().any(|id| id == collection))
 }
 
+/// In Orbit's collection and also in another one: a purge would delete it there too. An item moved out of Orbit's collection
+/// entirely is not shared; teardown lists it and leaves it alone.
+fn shared_elsewhere(item: &Value, collection: &str) -> bool {
+    in_collection(item, collection) && !only_in_collection(item, collection)
+}
+
 fn only_in_collection(item: &Value, collection: &str) -> bool {
     item["collectionIds"] == json!([collection])
 }
@@ -1048,6 +1093,20 @@ fn resolve(
             ),
             _ => settled("confirmed", &effect["cipher"], None),
         },
+        // Teardown purges: only an item gone from both the live list and the trash is removed.
+        Some("purge") => match inventory.by_id(cipher) {
+            None => settled("confirmed", &effect["cipher"], None),
+            Some((item, _)) if item["revisionDate"] == effect["revision"] => settled(
+                "not_applied",
+                &effect["cipher"],
+                Some("vault.teardown_failed"),
+            ),
+            Some(_) => settled(
+                "not_applied",
+                &effect["cipher"],
+                Some("vault.effect_ambiguous"),
+            ),
+        },
         _ => settled("not_applied", &Value::Null, Some("vault.result_invalid")),
     }
 }
@@ -1072,7 +1131,7 @@ fn merged_ledger(run: &Run, observed: &BTreeMap<String, (String, String)>) -> Ve
             continue;
         }
         match effect["action"].as_str() {
-            Some("trash" | "drop") => {
+            Some("trash" | "purge" | "drop") => {
                 rows.remove(source);
             }
             Some("create" | "edit" | "adopt") => {
@@ -1428,6 +1487,160 @@ async fn sync(run: &mut Run, session: &Session) -> laravel::Result<Outcome> {
     })
 }
 
+/// A deleting teardown: every ledger item that is still Orbit's is deleted permanently, including one already in the trash
+/// (Vaultwarden keeps its trash until someone empties it). An item in Orbit's collection that also sits in another collection stops
+/// the whole teardown before anything is removed (`vault.item_shared`); one moved out of Orbit's collection entirely is listed and
+/// left alone. An item at a
+/// recorded ID that is not Orbit's (another source, or another installation's mark) is left alone and listed. Writes follow the
+/// sync's rules: a claim per source before the write, never sent twice, settled from the inventory.
+async fn teardown(run: &mut Run, session: &Session) -> laravel::Result<Outcome> {
+    let started = std::time::Instant::now();
+    let account = async {
+        session.email().await?;
+        Scope::resolve(session, &run.configuration, false).await
+    }
+    .await;
+    let scope = match account {
+        Ok(scope) => scope,
+        Err(code) => return Ok(Outcome::Refused(code)),
+    };
+    let collection = scope.collection_id.clone();
+    let Ok(inventory) = Inventory::read(&scope, session).await else {
+        return Ok(Outcome::Pending);
+    };
+    let Ok(installation) = row_text(&run.configuration, "installation").map(str::to_owned) else {
+        return Ok(Outcome::Refused("vault.intent_changed"));
+    };
+    if run.configuration["ledger"] != run.input["intent"]["ledger"]
+        || run.input["intent"]["organization_id"] != scope.organization_id
+        || run.input["intent"]["collection_id"] != scope.collection_id
+    {
+        return Ok(Outcome::Refused("vault.intent_changed"));
+    }
+    let ledger: Vec<(String, String)> = run.configuration["ledger"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row["source"].as_str()?.to_owned(),
+                row["cipher_id"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    let issued: Vec<(String, Value)> = run
+        .effects()
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, effect)| effect["phase"] == "issued")
+        .map(|(source, effect)| {
+            (
+                source.clone(),
+                resolve(effect, source, &installation, &collection, &inventory),
+            )
+        })
+        .collect();
+    for (source, settled) in issued {
+        put_effect(run, &source, settled, true).await?;
+    }
+    let ours = |item: &Value, source: &str| {
+        source_matches(item, source)
+            && item["organizationId"] == scope.organization_id
+            && item["fields"].as_array().is_none_or(|fields| {
+                fields
+                    .iter()
+                    .filter(|field| field["name"] == "orbit.installation")
+                    .all(|field| field["value"] == installation)
+            })
+    };
+    // Before the first removal: an item Orbit shares with another collection, live or trashed, stops the whole teardown.
+    if run.effects().as_object().is_none_or(|effects| effects.is_empty())
+        && ledger.iter().any(|(source, id)| {
+            matches!(inventory.by_id(id), Some((item, _)) if ours(item, source) && shared_elsewhere(item, &collection))
+        })
+    {
+        return Ok(Outcome::Refused("vault.item_shared"));
+    }
+    let mut skipped = Vec::new();
+    for (source, id) in &ledger {
+        if !run.effects()[source.as_str()].is_null() {
+            continue;
+        }
+        if let Some(stop) = run.stop().await? {
+            return Ok(Outcome::Refused(stop));
+        }
+        let claim = |action: &str, revision: Option<&str>| {
+            json!({"action": action, "phase": "issued", "cipher": id, "revision": revision,
+                "organization": scope.organization_id, "collection": collection})
+        };
+        match inventory.by_id(id) {
+            // Orbit's item, live or already in the trash, is purged: Vaultwarden keeps its trash until someone empties it.
+            Some((item, _)) if ours(item, source) && in_collection(item, &collection) => {
+                if started.elapsed() > WRITE_WINDOW {
+                    return Ok(Outcome::Pending);
+                }
+                let Ok(revision) = revision_of(item) else {
+                    skipped.push(json!({"source": source, "error_code": "vault.result_invalid"}));
+                    continue;
+                };
+                let effect = claim("purge", Some(revision));
+                if !put_effect(run, source, effect.clone(), false).await? {
+                    return run.refusal("operation.cancelled").await;
+                }
+                if session
+                    .command(&["delete", "item", id, "--permanent"])
+                    .await
+                    .is_ok()
+                {
+                    let mut confirmed = effect;
+                    confirmed["phase"] = json!("confirmed");
+                    put_effect(run, source, confirmed, true).await?;
+                }
+            }
+            // Not Orbit's item, or moved out of Orbit's collection: listed and left alone.
+            Some(_) => {
+                skipped.push(json!({"source": source, "error_code": "vault.effect_ambiguous"}))
+            }
+            // Gone from the live list and the trash: only the ledger row goes.
+            None => {
+                let mut effect = claim("drop", None);
+                effect["phase"] = json!("confirmed");
+                if !put_effect(run, source, effect, false).await? {
+                    return run.refusal("operation.cancelled").await;
+                }
+            }
+        }
+    }
+    let Ok(inventory) = Inventory::read(&scope, session).await else {
+        return Ok(Outcome::Pending);
+    };
+    let mut failed = false;
+    for (source, id) in &ledger {
+        let effect = run.effects()[source.as_str()].clone();
+        if effect["phase"] == "issued" {
+            let settled = resolve(&effect, source, &installation, &collection, &inventory);
+            failed |= settled["phase"] != "confirmed";
+            put_effect(run, source, settled, true).await?;
+        } else if effect["action"] == "purge" && inventory.by_id(id).is_some() {
+            // A confirmed purge must read back as gone from the live list and the trash.
+            failed = true;
+        } else if effect["phase"] == "not_applied" {
+            failed = true;
+        }
+    }
+    run.skipped = json!(skipped);
+    if let Some(stop) = run.stop().await? {
+        return Ok(Outcome::Refused(stop));
+    }
+    if failed {
+        return Ok(Outcome::Refused("vault.teardown_failed"));
+    }
+    Ok(Outcome::Success(
+        json!({"outcome": "succeeded", "data": {"backend": "absent", "skipped": skipped}}),
+    ))
+}
+
 async fn put_effect(
     run: &mut Run,
     source: &str,
@@ -1502,10 +1715,10 @@ async fn advance_one(id: i64, deadline: bool) -> laravel::Result<()> {
             return run.finish(Outcome::Refused(code)).await;
         }
     };
-    let outcome = if run.kind == "vault.setup" {
-        setup(&mut run, &session).await
-    } else {
-        sync(&mut run, &session).await
+    let outcome = match run.kind.as_str() {
+        "vault.setup" => setup(&mut run, &session).await,
+        "vault.teardown" => teardown(&mut run, &session).await,
+        _ => sync(&mut run, &session).await,
     };
     let cleanup = session.close().await;
     if cleanup == Err("vault.custody_failed") {
@@ -1762,6 +1975,67 @@ mod tests {
         assert_eq!(
             resolve(&trash, source, HERE, COL, &trashed)["phase"],
             "confirmed"
+        );
+    }
+
+    #[test]
+    fn only_an_item_in_orbits_collection_and_another_blocks_teardown() {
+        let source = "database-connection:6";
+        let at = |collections: Value| item(A, source, "p", collections, HERE);
+        assert!(shared_elsewhere(&at(json!([COL, "other"])), COL));
+        assert!(!shared_elsewhere(&at(json!([COL])), COL));
+        // Moved to another collection entirely: listed and left alone, not a refusal of the whole teardown.
+        assert!(!shared_elsewhere(&at(json!(["other"])), COL));
+        assert!(!shared_elsewhere(&at(json!([])), COL));
+    }
+
+    /// A teardown purge whose reply was lost: gone from the live list and the trash is confirmed; still there at the claimed
+    /// revision, live or trashed, was not applied; there at another revision is ambiguous. A trashed item is not a purge.
+    #[test]
+    fn a_lost_purge_reply_is_confirmed_only_when_the_item_is_gone_from_the_trash_too() {
+        let source = "database-connection:5";
+        let claimed = "2026-12-06T00:00:00.000Z";
+        let purge = json!({"action":"purge","phase":"issued","cipher":A,"revision":claimed});
+        let settle = |live: Vec<Value>, trash: Vec<Value>| {
+            let settled = resolve(&purge, source, HERE, COL, &Inventory { live, trash });
+            (
+                settled["phase"].as_str().map(str::to_owned),
+                settled["code"].as_str().map(str::to_owned),
+            )
+        };
+        let at = |revision: &str| {
+            let mut item = item(A, source, "new", json!([COL]), HERE);
+            item["revisionDate"] = json!(revision);
+            item
+        };
+        assert_eq!(settle(vec![], vec![]), (Some("confirmed".into()), None));
+        assert_eq!(
+            settle(vec![at(claimed)], vec![]),
+            (
+                Some("not_applied".into()),
+                Some("vault.teardown_failed".into())
+            )
+        );
+        assert_eq!(
+            settle(vec![], vec![at(claimed)]),
+            (
+                Some("not_applied".into()),
+                Some("vault.teardown_failed".into())
+            )
+        );
+        assert_eq!(
+            settle(vec![], vec![at("2026-12-06T00:00:01.000Z")]),
+            (
+                Some("not_applied".into()),
+                Some("vault.effect_ambiguous".into())
+            )
+        );
+        assert_eq!(
+            settle(vec![at("2026-12-06T00:00:01.000Z")], vec![]),
+            (
+                Some("not_applied".into()),
+                Some("vault.effect_ambiguous".into())
+            )
         );
     }
 
