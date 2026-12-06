@@ -396,15 +396,7 @@ pub(crate) async fn capture_unpublished(
     let vpn_ids: Vec<i64> = vpn_nodes.into_iter().map(|v| v.id).collect();
 
     let all_stored_sites = capture_fleet_sites(tx).await?;
-    let before_dns: Vec<dns::Site<'_>> = all_stored_sites
-        .iter()
-        .map(|site| dns::Site {
-            domain: site.domain.as_str(),
-            node: site.node_id,
-            proxy: site.local_http_upstream.is_some() || !site.upstreams.is_empty(),
-            secondary: false,
-        })
-        .collect();
+    let before_dns: Vec<_> = all_stored_sites.iter().map(dns::Site::from).collect();
 
     if let Some(cluster_id) = stored.cluster_id {
         let router_id = tx
@@ -517,17 +509,13 @@ pub(crate) async fn capture_unpublished(
     let mut after_dns: Vec<dns::Site<'_>> = before_dns
         .iter()
         .filter(|site| site.domain != domain)
-        .map(|site| dns::Site {
-            domain: site.domain,
-            node: site.node,
-            proxy: site.proxy,
-            secondary: site.secondary,
-        })
+        .copied()
         .collect();
     after_dns.push(dns::Site {
         domain: &domain,
         node: workload_id,
         proxy: false,
+        cluster_router: false,
         secondary: false,
     });
 
@@ -850,24 +838,8 @@ pub(crate) async fn capture_withdrawal(
         participating.insert(vpn_id);
     }
 
-    let before_dns: Vec<dns::Site<'_>> = before_sites
-        .iter()
-        .map(|site| dns::Site {
-            domain: &site.domain,
-            node: site.node_id,
-            proxy: site.local_http_upstream.is_some() || !site.upstreams.is_empty(),
-            secondary: false,
-        })
-        .collect();
-    let after_dns: Vec<dns::Site<'_>> = after_sites
-        .iter()
-        .map(|site| dns::Site {
-            domain: &site.domain,
-            node: site.node_id,
-            proxy: site.local_http_upstream.is_some() || !site.upstreams.is_empty(),
-            secondary: false,
-        })
-        .collect();
+    let before_dns: Vec<_> = before_sites.iter().map(dns::Site::from).collect();
+    let after_dns: Vec<_> = after_sites.iter().map(dns::Site::from).collect();
 
     let mut nodes: Vec<route_plan::WithdrawalNode> = Vec::with_capacity(participating.len());
     for &node_id in &participating {
@@ -1195,19 +1167,9 @@ impl ClusterCapture<'_> {
             .before_dns
             .iter()
             .filter(|site| site.domain != domain)
-            .map(|site| dns::Site {
-                domain: site.domain,
-                node: site.node,
-                proxy: site.proxy,
-                secondary: site.secondary,
-            })
+            .copied()
             .collect::<Vec<_>>();
-        after_dns.extend(projected.iter().map(|site| dns::Site {
-            domain: &domain,
-            node: site.node_id,
-            proxy: site.local_http_upstream.is_some() || !site.upstreams.is_empty(),
-            secondary: false,
-        }));
+        after_dns.extend(projected.iter().map(dns::Site::from));
 
         let vpn = tx
             .query(
