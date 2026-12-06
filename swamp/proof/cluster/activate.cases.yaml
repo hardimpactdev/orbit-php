@@ -8,7 +8,7 @@ cases:
     batch: fresh-fleet
     covers: []
     summary: >-
-      A Rust Route publication repairs the shared account certificate directories before activation. The seeded generated Route is
+      A Rust Route publication repairs the shared account certificate directories before activation. The case replaces the disposable seeded generated Route, which is
       outside the Rust update scope. Repairing that Route through its PHP engine path depends on fix/route-cert-dir-owner-php.
       Its private DNS moves to the Router, but the client budget cannot fit grace. The old placement serves until a repeat can finish.
     exclusive: true
@@ -58,8 +58,8 @@ cases:
     batch: node-down
     covers: []
     summary: >-
-      A Rust Route publication repairs the shared account certificate directories before activation. Stopped Caddy publication workers
-      leave a committed forward Route checkpoint and one pending Operation. The Cluster stays inactive through the typed timeout.
+      A Rust Route publication repairs the shared account certificate directories before activation. A paused Caddy validation
+      leaves a committed forward Route checkpoint and one pending Operation. The Cluster stays inactive through the typed timeout.
       The repeat uses the published revision and finishes.
     exclusive: true
     timeout: 570

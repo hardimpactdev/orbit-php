@@ -6,7 +6,8 @@ import shlex
 
 import registry
 from clone_lifecycle import anonymous_origin, wait_for
-from steps import SHIM_DIR, Infra, fleet_module, install_shim, remove_shim, ufw_rows
+from route_lifecycle import RouteLane
+from steps import SHIM_DIR, Infra, fleet_module, install_shim, remove_shim, restore_caddy, ufw_rows
 
 ROUTER = 'app-prod'
 SQLITE = '/home/orbit/.orbit/gateway.sqlite'
@@ -14,7 +15,15 @@ RETIRED_RULE = 'orbit:router-lan-https:2147483647'
 FOREIGN_RULE = 'proof-cluster-foreign'
 REPAIR_UNIT = 'orbit-proof-cluster-route-http'
 REPAIR_ADDRESS = f'{fleet_module.NESTED_GATEWAY}:18091'
-CADDY_WORKERS = [f'orbit-swamp-worker@{worker}.service' for worker in ('a', 'b', 'c')]
+CADDY_DELAY_UNIT = 'orbit-proof-cluster-caddy-delay'
+CADDY_DELAY_LOCK = '/run/orbit-proof-cluster-caddy.lock'
+CADDY_DELAY = f"""#!/bin/sh
+# Delay validation only. The publication worker and existing Caddy listener keep running.
+if [ "$1" = validate ]; then
+    exec /usr/bin/flock -s {CADDY_DELAY_LOCK} /usr/bin/caddy.proof-real "$@"
+fi
+exec /usr/bin/caddy.proof-real "$@"
+"""
 
 
 def call(fleet, method, path, body=None, follow=None, *, key=None, seconds=300, url=None):
@@ -76,6 +85,13 @@ def repair_certificate_parents(run):
     parent = '/home/orbit/.orbit/certificates'
     metadata = shlex.join(['stat', '-c', '%U:%G %a', '/home/orbit/.orbit', parent])
     before = shell(fleet, 'app-dev', metadata).strip().splitlines()
+    node_id = int(fleet.nodes['app-dev']['node_id'])
+    seeded = rows(fleet, f"""SELECT i.id, i.project_id FROM instances i JOIN route_targets t ON t.instance_id=i.id
+        JOIN routes r ON r.id=t.route_id WHERE i.node_id={node_id} AND i.name='default' AND r.status='active'
+        AND r.provenance='generated' AND r.kind='app' AND r.publication='private'""")
+    if len(seeded) != 1:
+        raise Infra('the proof base must have one disposable generated app Route on app-dev')
+    seed = seeded[0]
     project = require(call(fleet, 'POST', 'projects', {
         'slug': 'activation-certificate-repair', 'type': 'laravel-package', 'root': 'src',
         'repository_url': anonymous_origin('https://github.com/laravel/prompts.git'), 'default_branch': 'main',
@@ -85,8 +101,8 @@ def repair_certificate_parents(run):
     # Scope Rust Route selection to a temporary HTTP process on the disposable Gateway.
     # The normal listener and its dependent Caddy publisher keep the proof base configuration.
     serve = ['systemd-run', '--quiet', '--collect', f'--unit={REPAIR_UNIT}', '--uid=orbit',
-             f'--working-directory={fleet_module.NODE_CHECKOUT}/apps/gateway', '--property=RuntimeMaxSec=200',
-             '/usr/bin/env', 'ORBIT_RUST_FAMILIES=route', '/usr/bin/php', '-S', REPAIR_ADDRESS, '-t', 'public', 'public/index.php']
+             f'--working-directory={fleet_module.NODE_CHECKOUT}/apps/gateway', '--property=RuntimeMaxSec=350',
+             '/usr/bin/env', 'ORBIT_RUST_FAMILIES=route', f'ORBIT_INSTANCES_DEFAULT_DESTROY_PROJECTS=[{int(seed["project_id"])}]', '/usr/bin/php', '-S', REPAIR_ADDRESS, '-t', 'public', 'public/index.php']
     shell(fleet, 'gateway', shlex.join(serve))
     url = f'http://{REPAIR_ADDRESS}'
     try:
@@ -95,18 +111,23 @@ def repair_certificate_parents(run):
         answer = call(fleet, 'POST', 'routes', {'instance_id': instance, 'domain': 'activation-certificate-repair.nested-dev'},
                       follow='data.id', key='activation-repair-publication', seconds=120, url=url)
         operation = succeeded(answer, 'upgrade repair via Rust Route create')
+        # The generated seed is outside Rust Route update. Replace it only in this disposable case
+        # through the ordinary default-removal API, so activation converges the supported Route just published.
+        succeeded(call(fleet, 'DELETE', f'instances/{int(seed["id"])}', {'force': True}, follow='data.id',
+                       key='activation-remove-generated-fixture', seconds=180, url=url), 'remove the generated fixture Instance')
     finally:
         shell(fleet, 'gateway', shlex.join(['systemctl', 'stop', REPAIR_UNIT]))
     operation_id = int(operation['id'])
     owner = rows(fleet, f"SELECT json_extract(state,'$.engine.owner') AS owner FROM operations WHERE id={operation_id}")[0]['owner']
     after = shell(fleet, 'app-dev', metadata).strip().splitlines()
     run.evidence_text('cluster-activation-upgrade-repair.json', json.dumps({
-        'operation': operation_id, 'engine': owner, 'before': before, 'after': after,
+        'operation': operation_id, 'engine': owner, 'before': before, 'after': after, 'removed_generated_instance': seed['id'],
     }, indent=2))
     if owner != 'rust' or after != ['orbit:orbit 755', 'orbit:orbit 755']:
         raise Infra('the product Rust Route publication did not repair the managed certificate parents')
-    succeeded(call(fleet, 'DELETE', f'instances/{instance}', {'force': True}, follow='data.id',
-                   key='activation-repair-remove', seconds=140), 'remove the repair witness Instance')
+    route = {'instance': instance, 'route': int(operation['target_id']), 'domain': 'activation-certificate-repair.nested-dev'}
+    # The disposable package has no web application. Use the proof runner's known 200 responder.
+    RouteLane(run, fleet_module).serve_known(route)
 
 
 def input_rule(fleet, source, comment):
@@ -132,9 +153,17 @@ def stall_firewall(run, verb):
         exit 1''')
 
 
-def signal_publication_workers(fleet, signal):
-    # Labelled case input: stop only the disposable worker processes. Admission and the Gateway stay available.
-    shell(fleet, 'gateway', shlex.join(['systemctl', 'kill', '--kill-whom=main', f'--signal={signal}', *CADDY_WORKERS]))
+def hold_caddy_validation(run):
+    # Labelled case input: hold a validation process, with a timed release if the proof stops.
+    node = 'app-dev'
+    shell(run.fleet, node, shlex.join(['systemd-run', '--quiet', '--collect', f'--unit={CADDY_DELAY_UNIT}',
+                                      '/usr/bin/flock', '-x', CADDY_DELAY_LOCK, '/usr/bin/sleep', '95']))
+    wait_for(lambda: run.fleet.sh(node, shlex.join(['flock', '-n', CADDY_DELAY_LOCK, 'true'])).returncode == 1,
+             'the validation fault did not take its lock', 5)
+    done = run.fleet.sh(node, 'test ! -e /usr/bin/caddy.proof-real && mv /usr/bin/caddy /usr/bin/caddy.proof-real && '
+                             'cat > /usr/bin/caddy && chmod 755 /usr/bin/caddy', stdin_text=CADDY_DELAY)
+    if done.returncode:
+        raise Infra('cannot install the Caddy validation delay')
 
 
 def fixture(fleet, member):
@@ -291,7 +320,7 @@ def caddy_publications(run, cursor):
 def cluster_activation_caddy_timeout(run, _args):
     cursor = int(rows(run.fleet, 'SELECT max(id) AS id FROM operations')[0]['id'])
     try:
-        signal_publication_workers(run.fleet, 'STOP')
+        hold_caddy_validation(run)
         failures = check_timeout(run, activate(run, 'timeout'), 'inactive')
         builds = caddy_publications(run, cursor)
         checkpoint = route_state(run)
@@ -302,7 +331,8 @@ def cluster_activation_caddy_timeout(run, _args):
                 or checkpoint['transition_cluster_id'] != run.names['activation_cluster']):
             failures.append('expected the staged Route placement and one forward Caddy Operation before Cluster cutover')
     finally:
-        signal_publication_workers(run.fleet, 'CONT')
+        shell(run.fleet, 'app-dev', shlex.join(['systemctl', 'stop', CADDY_DELAY_UNIT]))
+        restore_caddy(run, 'app-dev')
     if failures:
         return failures
     def completed_publication():
