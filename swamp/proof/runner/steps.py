@@ -1415,11 +1415,17 @@ def redacted(value):
 
 
 def api_from(run, node, request):
-    """One public HTTP request from a nested Node that holds the tested checkout (app-dev), over its WireGuard link: the Gateway sees that
-    Node as the caller. The request trusts the Node's own CA store (Orbit's managed root)."""
+    """Send from the named Node's WireGuard link and trust the proof fleet's pinned Gateway CA."""
     name = nodes_of(run, 'api as', node)[0]
-    payload = {'url': f'https://{fleet_module.NESTED_GATEWAY}', 'ca': '/etc/ssl/certs/ca-certificates.crt', **request}
-    done = run.fleet.sh(name, shlex.join(['python3', '-I', fleet_module.NODE_CHECKOUT + '/tools/swamp-proof-guest/api_call.py']),
+    source = fleet_module.CHECKOUT / 'tools/swamp-proof-guest/api_call.py'
+    try:
+        # App-prod does not hold the candidate checkout or necessarily trust its CA system-wide.
+        helper = source.read_text()
+        ca = Path(fleet_module.outer_ca()).read_text()
+    except OSError as error:
+        raise fleet_module.FleetError(f'api as {name}: cannot read the proof helper or nested CA: {error}') from error
+    payload = {**request, 'url': f'https://{fleet_module.NESTED_GATEWAY}', 'ca_pem': ca}
+    done = run.fleet.sh(name, shlex.join(['python3', '-I', '-c', helper]),
                         timeout=API_OPERATION_SECONDS + 30, stdin_text=json.dumps(payload))
     if done.returncode:
         raise fleet_module.FleetError(f"{request['method']} {request['path']} as {name}: {(done.stderr or done.stdout).strip()[-300:]}")

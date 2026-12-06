@@ -345,7 +345,12 @@ cases:
       method: DELETE
       path: nodes/${app-dev.id}/access/${app-prod.id}
       expect: {status: 200}
-  act: []
+  act:
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      as: app-prod
+      expect: {status: 403, code: node_access.required, request: none}
   expect: []
 - id: busy
   batch: busy

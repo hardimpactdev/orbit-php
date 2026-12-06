@@ -380,7 +380,12 @@ cases:
       method: DELETE
       path: nodes/${app-dev.id}/access/${app-prod.id}
       expect: {status: 200}
-  act: []
+  act:
+  - api:
+      method: DELETE
+      path: instances/${instance}/node-service-targets/${target}
+      as: app-prod
+      expect: {status: 403, code: node_access.required, request: none}
   expect: []
 - id: missing-executor
   batch: missing-executor

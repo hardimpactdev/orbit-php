@@ -1,4 +1,6 @@
 """Tests for the prep-only runner steps, with no live fleet."""
+import contextlib
+import io
 import json
 import shlex
 import subprocess
@@ -10,7 +12,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / 'tools/swamp-proof-guest'))
 
+import api_call
 import spec
 import steps
 from step_ops import (
@@ -297,6 +301,58 @@ class PrepFixtureTest(unittest.TestCase):
         argv = command.call_args.args[2]
         self.assertLess(argv[2].index('grep -qxF'), argv[2].index('rm --'))
         self.assertIn('/etc/systemd/system/orbit-node-service-18483.socket', argv)
+
+
+    def test_named_http_caller_gets_the_pinned_root_on_stdin_without_a_checkout(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            helper = root / 'tools/swamp-proof-guest/api_call.py'
+            helper.parent.mkdir(parents=True)
+            helper.write_text('print("proof helper")')
+            ca = root / 'nested-ca.pem'
+            ca.write_text('fixture CA')
+            run = fake_run(done('{"status":403}'))
+            run.fleet.nodes['app-prod'] = {'node_id': 4}
+            with patch.object(steps.fleet_module, 'CHECKOUT', root), patch.object(steps.fleet_module, 'outer_ca', return_value=ca):
+                result = steps.api_from(run, 'app-prod', {'method': 'DELETE', 'path': '/api/v1/processes/4'})
+            args = run.fleet.sh.call_args
+            self.assertEqual(result, {'status': 403})
+            self.assertEqual(args.args[0], 'app-prod')
+            self.assertEqual(shlex.split(args.args[1]), ['python3', '-I', '-c', 'print("proof helper")'])
+            self.assertEqual(json.loads(args.kwargs['stdin_text']), {
+                'method': 'DELETE', 'path': '/api/v1/processes/4', 'url': 'https://10.45.0.1', 'ca_pem': 'fixture CA',
+            })
+
+    def test_api_helper_uses_one_temporary_pin_for_reply_and_operation_poll(self):
+        pin = 'fixture CA'
+        request = {'method': 'POST', 'url': 'https://10.45.0.1', 'path': '/api/v1/processes',
+                   'follow': 'data.id', 'ca_pem': pin}
+        seen = []
+
+        def exchange(_, ca, method, path, *_args):
+            seen.append((Path(ca), method, path))
+            self.assertEqual(Path(ca).read_text(), pin)
+            payload = '{"data":{"id":17}}' if method == 'POST' else '{"data":{"status":"succeeded"}}'
+            return (202 if method == 'POST' else 200), 'request-id', payload, 0.01
+
+        out = io.StringIO()
+        with patch.object(api_call.sys, 'stdin', io.StringIO(json.dumps(request))), patch.object(api_call, 'curl', exchange), contextlib.redirect_stdout(out):
+            api_call.main()
+        self.assertEqual(json.loads(out.getvalue())['operation']['status'], 'succeeded')
+        self.assertEqual([method for _, method, _ in seen], ['POST', 'GET'])
+        self.assertEqual(seen[0][0], seen[1][0])
+        self.assertFalse(seen[0][0].exists())
+        self.assertNotIn(pin, out.getvalue())
+
+    def test_every_fixture_plan_exercises_its_app_prod_access_refusal(self):
+        fixture_dir = Path(__file__).parent / 'fixtures' / 'prep'
+        for file in sorted(fixture_dir.glob('*.yaml')):
+            with self.subTest(file=file.name):
+                planned = spec.load(file, Path(__file__).resolve().parents[2] / 'batches.yaml')
+                access = [step for case in planned.cases for step in spec.case_steps(case)
+                          if step.name == 'api' and step.args.get('as') == 'app-prod']
+                self.assertEqual(len(access), 1)
+                self.assertEqual(access[0].args['expect'], {'status': 403, 'code': 'node_access.required', 'request': 'none'})
 
 
 if __name__ == '__main__':

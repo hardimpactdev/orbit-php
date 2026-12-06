@@ -424,12 +424,18 @@ cases:
       method: DELETE
       path: nodes/${app-dev.id}/access/${app-prod.id}
       expect: {status: 200}
+  - api:
+      method: POST
+      path: instances/${instance}/complete
+      body: {}
+      as: app-prod
+      expect: {status: 403, code: node_access.required, request: none}
   - service: {'on': app-dev, name: orbit-executor, state: pause}
   - api:
       method: POST
       path: instances/${instance}/complete
       body: {}
-      key: prep-busy-or-access-5
+      key: prep-busy-or-access-6
       as: app-dev
       expect: {status: 202}
       save: {data.id: complete}

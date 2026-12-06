@@ -393,7 +393,13 @@ cases:
       method: DELETE
       path: nodes/${app-dev.id}/access/${app-prod.id}
       expect: {status: 200}
-  act: []
+  act:
+  - api:
+      method: POST
+      path: instances/${instance}/mail
+      body: {}
+      as: app-prod
+      expect: {status: 403, code: node_access.required, request: none}
   expect: []
 - id: reserved-port
   batch: reserved-port
