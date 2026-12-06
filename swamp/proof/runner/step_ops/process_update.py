@@ -4,7 +4,7 @@ import re
 import shlex
 
 import registry
-from steps import Infra, check_json, json_value, nodes_of
+from steps import Infra, check_json, json_value, listener_alive, nodes_of
 
 from step_ops.process_destroy import owned_process, process_id, proof_name
 
@@ -65,6 +65,22 @@ def process_runtime_facts(run, args):
         run.names[label] = json_value(facts, key)
     run.evidence_text(f'process-runtime-{name}-{run.calls}.json', json.dumps(facts, indent=2))
     return [f'process_runtime_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
+
+
+@registry.step('process_operation_subscription', ('act',), {'operation'}, set(), lock='global')
+def process_operation_subscription(run, args):
+    """Wait for Reverb to acknowledge this Operation's private channel before releasing execution."""
+    capture = getattr(run, 'event_capture', None)
+    if capture is None:
+        raise Infra('process_operation_subscription needs events_listen in setup')
+    operation = process_id(args['operation'])
+    marker = f'{capture}.operation-{operation}.ready'
+    listener_alive(run, capture)
+    command = shlex.join(['timeout', '15', 'sh', '-c', 'until test -f "$1"; do sleep 0.25; done', 'sh', marker])
+    if run.fleet.sh('gateway', command, timeout=20).returncode:
+        listener_alive(run, capture)
+        raise Infra(f'private-operation.{operation} Reverb subscription did not become ready in 15 seconds')
+    return []
 
 
 @registry.step('process_unread_reply', ('setup', 'act'), {'on', 'process', 'name', 'method', 'key'}, names_node=True)

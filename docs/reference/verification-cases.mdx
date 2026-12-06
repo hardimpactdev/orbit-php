@@ -297,6 +297,7 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `process_env_plant` | `setup`, `act` | Give a proof Process files with HMAC and SHA-256 names or one labelled outside entry. |
 | `process_external_env_fixture` | `setup` | Give a labelled fixture unit an outside environment source to check after destroy. |
 | `process_image_fixture_facts` | `setup`, `expect` | Read which Docker images the proof Node already holds. |
+| `process_operation_subscription` | `act` | Wait up to 15 seconds for Reverb to acknowledge the named Operation’s private channel before resuming execution. |
 | `process_retired_fixture` | `setup` | Record a product unit before switching to Docker. Restore the exact unit as an earlier runtime left by a switch. |
 | `process_runtime_facts` | `setup`, `expect` | Read the systemd run and boot link or Docker ID, image, state, volume names and health. |
 | `process_stop_hold` | `setup`, `act`, `expect` | Hold and release a systemd stop job to check the Operation fence during cancellation. |
