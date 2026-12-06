@@ -410,7 +410,7 @@ fn threaded_subgroups_without_a_memory_controller_do_not_block_sleep() {
 }
 
 fn nested_fixture() -> (tempfile::TempDir, Power, Fake) {
-    let (_dir, power, mut api) = fixture();
+    let (dir, power, mut api) = fixture();
     let nested = power
         .cgroups
         .join(format!("lxc.payload.{NESTED_PROJECT}_instance-2"));
@@ -419,7 +419,7 @@ fn nested_fixture() -> (tempfile::TempDir, Power, Fake) {
     let instance = api.instance.get_mut().expect("instance");
     instance.project = NESTED_PROJECT.to_owned();
     instance.incarnation = NESTED_UUID.to_owned();
-    (_dir, power, api)
+    (dir, power, api)
 }
 
 fn nested_guest() -> SleepGuest {
@@ -437,7 +437,7 @@ fn nested_read(listener: &UnixListener, uuid: &str) {
         line,
         "GET /1.0/instances/instance-2?project=orbit-instances-nested&recursion=1 HTTP/1.1"
     );
-    assert!(body.is_empty());
+    assert_eq!(body, "");
 }
 
 #[test]
