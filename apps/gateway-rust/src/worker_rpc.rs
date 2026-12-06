@@ -37,6 +37,9 @@ pub(crate) enum BusRequest {
         node: i64,
         dns: bool,
     },
+    DatabaseWriteDrain {
+        operation: i64,
+    },
     Start {
         operation: i64,
     },
@@ -73,6 +76,9 @@ impl BusRequest {
         use serde_json::json;
         let (subject, id, body) = match self {
             Self::NodeReport { node } if node > 0 => return engine::read_node_report(node).await,
+            Self::DatabaseWriteDrain { operation } if operation > 0 => {
+                return crate::families::database::check_held_write(operation).await;
+            }
             Self::AnalyticsPublicationProbe { node, dns } if node > 0 => {
                 let path = if dns {
                     "/etc/dnsmasq.d/orbit-records.conf"

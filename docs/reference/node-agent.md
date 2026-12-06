@@ -20,6 +20,8 @@ The Git capability report includes `git.bundle.from_guest` for bounded guest exp
 
 The Gateway selects the [receipt-bound Tool and Router plans](/reference/gateway-engine#receipt-bound-tool-and-router-plans) only for Nodes whose executor reports the actions and optional inputs each plan uses. A Conn Server dry run also needs the Node system bus to expose systemd’s loaded service command to the executor. See [the ExecStart read contract](/reference/executor#systemdunitread-and-restart-parity).
 
+[Database Server creation](/reference/database-servers#create-a-server) checks the Node's Docker and host actions and the registered database recipient before it records an Operation.
+
 The executor can check the first rule of a guest nftables output chain and add a local guest account to a supplementary group. It verifies the named account and group's numeric IDs before changing membership. [Action primitives](/reference/executor#action-primitives)
 
 The executor's authenticated PostgreSQL and Valkey actions connect inside the named Docker run. They use a separate Node encryption key for inbound credentials. The Gateway signing key verifies order authority. The Valkey endpoint probe checks Docker's published TCP binding for the named run and sends PING over a fresh unauthenticated socket. [Database actions bound to a container run](/reference/executor#database-actions-bound-to-a-container-run)
@@ -35,6 +37,8 @@ For PostgreSQL reader creation, the host family also reports guarded role creati
 Managed PostgreSQL creation also needs the database read and create actions and the ACL restriction action. The executor verifies the inspected container run, cluster identity and resource OIDs before applying database and schema permissions. The Incus family reports the bounded guest service start, read and stop actions for an identified guest generation and systemd invocation. [Executor action contracts](/reference/executor#primitives)
 
 Database reads (`database.read`) require `database.sql.read` from the host family. A managed MySQL or PostgreSQL read also needs a Docker family report that supports journaled container inspection. An external database's read runs on the Gateway Node, and a SQLite read runs as the file's owner in a helper process. The read itself runs outside the journal and keeps no answer on the Node. A Node without them answers `database.executor_unavailable`. [Database reads](/reference/executor#database-reads)
+
+SQL writes require the host family to report `database.sql.write` and `database.sql.write_receipt`. Managed writes also need the Docker family's exact-run inspection. The owner-dropped SQLite helper handles writes on the file's Node. An older executor receives no write order. [Database writes](/reference/executor#database-writes)
 
 Managed PostgreSQL create recovery requires both `postgres.role.create_attempt` and `postgres.database.create_attempt` in the Node capability report. The executor checks the attempt and exact ownership before accepting a prior write as part of the current Operation.
 

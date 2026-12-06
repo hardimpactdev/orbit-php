@@ -20,7 +20,7 @@ A server's `driver` selects the engine: `mysql` runs MySQL, `pgsql` runs Postgre
 
 ## Create a server
 
-`database:server:create` creates the server record and its Docker Process in one command, returning HTTP 202 with an [Operation](/reference/operations). It refuses a server with an unfinished removal (`database.server_removing`). The stock workflow also requires the Node’s stored SSH host key (`swamp.ssh_target_unavailable`).
+`database:server:create` creates the server record and its Docker Process in one command, returning HTTP 202 with an [Operation](/reference/operations). Poll the Operation or follow its events until it settles. A Node without the required executor actions or sealed credential recipient receives HTTP 409 with `database.executor_unavailable` before Orbit records anything. An unfinished removal returns `database.server_removing`.
 
 ```bash
 orbit database:server:create beast-mysql --node=beast
@@ -36,15 +36,15 @@ orbit database:server:create beast-valkey --node=beast --driver=redis
 
 In a JSON request to `POST /api/v1/database-servers`, omitting `port` or sending an empty string uses the driver's default port.
 
-Every server creation follows the [create flow](https://github.com/hardimpactdev/orbit/blob/main/docs/cli/database/server-create.mmd). Orbit pulls the image, writes the ACL file (Valkey only), starts the container, and waits up to 60 seconds for Docker's TCP health check. It then verifies the admin login over TCP and recreates MySQL or PostgreSQL containers without the first-start password variable. The stock workflow passes passwords over standard input. The [fresh Valkey development spike](/reference/gateway-engine#fresh-valkey-provisioning-in-the-development-spike) sends its admin credential in sealed executor orders. Plaintext passwords stay out of command arguments, workflow inputs and files on disk.
+The [create flow](/cli/database/server-create#how-it-works) runs signed orders over NATS. The executor pulls the requested image and the Gateway records its digest. The executor binds the container to the server's private addresses and its dedicated local volume. It checks Docker health and the admin login on the exact run. After MySQL or PostgreSQL initializes, the executor recreates that container on the same volume without the first-start environment, then verifies health and login again.
 
 ### A MySQL server
 
 Orbit creates a MySQL server in four steps:
 
 1. Generates a random root password and stores it encrypted on the server record.
-2. Creates a Docker Node Process named `<slug>` with image `mysql:<tag>`, port published to container port `3306`, and volume `orbit-<slug>-data` at `/var/lib/mysql`.
-3. Starts the container with `MYSQL_ROOT_PASSWORD` passed on standard input via `--env-file /dev/stdin` and waits until MySQL accepts a root login over TCP.
+2. Creates a Docker Node Process named `<slug>` with the pinned image `mysql@sha256:…`, port published to container port `3306`, and volume `orbit-<slug>-data` at `/var/lib/mysql`.
+3. Starts the container with `MYSQL_ROOT_PASSWORD` delivered in a sealed executor order and waits until MySQL accepts a root login over TCP.
 4. Removes the password variable and recreates the container. The data volume keeps the root password.
 
 Waiting for a TCP root login ensures initialization has finished before recreating the container. After step 4, the root password does not appear in the Process record, container environment, or `docker inspect`.
@@ -125,6 +125,8 @@ A create that fails before it changes the server also removes the connection it 
 A managed create on MySQL or PostgreSQL runs on the server Node's executor, with no Swamp path. The Gateway holds the server fence while it runs. The executor checks that the names are free, creates the owner locked, installs its credential and opens it, then creates and restricts the databases. The connection counts as active only after the owner logs in with its own password over TCP and the server refuses a wrong one. [Managed database creation](/reference/gateway-engine#managed-database-creation)
 
 The Node must be able to run the create: the server's Docker Process is running, the Node's database recipient is enrolled and its executor reports the create actions. Otherwise Orbit answers `database.executor_unavailable` (409) before it records anything. A definitive failure releases the server fence. An ambiguous write resumes under the same creation attempt and keeps the fence until the executor confirms the effect.
+
+SQL writes to a managed PostgreSQL or MySQL connection run on the server Node's executor. Orbit verifies the exact Docker run and uses the connection's own database login. The write shares the server fence with managed create, import and removal. [Direct SQL writes](/reference/database-connections#direct-sql-writes)
 
 Passing `--instance` on MySQL or PostgreSQL also creates `<name>_test` and a parallel test pool `<name>_test_test_1..N` (`--test-processes=N`, default 8, range 1–32), attaches the connection under `DB`, and records the Instance as owner. The pool count is fixed at creation; see [Test databases](/reference/database-connections#test-databases). To have the database ready before Instance setup runs, pass `--database-server` to [`instance:create`](/domains/applications#database-on-a-server) instead.
 
@@ -275,7 +277,7 @@ Repeat the server's `database:server:create` command with its original arguments
 orbit database:server:create beast-valkey --node=beast --driver=redis
 ```
 
-Orbit rewrites `/data/users.acl` from `default` and every recorded user, then restarts the container once so Valkey loads the file. Keys stay intact, and clients of deleted users are disconnected.
+Orbit rewrites `/data/users.acl` from the recorded default and connection users and applies it with `ACL LOAD`. Clients whose access remains valid keep their connections. When the live configuration cannot reload the managed file, Orbit restarts the attested container. The data volume stays attached.
 
 ## Errors
 
@@ -291,6 +293,7 @@ Database server commands return these error codes:
 | `database.server_container_not_owned` | 409 | A container at the server's name could not be tied to its Process. If a replacement appears after admission, the Operation fails with the same code. |
 | `operation.target_busy` | 409 | An Operation holds the server or its Process. |
 | `database.server_in_use` | 409 | A connection still points to the server, another removal or ACL change is running, or closing would lock out a client. |
+| `database.executor_unavailable` | 409 | Server create requires an executor that reports its actions and a database recipient key. The request records nothing. |
 | `database.server_inactive` | 409 | The server is not active yet. Repeat `database:server:create` to finish it. |
 | `database.server_connection_managed` | 409 | An update would replace a managed connection's identity or credentials. |
 | `database.required_by_analytics` | 409 | Analytics uses this connection; move the role first. |

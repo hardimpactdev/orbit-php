@@ -68,6 +68,15 @@ final readonly class StartSwampRun
 
     public function start(Operation $operation, ?float $jobStarted = null): void
     {
+        if ($operation->kind === 'database_server.create') {
+            if (! Engine::requiresReceipt($operation)) {
+                $this->refuse($operation, new ResourceOperationException(
+                    'database.executor_unavailable', 'The Node cannot run this database create on its executor.', 409,
+                ));
+            }
+
+            return;
+        }
         if (app(DirectOperation::class)->definition($operation) === null) {
             return;
         }

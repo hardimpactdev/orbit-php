@@ -12,7 +12,7 @@ orbit doctor [--node=ID] [--family=FAMILY ...] [--json]
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--node=ID` | accessible Nodes | Inspect one positive numeric Node ID. |
-| `--family=FAMILY` | all families | Repeat to select families. Current checks belong to `node`, `role`, `instance`, `process`, `firewall`, and `tool`. |
+| `--family=FAMILY` | all families | Repeat to select families. Current checks belong to `node`, `role`, `instance`, `process`, `firewall`, `tool`, and `database_server`. |
 | `--json` | false | Return the report as JSON. |
 
 The Gateway answers at once with the report, from the facts each Node's [agent](/reference/node-agent#facts) reported. It starts no run and never reaches a Node. Node access applies first. Nodes sort by name and ID; the family order is fixed.
@@ -40,12 +40,13 @@ A check whose fact has not arrived yet, or cannot be read, gives one unverifiabl
 
 | `firewall` | Rule lifecycle, UFW active state, and missing or extra lines by port, protocol and source. |
 | `tool` | One check per managed Tool. A package absent from a usable inventory gives `tool.not_installed`; an apt package held with `apt-mark hold` counts as installed. A different exact coordinate or an unmet constraint gives `tool.version_mismatch`. A missing package fact or one last confirmed over 12 minutes ago is unverifiable. Host Conn Server is not a package fact; use the protected rollout receipt to check its service. A `release` Tool is checked against the version its own phase last linked. |
+| `database_server` | `database_server.write_fence_held` names a failed MySQL write Operation whose session could not be confirmed stopped. See [Direct SQL writes](/reference/database-connections#direct-sql-writes) for the operator release. |
 
 A container server restart that stays deferred for one hour reports `node.converge_deferred`. The finding names each container whose Conn Server run is still open. The Node stores the first deferral with its converge state. A converge that restarts those containers clears the finding.
 
 A stopped, non-keep-alive development Process desired running is healthy only when the agent reports its awake marker absent. An agent before 0.10.0 reports no markers, so that check is unverifiable there, and so is a Process unit it does not list. This inspection takes no timed samples and does not infer a restart rate.
 
-The family selectors `project`, `schedule`, `database_connection`, `route` and `database_server` remain accepted by the API, but have zero Doctor checks. A healthy family with `checked: 0` supplies no verdict on its resources. Use the owning native operation and its result for configuration validation.
+The family selectors `project`, `schedule`, `database_connection` and `route` remain accepted by the API, but have zero Doctor checks. A healthy family with `checked: 0` supplies no verdict on its resources. Use the owning native operation and its result for configuration validation.
 
 `checked` counts the checks performed for a family: platform, disk, agent and reboot for `node`, one per role service, one per Process, and one for UFW. Lifecycle findings need no fact. Checks without a usable fact remain in the count and give unverifiable findings.
 

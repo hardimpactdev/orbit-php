@@ -97,6 +97,28 @@ final readonly class RustEngineWorker
         return $reply->ok() ? ValidatedData::stringMap($reply->json()) : null;
     }
 
+    public function databaseWriteDrain(int $operation): string
+    {
+        $socket = config()->string('orbit.rust_engine_socket');
+        if ($socket === '') {
+            return 'unconfirmed';
+        }
+        try {
+            $reply = $this->client($socket)->timeout(15)->post('http://127.0.0.1/engine/bus', [
+                'kind' => 'database_write_drain', 'operation' => $operation,
+            ]);
+        } catch (ConnectionException) {
+            return 'unconfirmed';
+        }
+
+        return match ($reply->ok() ? $reply->json('state') : null) {
+            'stopped' => 'stopped',
+            'visible' => 'visible',
+            'login_unavailable' => 'login_unavailable',
+            default => 'unconfirmed',
+        };
+    }
+
     /** @param array<string,mixed> $intent
      * @return list<array{name:string,node:int,target:string,action:string,after:list<string>,features:list<string>,budget_ms:int,resend_ms:int,success:string}>|null
      */

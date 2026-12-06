@@ -1,0 +1,4 @@
+apps/gateway-rust/src/families/database/write*.rs       database:write
+apps/agent/crates/host/src/sql_write*.rs                 database:write
+swamp/proof/database/write.cases.yaml                   database:write
+swamp/proof/runner/step_ops/database_write.py            database:write

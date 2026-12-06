@@ -7,7 +7,13 @@ case " $* " in
   *" status "*|*" show "*|*" version "*|*" --version "*|*" help "*|*" --help "*) exec "$real" "$@" ;;
 esac
 # busy_node holds a lock on $d/stall: a write waits here until it is released.
-[ -e "$d/stall" ] && flock "$d/stall" true
+if [ -e "$d/stall" ]; then
+  match=$(cat "$d/stall.match" 2>/dev/null || true)
+  case " $* " in
+    *" $match "*) flock "$d/stall" true ;;
+    *) [ -n "$match" ] || flock "$d/stall" true ;;
+  esac
+fi
 # fault: after AFTER calls that contain WORD, every write fails.
 if [ -e "$d/fault" ]; then
   # shellcheck source=/dev/null

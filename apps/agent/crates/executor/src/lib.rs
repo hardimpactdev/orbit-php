@@ -60,6 +60,7 @@ impl Run for Families {
     // Restarts and guarded database effects record evidence through the journal callback before they act.
     fn run_noted(&self, order: &VerifiedOrder, note: &dyn Fn(&serde_json::Value) -> Result<(), String>) -> Outcome {
         match order.action() {
+            Action::DatabaseSqlWrite => database(order, |key| orbit_executor_host::database_sql_write(order, key, note)),
             Action::DirectoryPublishIfAbsent => directory_publish(order, note),
             Action::DockerContainerEnsure => docker_ensure(order),
             Action::DockerContainerRestart => docker_restart(order, note),
@@ -107,7 +108,7 @@ impl Run for Families {
             Action::DirectoryRetire => host(order, orbit_executor_host::directory_retire, applied),
             Action::Discard => self.discard(order),
             Action::DnsPrivateQuery => host(order, orbit_executor_host::private_dns_query, json),
-            Action::DockerContainerConfiguredCreate => orbit_executor_docker::container_configured_create(order.input()).map_or_else(|failure| docker_failed(order, &failure), json),
+            Action::DockerContainerConfiguredCreate => docker_sealed(order, orbit_executor_docker::container_configured_create),
             Action::DockerContainerConfiguredHealth => orbit_executor_docker::container_configured_health(order.input()).map_or_else(|failure| docker_failed(order, &failure), json),
             Action::DockerContainerEnsure => docker_ensure(order),
             Action::DockerContainerOneshot => docker_sealed(order, orbit_executor_docker::container_oneshot),
@@ -241,11 +242,14 @@ impl Run for Families {
             Action::PhpactorIndexEnsure => host(order, orbit_executor_host::phpactor_index_ensure, json),
             Action::PlatformRead => host(order, orbit_executor_host::platform_read, json),
             Action::PosixAclEnsure => host(order, orbit_executor_host::acl_ensure, json),
+            Action::DatabaseAdminLoginRead => database(order, |key| orbit_executor_host::database_admin_login_read(order, key)),
             Action::DatabaseDumpLoadRead => database(order, |_| orbit_executor_host::database_dump_load_read(&dump_loads(), order.input())),
             Action::DatabaseDumpLoadStart => database(order, |key| orbit_executor_host::database_dump_load_start(order, key, &dump_loads())),
             Action::DatabaseLoginRead => database(order, |key| orbit_executor_host::database_login_read(order, key)),
             Action::DatabaseOwnerCreate => database(order, |key| orbit_executor_host::database_owner_create(order, key)),
             Action::DatabaseSqlRead => database(order, |key| orbit_executor_host::database_sql_read(order, key)),
+            Action::DatabaseSqlWrite => Outcome::failed("database.write_journal_required"),
+            Action::DatabaseSqlWriteDrain => database(order, |key| orbit_executor_host::database_sql_write_drain(order, key, Path::new(JOURNAL_PATH))),
             Action::DatabaseOwnerRead => database(order, |key| orbit_executor_host::database_owner_read(order, key)),
             Action::DatabaseRemovalDrop => database(order, |key| orbit_executor_host::database_removal_drop(order, key)),
             Action::DatabaseRemovalRead => database(order, |key| orbit_executor_host::database_removal_read(order, key)),
@@ -270,8 +274,9 @@ impl Run for Families {
             Action::PostgresRoleRead => database(order, |key| orbit_executor_host::postgres_role_read(order, key)),
             Action::PostgresRowUpdate => database(order, |key| orbit_executor_host::postgres_row_update(order, key, &|_| Err("no journal".to_owned()))),
             Action::PostgresSchemaAclRead => database(order, |key| orbit_executor_host::postgres_schema_acl_read(order, key)),
-            Action::ProofNoop => Outcome::Done,
+            Action::ProcessEnvironmentPrune => host(order, orbit_executor_host::process_environment_prune, json),
             Action::ProgramVersionRead => host(order, orbit_executor_host::program_version_read, json),
+            Action::ProofNoop => Outcome::Done,
             Action::ResolvedQueryRead => host(order, orbit_executor_host::resolved_query_read, json),
             Action::ResolvedLinkEnsure => host(order, orbit_executor_host::link_ensure, applied),
             Action::Sleep => self.sleep(order),
@@ -317,6 +322,7 @@ impl Run for Families {
             Action::UfwRuleList => ufw_list(order),
             Action::UserTtyRead => host(order, orbit_executor_host::user_tty_read, json),
             Action::ValkeyAclFileCreate => database(order, |key| orbit_executor_host::valkey_acl_file_create(order, key)),
+            Action::ValkeyAclFileEnsure => database(order, |key| orbit_executor_host::valkey_acl_file_ensure(order, key)),
             Action::ValkeyAclUserEnsure => database(order, |key| orbit_executor_host::valkey_acl_user_ensure(order, key, &|_| Err("no journal".to_owned()))),
             Action::ValkeyConfigRead => database(order, |key| orbit_executor_host::valkey_config_read(order, key)),
             Action::ValkeyEndpointAuthenticate => database(order, |key| orbit_executor_host::valkey_endpoint_authenticate(order, key)),
@@ -926,6 +932,11 @@ fn docker_sealed(
 /// `docker.container.read` of the docker family (ADR 0271 N3): one container's run, status and image as JSON in the receipt's
 /// output. It changes nothing.
 fn docker_read(order: &VerifiedOrder) -> Outcome {
+    if order.input().get("owner_labels").is_some() {
+        return orbit_executor_docker::container_read_owned(order.input())
+            .map_or_else(|failure| docker_failed(order, &failure), json);
+    }
+
     if order.input().get("presence").is_some() {
         return orbit_executor_docker::container_read_presence(order.input())
             .map_or_else(|failure| docker_failed(order, &failure), json);
