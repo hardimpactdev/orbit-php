@@ -33,11 +33,11 @@ The command works only on a host checkout development Instance. The Gateway refu
 - an Instance that owns a database on a Database server with `instance.unregister_owned_database`. There is no option to keep the database, so no database is left without an owner. A registered external database or a SQLite file does not refuse; Orbit deletes only its record.
 - a production Instance with `operation.kind_unavailable`.
 
-Admission otherwise follows `instance:destroy`: the access grant, an active Instance, and no other lifecycle Operation, transfer or migration that holds it. Orbit removes the Instance's Schedule triggers before it records the task. A default Instance unregisters like any other host checkout; its Project's other Instances do not block it.
+Admission checks the caller's access grant, the Instance's state, and lifecycle, transfer and migration locks. For a checkout without a Route, the Gateway checks the Rust worker, each participating Node and artifact ownership before removing any cron trigger. A default Instance unregisters like any other host checkout.
 
-The run withdraws the Route, frees the Route's Nodes, stops each Process and removes its unit, and removes the hibernation markers and the Caddy access log. It never runs the Project teardown steps, never deletes a SQLite file or drops a database, never checks or fetches Git, and never touches the checkout. On success the Gateway deletes the Instance with its Route, Processes, Schedules, auto-deploy, environment and database records. See [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout).
+The Rust worker withdraws Node timers on their recorded hosts, stops and removes owned Processes, and removes the hibernation markers and Caddy access log. An in-flight Schedule fire can finish. A routed checkout uses the Swamp workflow to withdraw its Route and clean up its related runtime. The Gateway deletes the admitted records after cleanup succeeds. See [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout).
 
-The command starts a task and follows it until it ends, as `instance:destroy` does. A failed run rolls nothing back: the Route stays withdrawn, the Schedule triggers stay removed, and the Instance stays, marked as having a failed removal. Run the same command again to finish; a withdrawal that held is skipped. After success the Instance is gone, so a repeat is refused with `http.404`. To use the folder with Orbit again, run `instance:register` on it.
+A failed run keeps the Instance and its removal record. Run unregister with a fresh idempotency key to verify uncertain effects and finish the remaining work. An earlier key returns its earlier Operation. A fresh key after success returns `http.404`. To use the folder with Orbit again, register the checkout.
 
 ## How it works
 
@@ -54,7 +54,8 @@ The command starts a task and follows it until it ends, as `instance:destroy` do
 | `instance.unregister_owned_database` | The Instance owns a database on a Database server. HTTP 409 before admission. |
 | `operation.kind_unavailable` | The Instance is not a host checkout development Instance, such as a production Instance. |
 | `instance.remove_refused` | The Instance is not active, or its Route cannot be withdrawn, such as multiple owning Routes. |
-| `instance.removal_conflict` | The Instance belongs to a removal of another kind, such as a failed `instance:destroy`, or the admitted set changed. |
+| `instance.removal_conflict` | Another removal kind owns the Instance, the saved inventory changed, or the checkout or an artifact lacks ownership evidence. HTTP 409 before admission. |
+| `instance.executor_unavailable` | The Rust worker or a participant lacks a required action or feature. HTTP 409 before admission. |
 | `instance.destroy_unsupported` | The Node account is not an unprivileged account, or the placement is a member placement. |
 | `instance.lifecycle_busy` | A migration owns the Instance. |
 | `instance.transfer_incomplete` | An open transfer owns the Instance. Finish or roll it back first. |

@@ -229,6 +229,41 @@ fn file_present(
     Ok(true)
 }
 
+/// Removes only the observed symlink revision. A missing link is already absent.
+pub(crate) fn delete_link(
+    system: &impl System,
+    path: &str,
+    sha256: &str,
+    uid: u32,
+    gid: u32,
+) -> Result<u32, Failure> {
+    if !bounded(path) || !DIGEST.is_match(sha256) {
+        return Err(invalid("guarded symlink removal"));
+    }
+    let failed = || Failure::new("file.delete_failed", "conditional symlink deletion failed");
+    let mut entry = match Entry::open(system, path) {
+        Ok(entry) => entry,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+        Err(_) => return Err(failed()),
+    };
+    entry.lock_folder().map_err(|_| failed())?;
+    if fs::symlink_metadata(&entry.path).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        return Ok(0);
+    }
+    let (target, observed) = link_state(&entry, uid, gid)?;
+    if crate::sha256(target.as_os_str().as_bytes()) != sha256
+        || !fs::symlink_metadata(&entry.path).is_ok_and(|live| same_identity(&observed, &live))
+    {
+        return Err(conflict());
+    }
+    fs::remove_file(&entry.path).map_err(|_| failed())?;
+    entry.folder.sync_all().map_err(|_| failed())?;
+    match fs::symlink_metadata(&entry.path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(1),
+        _ => Err(conflict()),
+    }
+}
+
 /// Removes a plain file whose SHA-256 matches. A missing path is already absent.
 ///
 /// # Errors

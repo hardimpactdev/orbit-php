@@ -11,6 +11,7 @@ use App\Domain\GatewayReleases\GatewayReleaseHost;
 use App\Domain\Hibernation\RuntimeHibernation;
 use App\Domain\Instances\Deployment\ProductionContainerRelease;
 use App\Domain\Instances\Deployment\ProductionContainerUnits;
+use App\Domain\Instances\RustInstanceUnregister;
 use App\Domain\Nodes\GatewayRuntimeFiles;
 use App\Domain\Nodes\ManagedUserAccount;
 use App\Domain\Operations\OperationStatus;
@@ -20,6 +21,7 @@ use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Engine\RustReceiptPlan;
 use App\Infrastructure\Processes\DockerProcessRenderer;
 use App\Infrastructure\Processes\SystemdProcessRenderer;
+use App\Models\Instance;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Process;
@@ -38,6 +40,9 @@ final readonly class ProcessOperationAdmission
     {
         return DB::transaction(function () use ($process, $verb, $created, $preserveRecord, $caller, $requestId, $namedInstanceId, $commandUpdate): Operation {
             self::assertNotUpgrading($process);
+            if (Instance::isMorphType($process->owner_type) && RustInstanceUnregister::ownsInstance($process->owner_id)) {
+                throw new ResourceOperationException('operation.target_busy', 'A checkout removal owns this Process.', 409);
+            }
             // A Process an engine run holds stays fenced until its terminal receipt (docs/cli/process/engine/start.mmd).
             $lock = OperationStore::lockKey('process', $process->id);
             EngineTargetFence::free($lock);

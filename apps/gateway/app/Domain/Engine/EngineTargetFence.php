@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Engine;
 
+use App\Domain\Instances\RustInstanceUnregister;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Processes\ProcessControlEngineFlow;
@@ -53,7 +54,7 @@ final readonly class EngineTargetFence
         }
         $open = static fn (): Builder => Operation::query()->whereIn('status', OperationStatus::openValues());
         if (Instance::isMorphType($process->owner_type)) {
-            return $open()->where('kind', 'instance.destroy')->where('target_type', 'instance')->where('target_id', $process->owner_id)->exists();
+            return RustInstanceUnregister::ownsInstance($process->owner_id) || $open()->where('kind', 'instance.destroy')->where('target_type', 'instance')->where('target_id', $process->owner_id)->exists();
         }
 
         return $open()->whereIn('kind', ['node.remove', 'node.role_remove'])->where('target_type', 'node')->where('target_id', $process->owner_id)->exists()
