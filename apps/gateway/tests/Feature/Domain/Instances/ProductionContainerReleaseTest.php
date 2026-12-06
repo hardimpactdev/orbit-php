@@ -350,7 +350,7 @@ describe('production container deployments', function (): void {
             ->toThrow(fn (ResourceOperationException $exception) => expect($exception->errorCode)->toBe('env.executor_unavailable'));
         expect(Operation::query()->where('kind', 'instance.sync_environment')->exists())->toBeFalse();
         $instance->forceFill(['production_release' => ['live' => str_repeat('d', 40)]])->save();
-        expect(fn () => $projection->input($import))->toThrow(ResourceOperationException::class);
+        expect(fn () => $projection->assertPlacement($import))->toThrow(ResourceOperationException::class);
     });
 
     it('projects only this Instance’s attached private SQL publications, including same-port databases', function (): void {

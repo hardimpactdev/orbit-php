@@ -746,7 +746,14 @@ final readonly class RecordCommandActivity
         }
 
         if ($command !== 'node:role:add') {
-            return $this->inputSanitizer->sanitizeProperties($request->collect()->all());
+            $input = $request->collect()->all();
+            if (in_array($command, ['process:create', 'process:update'], true)
+                && array_key_exists('environment', $input) && ! is_array($input['environment'])) {
+                // A failed request can carry a scalar secret where the environment map belongs.
+                $input['environment'] = CommandActivityInputSanitizer::REDACTED;
+            }
+
+            return $this->inputSanitizer->sanitizeProperties($input);
         }
 
         try {

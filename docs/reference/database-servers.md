@@ -218,7 +218,7 @@ The user receives `LOGIN REPLICATION`, database `CONNECT`, `public` schema `USAG
 
 `database:create` and `database:destroy` log in with sqlx at the server's published endpoint, through the executor actions in [Managed database creation](/reference/executor#managed-database-creation) and [Managed database removal](/reference/executor#managed-database-removal). The admin password reaches the executor sealed to the Node's database recipient.
 
-Other admin batches run via `docker exec -i` inside the server container, reading the admin password from the first line of standard input followed by the statements. Passwords never appear in command arguments, host environment variables, Docker exec metadata, or files on disk. Connection [reads](/reference/database-connections#inspect-a-registered-connection) and [writes](/reference/database-connections#direct-sql-writes) run the same way as the connection's own user.
+Other admin batches run via `docker exec -i` inside the server container, reading the admin password from the first line of standard input followed by the statements. Passwords never appear in command arguments, host environment variables, Docker exec metadata, or files on disk. Connection [writes](/reference/database-connections#direct-sql-writes) run the same way as the connection's own user. Connection [reads](/reference/database-connections#inspect-a-registered-connection) run no client program: the executor logs in as the connection's user at the server's published port.
 
 ## Load a dump
 

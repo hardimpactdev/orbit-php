@@ -13,7 +13,10 @@ declare(strict_types=1);
 //   {"operation": <id>}                                             who ran one Operation: its kind, status, engine owner, the
 //                                                                   actions and count of its engine steps, the engine step that
 //                                                                   failed (its plan name) and its lock key, read from the
-//                                                                   Gateway's own record (the API reply has no state)
+//                                                                   Gateway's own record (the API reply has no state), and the
+//                                                                   name of the Node it ran on
+//   {"operation": <id>, "absent": "<text>"}                         the same, and whether that text is absent from the Operation's
+//                                                                   input, state and result and from its engine step rows
 //   {"tables": "<connection slug>"}                                 the tables and views in the connection's database (PostgreSQL:
 //                                                                   outside the system schemas, schema-qualified unless public) and the row
 //                                                                   count of each table, read with the server's admin login
@@ -37,6 +40,10 @@ declare(strict_types=1);
 //                                                                   and its database_users row (replication as recorded)
 //   {"plant": {"valkey": {"server", "slug"}}}                       a Valkey connection record on a Valkey server record, as the
 //                                                                   Swamp path recorded it (no Node work)
+//   {"plant": {"external": {"server", "name", "password"}}}       someone else's database outside Orbit: a login of that name with
+//                                                                   the case's password, owning a database of the same name with
+//                                                                   one table `items` of two rows; answers the host and port a
+//                                                                   caller registers (any earlier plant of the name is replaced)
 //   {"plant": {"record": {"slug", "driver", "status"}}}             a Database server record on app-dev with no Process, in the
 //                                                                   given status (a refusal's target; nothing runs on it)
 //   {"recipient": {"node": "<name>"}}                               the executor database recipient key recorded on that Node
@@ -61,7 +68,7 @@ $result = match (true) {
     isset($input['role_login']) => roleLogin((string) $input['server'], (string) $input['role_login']),
     isset($input['recipient']) => recipient($input['recipient']),
     isset($input['transient_recipient']) => transientRecipient((string) $input['transient_recipient']),
-    isset($input['operation']) => operation((int) $input['operation']),
+    isset($input['operation']) => operation((int) $input['operation'], $input['absent'] ?? null),
     isset($input['tables']) => tables((string) $input['tables']),
     isset($input['slug']) => connection((string) $input['slug']),
     default => names((string) $input['server'], $input['names']),
@@ -102,6 +109,9 @@ function plant(array $plant): array
     }
     if (isset($plant['valkey'])) {
         return valkeyConnection($plant['valkey']);
+    }
+    if (isset($plant['external'])) {
+        return external($plant['external']);
     }
     if (preg_match('/\A[a-z0-9_]{1,63}\z/D', (string) $plant['database']) !== 1) {
         throw new InvalidArgumentException('a planted database is one lower-case identifier');
@@ -183,6 +193,35 @@ function identifier(mixed $value, string $what): string
     }
 
     return $value;
+}
+
+/** Someone else's database that a caller registers as external: its login, database and rows, made with the admin login. */
+function external(array $external): array
+{
+    $server = server((string) $external['server']);
+    $name = identifier($external['name'] ?? null, 'external name');
+    $password = $external['password'] ?? null;
+    if (! is_string($password) || preg_match('/\A[A-Za-z0-9-]{12,64}\z/D', $password) !== 1) {
+        throw new InvalidArgumentException('a planted external password is 12 to 64 letters, digits or dashes');
+    }
+    $admin = admin($server);
+    if ($server->driver === 'pgsql') {
+        $admin->exec("DROP DATABASE IF EXISTS \"{$name}\" WITH (FORCE)");
+        $admin->exec("DROP ROLE IF EXISTS \"{$name}\"");
+        $admin->exec("CREATE ROLE \"{$name}\" LOGIN PASSWORD '{$password}'");
+        $admin->exec("CREATE DATABASE \"{$name}\" OWNER \"{$name}\"");
+    } else {
+        $admin->exec("DROP DATABASE IF EXISTS `{$name}`");
+        $admin->exec("DROP USER IF EXISTS '{$name}'@'%'");
+        $admin->exec("CREATE USER '{$name}'@'%' IDENTIFIED BY '{$password}'");
+        $admin->exec("CREATE DATABASE `{$name}`");
+        $admin->exec("GRANT ALL ON `{$name}`.* TO '{$name}'@'%'");
+    }
+    $inside = pdo($server, $name, $password, $name);
+    $inside->exec('CREATE TABLE items (id integer PRIMARY KEY, name varchar(20) NOT NULL)');
+    $inside->exec("INSERT INTO items VALUES (1, 'outside'), (2, 'é')");
+
+    return ['planted' => 'external', 'host' => $server->wireguard_ip, 'port' => (int) $server->port];
 }
 
 /** An outside change to a role: someone gave it a right Orbit never grants. */
@@ -471,11 +510,17 @@ function attachment(object $record, string $password): array
     return ['targets' => $targets, 'env' => $env];
 }
 
-function operation(int $id): array
+function operation(int $id, ?string $absent = null): array
 {
-    $row = DB::table('operations')->where('id', $id)->first(['kind', 'status', 'state', 'lock_key']);
+    $row = DB::table('operations')->where('id', $id)->first(['kind', 'status', 'state', 'lock_key', 'node_id', 'input', 'result']);
     if ($row === null) {
         return ['recorded' => false];
+    }
+    $facts = ['node' => DB::table('nodes')->where('id', $row->node_id)->value('name')];
+    if ($absent !== null) {
+        $stored = json_encode([$row->input, $row->state, $row->result,
+            DB::table('operation_engine_steps')->where('operation_id', $id)->get()->all()], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        $facts['absent'] = $absent !== '' && ! str_contains($stored, $absent);
     }
     $state = json_decode((string) $row->state, true) ?: [];
     $steps = DB::table('operation_engine_steps')->where('operation_id', $id)->orderBy('id')->pluck('action')->all();
@@ -490,7 +535,7 @@ function operation(int $id): array
     return ['recorded' => true, 'kind' => $row->kind, 'status' => $row->status, 'keys_before_hub' => $keysBeforeHub,
         'engine_owner' => $state['engine']['owner'] ?? null, 'swamp_run' => isset($state['swamp_run_id']) && ! str_starts_with((string) $state['swamp_run_id'], 'engine-'),
         'actions' => array_values(array_unique($steps)), 'steps' => count($steps), 'failed_step' => is_string($failed) ? $failed : null,
-        'lock_key' => $row->lock_key];
+        'lock_key' => $row->lock_key, ...$facts];
 }
 
 function tables(string $slug): array

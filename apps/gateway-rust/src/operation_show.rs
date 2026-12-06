@@ -278,9 +278,21 @@ fn after_sequence_error(query: Option<&str>) -> Option<Vec<String>> {
     (!messages.is_empty()).then_some(messages)
 }
 
+pub(crate) fn public_input(row: &OperationRow) -> Value {
+    let mut input = decoded(Some(&row.input));
+    if matches!(row.kind.as_str(), "process.create" | "process.update")
+        && let Some(input) = input.as_object_mut()
+        && input.remove("keyed_runtime_digest") != Some(Value::Bool(true))
+    {
+        input.remove("spec");
+        input.remove("content_hash");
+    }
+    input
+}
+
 /// OperationData::summary($operation, $operation->caller_node_name)->toArray().
 pub(crate) fn summary(row: &OperationRow) -> Value {
-    let input = decoded(Some(&row.input));
+    let input = public_input(row);
     let state = decoded(row.state.as_deref());
     let result = decoded(row.result.as_deref());
     let caller_node_id = input.get("caller_node_id").filter(|v| v.is_i64()).cloned();

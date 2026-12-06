@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Infrastructure\Tasks;
 
-use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Operations\OperationVersions;
 use App\Domain\Shared\ResourceOperationException;
@@ -41,13 +40,8 @@ final readonly class RustTaskCancel
             || ! in_array(DB::scalar($qualification, [$group->id, $group->project_id], false), [1, '1'], true)) {
             return null;
         }
-        $direct = app(DirectOperation::class);
-        $direct->writer('tasks.cancel');
         $version = OperationVersions::admit('tasks.cancel');
-        $definition = $direct->definition('tasks.cancel', $version);
-        if ($version !== 1 || ($definition['workflow'] ?? null) !== 'operation-task-cancel'
-            || ! empty($definition['private_material']) || ! empty($definition['secret_outputs'])
-            || $direct->childVersions('tasks.cancel', $version) !== []) {
+        if ($version !== 1) {
             return null;
         }
 

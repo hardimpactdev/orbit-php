@@ -26,7 +26,7 @@ final readonly class RustInstanceSettlement
     public function apply(int $id, string $kind): void
     {
         if ($kind === 'instance.env_import') {
-            app()->call(NativeInstanceEnvironmentImportProjection::class.'@applyEngine', ['id' => $id]);
+            app(NativeInstanceEnvironmentImportProjection::class)->settleEngine($id);
 
             return;
         }

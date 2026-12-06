@@ -18,6 +18,7 @@ use App\Domain\Logs\LogStreamTargetResolver;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Processes\ProcessLifecycleInput;
 use App\Domain\Processes\ProcessOperationAdmission;
+use App\Domain\Processes\ProcessRuntimeDigest;
 use App\Domain\Processes\ProcessRuntimeStatusIndex;
 use App\Domain\Processes\ProcessTargetResolver;
 use App\Domain\Processes\ProcessTargetType;
@@ -111,7 +112,7 @@ describe('a container default with development Process definitions', function ()
         $operation = processContainerCreate(processContainerProject(), processContainerNode());
         $process = Process::query()->where('owner_id', $operation->target_id)->sole();
         $units = processContainerUnits($operation);
-        $environment = '/etc/orbit/processes/'.$process->id.'/'.hash('sha256', "# Orbit Process {$process->id}\nQUEUE_TOKEN=\"secret-value-41\"\n").'.env';
+        $environment = ProcessRuntimeDigest::environmentPath($process->id, "# Orbit Process {$process->id}\nQUEUE_TOKEN=\"secret-value-41\"\n");
 
         expect($process->status)->toBe(LifecycleStatus::Provisioning)
             ->and($process->working_directory)->toBe('/srv/workspace')

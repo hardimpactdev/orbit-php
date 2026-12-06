@@ -105,3 +105,59 @@ fn an_order_input_with_its_sealed_secret_deserializes() {
     }))
     .is_err(), "SQL never rides the order input");
 }
+
+#[test]
+fn an_external_server_is_one_host_port_and_login() {
+    let external = |host: &str, port: u16, user: &str| External {
+        host: host.into(),
+        port,
+        user: user.into(),
+    };
+    for good in [
+        external("db.example.com", 5432, "shop"),
+        external("10.0.0.9", 3306, "shop"),
+        external("[::1]", 5432, "u"),
+    ] {
+        assert!(validate_external(&good).is_ok(), "{good:?}");
+    }
+    for bad in [
+        external("", 5432, "shop"),
+        external("db example", 5432, "shop"),
+        external("-db.example", 5432, "shop"),
+        external("db.example.com", 0, "shop"),
+        external("db.example.com", 5432, ""),
+        external("db.example.com", 5432, "a\nb"),
+        external("db.example.com/x", 5432, "shop"),
+    ] {
+        assert!(validate_external(&bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_order_names_its_external_server() {
+    let input: ReadInput = serde_json::from_value(serde_json::json!({
+        "external": {"host": "db.example.com", "port": 5432, "user": "shop"},
+        "driver": "pgsql", "database": "shop", "mode": "tables", "table": null, "sealed": "box"
+    }))
+    .unwrap();
+    assert!(input.run.is_none() && input.external.is_some());
+}
+
+#[test]
+fn a_read_takes_the_gateways_database_names() {
+    for name in ["shop", "_shop", "shop$2", "a1_b$", "7"] {
+        assert!(database_name(name), "{name}");
+    }
+    for name in [
+        "",
+        "1shop",
+        "shop-1",
+        "shop name",
+        "shop;",
+        "$shop",
+        "1234",
+        &"a".repeat(65),
+    ] {
+        assert!(!database_name(name), "{name}");
+    }
+}

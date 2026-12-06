@@ -3,10 +3,9 @@
 declare(strict_types=1);
 
 use App\Domain\Nodes\RoleName;
+use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationStatus;
-use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Tasks\TaskCancelIntent;
-use App\Domain\Tasks\TaskCancelProjection;
 use App\Domain\Tasks\TaskExtensionState;
 use App\Domain\Tasks\TaskGroupStatus;
 use App\Domain\Tasks\TaskStatus;
@@ -31,6 +30,7 @@ beforeEach(function (): void {
     $gateway->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
     $this->withServerVariables(['REMOTE_ADDR' => '10.44.0.2']);
     app(TaskExtensionState::class)->enable();
+    $this->gateway = $gateway;
     $project = Project::query()->create(['name' => 'orbit', 'slug' => 'orbit', 'repository_url' => 'https://github.com/hardimpactdev/orbit.git', 'default_branch' => 'main', 'root' => 'public']);
     $this->group = Task::query()->create(['project_id' => $project->id, 'title' => 'Manual group', 'brief' => 'Brief', 'status' => TaskGroupStatus::Todo,
         'capacity_wait_reason' => 'task places full']);
@@ -51,7 +51,10 @@ it('ends a todo task at admission, so the 202 and the next task:show agree', fun
         ->assertJsonPath('data.poll_after_seconds', null);
     $operation = Operation::query()->findOrFail($response->json('data.id'));
 
-    expect($operation->state['swamp_run_id'] ?? null)->toBeNull()->and($operation->lock_key)->toBeNull();
+    expect(DirectOperation::owns($operation))->toBeFalse()
+        ->and($operation->state['swamp_start'] ?? null)->toBeNull()
+        ->and($operation->state['swamp_run_id'] ?? null)->toBeNull()
+        ->and($operation->lock_key)->toBeNull();
     $this->getJson("/api/v1/tasks/{$this->group->id}")->assertOk()
         ->assertJsonPath('data.status', 'cancelled')
         ->assertJsonPath('data.capacity_wait_reason', null)
@@ -86,6 +89,8 @@ it('finishes a no-change maintenance group whose VM is gone at admission, and th
 
     expect($finish->kind)->toBe('tasks.maintenance_finish')
         ->and($finish->status)->toBe(OperationStatus::Succeeded)
+        ->and(DirectOperation::owns($finish))->toBeFalse()
+        ->and($finish->state['swamp_start'] ?? null)->toBeNull()
         ->and($finish->state['swamp_run_id'] ?? null)->toBeNull()
         ->and($this->group->refresh()->status)->toBe(TaskGroupStatus::Completed)
         ->and($this->subtask->refresh()->status)->toBe(TaskStatus::Completed);
@@ -108,20 +113,17 @@ it('accepts the empty JSON object the SDK sends for a cancel without discard', f
     expect($this->group->refresh()->status)->toBe(TaskGroupStatus::Cancelled);
 });
 
-it('correlates a historical terminal cancellation with its own native run', function (): void {
+it('shows a historical cancellation after retiring its native workflow', function (): void {
     $operation = Operation::query()->create([
-        'kind' => 'tasks.cancel', 'target_type' => 'task_group', 'target_id' => $this->group->id,
+        'kind' => 'tasks.cancel', 'target_type' => 'task_group', 'target_id' => $this->group->id, 'node_id' => $this->gateway->id,
         'input' => ['group_id' => $this->group->id, 'project_id' => $this->group->project_id, 'instance_id' => null],
         'status' => OperationStatus::Succeeded,
         'state' => ['swamp_run_id' => 'historical-cancel'],
         'result' => ['group_id' => $this->group->id, 'instance_id' => null, 'released' => true],
     ]);
-    $operation->refresh();
-    $projection = app(TaskCancelProjection::class);
-    $receipt = ['status' => 'succeeded', 'run_id' => 'historical-cancel'];
-
-    expect($projection->apply($operation, $receipt)->sequence)->toBe($operation->sequence)
-        ->and(fn () => $projection->apply($operation, [...$receipt, 'run_id' => 'another-run']))
-        ->toThrow(ResourceOperationException::class, 'This status belongs to another Swamp run.')
-        ->and($this->group->refresh()->status)->toBe(TaskGroupStatus::Todo);
+    $this->getJson('/api/v1/operations/'.$operation->id)->assertOk()
+        ->assertJsonPath('data.kind', 'tasks.cancel')
+        ->assertJsonPath('data.status', 'succeeded')
+        ->assertJsonPath('data.result', ['group_id' => $this->group->id, 'instance_id' => null, 'released' => true]);
+    expect($this->group->refresh()->status)->toBe(TaskGroupStatus::Todo);
 });

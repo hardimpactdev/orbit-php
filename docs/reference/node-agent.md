@@ -7,7 +7,7 @@ covers:
   - apps/gateway/app/Infrastructure/Nodes/{NodeAgentSshExecutor,NodeAgentFootprint}.php
   - apps/gateway/{app/Infrastructure/AgentCommands/**,database/migrations/2027_01_02_000000_add_agent_failed_pin_to_nodes.php}
   - apps/gateway/app/{Http/Controllers/Api/AgentRealtimeController,Actions/Gateway/BootstrapGatewayAction}.php
-  - {apps/gateway/app/Http/Middleware/RequireNodeAgentSecret.php,swamp/workflows/workflow-operation-node-agent-rekey.yaml}
+  - apps/gateway/app/Http/Middleware/RequireNodeAgentSecret.php
   - apps/gateway/app/{Domain/Nodes/{NodeAgentRekey*,NodeAgentPendingKey,NodeConverge*,RustNodeAgentRekey,RustNodeBaseConverge},Actions/Nodes/StartNodeConvergeAction,Console/Commands/RekeyNodeAgentCommand}.php
   - apps/gateway/{database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2027_01_11_120000_create_node_facts_table,2027_04_03_000003_create_node_agent_rekey_transfers,2027_04_06_000001_add_agent_rekey_pending_key}.php,app/Models/NodeFact.php,app/Data/Nodes/NodeAgentData.php,app/Domain/NodeFacts/**,app/Actions/NodeFacts/**}
 ---
@@ -34,7 +34,7 @@ For PostgreSQL reader creation, the host family also reports guarded role creati
 
 Managed PostgreSQL creation also needs the database read and create actions and the ACL restriction action. The executor verifies the inspected container run, cluster identity and resource OIDs before applying database and schema permissions. The Incus family reports the bounded guest service start, read and stop actions for an identified guest generation and systemd invocation. [Executor action contracts](/reference/executor#primitives)
 
-Managed MySQL and PostgreSQL reads (`database.read`) require `database.sql.read` from the host family and a Docker family report that supports journaled container inspection. The read itself runs outside the journal and keeps no answer on the Node. A Node without them answers `database.executor_unavailable`. [Database reads](/reference/executor#database-reads)
+Database reads (`database.read`) require `database.sql.read` from the host family. A managed MySQL or PostgreSQL read also needs a Docker family report that supports journaled container inspection. An external database's read runs on the Gateway Node, and a SQLite read runs as the file's owner in a helper process. The read itself runs outside the journal and keeps no answer on the Node. A Node without them answers `database.executor_unavailable`. [Database reads](/reference/executor#database-reads)
 
 Managed PostgreSQL create recovery requires both `postgres.role.create_attempt` and `postgres.database.create_attempt` in the Node capability report. The executor checks the attempt and exact ownership before accepting a prior write as part of the current Operation.
 
@@ -102,6 +102,8 @@ Agent `0.52.0` adds `content` to `file.read`: a byte range of the file (1 to 327
 Agent `0.16.0` introduces `ufw.ensure_rule` in the [firewall family](/reference/executor#the-firewall-family). Agent `0.53.0` adds the read-only `ufw.rule.list` action and extends `ufw.ensure_rule` with a full tuple owned by its exact comment (feature `ufw.ensure_rule_tuple`) and a receipt fence (feature `ufw.ensure_rule_fenced`).
 
 The first agent release after `0.56.0` adds the [nftables policy](/reference/executor#the-nftables-policy): `firewall.policy.apply`, `firewall.policy.confirm` and `firewall.policy.read`, which load and read one whole nftables table over netlink with a lockout floor, and the boot mode `orbit-agent execute firewall-restore <table> <interface> <port>`. They change nothing on a Node until the Gateway migrates it. On a Node whose `/etc/orbit/firewall-backend` reads `nft`, the executor refuses `ufw.ensure_rule` with `firewall.backend_nft`.
+
+The router profile of `node.base_inventory` adds three read-only netlink actions to the agent: `nft.ruleset.read`, `network.link.read` and `wireguard.device.read` ([Router network reads](/reference/executor#router-network-reads)). They change nothing on a Node, and `wireguard.device.read` zeroes every copy of the kernel's answer, which holds the private keys.
 
 Agent `0.54.0` gives `git.history.read`'s `reachable` query `not_remotes` (feature `git.history.reachable_not_remotes`), `skip` paging with `next_skip` (feature `git.history.reachable_skip`), and `tips_refs` with blob lists for `tips` and `not` (feature `git.history.reachable_sets`). All are in the known git family, so family gates are unchanged.
 

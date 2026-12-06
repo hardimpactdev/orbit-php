@@ -1,5 +1,5 @@
 {
- "maxUnreviewed": 142,
+ "maxUnreviewed": 141,
  "nativeDataMethods": {
   "@nckrtl/ansible-input#baseInventorySource": "Validates admitted public metadata and reads the fixed bundled collector.",
   "@nckrtl/analytics-runtime#observe": "Compares supplied container observations and writes only Swamp metadata.",
@@ -257,10 +257,6 @@
   "operation-database-destroy": {
    "Check they are gone": "unreviewed"
   },
-  "operation-database-read": {
-   "Run the read": "unreviewed",
-   "Run the read on 209": "read-only"
-  },
   "operation-database-server-close": {
    "Check default access": "unreviewed",
    "List default clients": "unreviewed"
@@ -381,9 +377,6 @@
   "operation-metrics-disable": {
    "Check it is gone": "read-only"
   },
-  "operation-metrics-exporter-enable": {
-   "Check the endpoints": "read-only"
-  },
   "operation-node-add": {
    "Check the Node state": "read-only",
    "Inspect the Mac tunnel": "read-only",
@@ -392,10 +385,6 @@
    "Read the host key": "idempotent",
    "Read the platform": "read-only",
    "Verify managed access": "read-only"
-  },
-  "operation-node-agent-rekey": {
-   "Check the Node agent": "read-only",
-   "Check the new key": "read-only"
   },
   "operation-node-remove": {
    "Check removed directories": "idempotent",

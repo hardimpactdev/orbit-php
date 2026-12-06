@@ -1,6 +1,6 @@
 //! Conn launch admission. PHP continues to coordinate the admitted launch and its children.
 pub(super) mod control;
-use super::{development_unit, readiness};
+use super::readiness;
 mod input;
 mod settlement;
 mod snapshot;
@@ -44,9 +44,12 @@ trait InstanceAdmission {
     ) -> impl Future<Output = laravel::Result<Option<serde_json::Value>>> + Send;
 }
 
-struct SharedInstanceAdmission;
+struct SharedInstanceAdmission<'a> {
+    caller: i64,
+    request_id: &'a str,
+}
 
-impl InstanceAdmission for SharedInstanceAdmission {
+impl InstanceAdmission for SharedInstanceAdmission<'_> {
     async fn ready_default(
         &self,
         tx: &mut AnyTransaction<'_>,
@@ -89,12 +92,30 @@ impl InstanceAdmission for SharedInstanceAdmission {
 
     async fn development_retry_unit(
         &self,
-        tx: &mut AnyTransaction<'_>,
+        _tx: &mut AnyTransaction<'_>,
         instance: i64,
         process: i64,
         definition: &str,
     ) -> laravel::Result<Option<serde_json::Value>> {
-        development_unit::render(tx, instance, process, definition).await
+        let answer = credential_admission::send(&credential_admission::Request {
+            request_id: self.request_id.to_owned(),
+            caller: self.caller,
+            replay: None,
+            operation: credential_admission::Operation::Conn {
+                input: conn::Request::DevelopmentRetryUnit {
+                    instance,
+                    process,
+                    definition: definition.to_owned(),
+                },
+            },
+        })
+        .await;
+        match answer {
+            Some((StatusCode::OK, body, _)) => {
+                Ok(body.get("unit").filter(|unit| unit.is_object()).cloned())
+            }
+            _ => Err(laravel::abort_with(503, "conn.gateway_unavailable")),
+        }
     }
 }
 
@@ -198,7 +219,10 @@ async fn prepare(
             fingerprint: fingerprint.to_owned(),
         },
         request_id,
-        &SharedInstanceAdmission,
+        &SharedInstanceAdmission {
+            caller: caller.id,
+            request_id,
+        },
         &mut created,
     )
     .await?;

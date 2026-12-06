@@ -7,7 +7,6 @@ use App\Domain\DatabaseServers\DatabaseCreateProjection;
 use App\Domain\DatabaseServers\DatabaseDestroyProjection;
 use App\Domain\DatabaseServers\DatabaseDestroyRun;
 use App\Domain\DatabaseServers\DatabaseImportProjection;
-use App\Domain\DatabaseServers\DatabaseReadProjection;
 use App\Domain\DatabaseServers\DatabaseServerCloseProjection;
 use App\Domain\DatabaseServers\DatabaseServerCreateProjection;
 use App\Domain\DatabaseServers\DatabaseServerDestroyProjection;
@@ -20,15 +19,6 @@ return ['database.update' => [
     'workflow_inputs' => true,
     'terminal_result' => ['job' => 'update', 'step' => 'Check the index fits', 'native' => true],
     'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^database-update-intent-[1-9][0-9]*$']],
-], 'database.read' => [
-    'workflow' => 'operation-database-read',
-    'projection' => DatabaseReadProjection::class,
-    'workflow_inputs' => true,
-    // The native result cuts stdout short, so the client output comes as one capture.
-    'terminal_result' => ['job' => 'read', 'step' => 'Run the read', 'alternatives' => ['Run the read on 209'], 'native' => true,
-        'captures' => ['output' => ['job' => 'read', 'step' => 'Run the read', 'field' => 'stdout'],
-            'local_output' => ['job' => 'read', 'step' => 'Run the read on 209', 'field' => 'stdout']]],
-    'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^database-read-intent-[1-9][0-9]*$']],
 ], 'database.create' => [
     'workflow' => 'operation-database-create',
     'projection' => DatabaseCreateProjection::class,

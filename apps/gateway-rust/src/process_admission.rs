@@ -1,5 +1,6 @@
 //! Process placement, unit projection and Instance registration admission.
 
+pub(crate) mod digest;
 pub mod instance_layout;
 pub mod node;
 use base64::{Engine as _, engine::general_purpose::STANDARD};

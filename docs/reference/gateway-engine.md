@@ -266,9 +266,9 @@ The worker holds the server fence and inspects the exact Docker run. `database.r
 
 The `database` family routes the full SQL query endpoint and the catalog reads (`tables`, `schema` and `describe`) through Rust. The `database_import` family routes the import endpoint, which runs on the engine ([Managed database import](#managed-database-import)). The Rust listener checks access, validates the request and owns idempotent admission. The private Rust worker reads the credentials and commits the protected intent and the Operation.
 
-A read (`database.read`) on a managed PostgreSQL or MySQL server runs on the engine: an exact-run container read, then `database.sql.read` on the server Node's executor ([Database reads](/reference/executor#database-reads)). A query's SQL waits encrypted in the execution intent and reaches only the order's sealed secret.
+A read (`database.read`) runs on the engine. On a managed PostgreSQL or MySQL server it is an exact-run container read, then `database.sql.read` on the server Node's executor. A registered external database's read is one `database.sql.read` step on the Gateway Node's executor, and a SQLite file's read one step on the file's Node ([Database reads](/reference/executor#database-reads)). A query's SQL waits encrypted in the execution intent and reaches only the order's sealed secret. A read has no Swamp workflow: without the `database` family, PHP refuses it with `database.executor_unavailable` (409).
 
-SQLite files and registered external databases answer `database.executor_unavailable` (409) for now. A write (`database.write`) still starts its native Swamp workflow on the admitted Node, or on the Swamp Node for an external SQL connection. Imports run in the executor on the Database server's Node, which streams the plain or gzip dump into the database over the server's published port ([Managed database import](#managed-database-import)). Operation progress and Activity use the same public channels and payloads throughout settlement.
+A write (`database.write`) still starts its native Swamp workflow on the admitted Node, or on the Swamp Node for an external SQL connection. Imports run in the executor on the Database server's Node, which streams the plain or gzip dump into the database over the server's published port ([Managed database import](#managed-database-import)). Operation progress and Activity use the same public channels and payloads throughout settlement.
 
 The private Rust worker can stage execution copies in Swamp over the authenticated vault transport. It reads the current run credential from the Gateway environment file for each copy, so credential renewal takes effect without a restart. The worker reads the [forge and registry origins](/reference/gateway-environment#forge-and-registry-origins) from the same file at each use. The public Rust listener does not receive the credential or the environment file path.
 
@@ -1243,6 +1243,8 @@ The `instance.rollback` receipt plan selects a retained AppProd guest on an alre
 #### Node base inventory
 
 The services capture runs in the Rust engine without SSH. It sends typed point reads to the Node's executor, builds the stock receipt and validates it before the finish. It drops the encrypted verifiers when the capture ends. PHP adds Doctor evidence from independently ingested facts. [Rollout base inventory](/reference/rollout-base-inventory)
+
+The router profile runs the same way on a Router Node. It reads the Router's nftables ruleset digest, its links and its WireGuard device over netlink, and never a private key. PHP admits it only when the Node's executor reports every router read and feature. [Router network reads](/reference/executor#router-network-reads)
 
 #### Node operations using the Swamp SSH identity
 

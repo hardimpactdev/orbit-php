@@ -33,7 +33,6 @@ Deno.test("workflow targets resolve only anchored double-quoted CEL constants", 
 
 // F8 fixture roots. Follow their children too: each native workflow has its own defaults.
 const roots = [
-    "operation-database-read",
     "operation-database-write",
     "operation-database-import",
     "operation-database-user-create",

@@ -1,11 +1,12 @@
 //! `database.read` on the executor (docs/reference/database-connections.md): a caller's query, the table names, the schema or
-//! one table's columns, read as the connection's own user on one exact managed PostgreSQL or MySQL run, through the
-//! `database.sql.read` action of the Node's host family.
+//! one table's columns, read as the connection's own user through the `database.sql.read` action of a Node's host family: on
+//! one exact managed PostgreSQL or MySQL run, on a registered external server from the Gateway Node, or on a SQLite file as
+//! its owner on the file's Node.
 //!
 //! The run inspects the exact container run, then reads. Each read takes its own fence, so reads of one connection run side
 //! by side, as they did before. The executor answers the rows as text; the Gateway shapes them into PHP's result (rows for a
 //! query, names for tables, columns for describe and schema) within the same limits, and redacts the password from it.
-//! SQLite files and registered external databases are refused with `database.executor_unavailable` until they move too.
+//! An external or SQLite read is one step, with no container read before it.
 //!
 //! The shared step pieces of the other database kinds also live here: the exact-run inspect, the connection fence and the
 //! order secrets of `postgres.row.update` and `valkey.config.read`.
@@ -445,14 +446,21 @@ pub(super) static ENGINE: worker::Definition = worker::Definition {
             budget_ms: 60_000,
             resend_ms: 35_000,
             order_input: |intent, previous| {
-                let run = previous.ok_or_else(intent_invalid)?;
-                Ok(json!({
-                    "run": {"id":run["id"], "started_at":run["started_at"],
-                        "container_port":intent["container_port"], "host":intent["host"],
-                        "port":intent["port"], "user":intent["user"]},
+                let mut order = json!({
                     "driver": intent["driver"], "database": intent["database"],
                     "mode": intent["mode"], "table": intent["table"],
-                }))
+                });
+                if sqlite(intent) {
+                    order["file"] = intent["file"].clone();
+                } else if external(intent) {
+                    order["external"] = json!({"host":intent["host"], "port":intent["port"], "user":intent["user"]});
+                } else {
+                    let run = previous.ok_or_else(intent_invalid)?;
+                    order["run"] = json!({"id":run["id"], "started_at":run["started_at"],
+                        "container_port":intent["container_port"], "host":intent["host"],
+                        "port":intent["port"], "user":intent["user"]});
+                }
+                Ok(order)
             },
             // The extension reads every receipt of this kind.
             evidence: |_, _, _| None,
@@ -487,6 +495,25 @@ fn step_record(step: &str, proof: &Value) -> Value {
     json!({"row_count": rows, "truncated": proof["truncated"] == true, "columns": count("columns")})
 }
 
+/// Whether a read is of a registered external server: it runs on the Gateway Node's executor with no container to inspect.
+pub(super) fn external(intent: &Value) -> bool {
+    intent["external"] == true
+}
+
+/// Whether a read is of a SQLite file: it runs on the file's Node, in the executor's helper, as the file's owner.
+pub(super) fn sqlite(intent: &Value) -> bool {
+    intent["driver"] == "sqlite"
+}
+
+/// The steps of one read: an external read has no container, so it skips the inspect.
+pub(super) fn steps(intent: &Value) -> &'static [worker::StepDefinition] {
+    if external(intent) || sqlite(intent) {
+        &ENGINE.steps[1..]
+    } else {
+        ENGINE.steps
+    }
+}
+
 /// One fence per read: reads of one connection never wait on each other.
 fn read_fence(intent: &Value) -> Option<String> {
     intent["read"]
@@ -513,7 +540,14 @@ fn verdict(step: &str, intent: &Value, previous: Option<&Value>, outcome: Outcom
     let Some(output) = output(outcome) else {
         return failed("database.query_failed");
     };
-    if same_run(previous, &output).is_none() || output["database"] != intent["database"] {
+    let ran_here = if sqlite(intent) {
+        output["file"] == true
+    } else if external(intent) {
+        output["external"] == true
+    } else {
+        same_run(previous, &output).is_some()
+    };
+    if !ran_here || output["database"] != intent["database"] {
         return failed("database.query_failed");
     }
     match shape(
@@ -698,10 +732,19 @@ async fn connection_password(intent: &Value) -> laravel::Result<String> {
                 .as_i64()
                 .ok_or_else(intent_invalid)?,
         )
-        .scalar::<String>()
+        .scalar::<Option<String>>()
         .await?
         .ok_or_else(intent_invalid)?;
-    credential(&ciphertext).ok_or_else(intent_invalid)
+    stored_password(ciphertext.as_deref())
+}
+
+/// The stored password to redact, or none: a SQLite connection has no password (its column is NULL), so its result gets
+/// only the general credential redaction. A stored value that does not decrypt is refused.
+fn stored_password(ciphertext: Option<&str>) -> laravel::Result<String> {
+    match ciphertext.filter(|ciphertext| !ciphertext.is_empty()) {
+        None => Ok(String::new()),
+        Some(ciphertext) => credential(ciphertext).ok_or_else(intent_invalid),
+    }
 }
 
 async fn intent_payload(
@@ -775,6 +818,26 @@ pub(super) async fn executor_ready(
     )
 }
 
+/// What an external or SQLite read needs from the Node that runs it before anything is recorded: its recorded recipient key and its report
+/// of the read action. Answers the recipient key.
+pub(super) async fn node_ready(
+    tx: &mut AnyTransaction<'_>,
+    node: i64,
+) -> laravel::Result<Option<String>> {
+    let Some(recipient) = super::credentials::recipient_in(tx, node).await? else {
+        return Ok(None);
+    };
+    let report = tokio::time::timeout(std::time::Duration::from_secs(2), bus::node_report(node))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|report| serde_json::from_value::<NodeCapabilities>(report).ok());
+    Ok(
+        super::create::reports_actions(report.as_ref(), &[Action::DatabaseSqlRead])
+            .then_some(recipient),
+    )
+}
+
 /// Records the engine-run Operation under its own read fence and admits its first step. The caller commits, then
 /// publishes the start with [`publish`].
 pub(super) async fn record(
@@ -822,6 +885,34 @@ pub(super) async fn publish(id: i64) {
     }
 }
 
+/// The sealed secret of an external or SQLite read, for the Node that runs it: the connection's own password (an external
+/// server's; a SQLite file has none) and a query's SQL.
+async fn local_secret(intent: &Value, id: i64) -> laravel::Result<(String, Value)> {
+    let node = intent["node_id"].as_i64().ok_or_else(intent_invalid)?;
+    let recipient = super::credentials::recipient(node)
+        .await?
+        .ok_or_else(intent_invalid)?;
+    let db = gateway_db()?;
+    let mut secret = json!({});
+    if !sqlite(intent) {
+        let ciphertext = db
+            .query("select password from database_connections where id=? and database_server_id is null")
+            .bind(id)
+            .scalar::<String>()
+            .await?
+            .ok_or_else(intent_invalid)?;
+        secret["password"] = json!(credential(&ciphertext).ok_or_else(intent_invalid)?);
+    }
+    if let Some(intent_id) = intent["intent_id"].as_i64() {
+        let payload = intent_payload(&db, intent_id, id, node).await?;
+        secret["sql"] = payload["sql"]
+            .as_str()
+            .map(Value::from)
+            .ok_or_else(intent_invalid)?;
+    }
+    Ok((recipient, secret))
+}
+
 pub(super) fn intent_invalid() -> laravel::Error {
     laravel::abort_with(500, "database.connection_intent_invalid")
 }
@@ -845,6 +936,9 @@ pub(super) async fn order_secret(
     let id = intent["connection_id"]
         .as_i64()
         .ok_or_else(intent_invalid)?;
+    if action == Action::DatabaseSqlRead && (external(intent) || sqlite(intent)) {
+        return local_secret(intent, id).await.map(Some);
+    }
     let server = intent["server_id"].as_i64().ok_or_else(intent_invalid)?;
     let node = intent["node_id"].as_i64().ok_or_else(intent_invalid)?;
     let recipient = super::credentials::recipient(node)

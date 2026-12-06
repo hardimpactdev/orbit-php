@@ -6,6 +6,9 @@
 #
 # Each case makes its own connection on the fixture servers proof-pgsql and proof-mysql through POST /api/v1/database-connections,
 # and loads its tables through database:import, the product paths. Imports hold the server fence, so the cases run one at a time.
+# The SQLite case registers a file on app-dev and fills it with database:query --write, the product path. The external case's
+# databases are case inputs: someone else's databases outside Orbit (database_plant external), which the case registers through the
+# API with their logins; their reads run on the Gateway Node's executor, enrolled by a base converge (database_enroll).
 command: database:query
 chart: database/read
 target: app-dev
@@ -16,7 +19,6 @@ baseline: [operations]
 parallel: 1
 
 uncovered:
-  "case:sqlite": "SQLite reads move to the executor in PR 2; until then a read of a SQLite file answers 409 database.executor_unavailable (reason sqlite_unsupported), which the Rust admission tests cover."
   "case:write": "database.write is its own operation and PR; a write still runs as before."
   "case:password-redaction": "The connection's password is generated and never leaves the Gateway, so no case can select it; the Rust tests prove the result redaction."
   "case:node-access-required": "Need a caller without a grant to the Gateway Node; the runner's API caller is the fleet operator."
@@ -267,26 +269,160 @@ cases:
     expect:
       - unchanged: {since: act, what: [operations]}
 
-  - id: external-refused
+  - id: external-read
     batch: database
-    covers: [refused, executor-unavailable]
+    covers: [external, query, tables, succeeded]
     summary: >-
-      A read of a registered external database answers 409 database.executor_unavailable (reason external_unsupported) and
-      records nothing until external reads move to the Gateway Node's executor.
+      A read of a registered external PostgreSQL or MySQL database runs on the Gateway Node's executor with the connection's stored
+      login and answers its rows; the password is nowhere in the Operation or its engine step rows.
     setup:
+      - database_enroll: {on: gateway}
+      # Case input: someone else's databases outside Orbit, each with a login whose password the caller registers.
+      - database_plant: {external: {server: proof-pgsql, name: dbr_ext_pg, password: dbr-ext-proof-pg-1}, save: {host: ext_pg_host, port: ext_pg_port}}
+      - database_plant: {external: {server: proof-mysql, name: dbr_ext_my, password: dbr-ext-proof-my-1}, save: {host: ext_my_host, port: ext_my_port}}
       - api:
           method: POST
           path: database-connections
-          body: {slug: dbr-ext, driver: pgsql, host: 192.0.2.10, port: 5432, database: shop, username: shop, password: proof-only}
+          body: {slug: dbr-ext-pg, driver: pgsql, host: "${ext_pg_host}", port: "${ext_pg_port}", database: dbr_ext_pg, username: dbr_ext_pg, password: dbr-ext-proof-pg-1}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-ext-my, driver: mysql, host: "${ext_my_host}", port: "${ext_my_port}", database: dbr_ext_my, username: dbr_ext_my, password: dbr-ext-proof-my-1}
           expect: {status: 201}
     act:
       - api:
           method: POST
-          path: database-connections/dbr-ext/query
-          body: {sql: "select 1"}
-          expect: {status: 409, code: database.executor_unavailable, json: [{path: error.details.reason, equals: external_unsupported}], request: none}
+          path: database-connections/dbr-ext-pg/query
+          body: {sql: "select id, name from items order by id"}
+          save: {data.id: pg_op}
+          expect:
+            status: 202
+            json: [{path: data.kind, equals: database.read}, {path: data.input.sql, absent: true}]
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.rows, equals: [{id: "1", name: outside}, {id: "2", name: "é"}]}
+      - api:
+          method: GET
+          path: database-connections/dbr-ext-my/tables
+          save: {data.id: my_op}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.tables, equals: [items]}]}
+      - api:
+          method: POST
+          path: database-connections/dbr-ext-my/query
+          body: {sql: "select name from items where id = 2"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.rows, equals: [{name: "é"}]}]}
     expect:
-      - unchanged: {since: act, what: [operations]}
+      - database_facts:
+          operation: "${pg_op}"
+          absent: dbr-ext-proof-pg-1
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: actions, equals: [database.sql.read]}
+            - {path: node, equals: gateway}
+            - {path: absent, equals: true}
+      - database_facts:
+          operation: "${my_op}"
+          absent: dbr-ext-proof-my-1
+          expect: [{path: actions, equals: [database.sql.read]}, {path: node, equals: gateway}, {path: absent, equals: true}]
+
+  - id: sqlite-read
+    batch: database
+    covers: [sqlite, query, tables, describe, succeeded]
+    summary: >-
+      A read of a SQLite file runs on its Node's executor, in a helper that becomes the file's owner and opens it read only, and
+      answers the rows, the table names and one table's columns in PHP's shapes.
+    setup:
+      - dump_file: {path: /home/orbit/lite, kind: directory}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-lite, driver: sqlite, node_id: "${app-dev.id}", path: /home/orbit/lite/read.sqlite}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: database-connections/dbr-lite/query
+          body: {sql: "create table items (id integer primary key, name text not null default 'x', score real)", write: true}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - api:
+          method: POST
+          path: database-connections/dbr-lite/query
+          body: {sql: "insert into items values (1, 'a/b', 1.5), (2, 'é', null)", write: true}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbr-lite/query
+          body: {sql: "select id, name, score from items order by id"}
+          save: {data.id: op}
+          expect:
+            status: 202
+            json: [{path: data.kind, equals: database.read}, {path: data.input.sql, absent: true}]
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.columns, equals: [id, name, score]}
+              - {path: result.rows, equals: [{id: "1", name: "a/b", score: "1.5"}, {id: "2", name: "é", score: null}]}
+              - {path: result.truncated, equals: false}
+      - api:
+          method: GET
+          path: database-connections/dbr-lite/tables
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.tables, equals: [items]}]}
+      - api:
+          method: GET
+          path: database-connections/dbr-lite/describe/items
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: "result.columns[0].name", equals: id}
+              - {path: "result.columns[0].primary", equals: true}
+              - {path: "result.columns[1]", equals: {name: name, type: TEXT, nullable: false, default: "'x'", primary: false}}
+      - api:
+          method: POST
+          path: database-connections/dbr-lite/query
+          body: {sql: "pragma index_list(items)"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    expect:
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: actions, equals: [database.sql.read]}
+            - {path: node, equals: app-dev}
+
+  - id: sqlite-guard
+    batch: database
+    covers: [sqlite, refused-on-node]
+    summary: >-
+      SQL the Gateway lets through as a read but that would load code fails on the Node: the helper's authorizer refuses
+      load_extension, the task fails with database.query_failed and the file is unchanged.
+    setup:
+      - dump_file: {path: /home/orbit/lite-guard, kind: directory}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: dbr-lite-guard, driver: sqlite, node_id: "${app-dev.id}", path: /home/orbit/lite-guard/guard.sqlite}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: database-connections/dbr-lite-guard/query
+          body: {sql: "create table items (id integer primary key)", write: true}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: database-connections/dbr-lite-guard/query
+          body: {sql: "select load_extension('/home/orbit/lite-guard/x')"}
+          save: {data.id: op}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: database.query_failed}]}
+      - api:
+          method: GET
+          path: database-connections/dbr-lite-guard/tables
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.tables, equals: [items]}]}
+    expect:
+      - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}, {path: actions, equals: [database.sql.read]}]}
 
   - id: executor-unavailable
     batch: database

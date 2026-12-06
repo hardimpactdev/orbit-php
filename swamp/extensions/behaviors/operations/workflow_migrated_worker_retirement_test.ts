@@ -44,7 +44,6 @@ Deno.test("migrated effect steps and child workflows use the Swamp worker withou
         "operation-schedule-control",
         "task-command-run",
         "operation-schedule-destroy",
-        "operation-database-read",
         "operation-vault-sync",
         "operation-conn-pairing-revoke",
         "operation-route-update",

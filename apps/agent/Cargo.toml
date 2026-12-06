@@ -137,3 +137,5 @@ tempfile = "3"
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
+# Makes the SQLite file the helper test reads through the built binary (tests/sqlite_read_helper.rs).
+rusqlite = { version = "0.43.0", features = ["bundled", "hooks", "limits"] }

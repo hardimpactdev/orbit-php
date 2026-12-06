@@ -20,6 +20,8 @@ final class OperationIdempotency
 
     public ?string $fingerprint = null;
 
+    public ?string $secretVerifier = null;
+
     private ?Operation $parent = null;
 
     public function parent(string $kind): ?Operation
@@ -36,9 +38,9 @@ final class OperationIdempotency
      * @param  Closure(): T  $callback
      * @return T
      */
-    public function under(string $kind, string $key, string $fingerprint, Closure $callback, ?Operation $parent = null): mixed
+    public function under(string $kind, string $key, string $fingerprint, Closure $callback, ?Operation $parent = null, #[\SensitiveParameter] ?string $secretVerifier = null): mixed
     {
-        return $this->swap($kind, $key, $fingerprint, $callback, $parent);
+        return $this->swap($kind, $key, $fingerprint, $callback, $parent, $secretVerifier);
     }
 
     /**
@@ -61,15 +63,15 @@ final class OperationIdempotency
      * @param  Closure(): T  $callback
      * @return T
      */
-    private function swap(?string $kind, ?string $key, ?string $fingerprint, Closure $callback, ?Operation $parent = null): mixed
+    private function swap(?string $kind, ?string $key, ?string $fingerprint, Closure $callback, ?Operation $parent = null, #[\SensitiveParameter] ?string $secretVerifier = null): mixed
     {
-        $previous = [$this->kind, $this->key, $this->fingerprint, $this->parent];
-        [$this->kind, $this->key, $this->fingerprint, $this->parent] = [$kind, $key, $fingerprint, $parent];
+        $previous = [$this->kind, $this->key, $this->fingerprint, $this->parent, $this->secretVerifier];
+        [$this->kind, $this->key, $this->fingerprint, $this->parent, $this->secretVerifier] = [$kind, $key, $fingerprint, $parent, $secretVerifier];
 
         try {
             return $callback();
         } finally {
-            [$this->kind, $this->key, $this->fingerprint, $this->parent] = $previous;
+            [$this->kind, $this->key, $this->fingerprint, $this->parent, $this->secretVerifier] = $previous;
         }
     }
 
@@ -87,7 +89,7 @@ final class OperationIdempotency
             return $callback();
         }
         [$requested, $key, $fingerprint] = [$this->kind, $this->key, $this->fingerprint];
-        $operation = $this->swap($kind, $requested.':'.$key, $fingerprint, $callback, $this->parent);
+        $operation = $this->swap($kind, $requested.':'.$key, $fingerprint, $callback, $this->parent, $this->secretVerifier);
         if (! DB::table(self::Aliases)->where('kind', $requested)->where('key', $key)->exists()) {
             DB::table(self::Aliases)->insert(['kind' => $requested, 'key' => $key, 'fingerprint' => $fingerprint, 'operation_id' => $operation->id]);
         }
@@ -130,7 +132,7 @@ final class OperationIdempotency
 
         $parent ??= $this->parent($kind);
         $owner = $operation->parent_operation_id ?? $operation->state['conn_launch_owner'] ?? $operation->input['launch_operation_id'] ?? $operation->input['proof_operation_id'] ?? null;
-        if ($operation !== null && ($fingerprint !== $this->fingerprint || ($parent !== null && $owner !== $parent->id))) {
+        if ($operation !== null && (! $this->matches($operation, $fingerprint) || ($parent !== null && $owner !== $parent->id))) {
             throw new ResourceOperationException(
                 'operation.idempotency_conflict',
                 'This operation kind already has the Idempotency-Key with another target or input.',
@@ -139,5 +141,17 @@ final class OperationIdempotency
         }
 
         return $operation;
+    }
+
+    private function matches(Operation $operation, ?string $fingerprint): bool
+    {
+        $savedVerifier = $operation->idempotency_secret_verifier;
+        if ($savedVerifier !== null) {
+            // Migrated receipts keep only the encrypted verifier. New receipts also have a public fingerprint.
+            return $this->secretVerifier !== null && hash_equals($savedVerifier, $this->secretVerifier)
+                && ($fingerprint === null || $fingerprint === $this->fingerprint);
+        }
+
+        return $this->secretVerifier === null && $fingerprint === $this->fingerprint;
     }
 }

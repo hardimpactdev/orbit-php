@@ -134,6 +134,7 @@ mod sql_create;
 mod sql_dump;
 mod sql_load;
 mod sql_read;
+mod sqlite_read;
 mod valkey;
 mod snapshot;
 mod systemd_bus;
@@ -266,6 +267,7 @@ pub use sql_create::{
 };
 pub use sql_load::{database_dump_load_read, database_dump_load_start};
 pub use sql_read::database_sql_read;
+pub use sqlite_read::{helper as sqlite_read_helper, SUBCOMMAND as SQLITE_READ_SUBCOMMAND};
 pub use postgres_managed::{postgres_catalog_read, postgres_row_update};
 pub use postgres_removal::{postgres_database_drop, postgres_database_guard, postgres_role_drop, postgres_role_read};
 pub use valkey::{valkey_acl_file_create, valkey_acl_user_ensure, valkey_config_read, valkey_endpoint_authenticate, valkey_endpoint_read};
@@ -981,15 +983,8 @@ pub(crate) fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-/// The optional inputs that this family's actions take, each with its block of the capability report and the wire name of the action that takes
-/// it: the report (`features`) names those of the enabled actions, block by block, and the Gateway sends an input only to a
-/// Node that names it.
-#[must_use]
-pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
-    FEATURES
-}
-
-const FEATURES: &[(u8, &str, &[&str])] = &[
+/// The table that [`features`] answers. A static, so a new feature adds a line here and never lengthens the function.
+static FEATURES: &[(u8, &str, &[&str])] = &[
     // `account.ensure` takes `assign` when a uid or gid is omitted, and `state: group` for one standalone group.
     (5, "account.ensure", &["account.ensure_assigned"]),
     (5, "account.ensure", &["account.ensure_guest_member"]),
@@ -1140,3 +1135,11 @@ const FEATURES: &[(u8, &str, &[&str])] = &[
     // `ssh.authorized_key.ensure` takes `state: "absent"`: every line holding the key goes, every other byte stays.
     (5, "ssh.authorized_key.ensure", &["ssh.authorized_key.ensure_absent"]),
 ];
+
+/// The optional inputs that this family's actions take, each with its block of the capability report and the wire name of the action that takes
+/// it: the report (`features`) names those of the enabled actions, block by block, and the Gateway sends an input only to a
+/// Node that names it.
+#[must_use]
+pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
+    FEATURES
+}

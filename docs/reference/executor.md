@@ -182,7 +182,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `database.removal.drop` | The databases and users a removal read found Orbit's, dropped by OID behind a journaled connection fence (PostgreSQL) or after a fresh check in the same session (MySQL) | Built ([contract](#managed-database-removal)) | The fence, drop, check and restore batches of the `operation-database-destroy` workflow |
 | `database.removal.read` | The classification of one connection's owner, extra users and databases, and what still uses them, on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-removal)) | The blocker query of the `operation-database-destroy` drop batch |
 | `database.schema.create` | The planned databases of one owner and their grants on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The database and grant part of the `operation-database-create` batch |
-| `database.sql.read` | One bounded read as the connection's user in a `READ ONLY` transaction on one exact PostgreSQL or MySQL run, answered as text | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
+| `database.sql.read` | One bounded read as the connection's user, answered as text: a managed or external server's `READ ONLY` transaction, or a SQLite file opened read only | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
 | `directory.create.private` | One vacant directory created with mode `0700` | Built; [its contract](#a-directory) | Stage a private archive |
 | `directory.discard` | One directory removed by device and inode | Built; [its contract](#a-directory) | Discard an introduced checkout after a failed transfer |
 | `directory.publish_if_absent` | Move one prepared directory to a vacant name on the same filesystem | Built; [its contract](#conditional-files-and-apt-observations) | Publish a checked release directory |
@@ -288,8 +288,10 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `mysql.dump` | One snapshot file of one MySQL database | Built | The database copy of `instance.clone` |
 | `mysql.restore` | One MySQL database replaced from a snapshot file | Built | The database install of `instance.clone` |
 | `netns.ensure` | One privately owned Linux network namespace pin, present or absent | Built | Isolate a network path observation |
+| `network.link.read` | One link's kind, MTU, state, addresses and routes over rtnetlink, read only | Built; [its contract](#router-network-reads) | The router profile of `node.base_inventory` |
 | `nft.chain.read` | Compare the base policy and first rule of one inet chain in a guest | Built; [its contract](#one-nftables-table) | The nested app-account guard |
 | `nft.counter.read` | The anonymous counters on the rules of one nftables table, read only | Built; [its contract](#one-nftables-table) | The counter reads of the model forwarder |
+| `nft.ruleset.read` | One digest of the whole `nf_tables` ruleset of every family over netlink, read only | Built; [its contract](#router-network-reads) | The router profile of `node.base_inventory` |
 | `nft.table.ensure` | One inet nftables table: present with its typed sets, chains and rules, or absent | Built; [its contract](#one-nftables-table) | The nftables tables of the model forwarder and the instance egress proxy |
 | `package.ensure` | One Debian package at one exact version, or absent | Built; [its contract](#one-debian-package) | The pinned apt install and removal of `tool.install`, `tool.update`, `tool.remove` and `tool.converge` |
 | `package.read` | Read one Debian package coordinate and hold state. | Built ([contract](#conditional-files-and-apt-observations)) | |
@@ -358,6 +360,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `vite.node.install` | Install one exact Vite+ Node version in the nominated guest account's private store. | Built | Fetch a missing captured Process runtime during composed Instance completion |
 | `vite.node.select` | Resolve the Vite+ Node version and provenance for one guest account and working directory. | Built | Resolve a captured Process's Node demand during composed Instance completion |
 | `wake` | The frozen state of one container | Built; [stays one call each](#primitives-that-span-more-than-one-file-or-call) | |
+| `wireguard.device.read` | The public state of one WireGuard device over generic netlink, never a private key, read only | Built; [its contract](#router-network-reads) | The router profile of `node.base_inventory` |
 | `wireguard.dns_hook.ensure` | One managed WireGuard hook under its peer writer lock | Built ([contract](#host-identity-and-network-checks)) | Persistent DNS hook of `fleet.peer_dns` |
 | `wireguard.key.read` | The public key of one WireGuard key file | Built ([contract](#host-identity-and-network-checks)) | Key readiness check of `node.remove` |
 | `wireguard.link.read` | The administrative state and public settings of one live WireGuard interface | Built ([contract](#host-identity-and-network-checks)) | Peer DNS preflight |
@@ -728,8 +731,10 @@ Each targets the Node; `file.ensure`, `file.read`, `account.read`, `file.line.en
 | `mysql.dump` | The session fields, `server`, `connection`, `database` and `path` | Writes one snapshot of that database and answers its digest and size. See [Databases](#databases). |
 | `mysql.restore` | The session fields, `server`, `connection`, `database`, `source`, `path` and `sha256` | Replaces that database after the digest, engine, server, connection and source match. See [Databases](#databases). |
 | `netns.ensure` | Absolute pin path, owner, state and optional prior identity | Claims or removes one owned namespace pin. See [Network observation](#network-observation). |
+| `network.link.read` | `interface` | Returns `{"state": "absent"}`, or `present` with `kind`, `mtu`, `up`, sorted `addresses` and the sorted `routes` whose output is the link, from every table. See [Router network reads](#router-network-reads). |
 | `nft.chain.read` | Guest `at`, inet `table`, `chain`, and the expected numeric `base` and `first_rule` lines | Reports `{"matched":true}` only when both lines match in order. Other rule text stays on the Node. |
 | `nft.counter.read` | `family` `inet` and `table` | Reads the anonymous counters of that table and answers `{"counters": [{"chain", "rule", "packets", "bytes"}]}`. See [One nftables table](#one-nftables-table). |
+| `nft.ruleset.read` | No input | Returns `sha256`, and the counts of `tables`, `chains`, `rules`, `sets` and `elements`. See [Router network reads](#router-network-reads). |
 | `nft.table.ensure` | `family` `inet`, `table`, and `state` `present` or `absent`. Present adds `chains` and may add `sets` | Converges that one table, or deletes it. A repeat answers `0`. See [One nftables table](#one-nftables-table). |
 | `package.ensure` | `package`, and `state` `present` with one `version` or `absent` | Reads the installed version with `dpkg-query`, installs or removes only that package, and reads it back. See [One Debian package](#one-debian-package). |
 | `posix.acl.ensure` | One absolute path; exactly one of `user` and `group`; `rwx` permissions, where `X` is search on folders and executables; `default`; `optional`; `scope` `path` (the default) or `tree`; `mask` `widen` (the default), `keep` or `recalculate`; and, with `tree` only, `mask` `keep`, `owner`, `walk` `{special_files}` and `hard_links` `skip` or `change` (see the features below) | Reads each list through the path's own descriptor and sets the entry only where it or the mask differs. With `path`, nothing below the path changes. Answers `{changes, skipped_mounts, skipped_hard_links}`; `tree` adds `{skipped_links, skipped_special_files, skipped_foreign_owner, skipped_inaccessible, skipped_unreachable, skipped}`. |
@@ -847,6 +852,7 @@ These actions take signed orders targeted to the Node itself and require the hos
 | `platform.read` | `os_release`, the absolute path of a regular OS release file | Returns `id`, `version_id` and the kernel's `architecture`. The executor parses the file as data. |
 | `symlink.digest.read` | `path`, absolute `target_path` and `sha256` | Returns the stored `target` text and verified `sha256`. The link must resolve to the regular file opened for hashing and still resolve to it after hashing. The file limit is 128 MiB. |
 | `dns.private.query` | IP literal `server`, DNS `name`, expected IP `address` | Returns `rcode` as `NOERROR` or `NXDOMAIN` and `authoritative` from the DNS AA flag. The `matches` field is true for a single direct A or AAAA answer with the requested name and address. |
+| `wireguard.device.read` | `interface` | Returns `{"state": "absent"}`, or `present` with `public_key`, `listen_port`, `fwmark` and `peers` by public key (sorted `allowed_ips`, `keepalive`, `endpoint`). See [Router network reads](#router-network-reads). |
 | `wireguard.key.read` | `path` | Derives and returns only `public_key` from the root-owned mode-0600 WireGuard key file. Absence or a different owner/mode gives null. |
 | `wireguard.dns_hook.ensure` | `interface`, `configuration`, `lock`, `recovery_markers`, expected live `public_key`, `from_sha256`, DNS `server` and ordered `domains` | Under the peer lock, checks for pending recovery and updates the managed hook or inserts it after the Interface header (feature `wireguard.dns_hook.insert`). Preserves other bytes and file metadata. |
 | `resolved.query.read` | DNS `name` and comparison `link` | Resolves the name with caching disabled and returns `on_link`. A failed lookup fails the action. |
@@ -1346,12 +1352,12 @@ Any failure with a known outcome, a timeout included, gives each surviving fence
 
 ##### Database reads
 
-`database:query` (without `write`), `database:tables`, `database:schema` and `database:describe` start a `database.read` that runs `database.sql.read` on the server Node's executor, after the usual exact-run container read. No `psql` or `mysql` client runs.
+`database:query` (without `write`), `database:tables`, `database:schema` and `database:describe` start a `database.read` that runs `database.sql.read`. A managed server's read runs on the server Node's executor, after the usual exact-run container read. A registered external database's read runs on the Gateway Node's executor, and a SQLite file's read on the file's Node. No `psql`, `mysql` or `sqlite3` client runs.
 
 `database.sql.read` (read only, sealed to the database recipient) takes `driver`, `run` (as above, with the connection's user as `run.user`), `database`, `mode` (`query`, `tables`, `schema` or `describe`) and `table` (for `describe`). The sealed secret holds the connection's password and, for a query, the caller's SQL. The Gateway stores that SQL only encrypted, so it never enters the order input. The action:
 
 1. checks the input again:
-   - the database is one identifier;
+   - the database name follows the registration rule: a letter or underscore, then letters, digits, `_` or `$`;
    - a `describe` table follows the table rule;
    - a query is one non-empty statement of at most 16,384 bytes;
 2. attaches to the exact run and logs in as the connection's user at the published port: PostgreSQL with TLS preferred, MySQL over TLS;
@@ -1359,6 +1365,19 @@ Any failure with a known outcome, a timeout included, gives each surviving fence
 4. answers `columns`, `rows` and `truncated`. It stops at 500 rows or 64 KiB of values.
 
 Values are the server's text: PostgreSQL's simple query protocol and MySQL's text protocol. A MySQL value that is not UTF-8 has each invalid byte sequence replaced by U+FFFD. SQL NULL is `null`. An empty PostgreSQL result still names its columns: the action prepares the statement without running it. The Gateway shapes the answer into the Operation's result and redacts the password and credential-shaped text from it. A refused or failed read fails the Operation with `database.query_failed`, and an unknown table with `database.table_missing`.
+
+A registered external PostgreSQL or MySQL database takes `external` (its `host`, `port` and the connection's `user`) in place of `run`, and no container read comes first. The sealed secret holds the stored password. The action checks that the host is one name or address, then logs in the same way, with TLS preferred for both drivers, inside a 40-second limit. The password never enters an argument list, an environment or a log.
+
+A SQLite file takes `file` (its `path` and the `owner` account) in place of `run`, and its sealed secret holds only the SQL. The executor reads the file in a helper: its own binary started as `<binary> sqlite-read`, single-threaded, with an empty environment. Both `orbit-agent` and the legacy `orbit-executor` route that argument to the helper. The executor itself never changes its user, since it runs many threads. The helper:
+
+1. becomes the owner: no supplementary groups, the owner's group, then its user, and refuses uid 0 or a way back to root;
+2. opens the path with `openat2`, refusing a symbolic link anywhere in it, and requires a regular file;
+3. opens it read only with SQLite and checks that it is the same file, by device and inode;
+4. sets `query_only`, a 10-second busy timeout and a limit of no attached databases;
+5. runs the statement under an authorizer that allows only reads and the read pragmas the Gateway allows. It refuses writes, `ATTACH`, `DETACH`, `VACUUM`, extensions and file functions;
+6. answers as the other drivers do, within the same limits, and exits.
+
+Because the helper is the owner, SQLite makes any side file it needs, such as a `-shm` for a WAL file, with the owner's account, as the application would. A file that is missing, unreadable or not the owner's fails the read with `database.query_failed`. SQLite is bundled in the executor (rusqlite, MIT; SQLite is public domain).
 
 Each read takes its own fence (`database_read:<id>`), so reads of one connection run side by side.
 
@@ -3840,6 +3859,23 @@ A read that saw run A answers A after B replaced the run, and a failed read neve
 The record stays small. An answer whose encoded outcome is over 4 KiB (`MAX_FIRST_ANSWER_BYTES`) is journaled and answered as `executor.answer_too_large`; the read of a run is a few short fields, and a failure keeps only its code. The signed-read path refuses a journaled read (`executor.not_a_read`): its `operation` `read:<target>` is the same for every read of the target, so the order takes the durable order stream as an Operation's step. Without `replay`, a read is unchanged: outside the journal and the target lock, and a resend is a fresh read.
 
 The option keeps the reads within the [five conditions](#what-a-primitive-may-be). Each still reads one unit or one container and holds no Orbit name. It takes one more typed value from the order and changes nothing. The answer is kept in the executor's own journal, which every order already uses.
+
+## Router network reads
+
+The router profile of `node.base_inventory` reads three things over netlink, with no program run: the `nf_tables` ruleset, the `orbit` link and the `orbit` WireGuard device. The code sits beside the netlink module of the firewall crate.
+
+`nft.ruleset.read` dumps every table, chain, rule, set, stateful object and flowtable of every family, and the elements of each set. It answers one SHA-256 over a canonical form. The form leaves out what changes while the ruleset stays the same:
+
+- handles, use counts, positions and transaction ids;
+- counter and `last` state, and a quota's consumed bytes;
+- set element expiry, and the owner's port id;
+- the elements of timeout and dynamic sets, which the kernel adds and expires with traffic.
+
+Objects sort by kind, family, table and name. Rules keep their order inside their chain, so a reordered chain gives a new digest.
+
+`network.link.read` answers one link's kind, MTU and administrative state, its addresses, and the routes whose output interface is the link in every routing table. Numbers stay numbers: `table`, `scope`, `protocol` and `kind` are the kernel's values.
+
+`wireguard.device.read` answers the device's public key, listen port and firewall mark, and each peer's allowed IPs, keepalive and endpoint. The kernel sends the device's private key and each peer's preshared key in the same answer. The parser reads each payload in place and never copies either key. Every copy of the dump, the receive buffer and each message's payload, is zeroed when it drops, also when the read fails.
 
 ## Remove an authorized key
 

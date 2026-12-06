@@ -253,6 +253,8 @@ def bound_names(steps, extra):
             names.add('historical_restart')
         if step.name == 'dump_file' and step.args.get('save'):
             names.add(step.args['save'])
+        if step.name == 'database_plant':
+            names.update((step.args.get('save') or {}).values())
         if step.name == 'production_release':
             names.update(f"{step.args['as']}.{part}" for part in ('instance', 'domain', 'release', 'commit', 'home'))
         if step.name == 'detect_fixture':

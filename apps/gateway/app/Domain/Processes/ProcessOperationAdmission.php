@@ -148,6 +148,7 @@ final readonly class ProcessOperationAdmission
             $input['directory'] = $target->defaultWorkingDirectory;
         }
         if (in_array($verb, ['create', 'update'], true)) {
+            $input['keyed_runtime_digest'] = true;
             if ($systemd) {
                 $content = $this->systemd->render($process, $target, $account);
                 if ($templateAccount) {
