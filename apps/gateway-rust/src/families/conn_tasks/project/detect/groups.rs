@@ -457,17 +457,29 @@ async fn assistance(
     broadcast(tx, id, "task_group.updated").await
 }
 
-/// The group's Reverb event, staged in the outbox that the Rust ingress drains after commit.
+/// The group's Reverb event with PHP's `TaskBroadcasts` payload: staged in the broadcast outbox where the Rust ingress
+/// projects broadcasts, otherwise a record notice that PHP relays after commit (as the database family does).
 async fn broadcast(tx: &mut AnyTransaction<'_>, id: i64, event: &str) -> laravel::Result<()> {
-    if !crate::broadcast_stage::enabled() {
-        return Ok(());
-    }
-    let sql = if event == "task_group.created" {
-        "insert into rust_broadcast_outbox (event, channel, snapshot)
-         select ?, 'orbit', json_array(id, status) from tasks where id = ?"
+    let created = event == "task_group.created";
+    let sql = if crate::broadcast_stage::enabled() {
+        if created {
+            "insert into rust_broadcast_outbox (event, channel, snapshot)
+             select ?, 'orbit', json_array(id, status) from tasks where id = ?"
+        } else {
+            "insert into rust_broadcast_outbox (event, channel, snapshot)
+             select ?, 'orbit', json_array(id, status, lines_added, lines_deleted, line_diff) from tasks where id = ?"
+        }
+    } else if crate::firewall_notices::shared_worker() {
+        if created {
+            "insert into rust_firewall_notices (type, fleet, notice)
+             select ?, 1, json_object('id', id, 'status', status) from tasks where id = ?"
+        } else {
+            "insert into rust_firewall_notices (type, fleet, notice)
+             select ?, 1, json_object('id', id, 'status', status, 'lines_added', lines_added, 'lines_deleted', lines_deleted,
+                 'line_diff', line_diff) from tasks where id = ?"
+        }
     } else {
-        "insert into rust_broadcast_outbox (event, channel, snapshot)
-         select ?, 'orbit', json_array(id, status, lines_added, lines_deleted, line_diff) from tasks where id = ?"
+        return Ok(());
     };
     tx.query(sql).bind(event).bind(id).statement().await?;
     Ok(())
