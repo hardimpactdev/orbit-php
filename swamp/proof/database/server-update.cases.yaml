@@ -26,7 +26,7 @@ cases:
           method: PATCH
           path: database-servers/proof-dbcl-open
           body: &require {require_password: true}
-          save: {data.id: close, meta.request_id: request}
+          save: {data.id: close}
           expect: &close_succeeded
             status: 202
             json: [{path: data.kind, equals: database_server.close}]
@@ -200,6 +200,10 @@ cases:
       - api: {method: PATCH, path: database-servers/proof-mysql, body: *require, expect: {status: 422, code: database.driver_unsupported, request: none}}
     expect:
       - api: {method: GET, path: database-servers/proof-mysql, expect: {status: 200, json: [{path: data.status, equals: active}]}}
+      - database_facts:
+          server: proof-mysql
+          names: [proof_dbcl_mysql]
+          expect: [{path: names.proof_dbcl_mysql.database, equals: false}]
       - events: *refusal_events
 
   - id: inactive
@@ -224,7 +228,15 @@ cases:
       - api: {method: GET, path: database-servers/proof-dbcl-missing, expect: {status: 404}}
       - events_listen: *listen
     act:
-      - api: {method: PATCH, path: database-servers/proof-dbcl-missing, body: {require_password: false}, expect: {status: 422, code: validation.failed, request: none}}
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-missing
+          body: {require_password: false}
+          expect:
+            status: 422
+            code: validation.failed
+            request: none
+            json: [{path: "error.details.require_password[0]", equals: "The require_password field must be true."}]
     expect:
       - events: *refusal_events
 
@@ -247,7 +259,7 @@ cases:
           tool: database-server-update
           arguments: {database_server: proof-dbcl-no-key, require_password: true}
           is_error: true
-          expect: {code: database.executor_unavailable, request: none}
+          expect: {code: database.executor_unavailable, request: none, json: [{path: status, equals: 409}]}
     expect:
       - api: {method: GET, path: database-servers/proof-dbcl-no-key, expect: *closed}
       - server_close_fixture: {slug: proof-dbcl-no-key, mode: verify-closed}
