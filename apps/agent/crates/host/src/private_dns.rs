@@ -43,12 +43,8 @@ enum DnsRcode {
 ///
 /// Invalid server or name, timeout, or an invalid reply.
 pub fn private_dns_query(input: &serde_json::Value) -> Result<DnsMatch, Failure> {
-    let DnsInput {
-        server,
-        name,
-        address,
-        forwarded_refusal,
-    } = object(input)?;
+    let request: DnsInput = object(input)?;
+    let server = request.server;
     let private = match server {
         IpAddr::V4(ip) => {
             ip.is_private()
@@ -57,7 +53,7 @@ pub fn private_dns_query(input: &serde_json::Value) -> Result<DnsMatch, Failure>
         }
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_loopback(),
     };
-    let base = name.strip_suffix('.').unwrap_or(&name);
+    let base = request.name.strip_suffix('.').unwrap_or(&request.name);
     if !private
         || base.len() > 253
         || !base.split('.').all(|label| {
@@ -78,7 +74,7 @@ pub fn private_dns_query(input: &serde_json::Value) -> Result<DnsMatch, Failure>
         .secure_random
         .fill(&mut id)
         .map_err(|_| failed())?;
-    let kind = if address.is_ipv4() { 1_u16 } else { 28 };
+    let kind = if request.address.is_ipv4() { 1_u16 } else { 28 };
     let mut query = Vec::new();
     for label in base.split('.') {
         query.push(u8::try_from(label.len()).map_err(|_| failed())?);
@@ -87,8 +83,8 @@ pub fn private_dns_query(input: &serde_json::Value) -> Result<DnsMatch, Failure>
     query.push(0);
     query.extend_from_slice(&kind.to_be_bytes());
     query.extend_from_slice(&[0, 1]); // IN
-    let mut request = vec![id[0], id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-    request.extend_from_slice(&query);
+    let mut packet = vec![id[0], id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    packet.extend_from_slice(&query);
     let bind = if server.is_ipv4() {
         IpAddr::V4(Ipv4Addr::UNSPECIFIED)
     } else {
@@ -99,19 +95,10 @@ pub fn private_dns_query(input: &serde_json::Value) -> Result<DnsMatch, Failure>
         .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|_| failed())?;
     socket.connect((server, 53)).map_err(|_| failed())?;
-    socket.send(&request).map_err(|_| failed())?;
+    socket.send(&packet).map_err(|_| failed())?;
     let mut response = [0_u8; 4096];
     let len = socket.recv(&mut response).map_err(|_| failed())?;
-    parse(
-        &response[..len],
-        id,
-        &query,
-        base,
-        kind,
-        address,
-        forwarded_refusal,
-    )
-    .ok_or_else(failed)
+    parse(&response[..len], id, &query, base, kind, &request).ok_or_else(failed)
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u16> {
@@ -160,8 +147,7 @@ fn parse(
     query: &[u8],
     host: &str,
     kind: u16,
-    address: IpAddr,
-    forwarded_refusal: bool,
+    request: &DnsInput,
 ) -> Option<DnsMatch> {
     let flags = word(bytes, 2)?;
     let count = word(bytes, 6)?;
@@ -169,7 +155,7 @@ fn parse(
     let rcode = match flags & 15 {
         0 => DnsRcode::NoError,
         3 if count == 0 => DnsRcode::NxDomain,
-        5 if count == 0 && !authoritative && forwarded_refusal => DnsRcode::Refused,
+        5 if count == 0 && !authoritative && request.forwarded_refusal => DnsRcode::Refused,
         _ => return None,
     };
     if bytes.get(..2)? != id
@@ -190,7 +176,7 @@ fn parse(
         let data = bytes.get(at..at + length)?;
         at += length;
         if kind == answer_kind && class == 1 && owner.eq_ignore_ascii_case(host) {
-            contains_address |= match address {
+            contains_address |= match request.address {
                 IpAddr::V4(ip) => data == ip.octets(),
                 IpAddr::V6(ip) => data == ip.octets(),
             };
@@ -200,7 +186,7 @@ fn parse(
         rcode,
         authoritative,
         matches: count == 1 && contains_address,
-        contains_address: forwarded_refusal.then_some(contains_address),
+        contains_address: request.forwarded_refusal.then_some(contains_address),
     })
 }
 
@@ -212,9 +198,15 @@ mod tests {
     fn one_exact_answer_or_valid_absence() {
         let id = [1, 2];
         let query = b"\x04site\x07example\x00\x00\x01\x00\x01";
-        let address = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8));
-        let answer =
-            |packet: &[u8], refusal| parse(packet, id, query, "site.example", 1, address, refusal);
+        let answer = |packet: &[u8], forwarded_refusal| {
+            let request = DnsInput {
+                server: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                name: "site.example".to_owned(),
+                address: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
+                forwarded_refusal,
+            };
+            parse(packet, id, query, &request.name, 1, &request)
+        };
         let mut message = vec![1, 2, 0x85, 0x80, 0, 1, 0, 1, 0, 0, 0, 0];
         message.extend_from_slice(query);
         message.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 10, 0, 0, 8]);

@@ -840,6 +840,7 @@ mod tests {
             "file.read_content",
             "file.read_link_revision",
             "file.read_root",
+            "dns.private.query_native",
             "file.read.guest_dotenv_keys",
             "http.probe.at",
             "http.probe.namespace",
