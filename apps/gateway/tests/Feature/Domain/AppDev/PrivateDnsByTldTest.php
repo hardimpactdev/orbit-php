@@ -13,7 +13,10 @@ use App\Domain\Routes\RoutePublicationSites;
 use App\Domain\Shared\LifecycleStatus;
 use App\Infrastructure\AppDev\DevelopmentDnsConfigRenderer;
 use App\Infrastructure\AppDev\DevelopmentSite;
+use App\Infrastructure\AppDev\DevelopmentSiteRepository;
 use App\Models\Cluster;
+use App\Models\Instance;
+use App\Models\InstanceRuntime;
 use App\Models\Node;
 use App\Models\NodeRole;
 use App\Models\Project;
@@ -124,6 +127,36 @@ it('answers every requester and name exactly as before, also while a Router chan
 
     expect($answers)->toBe(json_decode((string) file_get_contents(PRIVATE_DNS_GOLDEN), true));
 });
+
+it('points a Cluster Route to the Router when the workload site also proxies', function (bool $public): void {
+    $fleet = liveShapedDnsFleet();
+    $router = $fleet['beast'];
+    $workload = $fleet['sabre'];
+    if ($public) {
+        $router->roles()->create(['role' => RoleName::Ingress, 'status' => LifecycleStatus::Active, 'cluster_id' => $fleet['cluster']->id]);
+    }
+    $workload->forceFill(['instance_bridge' => '10.253.0.0/24'])->saveQuietly();
+    $instance = Instance::query()->create(['project_id' => $fleet['project']->id, 'node_id' => $workload->id,
+        'name' => 'default', 'checkout_path' => '/apps/proof', 'status' => 'active', 'selected_php_version' => '8.5']);
+    InstanceRuntime::query()->create(['instance_id' => $instance->id, 'node_id' => $workload->id, 'incus_project' => 'orbit-instances',
+        'container_name' => 'instance-'.$instance->id, 'bridge_address' => '10.253.0.2',
+        'runtime_version' => 'fixture', 'agent_version' => 'fixture', 'power_state' => 'running']);
+    $domain = 'container.example.org';
+    $route = Route::query()->create(['kind' => 'app', 'project_id' => $fleet['project']->id, 'cluster_id' => $fleet['cluster']->id,
+        'provenance' => 'explicit', 'publication' => $public ? 'public' : 'private', 'domain' => $domain, 'status' => 'pending']);
+    $route->targets()->create(['instance_id' => $instance->id, 'position' => 0]);
+    $route->update(['status' => 'active', 'sites_published' => true, 'replacement_step' => $public ? 'public-activated' : null]);
+    $sites = app(DevelopmentSiteRepository::class)->routeSites($route);
+
+    expect($sites)->toHaveCount(2)
+        ->and($sites[0]->nodeId)->toBe($workload->id)
+        ->and($sites[0]->isProxy())->toBeTrue()
+        ->and($sites[1]->nodeId)->toBe($router->id)
+        ->and($sites[1]->publicListener)->toBe($public);
+    $answers = privateDnsMatrix($fleet, $sites)['answers'];
+    expect($answers['node:gateway'][$domain])->toBe('10.44.0.7')
+        ->and($answers['node:sabre'][$domain])->toBe('192.168.6.20');
+})->with(['private Router site' => false, 'public site with Router and Ingress on one Node' => true]);
 
 it('writes no record a TLD already answers, and keeps every other one', function (): void {
     $fleet = liveShapedDnsFleet();

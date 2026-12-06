@@ -1,0 +1,7 @@
+apps/gateway/app/Actions/Clusters/UpdateClusterAction.php cluster:activate
+apps/gateway/app/Actions/Routes/ConvergeRouteAction.php cluster:activate
+apps/gateway/app/Domain/Clusters/ClusterActivationTimeout.php cluster:activate
+apps/gateway/app/Http/Controllers/Api/ClustersController.php cluster:activate
+apps/gateway/app/Infrastructure/Caddy/Build/NodeCaddyBuilder.php cluster:activate
+swamp/proof/cluster/activate.cases.yaml cluster:activate
+swamp/proof/runner/step_ops/cluster_activate.py cluster:activate

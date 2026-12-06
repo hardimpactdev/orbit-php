@@ -1215,7 +1215,14 @@ The plan seals the push grant to the Node's recorded [database recipient key](/r
 
 `process.create` of a plain Node-owned systemd or Docker Process always runs its plan on any active Linux Node, with no flag. A plain Process has no container placement, Vite plan, preset, Project definition, on-demand start or earlier runtime. A Database Server's container is made by `database.server_create`, never here. A Node whose executor cannot run it refuses with `process.executor_unavailable` (409), and nothing is recorded ([process:create](/cli/process/create)).
 
-Select `process.update` and `process.destroy` through `ORBIT_RUST_RECEIPT_PLANS`. PHP admits eligible Node-owned development systemd Processes under their existing Process lock and records the worker's plan before publishing the start. The worker checks the signed executor receipts and queues the next step from that evidence. PHP applies the existing completion projection once the worker records its outcome.
+Select `process.update` through `ORBIT_RUST_RECEIPT_PLANS`. PHP admits eligible systemd updates on development Nodes under the existing Process lock and records the worker's plan before publishing the start. The worker checks the signed executor receipts and queues the next step from that evidence. PHP applies the existing completion projection once the worker records its outcome.
+
+`process.destroy` uses Rust for a Node's own systemd or Docker Process on an active Linux `app-dev` Node in development placement. The Gateway checks the executor actions, features and live response before admission. Missing capability returns HTTP 409 `process.executor_unavailable` without an Operation. Instance, guest, Vite, serving Gateway release and host Horizon removals still use their existing paths.
+
+The Process fence covers the current runtime and any previous runtime that a switch left behind. The Rust worker persists the ownership read before a mutation. It stops the marker-checked systemd unit, unlinks its pinned boot link and fragment, reloads the manager, and verifies that the unit, jobs, PIDs, cgroup and failed state are gone. Docker removal checks the Process label, uses the pinned container ID and verifies absence by ID and by name. The worker calls `process.environment.prune` after the runtime checks.
+
+Verified success removes the Process record and emits `process.deleted`. A failure or cancellation keeps the row in Removing for a fresh keyed retry. The fence remains while a sent effect is unresolved.
+
 
 Create publishes the unit when its path is vacant or holds this Process's own `X-Orbit-Process-ID` marker; any other file there fails `process.unit_foreign` and is left untouched. A managed environment file is written before the unit with `file.sealed.ensure`, sealed in PHP to the Node's recipient key, into `/etc/orbit/processes/<id>`; on failure that folder is removed only when the read before the create found it absent.
 

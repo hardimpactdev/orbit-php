@@ -15,7 +15,7 @@ covers:
 
 Orbit owns `/etc/caddy/Caddyfile` on every Node that serves sites through Caddy. The Gateway renders the complete file from committed database state. It publishes the file as one `route.caddy_converge` Operation and validates it before replacement. [Node provisioning](/reference/node-provisioning#package-sources) describes how Orbit installs the pinned Caddy package (floor `2.9.0`).
 
-Every whole-Node build admits that Operation and waits up to 240 seconds. Route projection, app-dev and app-prod Caddy, websocket and ai-router publication, and `orbit:caddy-build` all build this way.
+Whole-Node builds normally admit that Operation and wait up to 240 seconds. [Cluster activation](/cli/cluster/activate) waits within its request deadline. On a repeat, the Gateway can reuse a successful publication when the Node's live Caddyfile matches the current render.
 
 - **Native publication:** the default. It runs over pinned SSH.
 - **Rust plan:** used only with both settings below. It runs `config.apply` with its staged Caddy publication on the Node's executor.

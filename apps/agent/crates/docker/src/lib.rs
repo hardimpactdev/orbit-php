@@ -35,7 +35,7 @@ mod tests;
 pub use api::NodeSystem;
 pub use configured::{container_configured_create, container_configured_health};
 pub use container::{
-    container_ensure, container_read, container_read_presence, container_restart, container_signal, Attempt,
+    container_ensure, container_read, container_read_owned, container_read_presence, container_restart, container_signal, Attempt,
     Container, Restart,
 };
 pub use image::image_ensure;
@@ -103,7 +103,7 @@ pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
         (
             7,
             "docker.container.read",
-            &["docker.container.read_presence"],
+            &["docker.container.read_presence", "docker.container.read_owner_labels"],
         ),
         // `docker.container.read` takes `labels`: the named labels, and the networks the container is attached to.
         (
