@@ -373,16 +373,12 @@ pub(super) async fn capture(
             crate::families::instance::alias_intents::route::capture_fleet_sites(tx).await?;
         let sites: Vec<_> = sites
             .iter()
-            .filter(|site| !site.public_listener)
-            .map(|site| dns::Site {
-                domain: &site.domain,
-                node: site.node_id,
-                proxy: site.local_http_upstream.is_some()
-                    || !site.upstreams.is_empty()
-                    || site.analytics_upstream.is_some(),
-                secondary: plan.inventory.routes.iter().any(|route| {
-                    route.domain == site.domain && route.transition_node_id == Some(site.node_id)
-                }),
+            .map(|site| {
+                let projected = dns::Site::from(site);
+                dns::Site {
+                    proxy: projected.proxy || site.analytics_upstream.is_some(),
+                    ..projected
+                }
             })
             .collect();
         let kept: Vec<_> = sites
@@ -914,6 +910,98 @@ pub(crate) fn failure(step: &StepRow) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::families::instance::alias_intents::route::capture_fleet_sites;
+
+    async fn with_tracking_move(
+        test: impl AsyncFnOnce(&mut AnyTransaction<'_>) -> laravel::Result<()>,
+    ) -> laravel::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let url = format!("sqlite://{}", file.path().display());
+        let app = laravel::Application::configure()
+            .with_config(move |config, _| {
+                config.database.add_connection(
+                    "gateway",
+                    laravel::config::database::ConnectionConfig::new(url),
+                );
+            })
+            .create();
+        app.scope(async || {
+            let mut tx = crate::activity_http::gateway_db()?.begin().await?;
+            for sql in include_str!("../../../../tests/fixtures/tracking-dns-publication.sql")
+                .split(';')
+                .map(str::trim)
+                .filter(|sql| !sql.is_empty())
+            {
+                tx.query(sql).statement().await?;
+            }
+            test(&mut tx).await
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn alias_dns_answers_the_current_node_during_a_tracking_move() -> laravel::Result<()> {
+        with_tracking_move(async |tx| {
+            let fleet = capture_fleet_sites(tx).await?;
+            let sites: Vec<_> = fleet.iter().map(dns::Site::from).collect();
+            let tracking: Vec<_> = sites
+                .iter()
+                .filter(|site| site.domain == "stats.test")
+                .map(|site| site.node)
+                .collect();
+            assert_eq!(tracking, [2, 9]);
+            let publication = dns::capture(tx, &sites, &[]).await?;
+            let catalog: Value = serde_json::from_str(&publication.catalog)?;
+            assert_eq!(catalog["records"]["stats.test"], "10.44.0.9");
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn analytics_disable_keeps_the_public_process_dns_answer() -> laravel::Result<()> {
+        with_tracking_move(async |tx| {
+            let fleet = capture_fleet_sites(tx).await?;
+            let sites: Vec<_> = fleet.iter().map(dns::Site::from).collect();
+            let before = dns::capture(tx, &sites, &[]).await?;
+            let inventory = inventory(tx, 7).await?.expect("tracking inventory");
+            let mut caddy = BTreeMap::new();
+            for &node in &inventory.caddy {
+                let bytes = serde_json::to_vec(&json!({"node_id": node, "sites": []}))?;
+                caddy.insert(node, Contributions::from_provider(node, &bytes)?);
+            }
+            let plan = capture(
+                tx,
+                7,
+                9,
+                inventory,
+                None,
+                None,
+                PublicationContributions {
+                    caddy,
+                    dns: Vec::new(),
+                    root: String::new(),
+                },
+            )
+            .await?;
+            let files = plan.dns.get(&12).expect("DNS artifacts");
+            let [records, catalog] = files.as_slice() else {
+                panic!("expected DNS records and catalog artifacts");
+            };
+            assert!(records.accepted.contains(&digest(&before.records)));
+            assert!(catalog.accepted.contains(&digest(&before.catalog)));
+            assert!(
+                records
+                    .desired
+                    .contains("host-record=service.example,10.44.0.11\n")
+            );
+            let catalog: Value = serde_json::from_str(&catalog.desired)?;
+            assert_eq!(catalog["records"]["service.example"], "10.44.0.11");
+            assert!(catalog["records"]["stats.test"].is_null());
+            Ok(())
+        })
+        .await
+    }
 
     #[test]
     fn accepts_the_live_dns_catalog_from_either_existing_writer() {

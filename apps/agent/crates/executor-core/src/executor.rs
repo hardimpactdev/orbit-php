@@ -42,6 +42,8 @@ pub const ISSUE_OUTCOME_UNKNOWN: &str = "conn.issue_outcome_unknown";
 /// The code of an at-most-once order ([`Action::at_most_once`]) that start-up found open: it may have acted before the
 /// executor stopped, so it never runs again. The Gateway reads the resource to learn what happened.
 pub const RUN_INTERRUPTED: &str = "executor.run_interrupted";
+/// A recovered MySQL write whose open order never recorded its pre-send session witness.
+pub const DATABASE_WRITE_NOT_SENT: &str = "executor.database_write_not_sent";
 
 /// The longest answer a journaled read keeps ([`Replay::First`]), as its encoded outcome: the read of a run is a few short
 /// fields, so its `done` record stays small.
@@ -314,7 +316,12 @@ impl<R: Run> Executor<R> {
             let outcome = if key.action.issues_once() {
                 Outcome::failed(ISSUE_OUTCOME_UNKNOWN)
             } else if replay == Replay::AtMostOnce {
-                Outcome::failed(RUN_INTERRUPTED)
+                let code = if key.action == Action::DatabaseSqlWrite && open.input["driver"] == "mysql" && open.note.is_none() {
+                    DATABASE_WRITE_NOT_SENT
+                } else {
+                    RUN_INTERRUPTED
+                };
+                Outcome::failed(code)
             } else {
                 let order = VerifiedOrder::recovered(open.nonce, &open.key, open.power_check, open.input, open.note);
                 kept(replay, self.runner.run_noted(&order, &|note| self.note(&order, note)))
@@ -423,7 +430,7 @@ impl<R: Run> Executor<R> {
             return Ok(reply(&key, outcome, Source::Ran));
         }
         let mut input = order.input().clone();
-        if matches!(key.action, Action::ConnGuestThreadRead | Action::ConnGuestThreadSend | Action::GrafanaAdminPasswordRotate) {
+        if matches!(key.action, Action::ConnGuestThreadRead | Action::ConnGuestThreadSend | Action::DatabaseSqlWrite | Action::GrafanaAdminPasswordRotate) {
             // None of these actions is replayed after its open record. Only the live verified order can open its envelope,
             // so the journal never holds a ciphertext beside the key that opens it.
             if let Some(input) = input.as_object_mut() {
@@ -638,7 +645,7 @@ mod tests {
             // A Route or DNS action targets its Node.
             "tls.ensure_csr" | "config.apply" | "file.ensure" | "conn.guest_session.issue" | "conn.session.issue"
             | "conn.pairing.issue" | "conn.guest_project.inspect" | "conn.guest_thread.send" | "conn.guest_thread.read" | "ufw.ensure_rule"
-            | "grafana.admin_password.rotate" => "7",
+            | "database.sql.write" | "grafana.admin_password.rotate" => "7",
             _ => "12",
         }
         .into();
@@ -651,6 +658,7 @@ mod tests {
                 "port":"any", "protocol":"any", "comment":"acme:members", "ensure":"absent"
             }),
             "conn.guest_thread.send" | "conn.guest_thread.read" => serde_json::json!({"sealed": "ciphertext-fixture", "incarnation": "witness.fixture"}),
+            "database.sql.write" => serde_json::json!({"sealed": "ciphertext-fixture", "database": "witness.fixture"}),
             "grafana.admin_password.rotate" => serde_json::json!({"sealed": "ciphertext-fixture", "pending_sha256": "witness.fixture"}),
             _ => serde_json::json!({}),
         };
@@ -816,7 +824,7 @@ mod tests {
         }
     }
 
-    /// A signed `systemd.unit.restart` or `systemd.unit.signal` order for the Node.
+    /// A signed host action for the Node.
     fn unit_order(action: &str, nonce: &str, operation: &str) -> VerifiedOrder {
         let mut fields = payload();
         fields["action"] = action.into();
@@ -832,8 +840,8 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_restart_or_signal_whose_done_record_is_lost_never_runs_again() {
-        for action in ["systemd.unit.restart", "systemd.unit.signal"] {
+    fn at_most_once_host_actions_whose_done_record_is_lost_never_run_again() {
+        for action in ["database.sql.write", "systemd.unit.restart", "systemd.unit.signal"] {
             let directory = tempfile::tempdir().expect("scratch");
             let path = directory.path().join("journal");
             let runs = Arc::new(AtomicUsize::new(0));
@@ -1297,8 +1305,8 @@ mod tests {
     }
 
     #[test]
-    fn conn_guest_thread_journal_omits_the_sealed_envelope_and_keeps_the_first_result() {
-        for action in ["conn.guest_thread.send", "conn.guest_thread.read", "grafana.admin_password.rotate"] {
+    fn journal_omits_the_sealed_envelope_and_keeps_the_first_result() {
+        for action in ["conn.guest_thread.send", "conn.guest_thread.read", "database.sql.write", "grafana.admin_password.rotate"] {
             let directory = tempfile::tempdir().expect("scratch");
             let path = directory.path().join("journal");
             let runs = Arc::new(AtomicUsize::new(0));

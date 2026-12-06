@@ -9,6 +9,9 @@ covers:
 
 `bin/docs-openapi` generates `docs/openapi.json` for the Gateway API (rendered on the [API tab](/api/overview)) and updates the generated API navigation groups in `docs/docs.json`.
 
+`DELETE /api/v1/processes/{process}` returns 202 and an Operation. For an app-dev Node Process, `process.executor_unavailable` (409) means the Gateway recorded no Operation. If a runtime belongs to another owner or the environment directory has an unexpected entry, the Operation reports `process.unit_foreign`, `process.container_foreign`, or `process.env_entry_invalid`. [Process destroy](/cli/process/destroy)
+
+
 ## Commands and outputs
 
 Run the API generators and fixture verification from the repository root:

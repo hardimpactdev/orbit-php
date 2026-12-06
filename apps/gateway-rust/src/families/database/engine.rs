@@ -70,12 +70,13 @@ fn extension(kind: &str) -> Option<&'static Extension> {
     }
 }
 
-/// The steps one Operation of a kind runs. Only `database.read` varies: an external read has no container to inspect.
+/// Choose the steps for the admitted target or database driver.
 fn steps_for(def: &Definition, intent: &Value) -> &'static [StepDefinition] {
-    if def.kind == super::read::KIND {
-        super::read::steps(intent)
-    } else {
-        def.steps
+    match def.kind {
+        super::read::KIND => super::read::steps(intent),
+        super::write::KIND => super::write::steps(intent),
+        super::server_create::KIND => super::server_create::steps(intent),
+        _ => def.steps,
     }
 }
 
@@ -86,7 +87,8 @@ fn unjournaled_read(kind: &str, step: &str) -> bool {
 
 /// Whether a step is a kind's polled read.
 fn polled(kind: &str, step: &str) -> bool {
-    extension(kind).is_some_and(|extension| extension.poll_step == step)
+    (kind == super::write::KIND && step == super::write::DRAIN_STEP)
+        || extension(kind).is_some_and(|extension| extension.poll_step == step)
 }
 
 #[derive(Clone, Copy)]
@@ -129,8 +131,24 @@ fn invalid(code: &'static str) -> laravel::Error {
     laravel::abort_with(500, code)
 }
 
-fn decode(text: &str) -> laravel::Result<Value> {
+pub(super) fn decode(text: &str) -> laravel::Result<Value> {
     serde_json::from_str(text).map_err(|_| invalid("engine.intent_invalid"))
+}
+
+pub(super) fn seal_secret(
+    order: &mut orbit_nats::machine::OrderPayload,
+    recipient: &str,
+    secret: &Value,
+) -> laravel::Result<()> {
+    let envelope = json!({"binding":{
+        "action":order.action, "operation":order.operation.as_str(),
+        "node":order.node.as_str(), "nonce":order.nonce.to_string(), "input":order.input,
+    },"secret":secret});
+    order.input["sealed"] = json!(
+        orbit_executor_core::seal::seal(recipient, envelope.to_string().as_bytes())
+            .map_err(|_| invalid("database.credentials_unavailable"))?
+    );
+    Ok(())
 }
 
 async fn operation(tx: &mut AnyTransaction<'_>, id: i64) -> laravel::Result<Option<Operation>> {
@@ -295,13 +313,22 @@ async fn load(
     }
     for (index, spec) in plan.iter().enumerate() {
         let original = step(tx, id, spec.name).await?;
-        let (spec, step) = if original.status == "skipped" && recovers(def) {
-            let recovery =
-                recovery_of(def, spec).ok_or_else(|| invalid("engine.step_state_invalid"))?;
-            (recovery, step(tx, id, recovery.name).await?)
-        } else {
-            (*spec, original)
-        };
+        let (spec, step) =
+            if original.status == "skipped" && spec.action == Action::DatabaseSqlWrite {
+                ready_ms = original
+                    .done_ms
+                    .ok_or_else(|| invalid("engine.evidence_missing"))?;
+                (
+                    super::write::DRAIN,
+                    step(tx, id, super::write::DRAIN_STEP).await?,
+                )
+            } else if original.status == "skipped" && recovers(def) {
+                let recovery =
+                    recovery_of(def, spec).ok_or_else(|| invalid("engine.step_state_invalid"))?;
+                (recovery, step(tx, id, recovery.name).await?)
+            } else {
+                (*spec, original)
+            };
         if step.node_id != op.node_id
             || step.action != spec.action.name()
             || step.target != node.as_str()
@@ -340,6 +367,8 @@ async fn load(
 
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
+    WriteUnknown,
+    DrainWrite(i64),
     Send,
     Wait,
     Cancel,
@@ -370,15 +399,17 @@ fn recovery_of(def: &Definition, spec: &StepDefinition) -> Option<StepDefinition
 fn mutates(kind: &str, action: Action) -> bool {
     (kind == super::create::worker::KIND && super::create::worker::mutates(action))
         || (kind == super::destroy::KIND && super::destroy::worker::mutates(action))
+        || (kind == super::write::KIND && action == Action::DatabaseSqlWrite)
 }
 
-/// Whether the Operation's status also broadcasts on private-orbit, as PHP does for these endpoints.
 /// Kinds whose updates PHP also broadcast on `private-orbit`, not only on their own channel.
 fn fleet_broadcast(kind: &str) -> bool {
     kind == super::create::worker::KIND
         || kind == super::destroy::KIND
         || kind == super::import::KIND
         || kind == super::read::KIND
+        || kind == super::server_create::KIND
+        || kind == super::write::KIND
 }
 
 fn is_recovery(run: &Run) -> bool {
@@ -388,11 +419,24 @@ fn is_recovery(run: &Run) -> bool {
 
 fn can_stop_before_send(run: &Run) -> bool {
     // Role cleanup and create recovery finish an effect already issued.
-    run.spec.action != Action::PostgresRoleDrop && !is_recovery(run)
+    !matches!(
+        run.spec.action,
+        Action::PostgresRoleDrop | Action::DatabaseSqlWriteDrain
+    ) && !is_recovery(run)
+}
+
+fn write_drain_deadline(run: &Run) -> i64 {
+    run.ready_ms
+        .saturating_add(run.spec.budget_ms.saturating_mul(2))
 }
 
 fn next(run: &Run, now: i64, deadline: bool) -> Next {
     let published = run.step.first_order_expires_ms;
+    if run.spec.action == Action::DatabaseSqlWriteDrain
+        && now >= run.ready_ms.saturating_add(run.spec.budget_ms)
+    {
+        return Next::Timeout;
+    }
     // A polled read changes nothing, so its budget ends the run even after it was sent.
     if published.is_some()
         && polled(&run.op.kind, run.spec.name)
@@ -401,7 +445,8 @@ fn next(run: &Run, now: i64, deadline: bool) -> Next {
         return Next::Timeout;
     }
     let stoppable_read = (run.op.kind == super::create::worker::KIND
-        || run.op.kind == super::destroy::KIND)
+        || run.op.kind == super::destroy::KIND
+        || run.op.kind == super::write::KIND)
         && !mutates(&run.op.kind, run.spec.action);
     if (published.is_none() || stoppable_read) && can_stop_before_send(run) {
         if run.op.cancel_requested_at.is_some() {
@@ -409,6 +454,21 @@ fn next(run: &Run, now: i64, deadline: bool) -> Next {
         }
         if now >= run.ready_ms.saturating_add(run.spec.budget_ms) {
             return Next::Timeout;
+        }
+    }
+    if published.is_some() && run.spec.action == Action::DatabaseSqlWrite {
+        // A fresh expiry is only signed during the first budget. An order admitted just before that cutoff
+        // has time to reach the Node and complete before an unknown outcome releases the fence.
+        let cutoff = run.ready_ms.saturating_add(run.spec.budget_ms);
+        let drain = write_drain_deadline(run);
+        if now >= drain {
+            return Next::WriteUnknown;
+        }
+        if deadline
+            && run.step.resend_at_ms.is_some_and(|at| now >= at)
+            && (now >= cutoff || run.op.cancel_requested_at.is_some() || run.step.sends >= 2)
+        {
+            return Next::DrainWrite(drain);
         }
     }
     // A published order may have acted. Budget and cancellation cannot release its fence.
@@ -444,7 +504,27 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
                 drop(_writer);
                 return Box::pin(advance(def, id, false)).await;
             }
+            Next::WriteUnknown => {
+                if run.intent["driver"] == "mysql" {
+                    begin_write_drain(&mut tx, id, &run).await?;
+                    tx.commit().await?;
+                    drop(_writer);
+                    return Box::pin(advance(def, id, false)).await;
+                }
+                fail_undrained_write(&mut tx, id, def, &mut run).await?;
+                return tx.commit().await;
+            }
+            Next::DrainWrite(at) => {
+                record_write_drain(&mut tx, &run, at).await?;
+                tx.commit().await?;
+                drop(_writer);
+                return bus::schedule_deadline(id, run.spec.name, run.step.sends, at).await;
+            }
             Next::Cancel | Next::Timeout => {
+                if run.spec.action == Action::DatabaseSqlWriteDrain {
+                    fail_undrained_write(&mut tx, id, def, &mut run).await?;
+                    return tx.commit().await;
+                }
                 let cancelled = run.op.cancel_requested_at.is_some();
                 let (status, code) = if cancelled {
                     ("cancelled", "operation.cancelled")
@@ -497,6 +577,9 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         _ => None,
     };
     let secret = match run.spec.action {
+        Action::DatabaseSqlWrite | Action::DatabaseSqlWriteDrain => {
+            super::write::order_secret(run.spec.action, &run.intent).await?
+        }
         _ if def.kind == super::import::KIND => {
             super::import::order_secret(run.spec.action, &run.intent).await?
         }
@@ -509,8 +592,8 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         _ if def.kind == super::user_create::KIND => {
             super::user_create::order_secret(run.spec.action, &run.intent).await?
         }
-        Action::ValkeyAclFileCreate | Action::ValkeyEndpointAuthenticate => {
-            super::server_create::order_secret(&run.intent).await?
+        _ if def.kind == super::server_create::KIND => {
+            super::server_create::order_secret(run.spec.name, &run.intent).await?
         }
         Action::ValkeyAclUserEnsure => {
             super::server_close::order_secret(run.spec.action, &run.intent).await?
@@ -520,26 +603,24 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         }
         _ => None,
     };
+    let input = if run.spec.action == Action::DatabaseSqlWriteDrain {
+        super::write::drain_input(id, &run.intent, run.previous.as_ref(), None).await?
+    } else {
+        order_input(def.kind, &run.spec, &run.intent, run.previous.as_ref())?
+    };
     let (wire, nonce, expires) = bus::sign_order_with(
         id,
         run.spec.name,
         run.op.node_id,
         run.spec.action.name(),
         &run.step.target,
-        order_input(def.kind, &run.spec, &run.intent, run.previous.as_ref())?,
+        input,
         |payload| {
             if let Some(credential) = credential {
                 return credential.seal(payload);
             }
             if let Some((recipient, secret)) = secret {
-                let envelope = json!({"binding":{
-                    "action":payload.action, "operation":payload.operation.as_str(),
-                    "node":payload.node.as_str(), "nonce":payload.nonce.to_string(), "input":payload.input,
-                },"secret":secret});
-                payload.input["sealed"] = json!(
-                    orbit_executor_core::seal::seal(&recipient, envelope.to_string().as_bytes())
-                        .map_err(|_| invalid("database.credentials_unavailable"))?
-                );
+                seal_secret(payload, &recipient, &secret)?;
             }
             Ok(())
         },
@@ -547,7 +628,7 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
     {
         let _writer = bus::WRITER.lock().await;
         let mut tx = gateway_db()?.begin().await?;
-        let Some(current) = load(&mut tx, id, def).await? else {
+        let Some(mut current) = load(&mut tx, id, def).await? else {
             return Ok(());
         };
         let expires = expires as i64;
@@ -570,6 +651,29 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         {
             return Ok(());
         }
+        if current.spec.action == Action::DatabaseSqlWrite {
+            if current.step.first_order_expires_ms.is_none() {
+                if !super::write::live(&mut tx, &current.intent).await? {
+                    let failure = if super::read::sqlite(&current.intent)
+                        || super::read::external(&current.intent)
+                    {
+                        "database.query_failed"
+                    } else {
+                        "database.server_command_failed"
+                    };
+                    fail_run(&mut tx, id, def, &mut current, "failed", failure).await?;
+                    return tx.commit().await;
+                }
+            } else if current.op.cancel_requested_at.is_some()
+                || expires
+                    >= current
+                        .ready_ms
+                        .saturating_add(current.spec.budget_ms)
+                        .saturating_add(bus::EXPIRES_AFTER_MS as i64)
+            {
+                return Ok(());
+            }
+        }
         tx.query("update operation_engine_steps set first_order_expires_ms=coalesce(first_order_expires_ms,?),updated_at=? where id=?")
             .bind(expires).bind(bus::now()).bind(current.step.id).statement().await?;
         tx.commit().await?;
@@ -580,6 +684,59 @@ pub(super) async fn advance(def: &Definition, id: i64, deadline: bool) -> larave
         wire.into_bytes(),
     )
     .await
+}
+
+async fn record_write_drain(
+    tx: &mut AnyTransaction<'_>,
+    run: &Run,
+    at: i64,
+) -> laravel::Result<()> {
+    tx.query("update operation_engine_steps set resend_at_ms=?,updated_at=? where id=?")
+        .bind(at)
+        .bind(bus::now())
+        .bind(run.step.id)
+        .statement()
+        .await?;
+    Ok(())
+}
+
+async fn begin_write_drain(tx: &mut AnyTransaction<'_>, id: i64, run: &Run) -> laravel::Result<()> {
+    tx.query("update operation_engine_steps set status='skipped',resend_at_ms=null,done_ms=?,error_code=?,updated_at=? where id=?")
+        .bind(bus::now_ms())
+        .bind(super::write::UNKNOWN)
+        .bind(bus::now())
+        .bind(run.step.id)
+        .statement().await?;
+    record_steps(
+        tx,
+        id,
+        run.op.node_id,
+        &run.step.target,
+        Some(run.spec.name),
+        &[super::write::DRAIN],
+    )
+    .await
+}
+
+async fn fail_undrained_write(
+    tx: &mut AnyTransaction<'_>,
+    id: i64,
+    def: &Definition,
+    run: &mut Run,
+) -> laravel::Result<()> {
+    // MySQL's lock waits are individually bounded. A crashed executor cannot prove that the
+    // whole statement or its rollback has stopped, so elapsed time alone cannot release its fence.
+    if run.spec.action == Action::DatabaseSqlWriteDrain {
+        run.state["engine"]["hold_resource"] = json!(true);
+        if let Some(session) = write_session(run) {
+            run.state["engine"]["write_session"] = session;
+        }
+    }
+    fail_run(tx, id, def, run, "failed", super::write::UNKNOWN).await
+}
+
+fn write_session(run: &Run) -> Option<Value> {
+    super::write::drain_session(&decode(run.step.output.as_deref()?).ok()?)
 }
 
 async fn finish(
@@ -805,6 +962,38 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
         let Some(outcome) = receipt::outcome(&line, &run) else {
             return Ok(());
         };
+        if run.spec.action == Action::DatabaseSqlWriteDrain {
+            let observation = super::read::output(outcome);
+            if observation
+                .as_ref()
+                .is_some_and(|proof| proof["drained"] == true)
+            {
+                settle_step(&mut tx, &run, Some(&json!({"drained":true})), None).await?;
+                let code = super::write::UNKNOWN;
+                let failed = failure_step(&mut tx, def, &run, "failed", code).await?;
+                finish_failure(&mut tx, id, &mut run, "failed", code, failed, None).await?;
+                return tx.commit().await;
+            }
+            if let Some(session) = observation
+                .as_ref()
+                .and_then(|proof| super::write::drain_session(&proof["session"]))
+            {
+                tx.query("update operation_engine_steps set output=? where id=?")
+                    .bind(session.to_string())
+                    .bind(run.step.id)
+                    .statement()
+                    .await?;
+            }
+            let backoff = run.step.sends.saturating_sub(1).min(2);
+            let retry = run.spec.resend_ms.saturating_mul(1 << backoff).min(30_000);
+            let at = bus::now_ms()
+                .saturating_add(retry)
+                .min(run.ready_ms.saturating_add(run.spec.budget_ms));
+            record_write_drain(&mut tx, &run, at).await?;
+            tx.commit().await?;
+            drop(_writer);
+            return bus::schedule_deadline(id, run.spec.name, run.step.sends, at).await;
+        }
         if let Some(extension) = extension(def.kind) {
             match (extension.verdict)(run.spec.name, &run.intent, run.previous.as_ref(), outcome) {
                 Verdict::Proof(proof) => {
@@ -839,6 +1028,24 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
         }
         let proof = match outcome {
             orbit_nats::machine::Outcome::Failed { code, .. } => {
+                if run.spec.action == Action::DatabaseSqlWrite
+                    && matches!(
+                        code.as_str(),
+                        orbit_executor_core::executor::RUN_INTERRUPTED
+                            | super::write::DRAIN_UNCONFIRMED
+                    )
+                {
+                    let at = write_drain_deadline(&run);
+                    if bus::now_ms() >= at {
+                        drop(tx);
+                        drop(_writer);
+                        return advance(def, id, true).await;
+                    }
+                    record_write_drain(&mut tx, &run, at).await?;
+                    tx.commit().await?;
+                    drop(_writer);
+                    return bus::schedule_deadline(id, run.spec.name, run.step.sends, at).await;
+                }
                 let ambiguous = matches!(
                     code.as_str(),
                     "postgres.write_outcome_unknown" | "database.write_outcome_unknown"
@@ -915,6 +1122,9 @@ pub(super) async fn on_receipt(def: &Definition, node: i64, line: Value) -> lara
             )
             .await?;
             return tx.commit().await;
+        }
+        if def.kind == super::server_create::KIND {
+            super::server_create::pin_image(&mut tx, id, &name, &run.intent, &proof).await?;
         }
         settle_step(&mut tx, &run, Some(&proof), None).await?;
         if def.kind == super::user_create::KIND && name == super::user_create::INVENTORY {

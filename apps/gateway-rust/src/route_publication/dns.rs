@@ -305,7 +305,20 @@ pub struct Site<'a> {
     pub domain: &'a str,
     pub node: i64,
     pub proxy: bool,
+    pub cluster_router: bool,
     pub secondary: bool,
+}
+
+impl<'a> From<&'a super::caddy::RouteSite> for Site<'a> {
+    fn from(site: &'a super::caddy::RouteSite) -> Self {
+        Self {
+            domain: &site.domain,
+            node: site.node_id,
+            proxy: site.local_http_upstream.is_some() || !site.upstreams.is_empty(),
+            cluster_router: site.cluster_router,
+            secondary: site.secondary,
+        }
+    }
 }
 
 #[derive(laravel::db::FromRow)]
@@ -553,13 +566,18 @@ pub(crate) async fn capture_excluding(
     let selected: BTreeSet<_> = selected.into_values().collect();
     let mut by_domain = BTreeMap::new();
     for site in sites {
-        // Selected Router proxy, selected Router, current proxy, current site, secondary site.
-        let priority = match (selected.contains(&site.node), site.secondary, site.proxy) {
-            (true, _, true) => 0,
-            (true, _, false) => 1,
-            (false, false, true) => 2,
-            (false, false, false) => 3,
-            (false, true, _) => 4,
+        let priority = match (
+            selected.contains(&site.node),
+            site.secondary,
+            site.cluster_router,
+            site.proxy,
+        ) {
+            (true, _, _, true) => 0,
+            (true, _, _, false) => 1,
+            (false, false, true, _) => 2,
+            (false, false, false, true) => 3,
+            (false, false, false, false) => 4,
+            (false, true, _, _) => 5,
         };
         let (rank, address) = by_domain.entry(site.domain).or_insert((u8::MAX, ""));
         if priority < *rank {
@@ -655,24 +673,28 @@ mod parity {
                         domain: "shop.dev.test",
                         node: 3,
                         proxy: false,
+                        cluster_router: false,
                         secondary: false,
                     },
                     Site {
                         domain: "shop.dev.test",
                         node: 2,
                         proxy: true,
+                        cluster_router: true,
                         secondary: false,
                     },
                     Site {
                         domain: "shop.dev.test",
                         node: 5,
                         proxy: true,
+                        cluster_router: true,
                         secondary: true,
                     },
                     Site {
                         domain: "public.example",
                         node: 1,
                         proxy: false,
+                        cluster_router: false,
                         secondary: false,
                     },
                 ];
@@ -682,6 +704,7 @@ mod parity {
                             domain: "stats.example",
                             node: 5,
                             proxy: true,
+                            cluster_router: true,
                             secondary: false,
                         });
                     }

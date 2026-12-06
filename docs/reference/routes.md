@@ -232,7 +232,7 @@ Private DNS points at the workload Node, where Caddy terminates Orbit CA TLS and
 
 #### Caddy access
 
-Development TLS leaves live under `/etc/caddy/orbit-certificates/<scope>` (`root:caddy`, mode `0750`). For host checkouts, the Node agent updates ACLs as the managed user. It denies the checkout and `.git` first, grants read on the web root and Laravel public storage target, and grants traverse on parent directories while preserving masks so `0600` `.env` files stay private. Saved ACL snapshots live under `/var/tmp` and restore automatically on failure (`instance.caddy_access_failed` / `instance.caddy_access_recovery_failed`).
+Development TLS leaves live under `/etc/caddy/orbit-certificates/<scope>` (`root:caddy`, mode `0750`). On the Rust publication path, Route create and update repair the managed account directory tree under `~/.orbit/certificates` before copying a leaf. The account owns its copy, and its key and certificate files use mode `0600`. For host checkouts, the Node agent updates ACLs as the managed user. It denies the checkout and `.git` first, grants read on the web root and Laravel public storage target, and grants traverse on parent directories while preserving masks so `0600` `.env` files stay private. Saved ACL snapshots live under `/var/tmp` and restore automatically on failure (`instance.caddy_access_failed` / `instance.caddy_access_recovery_failed`).
 
 ### Cluster scope
 
@@ -319,6 +319,8 @@ Route updates never modify checkout source, Nodes, or Clusters. Orbit prepares n
 ### Change a TLD, Cluster state, or Cluster membership
 
 Node/Cluster TLD changes, Cluster activation/deactivation, and Node attach/detach preflight every affected private Route across the fleet before moving any Route (refusing if any active public Route would change domain or scope with `route.reconciliation_required`). Generated Routes recompute domains from the new effective TLD via replacement Routes; explicit Routes keep their domain; custom proxies keep Node scope; analytics tracking hosts follow their Instance's Route.
+
+[Cluster activation](/cli/cluster/activate) commits Route checkpoints before waiting for Caddy publication. The Cluster stays inactive until its Routes serve the intended placements. If the private DNS grace cannot finish within the activation budget, the old placement keeps serving and the repeat continues from the stored DNS move time. HTTP 504 `cluster.activation_timeout` also covers a timeout during cleanup after the Cluster became active. Repeating activation reconciles the live Router rules, DNS and Routes in either state.
 
 ### Replace a Cluster Router
 

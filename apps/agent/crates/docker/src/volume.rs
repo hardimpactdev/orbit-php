@@ -145,7 +145,7 @@ pub fn volume_dedicated(input: &Value) -> Result<Value, Failure> {
 #[serde(deny_unknown_fields)]
 pub struct DedicatedVolume {
     pub(crate) name: String,
-    labels: BTreeMap<String, String>,
+    pub(crate) labels: BTreeMap<String, String>,
 }
 
 impl DedicatedVolume {
@@ -174,6 +174,20 @@ impl DedicatedVolume {
     }
 
     pub(crate) fn local_path(&self, docker: &NodeSystem) -> Result<std::path::PathBuf, Failure> {
+        self.path(docker, None)
+    }
+
+    /// The caller attests the exact Process and its attached mount before using this path.
+    pub(crate) fn attached_database_path(
+        &self, docker: &NodeSystem, owner_label: &str,
+    ) -> Result<std::path::PathBuf, Failure> {
+        if !self.labels.contains_key(owner_label) {
+            return Err(invalid("missing ownership label"));
+        }
+        self.path(docker, Some(owner_label))
+    }
+
+    fn path(&self, docker: &NodeSystem, owner_label: Option<&str>) -> Result<std::path::PathBuf, Failure> {
         self.check()?;
         let refused = || {
             Failure::new(
@@ -201,7 +215,10 @@ impl DedicatedVolume {
                     .as_object()
                     .is_none_or(|options| !options.is_empty()))
             || path.to_str() != body["Mountpoint"].as_str()
-            || read_labels(&body).ok().as_ref() != Some(&self.labels)
+            || !read_labels(&body).is_ok_and(|labels| {
+                labels == self.labels || owner_label.is_some_and(|owner|
+                    labels.is_empty() || labels.get(owner).is_some_and(|id| self.labels.get(owner) == Some(id)))
+            })
         {
             return Err(refused());
         }
@@ -346,7 +363,7 @@ fn labels_match(found: &BTreeMap<String, String>, expected: &BTreeMap<String, St
 
 /// Whether any container mounts `name`. Docker's volume inspect often leaves `RefCount` at -1, so the container list is
 /// the check that refuses an in-use volume before a delete.
-fn mounted(docker: &NodeSystem, name: &str) -> Result<bool, Failure> {
+pub(crate) fn mounted(docker: &NodeSystem, name: &str) -> Result<bool, Failure> {
     let filters = serde_json::json!({"volume": {name: true}}).to_string();
     let url = format!("/containers/json?all=1&filters={}", encode(&filters));
     match docker.request("GET", &url)? {

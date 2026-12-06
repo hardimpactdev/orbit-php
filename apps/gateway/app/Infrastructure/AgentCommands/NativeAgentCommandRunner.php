@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Infrastructure\AgentCommands;
 
+use App\Infrastructure\Processes\CommandDeadline;
 use App\Infrastructure\Processes\CommandResult;
 use App\Infrastructure\Processes\ProtectedInput;
 use App\Infrastructure\Ssh\SshConnection;
@@ -88,6 +89,14 @@ final readonly class NativeAgentCommandRunner implements AdmissionAgentRunner, A
             throw new AgentCommandRefused($command, self::InstallFailed, "The pinned agent failed to install on Node [{$node->name}]; run node:converge to repair it.", ['pin' => $pin]);
         }
 
+        $commandDeadline = app(CommandDeadline::class);
+        $requestLimited = false;
+        if ($commandDeadline->isBounded()) {
+            $commandSeconds = min($deadlineSeconds ?? INF, (float) $spec->timeoutSeconds);
+            $remaining = $commandDeadline->cap($commandSeconds);
+            $requestLimited = $remaining < $commandSeconds;
+            $deadlineSeconds = $requestLimited ? max(0.0, $remaining - 0.5) : $remaining;
+        }
         $deadline = $deadlineSeconds === null ? null : microtime(true) + $deadlineSeconds;
         $outcome = $this->send($transport, $spec, $pin, $input, $deadline, output: $output, binaryInput: $binaryInput);
         if (($outcome['error']['code'] ?? null) === self::VersionMismatch) {
@@ -103,6 +112,9 @@ final readonly class NativeAgentCommandRunner implements AdmissionAgentRunner, A
         }
 
         $error = $outcome['error'];
+        if ($requestLimited && $error['code'] === 'agent.deadline_exceeded') {
+            throw $commandDeadline->exceeded();
+        }
         $this->assertKnown($spec, $error['code']);
 
         throw new AgentCommandRefused($command, $error['code'], $error['message'], $error['details']);

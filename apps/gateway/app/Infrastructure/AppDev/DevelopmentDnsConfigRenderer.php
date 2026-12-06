@@ -376,6 +376,8 @@ final readonly class DevelopmentDnsConfigRenderer
         $current = $sites->reject(static fn (DevelopmentSite $site): bool => $site->secondary);
         $site = $selected->first(static fn (DevelopmentSite $candidate): bool => $candidate->isProxy())
             ?? $selected->first()
+            // Container workloads also proxy, so prefer the current Cluster Router site explicitly.
+            ?? $current->first(static fn (DevelopmentSite $candidate): bool => $candidate->clusterRouter)
             ?? $current->first(static fn (DevelopmentSite $candidate): bool => $candidate->isProxy())
             ?? $current->first()
             ?? $sites->first();
