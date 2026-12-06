@@ -141,7 +141,7 @@ final readonly class RustInstanceClone
             $plan['credential_sha256'] = $this->bus->putContent($node, $credential)['sha256'];
         }
         if (isset($plan['members'])) {
-            $plan['members'] = $this->members->bind($operation, $target, $plan);
+            $plan['members'] = $this->members->bind($operation, $target);
             $plan['member_reload_nonce'] = bin2hex(random_bytes(16));
         }
         $input['rust_clone'] = $plan;

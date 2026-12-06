@@ -239,19 +239,27 @@ pub(super) fn features(step: &Step) -> &'static [&'static str] {
             &["file.ensure.path_guard"]
         }
         Ok(Action::FileEnsure) if step.name.ends_with("-file-write") => &["file.ensure.owner_line"],
-        Ok(Action::SystemdManagerEnsure) => &[
-            "systemd.manager.ensure_files",
-            "systemd.manager.ensure_force",
-        ],
-        Ok(Action::SystemdUnitRead) if step.name.ends_with("-state-read") => &[
-            "systemd.unit.read_effective",
-            "systemd.unit.read_effective_timer",
-        ],
-        Ok(Action::SystemdUnitEnsure) => &[
-            "systemd.unit.strict",
-            "systemd.unit.strict_parity",
-            "systemd.unit.ensure_preserve_enabled",
-        ],
+        Ok(Action::SystemdManagerEnsure) if step.after.len() > 8 => {
+            &["systemd.manager.ensure_force"]
+        }
+        Ok(Action::SystemdManagerEnsure) => &["systemd.manager.ensure_files"],
+        Ok(Action::SystemdUnitRead) if step.name.ends_with("-timer-state-read") => {
+            &["systemd.unit.read_effective_timer"]
+        }
+        Ok(Action::SystemdUnitRead) if step.name.ends_with("-state-read") => {
+            &["systemd.unit.read_effective"]
+        }
+        Ok(Action::SystemdUnitEnsure)
+            if step.name.starts_with("member-schedule-")
+                && step.name.ends_with("-service-stop") =>
+        {
+            &[
+                "systemd.unit.strict",
+                "systemd.unit.strict_parity",
+                "systemd.unit.ensure_preserve_enabled",
+            ]
+        }
+        Ok(Action::SystemdUnitEnsure) => &["systemd.unit.strict", "systemd.unit.strict_parity"],
         _ => &[],
     }
 }

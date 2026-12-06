@@ -88,12 +88,10 @@ final readonly class RustInstanceCloneMembers
         return $input;
     }
 
-    /** @param array<string,mixed> $plan
-     * @return array<string,mixed>
-     */
-    public function bind(Operation $operation, Instance $target, array $plan): array
+    /** @return array<string,mixed> */
+    public function bind(Operation $operation, Instance $target): array
     {
-        $members = ValidatedData::object($plan['members'] ?? []);
+        $members = $this->capture($operation->input) ?? throw self::invalid();
         $placement = null;
         foreach ($this->members($operation->input, 'members') as $member) {
             $id = ValidatedData::integer($member['id']);

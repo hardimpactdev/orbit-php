@@ -139,7 +139,7 @@ final readonly class StartInstanceCloneAction
             $input['direct_provisioning'] = $provisioning->clone($target, $input);
             // Production Process and Schedule definitions become records now. The run leaves their units disabled and stopped.
             $input['members'] = app(ProcessInstanceOperation::class)->capture($target, 'process.install_instance_definitions')['members'];
-            $input['schedule_members'] = app(ScheduleInstanceOperation::class)->capture($target)['members'];
+            $input['schedule_members'] = app(ScheduleInstanceOperation::class)->capture($target, clone: true)['members'];
 
             $rust = app(RustInstanceClone::class);
             if (($capture = $rust->capture($candidate, $target, $input)) !== null) {

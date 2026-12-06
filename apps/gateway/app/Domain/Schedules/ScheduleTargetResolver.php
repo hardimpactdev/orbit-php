@@ -91,7 +91,7 @@ final readonly class ScheduleTargetResolver
         return $target;
     }
 
-    public function forInstallation(#[SensitiveParameter] Schedule $schedule): ScheduleTarget
+    public function forInstallation(#[SensitiveParameter] Schedule $schedule, bool $clone = false): ScheduleTarget
     {
         if (! is_string($schedule->source_definition_id)) {
             return $this->forSchedule($schedule);
@@ -113,7 +113,12 @@ final readonly class ScheduleTargetResolver
         }
 
         InstanceMigration::assertSettled($instance);
-        $target = $this->instance($instance, requireActive: false);
+        $target = $this->instance($instance, requireActive: false, lookup: ! $clone);
+        if ($clone && $instance->placedOnAppProd() && $target->container === null) {
+            // Clone admission precedes account creation. The clone creates the primary group with the same name as the user.
+            $target = new ScheduleTarget(node: $target->node, user: $target->user, group: $target->user, home: $instance->production_home,
+                workingDirectory: $target->workingDirectory, shell: $target->shell, loginShell: $target->loginShell, instance: $instance);
+        }
 
         if ($target->node->id !== $schedule->host_node_id) {
             $this->unavailable();
