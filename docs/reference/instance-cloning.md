@@ -74,7 +74,11 @@ When `sqlite_source_path` is provided on a host-checkout candidate, Orbit takes 
 
 ### Processes and Schedules
 
-Orbit copies the Project's production Process and Schedule definitions at admission and installs them enabled but stopped. The first deployment starts them.
+Orbit copies the Project's production Process and Schedule definitions at admission and installs them disabled and stopped. The first deployment enables and starts them as configured. The Schedule service is static and starts through its timer.
+
+On the Rust plan, Orbit checks every member before it writes any member file. It can write an absent unit or replace an inactive, disabled unit with the matching Process or Schedule ID marker. The Process env directory at `/etc/orbit/processes/<id>/` must be absent or a root-owned directory with mode `0700`. A symlink or an ownership conflict fails the Operation with `instance.clone_member_conflict` and leaves all members untouched. Orbit writes new Process env files with keyed digest names, owned by root with mode `0600`. Existing historical SHA-256 env filenames remain valid.
+
+A failed preview leaves its installed units disabled and stopped and settles the member records with the clone's error. On retry, Orbit can rewrite its own stopped unit from a changed Process definition, retaining the Process ID.
 
 ### Preview Route
 

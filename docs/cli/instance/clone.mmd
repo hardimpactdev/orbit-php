@@ -116,7 +116,7 @@ sequenceDiagram
   end
   SW->>N: Add Processes, Schedules<br/>@swamp/cfgmgmt/systemd · forEach
   %%> What it does:
-  %%> - installs the Project's production Process definitions, enabled but not started; the first deploy starts them
+  %%> - installs the Project's production Processes and Schedules disabled and stopped; the first deploy enables and starts them as configured
   %%> - installs the per-minute Laravel scheduler as a timer on Node 14
   %%> Other Schedules:
   %%> - become native Swamp schedules; the Gateway publishes them after success

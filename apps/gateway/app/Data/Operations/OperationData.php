@@ -121,6 +121,9 @@ final class OperationData extends Data
     {
         $failure = $operation->state['native_failure'] ?? null;
         $input = $operation->input;
+        if ($operation->kind === 'instance.clone' && is_array($input['rust_clone'] ?? null)) {
+            unset($input['rust_clone']['members'], $input['rust_clone']['member_reload_nonce']);
+        }
         if (in_array($operation->kind, ['process.create', 'process.update'], true)) {
             if (($input['keyed_runtime_digest'] ?? false) !== true) {
                 unset($input['spec'], $input['content_hash']);

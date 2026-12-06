@@ -25,27 +25,31 @@ final readonly class RustInstanceClone
 {
     public const string Kind = 'instance.clone';
 
+    private const string MemberPlan = 'instance.clone.r2';
+
     public function __construct(private RustEngineWorker $worker, private RustReceiptPlan $receipts,
         private MachineBus $bus, private InstanceEnvironmentContextResolver $contexts,
-        private InstanceEnvironmentRenderer $renderer, private InstanceEnvironmentStore $environments) {}
+        private InstanceEnvironmentRenderer $renderer, private InstanceEnvironmentStore $environments,
+        private RustInstanceCloneMembers $members) {}
 
     /** @param array<string,mixed> $input
      * @return array<string,mixed>|null
      */
     public function capture(Instance $candidate, Instance $target, array $input): ?array
     {
-        // Shapes the plan does not cover yet stay on their current path: a container candidate, a SQLite snapshot, Process or
-        // Schedule members, a completed retry and a non-HTTPS repository.
-        if (! RustInstanceAdmission::selected('instance:clone')
-            || ! in_array(self::Kind, config()->array('orbit.rust_receipt_plans'), true)
-            || ! $this->worker->supportsLocalPlan(self::Kind.'.r1')
-            || ! ($candidate->placedOnAppDev() || $candidate->placedOnAppProd())
+        // Unported source shapes and member runtimes keep their current path.
+        if (! ($candidate->placedOnAppDev() || $candidate->placedOnAppProd())
             || isset(ValidatedData::object($input['candidate'])['container'])
             || $input['sqlite'] !== null || $input['initial_completed']
-            || $input['members'] !== [] || $input['schedule_members'] !== []
             || ($input['route_execution_secrets'] ?? []) !== []
             || ! is_string($input['repository'])
-            || ! str_starts_with($input['repository'], 'https://')) {
+            || ! str_starts_with($input['repository'], 'https://')
+            || ($members = $this->members->capture($input)) === null) {
+            return null;
+        }
+        if ($members === [] && (! RustInstanceAdmission::selected('instance:clone')
+            || ! in_array(self::Kind, config()->array('orbit.rust_receipt_plans'), true)
+            || ! $this->worker->supportsLocalPlan(self::Kind.'.r1'))) {
             return null;
         }
         $candidateApplication = ApplicationDirectory::resolve($candidate->checkout_path, $candidate->root ?? $candidate->project->root);
@@ -62,6 +66,10 @@ final readonly class RustInstanceClone
         if (collect($observations)->except('profile-0')->contains(fn (array $seen): bool => ($seen['state'] ?? null) !== 'absent')) {
             return null;
         }
+        if ($members !== [] && (! in_array(self::Kind, config()->array('orbit.rust_receipt_plans'), true)
+            || ! $this->worker->supportsLocalPlan(self::MemberPlan))) {
+            throw self::executorUnavailable('The Gateway cannot bind its clone member plan.');
+        }
         $context = $this->contexts->resolveForClone($target, true);
         if ($context->path !== $target->production_home) {
             return null;
@@ -72,7 +80,8 @@ final readonly class RustInstanceClone
         $candidateUser = $candidate->placedOnAppProd() ? $candidate->production_user : $candidate->node->user;
 
         return ['repository' => $input['repository'], 'candidate_application' => $candidateApplication,
-            'candidate_user' => ValidatedData::string($candidateUser), 'environment_keys' => array_keys($values)];
+            'candidate_user' => ValidatedData::string($candidateUser), 'environment_keys' => array_keys($values),
+            ...($members === [] ? [] : ['members' => $members])];
     }
 
     /** @param array<string,mixed> $input
@@ -130,6 +139,10 @@ final readonly class RustInstanceClone
         $plan['environment_sha256'] = $this->bus->putContent($node, $this->renderer->render($context, $values))['sha256'];
         if ($credential !== '') {
             $plan['credential_sha256'] = $this->bus->putContent($node, $credential)['sha256'];
+        }
+        if (isset($plan['members'])) {
+            $plan['members'] = $this->members->bind($operation, $target, $plan);
+            $plan['member_reload_nonce'] = bin2hex(random_bytes(16));
         }
         $input['rust_clone'] = $plan;
         $operation->forceFill(['input' => $input])->save();
