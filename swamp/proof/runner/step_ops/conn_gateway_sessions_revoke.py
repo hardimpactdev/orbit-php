@@ -7,7 +7,8 @@ from pathlib import Path
 import fleet
 import registry
 import steps
-from clone_lifecycle import ProofFailure, wait_for as wait_for_condition
+from clone_lifecycle import ProofFailure
+from clone_lifecycle import wait_for as wait_for_condition
 
 PROVIDER_SOURCE = Path(__file__).resolve().parents[4] / 'tools/swamp-proof-guest/conn-revoke-provider.ts'
 DB = '/home/orbit/.orbit/gateway.sqlite'
