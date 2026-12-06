@@ -665,31 +665,48 @@ cases:
           save: {data.lan_ip: router_lan}
       - unregister_route_lan_facts: {'on': app-dev, source: '${router_lan}', present: true}
       - events_listen: {operation_kind: instance.unregister}
-    act:
-      - unregister_routed: {instance: '${checkout}', key: u2-lan-shared-withdraw, save: op}
-    expect:
-      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-lan.u2proof', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
-      - unregister_route_site_facts: {'on': app-prod, domain: 'u2-lan.u2proof', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
-      - unregister_route_site_facts: {'on': app-prod, domain: 'u2-lan-sibling.u2proof', expect: [{path: loaded, equals: true}, {path: configured, equals: true}, {path: load_readable, equals: true}]}
-      - unregister_route_lan_facts: {'on': app-dev, source: '${router_lan}', present: true}
-      - unregister_facts:
-          instance: '${checkout}'
-          operation: '${op}'
-          expect:
-            - {path: instance, equals: null}
-            - {path: operation.owner, equals: rust}
-            - {path: removal_status, equals: completed}
-            - {path: route_withdrawn, equals: true}
-            - {path: publication_holds, equals: 0}
-      - unregister_checkout_kept: {path: '${checkout_path}'}
-      - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
-      - events:
-          has:
-            - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
-            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
-            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
-            - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
-            - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+    stages:
+    - act:
+        - unregister_routed: {instance: '${checkout}', key: u2-lan-shared-withdraw, save: op}
+      expect:
+        - unregister_route_site_facts: {'on': app-dev, domain: 'u2-lan.u2proof', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+        - unregister_route_site_facts: {'on': app-prod, domain: 'u2-lan.u2proof', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+        - unregister_route_site_facts: {'on': app-prod, domain: 'u2-lan-sibling.u2proof', expect: [{path: loaded, equals: true}, {path: configured, equals: true}, {path: load_readable, equals: true}]}
+        - unregister_route_lan_facts: {'on': app-dev, source: '${router_lan}', present: true}
+        - unregister_facts:
+            instance: '${checkout}'
+            operation: '${op}'
+            expect:
+              - {path: instance, equals: null}
+              - {path: operation.owner, equals: rust}
+              - {path: removal_status, equals: completed}
+              - {path: route_withdrawn, equals: true}
+              - {path: publication_holds, equals: 0}
+        - unregister_checkout_kept: {path: '${checkout_path}'}
+        - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+        - events:
+            has:
+              - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+              - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+              - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+              - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+              - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+    - act:
+        - unregister_routed: {instance: '${sibling}', key: u2-lan-shared-last-owner, save: last_op}
+      expect:
+        - unregister_route_lan_facts: {'on': app-dev, source: '${router_lan}', present: false}
+        - unregister_route_site_facts: {'on': app-prod, domain: u2-lan-sibling.u2proof, expect: [{path: loaded, equals: false}, {path: configured, equals: false}]}
+        - unregister_facts:
+            instance: '${sibling}'
+            operation: '${last_op}'
+            expect: [{path: instance, equals: null}, {path: operation.owner, equals: rust}, {path: publication_holds, equals: 0}]
+        - api: {method: GET, path: 'routes/${sibling_route}', expect: {status: 404}}
+        - unregister_checkout_kept: {path: '${sibling_path}'}
+        - events:
+            has:
+              - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${last_op}'}, {path: data.data.status, equals: succeeded}]}
+              - {event: route.deleted, where: [{path: data.id, equals: '${sibling_route}'}]}
 
   - id: ingress-public
     batch: ingress-public
@@ -869,7 +886,9 @@ cases:
           path: instances/${checkout}/unregister
           key: u2-first-withdrawal
           save: {data.id: first}
-          expect: {status: 202, operation: [{path: status, equals: failed}]}
+          expect:
+            status: 202
+            operation: [{path: status, equals: failed}, {path: result.failed_step, equals: 'route-apply-${app-dev.id}'}]
       - caddy_validate_fault: {'on': app-dev, clear: true}
       - use: {fixture: sibling, domain: u2-retry-sibling.proof.test}
       - events_listen: {operation_kind: instance.unregister}
@@ -877,7 +896,7 @@ cases:
       - unregister_facts:
           instance: '${checkout}'
           operation: '${first}'
-          save: {removal: first_removal}
+          save: {removal: first_removal, complete: first_complete}
           expect: [{path: removal_status, equals: failed}, {path: operation.owner, equals: rust}, {path: route_withdrawn, equals: false}]
       - unregister_routed: {instance: '${checkout}', key: u2-retry-with-sibling-withdraw, save: op}
     expect:
@@ -888,6 +907,7 @@ cases:
       - unregister_facts:
           instance: '${checkout}'
           operation: '${op}'
+          skip_confirmed: '${first_complete}'
           expect:
             - {path: instance, equals: null}
             - {path: operation.owner, equals: rust}

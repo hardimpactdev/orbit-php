@@ -209,7 +209,7 @@ def unregister_cron_fire(run, args):
     return failures
 
 
-@registry.step('unregister_facts', ('act', 'expect'), {'instance', 'expect'}, {'operation', 'save'}, lock='read',
+@registry.step('unregister_facts', ('act', 'expect'), {'instance', 'expect'}, {'operation', 'save', 'skip_confirmed'}, lock='read',
                binds=lambda args: (args.get('save') or {}).values())
 def unregister_facts(run, args):
     facts = guest(run, 'facts', instance=args['instance'], **({'operation': args['operation']} if 'operation' in args else {}))
@@ -217,7 +217,15 @@ def unregister_facts(run, args):
         run.names[name] = steps.json_value(facts, path)
     run.calls += 1
     run.evidence_text(f'unregister-facts-{run.calls}.json', json.dumps(facts, indent=2))
-    return steps.check_json(facts, args['expect'])
+    failures = steps.check_json(facts, args['expect'])
+    if 'skip_confirmed' in args:
+        confirmed = set(args['skip_confirmed'])
+        if not any(group.startswith('route-node-') for group in confirmed):
+            failures.append('the first withdrawal did not confirm a Route Node')
+        repeated = confirmed.intersection((facts['operation'] or {}).get('cleanup_groups', []))
+        if repeated:
+            failures.append(f'the retry planned confirmed cleanup groups: {sorted(repeated)}')
+    return failures
 
 
 @registry.step('unregister_refusal', ('act',), {'instance', 'key', 'status', 'code'}, set())
