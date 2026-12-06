@@ -252,6 +252,19 @@ class PrepFixtureTest(unittest.TestCase):
         self.assertEqual(calls, ['incus --project orbit-instances stop instance-12 --timeout 30',
                                  'incus --project orbit-instances rename instance-12 proof-displaced-instance-12'])
 
+    def test_guest_restore_renames_then_uses_plain_incus_start(self):
+        run = fake_run(done(), done(), done())
+        with patch.object(instance_node_service_detach, 'guest_target',
+                          return_value=('app-dev', 'orbit-instances', 'instance-12')):
+            self.assertEqual(instance_node_service_detach.instance_guest_move_fixture(
+                run, {'instance': 12, 'action': 'restore'}), [])
+            self.assertEqual(instance_node_service_detach.instance_guest_power_fixture(
+                run, {'instance': 12, 'state': 'start'}), [])
+        calls = [call.args[1] for call in run.fleet.sh.call_args_list]
+        self.assertEqual(calls, ['incus --project orbit-instances rename proof-displaced-instance-12 instance-12',
+                                 'incus --project orbit-instances start instance-12',
+                                 'incus start --project orbit-instances instance-12'])
+
     def test_service_unit_fault_stops_and_replaces_exact_owned_socket(self):
         run = fake_run()
         with patch.object(instance_node_service_detach, 'guest_command') as command:

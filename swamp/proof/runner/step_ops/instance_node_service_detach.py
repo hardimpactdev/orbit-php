@@ -90,7 +90,9 @@ def instance_guest_power_fixture(run, args):
     if state not in ('start', 'stop'):
         raise Infra('instance_guest_power_fixture: state must be start or stop')
     host, project, name = guest_target(run, args['instance'])
-    argv = ['incus', state, '--project', project, name, '--timeout', '30']
+    argv = ['incus', state, '--project', project, name]
+    if state == 'stop':
+        argv.extend(['--timeout', '30'])
     done = run.fleet.sh(host, shlex.join(argv), timeout=40)
     if done.returncode:
         raise Infra(f'instance_guest_power_fixture: {state} failed (exit {done.returncode})')
@@ -136,7 +138,7 @@ def instance_guest_move_fixture(run, args):
     if action == 'displace':
         operations = [['stop', name, '--timeout', '30'], ['rename', name, displaced]]
     elif action == 'restore':
-        operations = [['rename', displaced, name], ['start', name, '--timeout', '30']]
+        operations = [['rename', displaced, name], ['start', name]]
     else:
         raise Infra('instance_guest_move_fixture: expected displace or restore')
     for command in operations:
