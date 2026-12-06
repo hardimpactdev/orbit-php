@@ -62,6 +62,10 @@ def unregister_route_checkout(run, args):
         host(run, 'app-dev', 'systemctl is-active --quiet "php$1-fpm.service"', SHARED_PHP)
         pool['php_version'] = SHARED_PHP
     guest(run, 'finish-checkout', instance=instance, commit=commit, **pool)
+    answer = run.fleet.api({'method': 'PUT', 'path': f'/api/v1/instances/{instance}/environment/APP_NAME',
+                            'headers': {}, 'body': {'value': 'unregister-u2-proof'}, 'follow': None, 'seconds': 60})
+    if answer.get('status') != 200:
+        raise steps.Infra(f'unregister route environment update answered {answer.get("status")}')
     run.names[name + '_path'] = path
     run.unregister_hashes = getattr(run, 'unregister_hashes', {})
     run.unregister_hashes[path] = hashes(run, path)

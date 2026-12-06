@@ -76,7 +76,7 @@ class UnregisterU2FixtureTest(unittest.TestCase):
 
     def test_checkout_uses_public_project_and_records_the_observed_commit(self):
         project = {'status': 201, 'body': {'data': {'id': 42}}}
-        run = SimpleNamespace(fleet=SimpleNamespace(api=Mock(return_value=project)), names={'target': 21})
+        run = SimpleNamespace(fleet=SimpleNamespace(api=Mock(side_effect=[project, {'status': 200}])), names={'target': 21})
         path = '/home/orbit/proof-env-ab1234cd-main'
         commit = 'a' * 40
         readback = {'checkout': path, 'repository': fixtures.SOURCE}
@@ -88,12 +88,14 @@ class UnregisterU2FixtureTest(unittest.TestCase):
         ):
             self.assertEqual(fixtures.unregister_route_checkout(run, {'name': 'main', 'save': 'target'}), [])
         self.assertEqual(run.env_project, 42)
-        self.assertEqual(run.fleet.api.call_args.args[0]['body']['root'], 'public')
+        self.assertEqual(run.fleet.api.call_args_list[0].args[0]['body']['root'], 'public')
+        self.assertEqual(run.fleet.api.call_args.args[0]['path'], '/api/v1/instances/21/environment/APP_NAME')
         guest.assert_called_with(run, 'finish-checkout', instance=21, commit=commit)
         self.assertEqual(run.names['target_path'], path)
 
     def test_pooled_checkout_requires_live_fpm_and_records_its_version(self):
-        run = SimpleNamespace(names={'target': 21}, unregister_route_project=42)
+        run = SimpleNamespace(names={'target': 21}, unregister_route_project=42,
+                              fleet=SimpleNamespace(api=Mock(return_value={'status': 200})))
         commit = 'a' * 40
         readback = {'checkout': '/home/orbit/proof-env-ab1234cd-main', 'repository': fixtures.SOURCE}
         with (
