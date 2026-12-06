@@ -179,21 +179,31 @@ function expectUnregisterRefusal(Closure $call, string $code): void
     }
 }
 
-it('refuses a route-free request when the Rust worker cannot bind cleanup', function (): void {
+it('refuses HTTP and MCP when the Rust worker cannot bind cleanup', function (bool $routed): void {
     config()->set('orbit.rust_families', 'instance');
     config()->set('orbit.rust_socket', '/run/orbit-unregister-test.sock');
-    $this->route->targets()->delete();
-    $this->route->delete();
+    if (! $routed) {
+        $this->route->targets()->delete();
+        $this->route->delete();
+    }
     $this->node->accessibleNodes()->attach($this->node);
 
     $this->withServerVariables(['REMOTE_ADDR' => $this->node->wireguard_ip])
         ->postJson("/api/v1/instances/{$this->instance->id}/unregister")
-        ->assertConflict()->assertJsonPath('error.code', 'instance.executor_unavailable');
+        ->assertConflict()->assertHeader('X-Orbit-Request-Id')
+        ->assertJsonPath('error.code', 'instance.executor_unavailable');
 
-    expect(InstanceRemoval::query()->count())->toBe(0)
+    $definition = collect(ToolManifest::default()->definitions())->firstWhere('name', 'instance-unregister');
+    $tool = new ApiOperationTool($definition, app(ApiDispatcher::class));
+    $reply = $tool->handle(new McpRequest(['instance' => $this->instance->id]),
+        HttpRequest::create('/mcp', 'POST', server: ['REMOTE_ADDR' => $this->node->wireguard_ip]));
+    $body = json_decode((string) $reply->content(), true, flags: JSON_THROW_ON_ERROR);
+    expect(data_get($body, 'error.code'))->toBe('instance.executor_unavailable')
+        ->and(InstanceRemoval::query()->count())->toBe(0)
         ->and(Operation::query()->count())->toBe(0)
+        ->and(Activity::query()->where('command', 'instance:unregister')->count())->toBe(0)
         ->and($this->scheduleCalls->count())->toBe(0);
-});
+})->with(['routed' => [true], 'route-free' => [false]]);
 
 /**
  * @param  list<string>  $actions

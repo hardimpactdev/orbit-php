@@ -314,9 +314,9 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `unregister_process_absent` | expect | The unit, boot link and optional Docker ID are absent. |
 | `unregister_refusal` | act | HTTP status, error code and request ID on a refusal. Removal and dependency records are unchanged. |
 | `unregister_route_artifacts` | setup, expect | The exact fixture certificate, explicit DNS record and optional pool socket. |
-| `unregister_route_checkout` | setup | A historical host checkout provisioned with the product Project and environment APIs. |
+| `unregister_route_checkout` | setup | A checkout with an older source record. The setup calls the Project and environment APIs. |
 | `unregister_route_cluster_activate` | setup | Calls Cluster activation over its pinned CA and records the result. |
-| `unregister_route_history` | setup | Labels an admitted Route as a historical placement, partial publication or shared target. |
+| `unregister_route_history` | setup | Labels an admitted Route as a previous placement, a partial publication or a shared target. |
 | `unregister_route_lan_facts` | setup, expect | The exact Router-to-workload TCP 443 allowance in the live firewall. |
 | `unregister_route_record_lan` | setup | Records the real Node LAN address through the Node API. |
 | `unregister_route_shared_pools` | setup | Both fixture pool scopes and sockets share one PHP-FPM version. |
@@ -424,7 +424,7 @@ Run `python3 swamp/proof/runner/runner.py job instance:unregister` in a fresh mi
 | Partial cleanup | A Process unit changes during stop. The removal stays failed and retains confirmed progress. Retry keeps the same removal ID and sends steps for the unfinished groups. |
 | Private Route and previous Node | Caddy, scoped leaf and exact private DNS records go. The inherited TLD, unrelated sites and sibling records stay. |
 | Shared PHP-FPM pool file | The departing scope and socket go after Caddy withdrawal. The sibling scope and socket keep serving. |
-| Cluster, LAN and Ingress | Verify the workload and edge participants and their exact firewall tuples. The Router and public Ingress cases wait for Cluster activation. |
+| Cluster, LAN and Ingress | Verify the workload and edge participants and their exact firewall tuples. The Router, shared LAN, public Ingress and shared-target cases wait for the Cluster activation Operation in #4766. |
 | Ownership and busy refusals | An ambiguous target, held Node, outdated executor or foreign revision refuses before a new removal is recorded. |
 | Retry with a sibling | A failed withdrawal retains its removal UUID. A separately published sibling survives the retry on the unconfirmed Node. |
 

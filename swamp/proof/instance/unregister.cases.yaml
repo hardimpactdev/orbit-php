@@ -7,7 +7,7 @@ rust_families: [instance]
 parallel: 1
 
 waits:
-  cluster-activate: pending the cluster-activate fix (setup needs an active Cluster)
+  cluster-activate: "pending #4766 (Cluster B: activation as an Operation)"
 
 batches:
   unregister-capabilities:
@@ -237,7 +237,9 @@ cases:
       - unregister_timer_check: {schedule: "${timer}", digest: "${timer_digest}"}
       - events:
           has: []
-          none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}]
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
 
   - id: retry-after-partial-cleanup
     batch: fresh-fleet
@@ -645,6 +647,7 @@ cases:
   - id: lan-shared
     batch: lan-shared
     covers: ["path:route", "path:unregistered"]
+    waits: cluster-activate
     timeout: 900
     summary: Publish sibling private Routes through the same Cluster Router and workload Node.
     setup:
@@ -739,13 +742,14 @@ cases:
   - id: shared-target
     batch: shared-target
     covers: []
+    waits: cluster-activate
     timeout: 900
     summary: Model a labelled older shared Route attachment to an active second target.
     setup:
       - use: cluster-members
       - unregister_route_cluster_activate: {cluster: '${cluster}'}
       - use: {fixture: private-checkout, domain: u2-shared.u2proof}
-      - unregister_route_checkout: {name: sibling, save: sibling}
+      - unregister_checkout: {name: production, save: sibling, production: true}
       - unregister_route_history: {route: '${route}', checkout: '${checkout}', case: shared-target, sibling: '${sibling}'}
       - events_listen: {}
     act:
@@ -762,7 +766,9 @@ cases:
           expect: [{path: instance, equals: active}, {path: removal, equals: null}, {path: attempts, equals: 0}]
       - events:
           has: []
-          none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}]
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
 
   - id: publication-busy
     batch: publication-busy
@@ -794,7 +800,9 @@ cases:
           expect: [{path: instance, equals: active}, {path: removal, equals: null}, {path: attempts, equals: 0}]
       - events:
           has: []
-          none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}]
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
 
   - id: participant-unavailable
     batch: participant-unavailable
@@ -818,7 +826,9 @@ cases:
           expect: [{path: instance, equals: active}, {path: removal, equals: null}, {path: attempts, equals: 0}]
       - events:
           has: []
-          none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}]
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
 
   - id: foreign-revision
     batch: foreign-revision
@@ -842,7 +852,9 @@ cases:
           expect: [{path: instance, equals: active}, {path: removal, equals: null}, {path: attempts, equals: 0}]
       - events:
           has: []
-          none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}]
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
 
   - id: retry-with-sibling
     batch: retry-with-sibling

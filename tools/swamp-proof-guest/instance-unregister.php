@@ -8,6 +8,7 @@ use App\Models\InstanceRemoval;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Schedule;
+use App\Rules\SupportedPhpVersion;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\DB;
 
@@ -52,18 +53,18 @@ function finishCheckout(array $request): array
         throw new InvalidArgumentException('the historical checkout needs a Git commit');
     }
     $instance->forceFill(['starting_commit' => ($request['commitless'] ?? false) === true ? null : $commit, 'auto_deploy' => true]);
+    if (isset($request['php_version'])) {
+        if (! SupportedPhpVersion::isSupported($request['php_version'])) {
+            throw new InvalidArgumentException('the historical checkout needs a supported PHP version');
+        }
+        $instance->selected_php_version = $request['php_version'];
+    }
     if (isset($request['production_node'])) {
         $node = Node::query()->findOrFail((int) $request['production_node']);
         if ($node->placementEnvironment() !== 'production') {
             throw new InvalidArgumentException('the historical production fixture needs app-prod');
         }
         $instance->node_id = $node->id;
-    }
-    if (isset($request['php_version'])) {
-        if ($request['php_version'] !== '8.4' || ! $instance->placedOnAppDev()) {
-            throw new InvalidArgumentException('the historical pool fixture needs PHP 8.4 on app-dev');
-        }
-        $instance->selected_php_version = $request['php_version'];
     }
     $instance->save();
     if (($request['records'] ?? false) === true) {
