@@ -8,9 +8,12 @@ use App\Domain\Gateway\GatewayQueue;
 use App\Domain\Instances\DefaultInstanceName;
 use App\Domain\Instances\InstanceAgentInstructions;
 use App\Domain\Instances\InstanceRuntimePowerState;
+use App\Domain\Instances\InstanceState;
 use App\Domain\Instances\PhpSymbolIndexRefresh;
 use App\Domain\Instances\Power\InstanceSleep;
+use App\Domain\Instances\Power\InstanceStart;
 use App\Domain\Instances\Power\InstanceWake;
+use App\Domain\Operations\OperationKinds;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Shared\ResourceOperationException;
 use App\Models\Instance;
@@ -29,9 +32,11 @@ use Throwable;
  * first seed and the scheduler's sweep dispatch it. It converges: it compares the folder and links that the instructions render with
  * the digest that the default's current seed snapshot holds (`seed_agent_digest`, recorded by the run that took it), and is done only
  * when they are equal. Otherwise it starts the seed refresh (PhpSymbolIndexRefresh with `seedRefresh`: no fetch, checkout, clean or
- * deploy step, at the seed's commit) and checks again after it. A busy default, a failed refresh and a read that failed for a while
- * are tried again later; instructions that break a limit keep the last good seed. Every dispatch runs: none is dropped as a duplicate,
- * so an edit after a run's read always gets its own pass.
+ * deploy step, at the seed's commit) and checks again after it. A sleeping default is woken once through the wake path; if that wake
+ * ends without succeeding, the job stops waking it until a later wake, start, deploy or other lifecycle run succeeds or the rendered
+ * instructions change. A stopped default that is not asleep, a non-busy admission refusal and instructions that break a limit stop
+ * without rechecking. A busy default, a failed refresh on a running default and a read that failed for a while are tried again later.
+ * Every dispatch runs: none is dropped as a duplicate, so an edit after a run's read always gets its own pass.
  */
 final class RefreshDefaultAgentInstructions implements ShouldQueue
 {
@@ -39,6 +44,20 @@ final class RefreshDefaultAgentInstructions implements ShouldQueue
 
     /** How long a pass waits before it checks again: for a busy default, a running refresh or a failed read. */
     public const int RecheckSeconds = 60;
+
+    /** Transient 409 refusals that mean another Operation raced admission and may settle shortly. */
+    private const array BusyRefusals = ['instance.lifecycle_busy', 'operation.target_busy'];
+
+    /** Terminal succeeded lifecycle kinds after a failed wake that prove the default became runnable again. */
+    private const array WakeRecoveryKinds = [
+        InstanceWake::Kind,
+        InstanceStart::Kind,
+        InstanceSleep::Kind,
+        OperationKinds::InstanceDeploy,
+        'instance.create',
+        'instance.migrate',
+        'instance.restore',
+    ];
 
     public function __construct(public readonly int $projectId)
     {
@@ -82,18 +101,46 @@ final class RefreshDefaultAgentInstructions implements ShouldQueue
             return;
         }
         if ($runtime->seed_commit !== null && $runtime->seed_agent_digest === $wanted) {
+            if ($runtime->seed_agent_wake_digest !== null) {
+                InstanceRuntime::query()->whereKey($runtime->id)->update(['seed_agent_wake_digest' => null]);
+            }
+
             return;
         }
         // A default without a seed yet, or one busy with another lifecycle run: check again after it settles.
-        if ($runtime->seed_commit === null || Operation::query()->where('target_type', 'instance')->where('target_id', $default->id)
+        if ($runtime->seed_commit === null || Operation::query()->where('target_type', OperationKinds::InstanceTarget)->where('target_id', $default->id)
             ->whereNotIn('status', OperationStatus::terminalValues())->exists()) {
             $this->release(self::RecheckSeconds);
 
             return;
         }
+        if ($default->status !== InstanceState::Active) {
+            return;
+        }
         // A sleeping default supplies copies from its seed too: the refresh wakes it through the wake path and checks again once it runs.
-        if ($runtime->power_state !== InstanceRuntimePowerState::Running && InstanceSleep::asleep($default, $runtime) !== null) {
-            app(InstanceWake::class)->start($default, self::Trigger, null);
+        // A stopped default that is not asleep cannot be woken here; stop instead of rechecking 409s every minute.
+        if ($runtime->power_state !== InstanceRuntimePowerState::Running) {
+            if (InstanceSleep::asleep($default, $runtime) === null || self::wakeHeld($default, $runtime, $wanted)) {
+                return;
+            }
+            try {
+                $wake = app(InstanceWake::class)->start($default, self::Trigger, null);
+            } catch (ResourceOperationException $refused) {
+                if ($refused->status !== 409) {
+                    throw $refused;
+                }
+                if (in_array($refused->errorCode, self::BusyRefusals, true)) {
+                    $this->release(self::RecheckSeconds);
+                }
+
+                return;
+            }
+            if ($wake->triggered_by === self::Trigger) {
+                InstanceRuntime::query()->whereKey($runtime->id)->update(['seed_agent_wake_digest' => $wanted]);
+            }
+            if ($wake->status->terminal() && $wake->status !== OperationStatus::Succeeded) {
+                return;
+            }
             $this->release(self::RecheckSeconds);
 
             return;
@@ -104,9 +151,51 @@ final class RefreshDefaultAgentInstructions implements ShouldQueue
             if ($refused->status !== 409) {
                 throw $refused;
             }
+            if (in_array($refused->errorCode, self::BusyRefusals, true)) {
+                $this->release(self::RecheckSeconds);
+            }
+
+            return;
         }
         // Done only when the seed holds the render: check again after the refresh settles, failed or not.
         $this->release(self::RecheckSeconds);
+    }
+
+    /**
+     * Whether a previous `agent-instructions` wake already failed for this render without a later recovery. A later succeeded
+     * wake, start, deploy, sleep, create, migrate or restore, or a change in the rendered instructions digest, lifts the hold.
+     */
+    private static function wakeHeld(Instance $default, InstanceRuntime $runtime, ?string $wanted): bool
+    {
+        $lastWake = Operation::query()
+            ->where('kind', InstanceWake::Kind)
+            ->where('target_type', OperationKinds::InstanceTarget)
+            ->where('target_id', $default->id)
+            ->where('triggered_by', self::Trigger)
+            ->orderByDesc('id')
+            ->first();
+        if ($lastWake === null || ! $lastWake->status->terminal() || $lastWake->status === OperationStatus::Succeeded) {
+            return false;
+        }
+        $recovered = Operation::query()
+            ->where('target_type', OperationKinds::InstanceTarget)
+            ->where('target_id', $default->id)
+            ->where('id', '>', $lastWake->id)
+            ->where('status', OperationStatus::Succeeded)
+            ->whereIn('kind', self::WakeRecoveryKinds)
+            ->exists();
+        if ($recovered) {
+            return false;
+        }
+        // A failed wake from before `seed_agent_wake_digest` existed holds immediately for the current render, and a later
+        // Documents change still produces a different digest and lifts the hold.
+        if ($runtime->seed_agent_wake_digest === null) {
+            InstanceRuntime::query()->whereKey($runtime->id)->update(['seed_agent_wake_digest' => $wanted]);
+
+            return true;
+        }
+
+        return $runtime->seed_agent_wake_digest === $wanted;
     }
 
     /**
@@ -192,7 +281,7 @@ final class RefreshDefaultAgentInstructions implements ShouldQueue
         $digest = is_string($result['seed_agent_digest'] ?? null) ? $result['seed_agent_digest'] : null;
         InstanceRuntime::query()->where('instance_id', $operation->target_id)
             ->where(static fn ($query) => $query->whereNull('seed_taken_at')->orWhere('seed_taken_at', '<=', $operation->started_at ?? $operation->created_at))
-            ->update(['seed_agent_digest' => $digest, ...($takenAt ? ['seed_taken_at' => now()] : [])]);
+            ->update(['seed_agent_digest' => $digest, 'seed_agent_wake_digest' => null, ...($takenAt ? ['seed_taken_at' => now()] : [])]);
     }
 
     /**

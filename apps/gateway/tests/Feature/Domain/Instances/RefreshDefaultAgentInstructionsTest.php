@@ -42,10 +42,21 @@ beforeEach(fn () => instructionsDatabase($this));
 
 afterEach(fn () => instructionsDatabaseClosed($this));
 
-/** One pass of the job, synchronously. */
-function refreshPass(Instance $default): void
+/** One pass of the job, synchronously, with fake queue interactions so tests can assert release(). */
+function refreshPass(Instance $default): RefreshDefaultAgentInstructions
 {
-    app(RefreshDefaultAgentInstructions::class, ['projectId' => $default->project_id])->handle(app(InstanceAgentInstructions::class), app(PhpSymbolIndexRefresh::class));
+    $job = new RefreshDefaultAgentInstructions($default->project_id)->withFakeQueueInteractions();
+    $job->handle(app(InstanceAgentInstructions::class), app(PhpSymbolIndexRefresh::class));
+
+    return $job;
+}
+
+/** Puts the default to sleep behind a succeeded `instance.sleep` Operation. */
+function sleepDefault(Instance $default): void
+{
+    $default->runtime()->firstOrFail()->forceFill(['power_state' => InstanceRuntimePowerState::Stopped])->saveQuietly();
+    Operation::query()->create(['kind' => InstanceSleep::Kind, 'target_type' => 'instance', 'target_id' => $default->id, 'status' => 'succeeded',
+        'node_id' => $default->node_id, 'input' => [], 'finished_at' => now()]);
 }
 
 /** The AGENTS.md a seed refresh places in the seed. */
@@ -193,17 +204,150 @@ it('never builds the PHP index in an instruction refresh', function (): void {
     expect(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->sole()->input['container'])->not->toHaveKey('php_index');
 });
 
-it('wakes a sleeping default through the wake path before it refreshes the seed', function (): void {
+it('wakes a healthy sleeping default once through the wake path and refreshes the seed once it runs', function (): void {
     $default = instructedDefault();
     instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
-    $default->runtime()->firstOrFail()->forceFill(['power_state' => InstanceRuntimePowerState::Stopped])->saveQuietly();
-    Operation::query()->create(['kind' => InstanceSleep::Kind, 'target_type' => 'instance', 'target_id' => $default->id, 'status' => 'succeeded',
-        'node_id' => $default->node_id, 'input' => []]);
+    sleepDefault($default);
+
+    $first = refreshPass($default);
+    $first->assertReleased(RefreshDefaultAgentInstructions::RecheckSeconds);
+
+    $wake = Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->sole();
+    expect($wake->triggered_by)->toBe(RefreshDefaultAgentInstructions::Trigger)
+        ->and(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->exists())->toBeFalse();
+
+    // The wake succeeds and leaves the container running: the next pass refreshes the seed without waking again.
+    $wake->forceFill(['status' => OperationStatus::Succeeded, 'lock_key' => null, 'finished_at' => now()])->save();
+    $default->runtime()->firstOrFail()->forceFill(['power_state' => InstanceRuntimePowerState::Running])->saveQuietly();
+
+    $second = refreshPass($default);
+    $second->assertReleased(RefreshDefaultAgentInstructions::RecheckSeconds);
+    $refresh = Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->sole();
+    expect(Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->count())->toBe(1)
+        ->and(refreshedAgents($refresh))->toEndWith(InstanceAgentInstructions::ProjectHeading."\n\nFirst.\n");
+
+    refreshSettled($refresh);
+    $third = refreshPass($default);
+    $third->assertNotReleased();
+    expect($default->runtime()->firstOrFail()->seed_agent_wake_digest)->toBeNull()
+        ->and(Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->count())->toBe(1)
+        ->and(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->count())->toBe(1);
+});
+
+it('stops waking a sleeping default after its agent-instructions wake fails with web_unready', function (): void {
+    $default = instructedDefault();
+    instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
+    sleepDefault($default);
+
+    $first = refreshPass($default);
+    $first->assertReleased(RefreshDefaultAgentInstructions::RecheckSeconds);
+    $wake = Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->sole();
+    $wake->forceFill(['status' => OperationStatus::Failed, 'error_code' => 'instance.web_unready', 'lock_key' => null, 'finished_at' => now()])->save();
+
+    // Subsequent passes (recheck and scheduler sweep) start no new wake and stop re-queueing.
+    refreshPass($default)->assertNotReleased();
+    refreshPass($default)->assertNotReleased();
+
+    expect(Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->count())->toBe(1)
+        ->and(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->exists())->toBeFalse();
+});
+
+it('holds immediately on a pre-existing failed agent-instructions wake with no recorded wake digest', function (): void {
+    $default = instructedDefault();
+    instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
+    sleepDefault($default);
+    Operation::query()->create(['kind' => InstanceWake::Kind, 'target_type' => 'instance', 'target_id' => $default->id,
+        'node_id' => $default->node_id, 'status' => OperationStatus::Failed, 'error_code' => 'instance.web_unready',
+        'triggered_by' => RefreshDefaultAgentInstructions::Trigger, 'input' => [], 'finished_at' => now()]);
+
+    refreshPass($default)->assertNotReleased();
+    expect(Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->count())->toBe(1)
+        ->and($default->runtime()->firstOrFail()->seed_agent_wake_digest)->not->toBeNull();
+
+    // A later Documents change still lifts the hold and attempts one wake.
+    reviseDocument($this, $default->project_id, 'AGENTS.md', "Second.\n", 2);
+    refreshPass($default)->assertReleased(RefreshDefaultAgentInstructions::RecheckSeconds);
+    expect(Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->count())->toBe(2);
+});
+
+it('resumes refreshing after a failed wake once a later wake succeeds or Documents change', function (): void {
+    $default = instructedDefault();
+    instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
+    sleepDefault($default);
 
     refreshPass($default);
+    $failedWake = Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->sole();
+    $failedWake->forceFill(['status' => OperationStatus::Failed, 'error_code' => 'instance.web_unready', 'lock_key' => null, 'finished_at' => now()])->save();
+    refreshPass($default)->assertNotReleased();
 
-    expect(Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->sole()->triggered_by)->toBe(RefreshDefaultAgentInstructions::Trigger)
-        ->and(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->exists())->toBeFalse();
+    // A Documents change lifts the hold for one wake attempt; if it fails again, the hold resumes without looping.
+    reviseDocument($this, $default->project_id, 'AGENTS.md', "Second.\n", 2);
+    refreshPass($default)->assertReleased(RefreshDefaultAgentInstructions::RecheckSeconds);
+    $secondWake = Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->orderByDesc('id')->firstOrFail();
+    expect($secondWake->id)->not->toBe($failedWake->id);
+    $secondWake->forceFill(['status' => OperationStatus::Failed, 'error_code' => 'instance.web_unready', 'lock_key' => null, 'finished_at' => now()])->save();
+    refreshPass($default)->assertNotReleased();
+    expect(Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->count())->toBe(2);
+
+    // A later successful manual wake followed by another sleep lifts the hold so the next pass can wake again.
+    Operation::query()->create(['kind' => InstanceWake::Kind, 'target_type' => 'instance', 'target_id' => $default->id,
+        'node_id' => $default->node_id, 'status' => OperationStatus::Succeeded, 'triggered_by' => 'node:7', 'input' => [], 'finished_at' => now()]);
+    sleepDefault($default);
+
+    refreshPass($default)->assertReleased(RefreshDefaultAgentInstructions::RecheckSeconds);
+    $thirdWake = Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->orderByDesc('id')->firstOrFail();
+    expect($thirdWake->triggered_by)->toBe(RefreshDefaultAgentInstructions::Trigger);
+
+    // Once that wake succeeds and the default runs, the next pass refreshes the seed with the latest Documents.
+    $thirdWake->forceFill(['status' => OperationStatus::Succeeded, 'lock_key' => null, 'finished_at' => now()])->save();
+    $default->runtime()->firstOrFail()->forceFill(['power_state' => InstanceRuntimePowerState::Running])->saveQuietly();
+    refreshPass($default)->assertReleased(RefreshDefaultAgentInstructions::RecheckSeconds);
+
+    $refresh = Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->sole();
+    expect(refreshedAgents($refresh))->toEndWith(InstanceAgentInstructions::ProjectHeading."\n\nSecond.\n");
+});
+
+it('resumes refreshing directly when a manual or visitor wake makes the default runnable', function (): void {
+    $default = instructedDefault();
+    instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
+    sleepDefault($default);
+
+    refreshPass($default);
+    $failedWake = Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->sole();
+    $failedWake->forceFill(['status' => OperationStatus::Failed, 'error_code' => 'instance.web_unready', 'lock_key' => null, 'finished_at' => now()])->save();
+    refreshPass($default)->assertNotReleased();
+
+    // A manual or visitor wake succeeds and leaves the default running.
+    Operation::query()->create(['kind' => InstanceWake::Kind, 'target_type' => 'instance', 'target_id' => $default->id,
+        'node_id' => $default->node_id, 'status' => OperationStatus::Succeeded, 'triggered_by' => 'node:7', 'input' => [], 'finished_at' => now()]);
+    $default->runtime()->firstOrFail()->forceFill(['power_state' => InstanceRuntimePowerState::Running])->saveQuietly();
+
+    refreshPass($default)->assertReleased(RefreshDefaultAgentInstructions::RecheckSeconds);
+    expect(Operation::query()->where('kind', InstanceWake::Kind)->where('target_id', $default->id)->count())->toBe(2)
+        ->and(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->count())->toBe(1);
+});
+
+it('stops without rechecking on a stopped non-asleep default or a non-busy wake refusal', function (): void {
+    $default = instructedDefault();
+    instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
+    // Stopped without a succeeded sleep: no wake and no 409 refresh recheck loop.
+    $default->runtime()->firstOrFail()->forceFill(['power_state' => InstanceRuntimePowerState::Stopped])->saveQuietly();
+
+    refreshPass($default)->assertNotReleased();
+    expect(Operation::query()->whereIn('kind', [InstanceWake::Kind, PhpSymbolIndexRefresh::Kind])->exists())->toBeFalse();
+
+    // An unfrozen nested-fleet default whose wake is refused with 409 instance.sleep_unsupported stops without releasing.
+    $runtime = $default->runtime()->firstOrFail();
+    $runtime->delete();
+    InstanceRuntime::query()->create(['instance_id' => $default->id, 'node_id' => $default->node_id, 'incus_project' => InstancePlacement::NestedProject,
+        'container_name' => $runtime->container_name, 'bridge_address' => $runtime->bridge_address, 'runtime_version' => $runtime->runtime_version,
+        'agent_version' => $runtime->agent_version, 'power_state' => InstanceRuntimePowerState::Stopped, 'seed_commit' => str_repeat('c', 40),
+        'idmap_size' => 101000000, 'seed_agent_digest' => 'an older seed']);
+    Operation::query()->create(['kind' => InstanceSleep::Kind, 'target_type' => 'instance', 'target_id' => $default->id, 'status' => 'succeeded',
+        'node_id' => $default->node_id, 'input' => [], 'result' => ['sleep' => 'stopped'], 'finished_at' => now()]);
+
+    refreshPass($default)->assertNotReleased();
+    expect(Operation::query()->whereIn('kind', [InstanceWake::Kind, PhpSymbolIndexRefresh::Kind])->exists())->toBeFalse();
 });
 
 it('refreshes a nested-fleet default\'s seed too, under the seed hold that its proof seed needs', function (): void {
