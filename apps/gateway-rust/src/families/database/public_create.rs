@@ -916,6 +916,13 @@ pub(super) async fn server_guard(
     {
         return Ok(Some(reject(StatusCode::CONFLICT,"operation.target_busy","Another Operation owns this target.")));
     }
+    removal_guard(tx, server).await
+}
+
+pub(super) async fn removal_guard(
+    tx: &mut AnyTransaction<'_>,
+    server: i64,
+) -> laravel::Result<Option<Answer>> {
     if tx.query("select id from operations where kind in ('database.destroy','instance.destroy')
         and status in ('queued','running','waiting') and ((target_type='database_server' and target_id=?)
         or (kind='instance.destroy' and exists(select 1 from json_each(input,'$.direct_destroy.database.servers') as s

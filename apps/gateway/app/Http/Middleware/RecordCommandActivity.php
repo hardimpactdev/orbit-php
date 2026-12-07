@@ -158,6 +158,21 @@ final readonly class RecordCommandActivity
             return $next($request);
         }
 
+        if ($request->routeIs('database:user:create')) {
+            // The PHP fallback only validates or refuses. Wait for its result before recording an Activity.
+            try {
+                $this->deadline->cap(Config::float('orbit.command_timeout', 570.0));
+
+                return $next($request);
+            } catch (Throwable $exception) {
+                if (! $exception instanceof ResourceOperationException || $exception->errorCode !== 'database.executor_unavailable') {
+                    $this->fail($this->start($request), $request, $exception, $startedAt);
+                }
+
+                throw $exception;
+            }
+        }
+
         $activity = $this->start($request);
         // A persisted `running` row is ended at shutdown if a fatal error stops the request first.
         $shutdown = $activity->exists ? ActivityShutdownFinalizer::arm($activity) : null;

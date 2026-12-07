@@ -50,6 +50,8 @@ final readonly class ExecutorOrderSigner
         'database.owner.read',
         'database.removal.drop',
         'database.removal.read',
+        'database.role.ensure',
+        'database.role.read',
         'database.schema.create',
         'database.sql.read',
         'database.sql.write',

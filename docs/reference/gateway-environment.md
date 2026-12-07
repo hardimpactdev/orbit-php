@@ -65,7 +65,7 @@ Include `database` in `ORBIT_RUST_FAMILIES` to route SQL query Operations throug
 
 Include `database_server` in `ORBIT_RUST_FAMILIES` to route Database Server creation, close and destroy through the Rust Gateway. Creation runs on the target Node’s executor through NATS. Close and destroy still use their Swamp plans. PHP serves Database Server lists and details.
 
-Include `database_user_create` in `ORBIT_RUST_FAMILIES` to select creation of fresh read-only PostgreSQL users. This selection is independent of `database_user`. The Rust listener and worker seal to the Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). [PostgreSQL reader creation](/reference/gateway-engine#postgresql-reader-creation-in-the-development-spike)
+Include `database_user` in `ORBIT_RUST_FAMILIES` to admit MySQL and PostgreSQL user creation and rotation through Rust. The executor uses the Node's [database recipient key](/reference/executor#the-database-recipient-key). Without the family or a qualified executor, admission returns 409 `database.executor_unavailable`. [Managed database user creation](/reference/gateway-engine#managed-database-user-creation)
 
 Set `ORBIT_RUST_HOST_CONTROL=true` with `ORBIT_RUST_ENGINE_SOCKET` to opt in to eligible app-dev systemd Process controls and first activation of a retained Schedule timer. Add `process.start`, `process.stop`, `process.restart` or `schedule.enable` to `ORBIT_ENGINE_KINDS` for the controls you want to enable. The flag defaults to false. Keep the worker and PHP engine subscriber running until their admitted work settles after clearing the flag. [Rust development worker](/reference/gateway-engine#rust-development-worker)
 

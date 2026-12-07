@@ -1221,6 +1221,10 @@ fn run_unavailable() -> Failure {
 }
 
 // database.destroy reuses this module's exact-run session, identity and owner reads.
+#[path = "sql_user.rs"]
+mod user;
+pub use user::{database_role_ensure, database_role_read};
+
 #[path = "sql_destroy.rs"]
 mod destroy;
 pub use destroy::{database_removal_drop, database_removal_read};

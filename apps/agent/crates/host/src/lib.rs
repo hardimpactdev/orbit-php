@@ -272,6 +272,7 @@ pub use postgres_create::{
 pub use postgres_load::postgres_plain_load;
 pub use sql_create::{
     database_admin_login_read, database_login_read, database_owner_create, database_owner_read, database_removal_drop, database_removal_read,
+    database_role_ensure, database_role_read,
     database_schema_create,
 };
 pub use sql_load::{database_dump_load_read, database_dump_load_start};
@@ -1109,6 +1110,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "postgres.database.create", &["postgres.database.create_attempt"]),
     // database.create (sqlx): the owner and its databases are tagged with the create attempt, so a repeat answers its own.
     (5, "database.owner.create", &["database.owner.create_attempt"]),
+    (5, "database.role.ensure", &["database.role.ensure_attempt"]),
     (5, "database.schema.create", &["database.schema.create_attempt"]),
     (5, "postgres.database.guard", &["postgres.database.guard_create_binding"]),
     (5, "postgres.role.drop", &["postgres.role.drop_create_binding"]),

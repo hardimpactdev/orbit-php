@@ -19,7 +19,6 @@ use App\Data\DatabaseConnections\DatabaseConnectionData;
 use App\Data\DatabaseConnections\DatabaseUserData;
 use App\Data\Operations\OperationData;
 use App\Domain\Shared\ResourceOperationException;
-use App\Http\Authorization\CallerName;
 use App\Http\Authorization\RequiresNodeAccess;
 use App\Http\Authorization\ServingNode;
 use App\Http\Controllers\Controller;
@@ -97,13 +96,8 @@ final class DatabaseConnectionsController extends Controller
         StoreDatabaseUserRequest $request,
         DatabaseConnection $databaseConnection,
         CreateDatabaseUserAction $action,
-    ): JsonResponse {
-        $user = $action->execute($databaseConnection, $request->payload(), CallerName::fromRequest($request));
-
-        return response()->json([
-            'data' => OperationData::fromModel($user)->toArray(),
-            'meta' => $this->meta($request),
-        ], 202);
+    ): never {
+        $action->execute($databaseConnection, $request->payload());
     }
 
     #[StartsOperation('database.update', secretInputs: ['password'])]

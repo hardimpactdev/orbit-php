@@ -90,7 +90,11 @@ it('publishes the new site beside the old one with host primitives, probes it, c
         ['sign-1', 0, 'certificate.sign', ['csr-1']],
         ['site-3-cert-0', 3, 'file.ensure', ['sign-0', 'sign-1']],
         ['site-3-current-0', 3, 'file.ensure', ['site-3-cert-0']],
-        ['site-3-folder-0', 3, 'file.ensure', ['site-3-current-0']],
+        ['site-3-orbitdir-0', 3, 'file.ensure', ['site-3-current-0']],
+        ['site-3-certdir-0', 3, 'file.ensure', ['site-3-orbitdir-0']],
+        ['site-3-scopedir-0', 3, 'file.ensure', ['site-3-certdir-0']],
+        ['site-3-versions-0', 3, 'file.ensure', ['site-3-scopedir-0']],
+        ['site-3-folder-0', 3, 'file.ensure', ['site-3-versions-0']],
         ['site-3-key-0', 3, 'file.ensure', ['site-3-folder-0']],
         ['site-3-copy-0', 3, 'file.ensure', ['site-3-key-0']],
         ['site-3-copylink-0', 3, 'file.ensure', ['site-3-copy-0']],
@@ -101,7 +105,11 @@ it('publishes the new site beside the old one with host primitives, probes it, c
         ['cutover', 0, 'route.cutover', ['current', 'site-3-accounts', 'lasting-3-accounts', 'probe-0']],
         ['final-3-cert-1', 3, 'file.ensure', ['cutover']],
         ['final-3-current-1', 3, 'file.ensure', ['final-3-cert-1']],
-        ['final-3-folder-1', 3, 'file.ensure', ['final-3-current-1']],
+        ['final-3-orbitdir-1', 3, 'file.ensure', ['final-3-current-1']],
+        ['final-3-certdir-1', 3, 'file.ensure', ['final-3-orbitdir-1']],
+        ['final-3-scopedir-1', 3, 'file.ensure', ['final-3-certdir-1']],
+        ['final-3-versions-1', 3, 'file.ensure', ['final-3-scopedir-1']],
+        ['final-3-folder-1', 3, 'file.ensure', ['final-3-versions-1']],
         ['final-3-key-1', 3, 'file.ensure', ['final-3-folder-1']],
         ['final-3-copy-1', 3, 'file.ensure', ['final-3-key-1']],
         ['final-3-copylink-1', 3, 'file.ensure', ['final-3-copy-1']],
@@ -161,7 +169,11 @@ it('resumes an engine-started update after its cutover with only the post-cutove
         ['lasting-3-accounts', 0, 'account.check', ['lasting-3-account-0']],
         ['final-3-cert-1', 3, 'file.ensure', ['current', 'lasting-3-accounts']],
         ['final-3-current-1', 3, 'file.ensure', ['final-3-cert-1']],
-        ['final-3-folder-1', 3, 'file.ensure', ['final-3-current-1']],
+        ['final-3-orbitdir-1', 3, 'file.ensure', ['final-3-current-1']],
+        ['final-3-certdir-1', 3, 'file.ensure', ['final-3-orbitdir-1']],
+        ['final-3-scopedir-1', 3, 'file.ensure', ['final-3-certdir-1']],
+        ['final-3-versions-1', 3, 'file.ensure', ['final-3-scopedir-1']],
+        ['final-3-folder-1', 3, 'file.ensure', ['final-3-versions-1']],
         ['final-3-key-1', 3, 'file.ensure', ['final-3-folder-1']],
         ['final-3-copy-1', 3, 'file.ensure', ['final-3-key-1']],
         ['final-3-copylink-1', 3, 'file.ensure', ['final-3-copy-1']],
@@ -208,7 +220,7 @@ it('resumes from the attempt that committed the cutover, past a later forward re
     $next = updateOperation(updateIntent());
     expect(RouteUpdateEngineFlow::cutoverOwner($next)?->id)->toBe($first->id)
         ->and(array_column(updateSteps($next), 0))->toBe(['current', 'lasting-3-account-0', 'lasting-3-accounts', ...array_map(static fn (string $part): string => "final-3-{$part}",
-            ['cert-1', 'current-1', 'folder-1', 'key-1', 'copy-1', 'copylink-1', 'read-caddy', 'unlink-caddy', 'caddy']), 'sibling-3']);
+            ['cert-1', 'current-1', 'orbitdir-1', 'certdir-1', 'scopedir-1', 'versions-1', 'folder-1', 'key-1', 'copy-1', 'copylink-1', 'read-caddy', 'unlink-caddy', 'caddy']), 'sibling-3']);
 });
 
 it('probes any other site the Node serves, a proxy without an Instance target included, and fails a Node without an address', function (): void {
