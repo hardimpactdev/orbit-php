@@ -181,6 +181,8 @@ cases:
       - events:
           has:
             - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            - {event: process.status, where: [{path: data.id, equals: "${pid}"}, {path: data.data.status, equals: failed},
+                {path: data.data.error_code, equals: operation.native_failed}]}
 
   - id: start-executor-unavailable
     batch: process-start

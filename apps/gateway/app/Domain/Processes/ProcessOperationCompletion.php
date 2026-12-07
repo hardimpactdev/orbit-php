@@ -52,6 +52,9 @@ final readonly class ProcessOperationCompletion
             if ($operation !== null) {
                 $this->installed($operation, $process, $outcome);
             }
+            $state = $outcome->result['state'] ?? null;
+            $this->broadcaster->broadcast(RecordEventType::ProcessStatus, $process->id,
+                ProcessData::fromModel($process, is_string($state) ? $state : 'unknown')->toArray());
 
             return;
         }

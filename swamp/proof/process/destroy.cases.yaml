@@ -690,6 +690,8 @@ cases:
       - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
       - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
           {path: data.data.status, equals: failed}]}
+      - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+          {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.env_entry_invalid}]}
       - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
       none:
       - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
@@ -757,6 +759,8 @@ cases:
       - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
       - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
           {path: data.data.status, equals: failed}]}
+      - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+          {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.env_entry_invalid}]}
       - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
       none:
       - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
@@ -817,6 +821,8 @@ cases:
         - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
         - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
             {path: data.data.status, equals: failed}]}
+        - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+            {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.env_entry_invalid}]}
         - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
         none:
         - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
@@ -1299,6 +1305,8 @@ cases:
       - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
       - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
           {path: data.data.status, equals: failed}]}
+      - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+          {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.unit_foreign}]}
       - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
       none:
       - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
@@ -1366,6 +1374,8 @@ cases:
       - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
       - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
           {path: data.data.status, equals: failed}]}
+      - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+          {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.container_foreign}]}
       - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
       none:
       - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
