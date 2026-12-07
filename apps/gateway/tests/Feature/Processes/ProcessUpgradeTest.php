@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use App\Domain\Broadcasting\RecordBroadcast;
+use App\Domain\Broadcasting\RecordEventType;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Processes\Artifacts\ProcessArtifactPresets;
 use App\Domain\Processes\ProcessOperationAdmission;
@@ -14,6 +16,7 @@ use App\Models\Operation;
 use App\Models\Process;
 use App\Models\ProcessArtifact;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 
 uses(LazilyRefreshDatabase::class);
@@ -346,13 +349,17 @@ describe('process.upgrade projection', function (): void {
 
     it('shows the Process as failed when the rollback fails too', function (): void {
         [$process, $operation] = upgrade_admitted();
+        Event::fake([RecordBroadcast::class]);
 
         $operation = upgrade_finish($operation, 'failed', ['error_code' => 'process.rollback_failed', 'before' => '8.0.63', 'after' => '8.0.80', 'pruned' => []], 'process.rollback_failed');
+        app()->terminate();
 
         expect($operation->result)->toBe(['error_code' => 'process.rollback_failed'])
             ->and($process->artifact()->firstOrFail()->version)->toBe('8.0.63')
             ->and($process->refresh()->status->value)->toBe('failed')
             ->and($process->error_code)->toBe('process.rollback_failed');
+        Event::assertDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessStatus
+            && $event->id === $process->id && $event->data['status'] === 'failed' && $event->data['error_code'] === 'process.rollback_failed');
     });
 
     it('leaves the Process lifecycle as it was when the run fails before it switches current', function (): void {

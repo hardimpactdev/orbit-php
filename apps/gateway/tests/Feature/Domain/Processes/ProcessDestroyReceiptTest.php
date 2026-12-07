@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Actions\Processes\DestroyProcessAction;
+use App\Domain\Broadcasting\RecordBroadcast;
+use App\Domain\Broadcasting\RecordEventType;
 use App\Domain\Engine\NodeReadBus;
 use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Nodes\RoleName;
@@ -15,6 +17,7 @@ use App\Models\Operation;
 use App\Models\OperationEngineStep;
 use App\Models\Process;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\RustExecutorFixture;
 
@@ -137,6 +140,7 @@ it('refuses HTTP and MCP without a matching worker, action or live executor and 
 })->with(['worker', 'action', 'feature', 'live']);
 
 it('projects a named destroy failure without dropping the Process or its retry obligation', function (string $step, string $code, string $public): void {
+    Event::fake([RecordBroadcast::class]);
     $this->node->roles()->create(['role' => RoleName::AppDev, 'status' => 'active']);
     $process = destroyReceiptProcess($this->node, str_contains($step, 'container') ? ['runtime' => 'docker'] : []);
     $operation = app(DestroyProcessAction::class)->admit($process);
@@ -149,6 +153,9 @@ it('projects a named destroy failure without dropping the Process or its retry o
 
     expect($operation->refresh()->status)->toBe(OperationStatus::Failed)->and($operation->error_code)->toBe($public)
         ->and($process->refresh()->status)->toBe(LifecycleStatus::Removing)->and($process->error_code)->toBe($public);
+    Event::assertDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessStatus
+        && $event->id === $process->id && $event->data['id'] === $process->id
+        && $event->data['status'] === 'removing' && $event->data['error_code'] === $public);
 })->with([
     ['check-unit-file', 'owned_revision_conflict', 'process.unit_foreign'],
     ['check-container', 'docker.container_owner_mismatch', 'process.container_foreign'],

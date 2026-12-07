@@ -5,6 +5,8 @@ declare(strict_types=1);
 use App\Actions\Processes\CreateProcessAction;
 use App\Data\Processes\AddProcessData;
 use App\Domain\Agents\AgentStateView;
+use App\Domain\Broadcasting\RecordBroadcast;
+use App\Domain\Broadcasting\RecordEventType;
 use App\Domain\Operations\OperationRequestFingerprint;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Processes\ProcessOperationAdmission;
@@ -32,6 +34,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\RustExecutorFixture;
 
@@ -169,6 +172,7 @@ it('settles a stopped create from its receipt: the Process becomes active and in
 });
 
 it('names a unit file that is not this Process\'s own process.unit_foreign', function (): void {
+    Event::fake([RecordBroadcast::class]);
     $operation = processCreateSettle(app(CreateProcessAction::class)->admit(processCreateData($this->node)), 'failed', 'publish-unit', 'file.owner_mismatch');
     $process = Process::query()->sole();
 
@@ -176,6 +180,12 @@ it('names a unit file that is not this Process\'s own process.unit_foreign', fun
         ->and($operation->error_code)->toBe('process.unit_foreign')
         ->and($process->status)->toBe(LifecycleStatus::Failed)
         ->and($process->error_code)->toBe('process.unit_foreign');
+    expect($operation->input['created'])->toBeTrue();
+    Event::assertDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessStatus
+        && $event->id === $process->id && $event->data['id'] === $process->id
+        && $event->data['status'] === 'failed' && $event->data['error_code'] === 'process.unit_foreign'
+        && $event->data['runtime_status'] === 'unknown');
+    Event::assertNotDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessCreated);
 });
 
 it('names any other failed step operation.native_failed', function (): void {

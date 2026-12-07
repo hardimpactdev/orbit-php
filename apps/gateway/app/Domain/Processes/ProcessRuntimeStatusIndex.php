@@ -37,4 +37,7 @@ interface ProcessRuntimeStatusIndex
      * source has caught up.
      */
     public function remember(Process $process, string $status): void;
+
+    /** Reads the last status kept by remember() without asking the Node or metrics service. */
+    public function remembered(Process $process): ?string;
 }
