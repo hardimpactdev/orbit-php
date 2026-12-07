@@ -28,11 +28,49 @@ final class GrafanaPrometheusClient
 {
     private const float TIMEOUT = 5.0;
 
+    private const float HEALTH_CONNECT_TIMEOUT = 2.0;
+
+    private const float HEALTH_TIMEOUT = 3.0;
+
     private ?string $base = null;
 
     private ?string $datasourceUid = null;
 
     public function __construct(private readonly MetricsCredentialManager $credentials) {}
+
+    /**
+     * Reads Grafana's own `/api/health` endpoint on the Metrics Node's WireGuard address.
+     *
+     * Returns `healthy` on HTTP 200 with `database: ok`, `unhealthy` when Grafana answers
+     * otherwise, and `unknown` when Grafana cannot be reached.
+     *
+     * @return 'healthy'|'unhealthy'|'unknown'
+     */
+    public function health(): string
+    {
+        try {
+            $response = Http::baseUrl($this->baseUrl())
+                ->acceptJson()
+                ->withoutRedirecting()
+                ->connectTimeout(self::HEALTH_CONNECT_TIMEOUT)
+                ->timeout(self::HEALTH_TIMEOUT)
+                ->get('/api/health');
+        } catch (\Throwable) {
+            $this->base = $this->datasourceUid = null;
+
+            return 'unknown';
+        }
+
+        if ($response->status() !== 200) {
+            return 'unhealthy';
+        }
+
+        $decoded = $response->json();
+
+        return is_array($decoded) && ($decoded['database'] ?? null) === 'ok'
+            ? 'healthy'
+            : 'unhealthy';
+    }
 
     /**
      * The decoded `/api/v1/query` response for one instant query.
@@ -42,7 +80,7 @@ final class GrafanaPrometheusClient
     public function query(string $promql): array
     {
         $credentials = $this->credentials->storedCredentials();
-        $base = $this->base ??= 'http://'.$this->metricsNodeAddress().':3000';
+        $base = $this->baseUrl();
         $uid = $this->datasourceUid ??= $this->resolveDatasourceUid($base, $credentials->username, $credentials->password);
 
         try {
@@ -93,6 +131,11 @@ final class GrafanaPrometheusClient
         }
 
         return $series;
+    }
+
+    private function baseUrl(): string
+    {
+        return $this->base ??= 'http://'.$this->metricsNodeAddress().':'.MetricsFootprint::PublicationPort;
     }
 
     private function metricsNodeAddress(): string

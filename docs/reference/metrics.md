@@ -78,7 +78,7 @@ A member or Metrics Node whose executor lacks the actions is refused with `metri
 
 Each selected Node installs `/etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf` binding to its WireGuard address with `Restart=always`, `RestartSec=2`, `--collector.systemd --collector.systemd.unit-include=orbit-node-worker[.]service`, and textfile directory `/var/lib/prometheus/node-exporter` (used by [`ci-runner`](/reference/node-provisioning#runner-state-for-the-runner-view)).
 
-`orbit metrics:status` queries Prometheus through Grafana and reports each exporter as `active` (both targets up), `inactive`, or `unknown` (Prometheus unreachable). Any non-active or skipped selected exporter marks `reconcile_status` as degraded without mutating the Node.
+`orbit metrics:status` checks Grafana's own `/api/health` endpoint on the Metrics Node's WireGuard address (`healthy` on HTTP 200 with `database: "ok"`, `unhealthy` on any other response, `unknown` when unreachable) and queries Prometheus through Grafana (`healthy` when answered, `unhealthy` otherwise). It reports each exporter as `active` (both targets up), `inactive`, or `unknown` (Prometheus unreachable). Any non-active or skipped selected exporter marks `reconcile_status` as degraded without mutating the Node.
 
 ## cAdvisor
 
