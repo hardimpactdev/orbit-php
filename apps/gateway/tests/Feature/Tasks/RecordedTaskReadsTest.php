@@ -160,6 +160,41 @@ it('serves the recorded transcript and current activity through JSON and the boa
     Http::assertNothingSent();
 })->with([false, true])->with([false, true]);
 
+it('serves an active task-copy T3 thread snapshot before its first transcript arrives and refuses retired host T3 threads', function (bool $stream): void {
+    [$group, , , $first] = recordedTaskWorld();
+    $copyThread = AgentThread::query()->create([
+        'task_group_id' => $group->id, 'task_id' => $first->id, 'driver' => 't3',
+        'runtime_key' => 'instance:'.$group->taskable_id, 'external_id' => (string) Str::uuid(), 'role' => 'implementer',
+    ]);
+    Operation::query()->create([
+        'kind' => 'tasks.copy_turn', 'target_type' => 'task_group', 'target_id' => $group->id,
+        'status' => OperationStatus::Running, 'input' => ['thread_id' => $copyThread->id],
+    ]);
+
+    $response = $this->get('/api/v1/tasks/'.$group->id.'/agents/'.$copyThread->id.($stream ? '/stream' : ''), ['Accept' => 'application/json'])->assertOk();
+    $data = $stream
+        ? json_decode(explode('data: ', $response->streamedContent())[1], true, flags: JSON_THROW_ON_ERROR)
+        : $response->json('data');
+    expect($data)->toMatchArray([
+        'thread_id' => $copyThread->id,
+        'state' => 'working',
+        'kind' => 'snapshot',
+        'cursor' => null,
+        'entries' => [],
+        'archived' => false,
+    ]);
+
+    $retired = AgentThread::query()->create([
+        'task_group_id' => $group->id, 'driver' => 't3',
+        'runtime_key' => 'node:1', 'external_id' => 'retired-host-thread', 'role' => 'reviewer', 'state' => 'done',
+    ]);
+    $this->getJson('/api/v1/tasks/'.$group->id.'/agents/'.$retired->id.($stream ? '/stream' : ''))
+        ->assertStatus(409)
+        ->assertJsonPath('error.code', 'tasks.agent_transcript_unavailable')
+        ->assertJsonPath('error.message', 'This retired host T3 thread has no recorded transcript.');
+    Http::assertNothingSent();
+})->with([false, true]);
+
 it('keeps recorded line counts when the workspace observation is stale or truncated', function (bool $stale): void {
     [$group] = recordedTaskWorld();
     AgentThread::query()->where('task_group_id', $group->id)->get()->each(fn (AgentThread $thread) => $thread->update(['external_id' => 'pending:'.$thread->id]));

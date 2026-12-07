@@ -161,6 +161,12 @@ final class AgentThread extends Model
         return str_starts_with($this->external_id, AgentThread::PendingPrefix);
     }
 
+    /** A retired host T3 thread (pre-copy era), which never recorded a Gateway transcript; task-copy T3 threads use `instance:*`. */
+    public function isRetiredHostT3(): bool
+    {
+        return $this->driver === 't3' && ! str_starts_with($this->runtime_key, 'instance:');
+    }
+
     /**
      * The threads whose agent conversation has started: the opposite of {@see isPending()}.
      *
