@@ -562,8 +562,17 @@ final readonly class SwampCommandStep
         if (($child['status'] ?? null) === 'succeeded' && NativeRunResult::stepStatus($result, 'Run the command') === 'succeeded') {
             return ['ready' => true];
         }
+        if ($run['status'] === 'succeeded') {
+            return ['ready' => true];
+        }
+        $tags = is_array($run['tags'] ?? null) ? $run['tags'] : [];
+        $targetType = ($tags['orbit_target_type'] ?? null) === 'instance_schedules' ? 'instance' : 'node_schedules';
+        $targetId = is_numeric($tags['orbit_target_id'] ?? null) ? (int) $tags['orbit_target_id'] : 0;
+        $context = (new Operation)->forceFill(['target_type' => $targetType, 'target_id' => $targetId]);
+        $failure = app(NativeStepFailure::class)->fromRun($child, $context)
+            ?? app(NativeStepFailure::class)->fromRun($run, $context);
 
-        return $run['status'] === 'succeeded' ? ['ready' => true] : ['error_code' => 'schedule.run_failed'];
+        return ['error_code' => 'schedule.run_failed', ...($failure === null ? [] : ['failure' => $failure])];
     }
 
     /** Root runs that finished since a time, oldest page first, for the once-a-minute scheduled read.

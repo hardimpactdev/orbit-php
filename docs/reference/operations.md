@@ -98,7 +98,7 @@ Every direct Operation tracks its execution budget from `started_at`. `Operation
 
 | Tier | How the budget is chosen |
 | --- | --- |
-| Captured `input.run_budget_seconds` | Computed at admission for `instance.create`, `instance.destroy`, `instance.unregister`, `instance.deploy`, `instance.rollback` (900 s fallback), `instance.restore`, `instance.seed_copy` (900 s + 2,500 s per target), `schedule.run`, and `tasks.check` |
+| Captured `input.run_budget_seconds` | Computed at admission for `instance.create`, `instance.destroy`, `instance.unregister`, `instance.deploy`, `instance.rollback` (900 s fallback), `instance.restore`, `instance.seed_copy` (900 s + 2,500 s per target), `schedule.run` (`timeout_seconds + 120` s fallback, or 300 s when uncaptured), and `tasks.check` |
 | Explicit kind constants | `fleet.reboot` (`10,800` s), `instance.migrate` (`5,700` s), `tasks.copy_turn` (`4,680` s), `node.converge` / `cluster.router_*` / `tasks.cancel` / `tasks.maintenance_finish` / `database.import` (`3,900` s), `gateway.release` (`3,600` s), `instance.complete` (`1,800` s), `tool.install` / `tool.update` (`1,500` s), `instance.start` (`1,200` s), `tool.converge` (`1,080` s), `instance.php_index` (`900` s), `fleet.rollout` (`600` s), `instance.wake` (`300` s), `instance.connection_environment` (`180` s), `instance.sleep` (`150` s), and `instance.mail_update` / `instance.node_service_detach` (`120` s) |
 | History-derived fallback | 1.5× the longest succeeded run of that kind over the past 14 days (rounded up to a minute, floor 15 minutes; 30 minutes with no history) |
 
