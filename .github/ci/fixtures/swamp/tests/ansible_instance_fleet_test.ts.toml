@@ -152,9 +152,22 @@ phase_inputs = ["swamp/ansible/fleet-converge-inputs.json", "swamp/tests/fixture
   "the next refresh repeats no part: a swamp file the base converge reads converges",
   "a converge with changed tasks retakes base only for the changed Node and Gateway",
 ]
+# The saved boundary includes the fleet intent and convergence digests.
+"swamp/ansible/tasks/instance-fleet.yml" = [
+  "the saved refreshed fleet boundary matches a real first refresh and start",
+  "a refresh whose inputs did not change converges nothing, keeps the fleet running and base as it is, and still waits for readiness",
+  "the next refresh repeats no part: the code with a pending migration migrates and restarts, converges nothing and keeps base, which a reset migrates",
+  "the next refresh repeats no part: the code without a pending migration migrates and restarts, converges nothing and keeps base",
+  "the next refresh repeats no part: a swamp file the base converge reads converges",
+  "the next refresh repeats no part: the agent contract migrates and restarts",
+]
 "swamp/tests/fixtures/instance-fleet-refreshed.json" = [
   "the saved refreshed fleet boundary matches a real first refresh and start",
   "a refresh whose inputs did not change converges nothing, keeps the fleet running and base as it is, and still waits for readiness",
+  "the next refresh repeats no part: the code with a pending migration migrates and restarts, converges nothing and keeps base, which a reset migrates",
+  "the next refresh repeats no part: the code without a pending migration migrates and restarts, converges nothing and keeps base",
+  "the next refresh repeats no part: a swamp file the base converge reads converges",
+  "the next refresh repeats no part: the agent contract migrates and restarts",
 ]
 
 # One unit per case. Refreshed-boundary and seeded-record cases use the completed
