@@ -263,7 +263,7 @@ cases:
   - id: refuses-unsafe-process-env-directory-before-writes
     batch: prod-clone-members-env-conflict
     covers: []
-    summary: The Rust plan refuses a Process env directory in mode 0755 and then a symlink, without changing either path or restoring an absent sibling timer.
+    summary: The Rust plan refuses a Process env directory with the wrong mode or owner, or a symlink, without changing the path or restoring an absent sibling timer.
     exclusive: true
     timeout: 2300
     setup:
@@ -275,6 +275,11 @@ cases:
       - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
       - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: check}
       - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: restore}
+      # Outside case input. Plant a mode 0700 directory under a non-root identity.
+      - prod_clone_member_conflict: {name: envconflict, kind: owner, phase: plant}
+      - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
+      - prod_clone_member_conflict: {name: envconflict, kind: owner, phase: check}
+      - prod_clone_member_conflict: {name: envconflict, kind: owner, phase: restore}
       # Outside case input. Plant a symlink at the env directory path and set the sibling timer file aside again.
       - prod_clone_member_conflict: {name: envconflict, kind: symlink, phase: plant}
       - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}

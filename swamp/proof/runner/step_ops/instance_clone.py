@@ -132,6 +132,7 @@ PLANT = r'''
     case "$4" in
       unit) sed -i '/^X-Orbit-Process-ID=/d' "$1" ;;
       mode) mkdir -p "${3%/*}"; mkdir -m 0755 -- "$3" ;;
+      owner) mkdir -m 0700 -- "$3"; chown 65534:65534 -- "$3" ;;
       symlink) mkdir -m 0700 -- "$3.proof-aside"; ln -s -- "$3.proof-aside" "$3" ;;
       *) exit 2 ;;
     esac
@@ -143,7 +144,7 @@ RESTORE = r'''
     set -eu
     mv -- "$2.proof-aside" "$2"
     case "$4" in
-      mode) rmdir -- "$3" ;;
+      mode|owner) rmdir -- "$3" ;;
       *) exit 2 ;;
     esac
     systemctl daemon-reload
