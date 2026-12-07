@@ -509,6 +509,31 @@ it('docs impact needs no owner for planned proof fixtures, which are test inputs
         ->and(collect($report['impacted_pages'])->pluck('page'))->not->toContain('unowned');
 });
 
+it('docs impact counts an operation table file as an update to the verification cases reference', function (): void {
+    $root = docsImpactFixture();
+    $page = 'docs/reference/verification-cases.mdx';
+    file_put_contents($root.'/'.$page, "---\ntitle: Verification cases\ncovers:\n  - \"tools/swamp-proof-guest/**\"\n---\nVerification cases\n");
+    exec('git -C '.escapeshellarg($root).' add '.escapeshellarg($page));
+    exec('git -C '.escapeshellarg($root).' -c user.name=Docs -c user.email=docs@example.test commit -qm verification-reference');
+    mkdir($root.'/tools/swamp-proof-guest', 0777, true);
+    file_put_contents($root.'/tools/swamp-proof-guest/widget-check.php', "<?php\n");
+
+    $impact = new DocsImpact($root);
+    $missing = $impact->gate('HEAD');
+    expect($missing['passed'])->toBeFalse()
+        ->and($missing['missing_pages'])->toBe([$page]);
+
+    $fragment = 'docs/proof-tables/widget-check.json';
+    mkdir($root.'/docs/proof-tables', 0777, true);
+    file_put_contents($root.'/'.$fragment, '{"other-steps":["| `widget_check` | `expect` | Read the widget. |"]}');
+
+    $updated = $impact->gate('HEAD');
+    expect($updated['passed'])->toBeTrue()
+        ->and($updated['missing_pages'])->toBe([])
+        ->and($updated['exceptions'])->toBe([])
+        ->and($updated['report']['paths'])->toContain($fragment)->not->toContain($page);
+});
+
 it('docs impact needs no owner for a test file beside its source', function (): void {
     $root = docsImpactFixture();
     foreach (['swamp/extensions/behaviors/operations/integrations/metrics_actions_test.ts', 'tools/test_swamp_proof.py'] as $path) {

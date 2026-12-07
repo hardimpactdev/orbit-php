@@ -113,16 +113,23 @@ pub(crate) async fn send(request: reqwest::RequestBuilder, token: &str) -> Optio
         .ok()
 }
 
-/// The token of a mint reply, when it grants exactly `permission: read` (and metadata) for at most an hour.
+/// The token of a mint reply with one read permission and metadata.
 pub(crate) fn read_token(reply: &Value, permission: &str) -> Option<String> {
+    read_token_permissions(reply, &[permission])
+}
+
+/// The token of a mint reply, when it grants exactly the requested read permissions (and metadata) for at most an hour.
+fn read_token_permissions(reply: &Value, permissions: &[&str]) -> Option<String> {
     let expires: jiff::Timestamp = reply["expires_at"].as_str()?.parse().ok()?;
     let lifetime = expires.as_second() - jiff::Timestamp::now().as_second();
     let grants = reply["permissions"].as_object()?;
     if !(1..=3600).contains(&lifetime)
-        || reply["permissions"][permission] != "read"
-        || grants
+        || permissions
             .iter()
-            .any(|(name, level)| (name != permission && name != "metadata") || level != "read")
+            .any(|name| reply["permissions"][name] != "read")
+        || grants.iter().any(|(name, level)| {
+            (!permissions.contains(&name.as_str()) && name != "metadata") || level != "read"
+        })
     {
         return None;
     }
@@ -132,7 +139,7 @@ pub(crate) fn read_token(reply: &Value, permission: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A read token for one `owner/name` repository and one permission: the App's installation on it, then a scoped mint.
+/// A read token for one `owner/name` repository and the requested read permissions: the App's installation on it, then a scoped mint.
 #[allow(
     dead_code,
     reason = "Project inspection mints with it (project.detect PR 3)"
@@ -142,7 +149,7 @@ pub(crate) async fn repository_token(
     api: &str,
     jwt: &str,
     repository: &str,
-    permission: &str,
+    permissions: &[&str],
 ) -> Option<String> {
     let installation = send(
         client.get(format!("{api}/repos/{repository}/installation")),
@@ -151,14 +158,18 @@ pub(crate) async fn repository_token(
     .await
     .and_then(|reply| reply["id"].as_i64().filter(|id| *id > 0))?;
     let (_, name) = repository.split_once('/')?;
+    let grants: serde_json::Map<String, Value> = permissions
+        .iter()
+        .map(|name| ((*name).into(), json!("read")))
+        .collect();
     let reply = send(
         client
             .post(format!(
                 "{api}/app/installations/{installation}/access_tokens"
             ))
-            .json(&json!({"repositories": [name], "permissions": {permission: "read"}})),
+            .json(&json!({"repositories": [name], "permissions": grants})),
         jwt,
     )
     .await?;
-    read_token(&reply, permission)
+    read_token_permissions(&reply, permissions)
 }

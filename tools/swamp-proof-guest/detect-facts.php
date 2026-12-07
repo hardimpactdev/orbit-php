@@ -41,6 +41,7 @@ use App\Domain\GitHub\GitHubAppStore;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Tasks\AssistanceKind;
 use App\Domain\Tasks\TaskAssistance;
+use App\Domain\Tasks\TaskExtensionState;
 use App\Domain\Tasks\TaskGroupGuard;
 use App\Domain\Tasks\TaskGroupStatus;
 use App\Domain\Tasks\TaskMode;
@@ -348,7 +349,9 @@ try {
         // Case input: a Gateway whose tasks extension is on. The proof fleet has no AI router, which the extension's enable hook
         // requires, so the switch is planted as stored state, not enabled through the API.
         isset($input['tasks_extension']) => (static function (): array {
-            app(App\Domain\Extensions\ExtensionStore::class)->set('tasks', true);
+            if (! app(TaskExtensionState::class)->enabled()) {
+                app(TaskExtensionState::class)->enable();
+            }
 
             return ['tasks_extension' => true];
         })(),

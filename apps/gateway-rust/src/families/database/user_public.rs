@@ -427,13 +427,19 @@ pub(crate) async fn commit(
         return Ok(reject(StatusCode::CONFLICT, "database.name_conflict", &format!(
             "User [{username}] belongs to another connection on Database server [{server_slug}].")));
     }
-    let recorded_replication = tx
-        .query("select replication from database_users where database_connection_id=? and username=? limit 1")
+    #[derive(laravel::db::FromRow)]
+    struct RecordedUser {
+        replication: i64,
+        privileges: String,
+    }
+
+    let recorded = tx
+        .query("select replication, privileges from database_users where database_connection_id=? and username=? limit 1")
         .bind(target.connection)
         .bind(username)
-        .scalar::<i64>()
+        .select_one_as::<RecordedUser>()
         .await?;
-    let known = recorded_replication.is_some();
+    let known = recorded.is_some();
     let limit = if driver == "pgsql" { 63 } else { 64 };
     if !valid_identifier(&database, limit) {
         return Ok(invalid("database", "The database name is invalid."));
@@ -485,18 +491,32 @@ pub(crate) async fn commit(
     };
     let attempt = attempt.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
     let read_only = input.read_only || input.replication;
-    let privilege = match (driver, read_only) {
+    let privilege_text = |read_only| match (driver, read_only) {
         ("pgsql", true) => format!("CONNECT, USAGE, SELECT ON \"{database}\""),
         ("pgsql", false) => format!("DATA WRITE ON \"{database}\""),
         (_, true) => format!("SELECT ON `{database}`.*"),
         (_, false) => format!("ALL PRIVILEGES ON `{database}`.*"),
     };
+    let recorded_read_only = match recorded.as_ref() {
+        Some(user) if user.privileges == privilege_text(true) => Some(true),
+        Some(user) if user.privileges == privilege_text(false) => Some(false),
+        Some(_) => {
+            return Ok(reject(
+                StatusCode::CONFLICT,
+                "database.name_conflict",
+                "The recorded grants for this database user cannot be restored.",
+            ));
+        }
+        None => None,
+    };
+    let privilege = privilege_text(read_only);
     let mut public = json!({
         "connection_id":target.connection,"server_id":server,"node_id":node,
         "driver":driver,"container":format!("orbit-process-{process}-{name}"),"process_id":process,
         "database":database,"owner":owner,"username":username,"read_only":read_only,
         "replication":input.replication,"known_user":known,"create_attempt":attempt,
-        "recorded_replication":recorded_replication == Some(1),
+        "recorded_replication":recorded.is_some_and(|user| user.replication == 1),
+        "recorded_read_only":recorded_read_only,
         "host":host,"port":port,"user":executor.admin,"container_port":executor.container_port,
         "recipient":executor.recipient,"server_revision":executor.server_revision,
         "process_revision":executor.process_revision,"privileges":privilege,"created_by":actor.name,

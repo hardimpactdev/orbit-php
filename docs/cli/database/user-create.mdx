@@ -34,4 +34,4 @@ A connection without a server returns `database.server_required`, and a connecti
 
 <div className="flow-at" data-chart="database/user-create"></div>
 
-The server Node's executor applies and verifies the login. Wait for the Operation to succeed before using the credential. An unavailable executor returns `database.executor_unavailable` (409) before recording an Activity, Operation, execution intent, or user. During rotation, the old password can briefly stop working while the executor checks the new login. If verification fails, the executor restores the old verifier. [Rotate a user](/reference/database-servers#rotate-a-user)
+The server Node's executor applies and verifies the login. Wait for the Operation to succeed before using the credential. An unavailable executor returns `database.executor_unavailable` (409) before recording an Activity, Operation, execution intent, or user. During rotation, the old password can briefly stop working while the executor checks the new login. If verification fails, the executor restores the old verifier and recorded grants. [Rotate a user](/reference/database-servers#rotate-a-user)

@@ -10,8 +10,8 @@ use App\Domain\GitHub\GitHubRepository;
 use App\Domain\Nodes\NodeAccessAuthorizer;
 use App\Domain\Nodes\SwampNode;
 use App\Domain\Operations\OperationIdempotency;
+use App\Domain\Operations\OperationStore;
 use App\Domain\Shared\ResourceOperationException;
-use App\Domain\Tasks\TaskRustMaintenance;
 use App\Models\Operation;
 use App\Models\Project;
 use App\Models\Task;
@@ -21,7 +21,7 @@ use RuntimeException;
 /** Captures Gateway state. Native workflows own scanning and schedule selection. */
 final readonly class ProjectMaintenanceIntent
 {
-    public function __construct(private StartOperationAction $start, private OperationIdempotency $idempotency) {}
+    public function __construct(private StartOperationAction $start, private OperationIdempotency $idempotency, private OperationStore $store) {}
 
     /** `open` asks an inspection to admit its update group; the Rust plan admits it and the admit-pending sweep provisions it. */
     public function start(Project $project, string $mode, ?string $requestId = null, bool $open = false, bool $manual = false): Operation
@@ -72,47 +72,41 @@ final readonly class ProjectMaintenanceIntent
                 ...($kind === 'project.detect' ? ['open' => $open] : ['groups' => $groups->toArray()]),
                 ...($kind === 'project.observe' ? ['pr_urls' => $urls] : []), 'admitted_at' => now()->toIso8601ZuluString(),
             ];
-            if ($kind === 'project.detect') {
-                return $this->detect($project->id, $input, $requestId);
+            if (in_array($kind, ['project.detect', 'project.observe'], true)) {
+                return $this->localPlan($kind, $project->id, $input, $requestId);
             }
             $node = SwampNode::id();
-            if ($kind === ProjectRustRoutine::Kind && $manual && $requestId !== null && $this->idempotency->key !== null) {
+            if ($manual && $requestId !== null && $this->idempotency->key !== null) {
                 $routine = app(ProjectRustRoutine::class)->admit($project->id, $node, $input, $requestId);
                 if ($routine !== null) {
                     return $routine;
                 }
             }
 
-            $rustProvider = $kind === 'project.observe' && $groups->every(TaskRustMaintenance::selected(...))
-                && ProjectRustSettlement::enabled($kind);
-            $operation = $this->start->execute($kind, 'project', $project->id, $node, $input, 'project-maintenance', $requestId, start: ! $rustProvider);
-            if ($rustProvider) {
-                app(ProjectRustSettlement::class)->startProvider($operation);
-            }
-
-            return $operation;
+            return $this->start->execute($kind, 'project', $project->id, $node, $input, 'project-maintenance', $requestId);
         });
     }
 
     /**
-     * An inspection runs in the Gateway's Rust plan, never on Swamp. A Gateway that cannot run the plan refuses it with nothing
+     * Inspection and observation run in the Gateway's Rust worker. A Gateway that cannot run the plan refuses it with nothing
      * recorded (docs/reference/projects.md#maintenance).
      *
      * @param  array<string, mixed>  $input
      */
-    private function detect(int $projectId, array $input, ?string $requestId): Operation
+    private function localPlan(string $kind, int $projectId, array $input, ?string $requestId): Operation
     {
         try {
-            $enabled = ProjectRustSettlement::enabled('project.detect');
+            $enabled = ProjectRustSettlement::enabled($kind);
             ForgeUrls::origins();
         } catch (ResourceOperationException|RuntimeException) {
             $enabled = false;
         }
         $node = app(NodeAccessAuthorizer::class)->activeGatewayId();
         if (! $enabled || $node === null) {
-            throw new ResourceOperationException('project.executor_unavailable', 'No Gateway engine worker can run this inspection now.', 409);
+            $operation = $kind === 'project.detect' ? 'inspection' : 'observation';
+            throw new ResourceOperationException('project.executor_unavailable', "No Gateway engine worker can run this {$operation} now.", 409);
         }
-        $operation = $this->start->execute('project.detect', 'project', $projectId, $node, $input, 'project-maintenance', $requestId, start: false);
+        $operation = $this->store->create($kind, 'project', $projectId, $node, $input, 'project-maintenance', $requestId, prepareNativeStart: false);
         if ($operation->wasRecentlyCreated) {
             app(ProjectRustSettlement::class)->bind($operation);
         }

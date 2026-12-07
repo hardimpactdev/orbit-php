@@ -347,6 +347,8 @@ It also searches blobs and commits in the range, not the proposed pull request b
 
 Publication reads `.git/orbit/proposed-pr-bodies/task-<id>.md` (up to 64 KiB) to verify any `docs-impact` waiver lines against `orbit:docs-impact`.
 
+The gate counts changes under `docs/proof-tables/` as updates to [Verification cases](/reference/verification-cases#steps).
+
 ## Handoffs and review
 
 ### Handoffs

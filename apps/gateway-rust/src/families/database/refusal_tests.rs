@@ -138,7 +138,7 @@ async fn update_sql_server_to_require_password() {
 #[tokio::test]
 async fn destroy_server_with_connections() {
     refusal(
-        json!({"kind":"database_server_destroy","server":3,"slug":"sql"}),
+        json!({"kind":"database_server_destroy","slug":"sql"}),
         409,
         "database.server_in_use",
         "The server still holds databases. Destroy their connections first.",

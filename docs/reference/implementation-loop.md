@@ -67,6 +67,8 @@ Local `bin/ci-units run` timing files (`ci-unit-times.json`) are ignored by Git 
 
 The Docs job removes `GITHUB_TOKEN`, `GH_TOKEN` and `COMPOSER_AUTH` before the impact gate and the Pest suite. The suite runs Composer with a fresh configuration directory.
 
+The docs build renders the [Verification cases tables](/reference/verification-cases#steps) from `docs/proof-tables/<family>-<operation>.json`. Strict Docs lint checks that the generated page matches those files. The impact gate counts a change to an operation file as an update to the reference. The docs site workflow publishes the rendered page at the existing reference path.
+
 ### Full suites gate merges
 
 Pull requests run fast unit/static/control checks and selected proofs. The `merge_group` run adds the selected Swamp fixture shards. Every changed PHP project runs its full Pest suite in CI; Test Impact Analysis (`--tia`, `--locally`, `PEST_TIA`) is disabled.
@@ -100,6 +102,8 @@ The PR pre-check plans both classes of Swamp fixtures. The merge queue runs both
 Plans normally use up to 29 shards across both classes, with limits of 20 ordinary and 10 tool-dependent shards. Required units can use extra shards in either class, up to 60 shared jobs (`max_runner_shards` in `.github/ci/checks.toml`). Named capacity gaps use space in the normal limits and in shards required by the selection. The ten runner slots serve large plans over more waves. Required checks fails if any required unit still exceeds the plan's capacity.
 
 For a hosted fixture with a [known capacity gap](/decisions/0262-prove-changed-operations-on-the-pull-request), a resource rename can select just its `mandatory_cases`. The fixture and its shared inputs must differ only in references to the renamed path. If an independently declared `phase_inputs` path changes at the same time, its `mandatory_cases` also run. A change to test behavior, the registered case list, or any other input keeps the normal selection rule.
+
+CI requires the boundary and repeat checks when the fleet tasks, the list of inputs to converge, or the saved boundary change. If the fixture opts in, changes to YAML comments alone do not select it. The command output audit is required when a file under `swamp/ansible/` or in its case table directory changes.
 
 When a task for container hosts changes persistent fixture state, regenerate saved boundaries with `deno run -A swamp/tests/_support/regenerate_host_image_boundaries.ts --write` (`--check` to verify without writing).
 

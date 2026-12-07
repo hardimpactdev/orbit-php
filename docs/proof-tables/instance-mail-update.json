@@ -1,0 +1,13 @@
+{
+  "instance-steps": [
+    "| `mailpit_smtp`, `mailpit_inbox` | `setup`, `expect` | Send a unique message through each guest loopback port and verify arrival in the product-provisioned Mailpit Process. |",
+    "| `mail_guest_plant`, `mail_guest_facts` | `setup`, `act`, `expect` | Plant labelled inputs from older Instances or outside Orbit. Read dotenv metadata, account memberships and unit states. |",
+    "| `mail_file_preserved` | `setup`, `expect` | Compare unrelated dotenv bytes, modification time, owner, mode and extended attributes across the Operation. The executor test checks access time before the refreshed app reads the file. |",
+    "| `mail_guest_listener`, `mail_guest_power_fixture` | `setup`, `act` | Install the labelled competing IPv4 or IPv6 listener, or stop the disposable guest from outside Orbit. |",
+    "| `mail_operation_checkpoint`, `mail_operation_subscribed`, `mail_operation_deadline` | `setup`, `act`, `expect` | Observe held work, wait for the private Operation subscription acknowledgment, or hold the engine until the recorded deadline passes. |",
+    "| `mail_guest_refresh_fault`, `mail_operation_facts` | `setup`, `act`, `expect` | Fail a restart after the edit. Assert Rust ownership, cache and restart order counts, and the terminal Operation and Activity events. Check refusals for zero mail Operations, Activity rows and events. |",
+    "| `mailpit_dnat_fault` | `setup`, `act` | Withdraw and restore the exact Docker SMTP translation for the disposable Mailpit Process. |",
+    "| `mail_monorepo_root_file` | `setup` | Copy the product-generated dotenv file to the workspace root to model an older checkout. |",
+    "| `mail_reserved_port` | `act` | Override the Mailpit port on the disposable Rust Gateway, verify the product HTTP refusal and restore the service configuration. |"
+  ]
+}

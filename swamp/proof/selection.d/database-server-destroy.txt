@@ -1,0 +1,4 @@
+apps/gateway-rust/src/families/database/server_destroy.rs            database:server:destroy
+apps/gateway/app/Actions/DatabaseServers/DestroyDatabaseServerAction.php database:server:destroy
+swamp/proof/database/server-destroy.cases.yaml                        database:server:destroy
+swamp/proof/runner/step_ops/database_server_destroy.py                 database:server:destroy

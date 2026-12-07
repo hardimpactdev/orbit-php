@@ -873,6 +873,7 @@ mod tests {
             "postgres.database.create_attempt",
             "database.owner.create_attempt",
             "database.role.ensure_attempt",
+            "database.role.ensure_restore_grants",
             "database.schema.create_attempt",
             "postgres.database.guard_create_binding",
             "postgres.role.drop_create_binding",

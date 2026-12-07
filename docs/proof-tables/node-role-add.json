@@ -1,0 +1,6 @@
+{
+  "node-steps": [
+    [6, "| `dns_listener_enable_fault` | `setup`, `act` | Make enabling the private DNS socket fail on the Node `on` while it keeps serving: the socket is disabled but stays active, and a regular file takes the place of `sockets.target.wants`. A private DNS publication still lands, and the step that enables the listener after it fails. `clear: true` puts the folder back and enables the socket; so does the case's cleanup. |"],
+    [7, "| `dnsmasq_test_fault` | `setup`, `act` | Make `dnsmasq --test` fail on the Node `on`: a `config.apply` of the private DNS records then fails at its validator and puts the old files back, and the running dnsmasq keeps serving them. `clear: true` puts the real binary back; so does the case's cleanup. |"]
+  ]
+}

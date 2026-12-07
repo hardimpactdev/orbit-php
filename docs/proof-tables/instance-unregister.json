@@ -1,0 +1,22 @@
+{
+  "unregister-steps": [
+    [0, "| `unregister_checkout` | setup | A labelled legacy host checkout. Saves file hashes and can omit the commit from the record while retaining Git metadata. |"],
+    [1, "| `unregister_checkout_kept` | expect | The checkout still has the same file hashes. |"],
+    [2, "| `unregister_timer` | setup | Installs a seeded legacy timer through the Schedule API and captures its fire using the timer host's scoped Run authority. If the first fire is missing, it replays the invocation key from that host against the nested Gateway and records the HTTP status and error code. |"],
+    [3, "| `unregister_timer_check` | expect | The timer is absent from the manager and disk, or retains its digest after refusal. |"],
+    [4, "| `unregister_cron_fire` | setup, expect | A cron fire before unregister, then no new fire and retained history after the next due time. |"],
+    [5, "| `unregister_docker_id` | setup | The immutable ID returned by Docker for the named Process. |"],
+    [6, "| `unregister_process_absent` | expect | The unit, boot link and optional Docker ID are absent. |"],
+    [7, "| `unregister_fault` | setup, act | A labelled case input that changes the second owned unit while its stop runs, or restores the saved revision. |"],
+    [8, "| `unregister_refusal` | act | HTTP status, error code and request ID on a refusal. Removal and dependency records are unchanged. |"],
+    [9, "| `unregister_facts` | act, expect | The removal UUID, retained manifest progress, surviving records and Operation ownership. |"]
+  ],
+  "instance-unregister-cases": [
+    [0, "| Legacy checkout | A Git-backed app-dev fixture with no recorded starting commit. MCP starts the Operation, Reverb reports removal, and the checkout hashes stay the same. |"],
+    [1, "| Populated checkout | An active systemd unit and an owned Docker ID go. Instance, Process, SQLite registration and stored environment records go. Git, dependencies, `.env` and the SQLite file stay. An earlier key replays, and a fresh key gets 404. |"],
+    [2, "| Timer and cron | A retained timer on an independent app-prod host and an Instance cron trigger. Both fire before unregister, then stop firing past their next due time. Timer files, link and manager state are checked. |"],
+    [3, "| Refusals | A foreign timer marker, a missing executor on the recorded timer host, and placements with existing refusal contracts. |"],
+    [4, "| Partial cleanup | A Process unit changes during stop. The removal stays failed and retains confirmed progress. Retry keeps the same removal ID and sends steps for the unfinished groups. |"],
+    [5, "| Routed checkout | Route withdrawal remains with Swamp through U1. Its Rust proof belongs to U2. |"]
+  ]
+}

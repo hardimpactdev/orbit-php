@@ -1,0 +1,14 @@
+{
+  "schedule-steps": [
+    [0, "| `schedule_callback_container_probe` | `act` | Check direct and proxied requests from inside the recorded development or release container. Each path must refuse the host callback. The Caddy feature test covers the model forwarder path. |"],
+    [1, "| `schedule_callback_fire` | `act` | Observe a real systemd fire in Gateway Activity and correlate the Run with the invocation key. Verify its terminal result and command effect. |"],
+    [2, "| `schedule_callback_guest_target` | `setup` | Plant a retained host-timer Schedule on the container's host as a case input. The host can run this Schedule under the scoped rule. |"],
+    [3, "| `schedule_callback_http` | `act` | Send a request from the Node using the retained service's CA file. Check its response, Operation ID or refusal, and whether it recorded an Operation. |"],
+    [4, "| `schedule_callback_legacy` | `setup` | Plant a Schedule kept from an earlier release and any open Operation used as a case input. The public Schedule API installs the timer files. |"],
+    [5, "| `schedule_callback_no_run` | `expect` | Compare Run Operation IDs with the expected receipts and verify the peer has no outgoing grants. |"],
+    [6, "| `schedule_callback_release_fixture` | `setup` | Clone and deploy the default Project to a release container through the public API on the disposable app-prod Node. |"],
+    [7, "| `schedule_callback_terminal` | `expect` | Wait for the accepted Run to succeed after migration releases it. |"],
+    [8, "| `schedule_callback_timer_disabled` | `setup` | Verify on the Node that the installed fixture timer is disabled and inactive. |"],
+    [9, "| `schedule_callback_ungrant` | `setup` | Remove inherited access grants from the designated caller through the public API. |"]
+  ]
+}
