@@ -31,7 +31,7 @@ The result names the path status, forwarder ports, and mailer outcome: `changed`
 
 A committed edit owes a runtime refresh. Orbit verifies the guest app account and repairs it using the shared image script when needed. It clears Laravel’s configuration cache from the application directory, then asks systemd to restart eligible running PHP units. A cache-clear failure allows the update to continue. Retry resumes the recorded refresh after verifying the file revision, even when the file already contains the SMTP line.
 
-Orbit checks the live Docker translation and the guest’s socket ownership before editing `/srv/workspace/.env`. Atomic replacement preserves unrelated bytes, owner, mode, timestamps, ACLs and extended attributes. The operation runs through the Node executor. An unavailable executor returns `409 instance.executor_unavailable` before an Operation is recorded.
+Orbit checks the live Docker translation and the guest’s socket ownership before editing `/srv/workspace/.env`. Atomic replacement preserves unrelated bytes, owner, mode, timestamps, ACLs and extended attributes. The operation runs through the Node executor. Orbit returns `409 instance.executor_unavailable` if the executor is unavailable or admission expires before the Operation is recorded. An admission refusal leaves no Operation to follow.
 
 ## How it works
 
@@ -44,7 +44,7 @@ Orbit checks the live Docker translation and the guest’s socket ownership befo
 | `operation.kind_unavailable` | The Instance has no container runtime. |
 | `instance.host_unavailable` | Placement is not development or the Node has no main Mailpit endpoint. |
 | `operation.target_busy`, `instance.lifecycle_busy` | Lifecycle or Process work is unfinished. |
-| `instance.executor_unavailable` | The Node executor cannot accept the operation. |
+| `instance.executor_unavailable` | The Node executor is unavailable or the admission deadline expired. |
 | `instance.dev_band_reserved` | The configured Mailpit port conflicts with the development port band. |
 | `process.target_inactive` | The container is stopped; Orbit does not start it. |
 | `env.configuration_invalid` | The file could not be changed safely. |

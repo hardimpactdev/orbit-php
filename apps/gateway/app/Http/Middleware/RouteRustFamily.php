@@ -20,6 +20,7 @@ use App\Http\Requests\Routes\StoreRouteRequest;
 use App\Http\Requests\Routes\UpdateRouteRequest;
 use App\Http\Requests\Schedules\EmptyScheduleRequest;
 use App\Http\Responses\ApiErrorResponse;
+use App\Infrastructure\Engine\RustEngineWorker;
 use App\Infrastructure\Http\PassThroughCurlFactory;
 use App\Infrastructure\Processes\CommandDeadline;
 use App\Infrastructure\Routes\RustRouteCreatePlan;
@@ -161,6 +162,16 @@ final readonly class RouteRustFamily
             'The gateway could not complete the request.', [], 413);
     }
 
+    private static function awaitsCredentialAdmission(Request $request, string $family): bool
+    {
+        return match ($family) {
+            'analytics', 'database', 'database_import', 'database_server', 'database_user', 'instance', 'metrics', 'vault' => true,
+            'conn' => $request->routeIs('conn:instance:create', 'conn:instance:destroy', 'conn:environment:renew'),
+            'websocket' => $request->routeIs('websocket:app:create', 'websocket:app:rotate'),
+            default => false,
+        };
+    }
+
     public function passThrough(Request $request, string $family, string $socket): Response
     {
         $body = $request->getContent();
@@ -205,10 +216,13 @@ final readonly class RouteRustFamily
                 // Both listeners run on the Gateway. Leave time to finish the Activity and return the response.
                 $headers['X-Orbit-Merge-Deadline-Ms'] = (string) (int) ((microtime(true) + $timeout - 0.25) * 1000);
             }
-            if ($request->routeIs('conn:instance:create', 'conn:instance:destroy', 'conn:environment:renew')) {
+            $credentialAdmission = self::awaitsCredentialAdmission($request, $family);
+            if ($credentialAdmission) {
                 $headers['X-Orbit-Admission-Deadline-Ms'] = (string) (int) ((microtime(true) + $timeout - 0.25) * 1000);
             }
-            $upstream = Http::withoutRedirecting()->connectTimeout(1)->timeout($timeout)
+            // Give the worker time to reply after committing.
+            $upstream = Http::withoutRedirecting()->connectTimeout(1)
+                ->timeout($credentialAdmission ? $timeout + RustEngineWorker::CredentialAdmissionGraceSeconds : $timeout)
                 ->setHandler(new CurlHandler(['handle_factory' => new PassThroughCurlFactory($target)]))
                 ->withOptions([
                     'expect' => false,
@@ -220,7 +234,7 @@ final readonly class RouteRustFamily
                     'body' => $body,
                 ])->withHeaders($headers)->send($request->method(), 'http://127.0.0.1'.$target);
         } catch (ConnectionException|RequestException $exception) {
-            // These failures occur before the request can reach Rust.
+            // Record relay Activity only for failures before the request reaches Rust.
             $request->attributes->set('orbit.audit_relay_failure', $connectionError === 7
                 || $exception->getPrevious() instanceof ConnectTimeoutException);
             $code = $family.'.gateway_unavailable';

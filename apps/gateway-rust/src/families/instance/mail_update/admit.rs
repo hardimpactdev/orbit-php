@@ -499,7 +499,7 @@ async fn commit_with_guest_read(
         .await?;
     crate::firewall_notices::operation(&mut tx, id, true, true).await?;
     let answer = public_http::accepted_operation(&mut tx, id, false, request).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     drop(writer);
     if engine::publish_start(id).await.is_err() {
         tracing::warn!(operation = id, "Mail update start remains pending");

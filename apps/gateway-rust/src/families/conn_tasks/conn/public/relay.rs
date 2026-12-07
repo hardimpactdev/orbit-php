@@ -1,5 +1,4 @@
-//! Admission and Activity share PHP's relay budget. The worker receives the same
-//! absolute cutoff so dropping the public socket cannot authorize a late write.
+//! Conn admission passes PHP's relay budget through to the worker.
 use std::{net::SocketAddr, time::Duration};
 
 use laravel::axum::{
@@ -27,7 +26,7 @@ impl Deadline {
         let latest = now_ms() + 14_750;
         Self(
             headers
-                .get("x-orbit-admission-deadline-ms")
+                .get(crate::credential_admission::DEADLINE_HEADER)
                 .map_or(latest, |value| {
                     value
                         .to_str()
@@ -41,20 +40,6 @@ impl Deadline {
 
     pub(crate) fn remaining(self) -> Duration {
         Duration::from_millis(self.0.saturating_sub(now_ms()).try_into().unwrap_or(0))
-    }
-
-    pub(in crate::families::conn_tasks) fn check(self) -> laravel::Result<()> {
-        if self.remaining().is_zero() {
-            return Err(laravel::abort_with(503, "conn.gateway_unavailable"));
-        }
-        Ok(())
-    }
-    pub(in crate::families::conn_tasks) async fn commit(
-        self,
-        tx: laravel::db::AnyTransaction<'_>,
-    ) -> laravel::Result<()> {
-        self.check()?;
-        tx.commit().await
     }
 }
 
@@ -123,26 +108,18 @@ impl Command {
                 body: input.bytes,
             };
             let mut subject = None;
-            let admit = async {
-                match self {
-                    Self::Create => create_alias::admit_http(&request, &mut subject).await,
-                    Self::Destroy => destroy_alias::admit_http(&request, &mut subject).await,
-                    Self::Renew => renew::admit_http(&request, &mut subject).await,
-                }
+            let admitted = match self {
+                Self::Create => create_alias::admit_http(&request, &mut subject).await,
+                Self::Destroy => destroy_alias::admit_http(&request, &mut subject).await,
+                Self::Renew => renew::admit_http(&request, &mut subject).await,
             };
-            let answer = match tokio::time::timeout(deadline.remaining(), admit).await {
-                Ok(Ok(answer)) => answer,
-                Ok(Err(err)) => {
+            let answer = match admitted {
+                Ok(answer) => answer,
+                Err(err) => {
                     let answer = unhandled();
                     report_failure(&id, command, answer.0, answer.2, Some(&err));
                     answer
                 }
-                Err(_) => error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "conn.gateway_unavailable",
-                    "The Gateway could not reach the handler for this family.",
-                    json!({}),
-                ),
             };
             audit
                 .finish_subject(subject, answer.0.as_u16(), &answer.1)
@@ -158,46 +135,5 @@ impl Command {
             }
         };
         respond(answer.0, &response_id, answer.1)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn worker_refuses_expired_commit_and_rolls_back() -> laravel::Result<()> {
-        let file = tempfile::NamedTempFile::new()?;
-        let url = format!("sqlite://{}", file.path().display());
-        let application = laravel::Application::configure()
-            .with_config(move |config, _| {
-                config.database.add_connection(
-                    "gateway",
-                    laravel::config::database::ConnectionConfig::new(url),
-                );
-            })
-            .create();
-        application
-            .scope(async || {
-                let db = crate::activity_http::gateway_db()?;
-                db.query("create table intents(id integer)")
-                    .statement()
-                    .await?;
-                for (cutoff, admitted) in [(0, false), (now_ms() + 10_000, true)] {
-                    let mut tx = db.begin().await?;
-                    tx.query("insert into intents values (1)")
-                        .statement()
-                        .await?;
-                    assert_eq!(Deadline(cutoff).commit(tx).await.is_ok(), admitted);
-                    assert_eq!(
-                        db.query("select count(*) from intents")
-                            .scalar::<i64>()
-                            .await?,
-                        Some(i64::from(admitted))
-                    );
-                }
-                Ok(())
-            })
-            .await
     }
 }

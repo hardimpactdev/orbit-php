@@ -3,7 +3,7 @@
 pub(crate) mod conn;
 pub(crate) mod project_merge;
 
-use std::time::Duration;
+use std::{cell::Cell, future::Future, time::Duration};
 
 use laravel::axum::{
     Json,
@@ -13,6 +13,7 @@ use laravel::axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::time::{Instant, sleep_until};
 
 use crate::activity_http::{self, Answer};
 use crate::families::conn_tasks::conn::public::relay::Deadline;
@@ -30,6 +31,32 @@ use crate::route_publication::{
 };
 
 pub(crate) const PATH: &str = "/engine/credential-admission";
+pub(crate) const DEADLINE_HEADER: &str = "x-orbit-admission-deadline-ms";
+
+pub(crate) struct RelayDeadline;
+
+impl laravel::http::Middleware for RelayDeadline {
+    async fn handle(
+        &self,
+        request: laravel::http::Request,
+        next: laravel::http::Next,
+    ) -> laravel::Result<laravel::http::Response> {
+        if let Some(deadline) = relay_deadline(request.headers()) {
+            laravel::context::add_hidden(DEADLINE_HEADER, deadline);
+        }
+        Ok(next.run(request).await)
+    }
+}
+
+fn relay_deadline(headers: &HeaderMap) -> Option<i64> {
+    headers.get(DEADLINE_HEADER).map(|value| {
+        value
+            .to_str()
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -138,6 +165,96 @@ pub(crate) enum Operation {
     },
 }
 
+impl Operation {
+    fn budget(&self) -> Duration {
+        match self {
+            Self::AnalyticsDisable { .. } => Duration::from_secs(12),
+            Self::ProjectMergeEvidence { .. } => Duration::from_secs(120),
+            Self::Vault {
+                input:
+                    vault_public::Admission::Sync {
+                        scheduled: true, ..
+                    },
+            } => Duration::from_secs(10),
+            Self::ConnAliasCreate { deadline, .. }
+            | Self::ConnAliasDestroy { deadline, .. }
+            | Self::ConnEnvironmentRenew { deadline, .. }
+            | Self::ConnGatewaySessionsRevoke { deadline, .. } => {
+                deadline.remaining().min(Duration::from_secs(15))
+            }
+            _ => Duration::from_secs(8),
+        }
+    }
+
+    fn read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::CaddyContributions { .. }
+                | Self::DnsContributions {}
+                | Self::NodeWorkWaits { .. }
+                | Self::Conn { .. }
+                | Self::ProjectMergeEvidence { .. }
+        )
+    }
+}
+
+struct Admission {
+    deadline: Instant,
+    committing: Cell<bool>,
+}
+
+tokio::task_local! {
+    static ADMISSION: Admission;
+}
+
+async fn within_budget<T>(budget: Duration, work: impl Future<Output = T>) -> Option<T> {
+    let deadline = Instant::now() + budget;
+    ADMISSION
+        .scope(
+            Admission {
+                deadline,
+                committing: Cell::new(false),
+            },
+            async {
+                tokio::pin!(work);
+                tokio::select! {
+                    biased;
+                    _ = sleep_until(deadline) => {
+                        // SQLx can finish a COMMIT after its future is dropped. Keep waiting once
+                        // the writer has chosen to commit, so the caller gets the definitive reply.
+                        if ADMISSION.with(|admission| admission.committing.get()) {
+                            Some(work.await)
+                        } else {
+                            None
+                        }
+                    }
+                    result = &mut work => ADMISSION.with(|admission| {
+                        (admission.committing.get() || Instant::now() < deadline).then_some(result)
+                    }),
+                }
+            },
+        )
+        .await
+}
+
+/// Authorize the durable write while holding SQLite's writer. All admission rows
+/// are staged in this transaction, so dropping it before COMMIT rolls them back.
+pub(crate) async fn commit(tx: laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    let expired = ADMISSION
+        .try_with(|admission| {
+            if Instant::now() >= admission.deadline {
+                return true;
+            }
+            admission.committing.set(true);
+            false
+        })
+        .unwrap_or(false); // The same handlers can also run without the private RPC.
+    if expired {
+        return Err(laravel::abort_with(503, "operation.admission_unavailable"));
+    }
+    tx.commit().await
+}
+
 enum WorkerError {
     Unreachable,
     Unconfirmed,
@@ -147,22 +264,26 @@ async fn request_worker(request: &Request) -> Result<reqwest::Response, WorkerEr
     let socket = std::env::var_os("ORBIT_RUST_ENGINE_SOCKET")
         .filter(|p| !p.is_empty())
         .ok_or(WorkerError::Unreachable)?;
-    let client = reqwest::Client::builder()
+    let budget = request.operation.budget();
+    let now = crate::engine::now_ms();
+    let deadline = now + budget.as_millis() as i64;
+    let deadline = laravel::context::get_hidden::<i64>(DEADLINE_HEADER)
+        .map_or(deadline, |relay| relay.min(deadline));
+    let timeout = if request.operation.read_only() {
+        budget
+    } else {
+        Duration::from_millis(deadline.saturating_sub(now).max(0) as u64) + Duration::from_secs(30)
+    };
+    reqwest::Client::builder()
         .unix_socket(std::path::PathBuf::from(socket))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(match &request.operation {
-            Operation::AnalyticsDisable { .. } => Duration::from_secs(12),
-            Operation::ProjectMergeEvidence { .. } => Duration::from_secs(120),
-            Operation::ConnAliasCreate { deadline, .. }
-            | Operation::ConnAliasDestroy { deadline, .. }
-            | Operation::ConnEnvironmentRenew { deadline, .. } => deadline.remaining(),
-            _ => Duration::from_secs(8),
-        })
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(timeout)
         .build()
-        .map_err(|_| WorkerError::Unreachable)?;
-    client
+        .map_err(|_| WorkerError::Unreachable)?
         .post(format!("http://127.0.0.1{PATH}"))
+        .header(DEADLINE_HEADER, deadline)
         .json(request)
         .send()
         .await
@@ -255,6 +376,9 @@ pub(crate) async fn send(request: &Request) -> Option<Answer> {
         }
     };
     let status = response.status();
+    if status == StatusCode::REQUEST_TIMEOUT {
+        return None;
+    }
     match response.json().await {
         Ok(body) => Some((status, body, None)),
         Err(_) => {
@@ -264,7 +388,10 @@ pub(crate) async fn send(request: &Request) -> Option<Answer> {
     }
 }
 
-pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Response {
+pub(crate) async fn admit(
+    headers: HeaderMap,
+    request: Result<Json<Request>, JsonRejection>,
+) -> Response {
     let Ok(Json(request)) = request else {
         let request_id = uuid::Uuid::new_v4().to_string();
         let (status, body, _) = invalid();
@@ -282,7 +409,16 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                 && value.fingerprint.bytes().all(|c| c.is_ascii_hexdigit())
         });
     let conn = matches!(&request.operation, Operation::Conn { .. });
-    let result = if valid {
+    let budget = request.operation.budget();
+    let budget = relay_deadline(&headers).map_or(budget, |deadline| {
+        budget.min(Duration::from_millis(
+            deadline
+                .saturating_sub(crate::engine::now_ms())
+                .try_into()
+                .unwrap_or(0),
+        ))
+    });
+    let work = async {
         match request.operation {
             Operation::AnalyticsUpdate { version } if analytics_http::valid_version(&version) => {
                 analytics_update::admit(&version, &request.request_id, request.replay).await
@@ -371,12 +507,9 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
             }
             Operation::Conn { input } => conn::apply(request.caller, request.replay, input).await,
             Operation::ConnAliasCreate {
-                project_id,
-                body,
-                deadline,
+                project_id, body, ..
             } => {
                 crate::families::conn_tasks::conn::public::create_alias::commit(
-                    deadline,
                     &request.request_id,
                     request.caller,
                     request.replay,
@@ -386,12 +519,11 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                 .await
             }
             Operation::ConnAliasDestroy {
-                deadline,
                 instance_id,
                 acknowledge_unsaved,
+                ..
             } => {
                 crate::families::conn_tasks::conn::public::destroy_alias::commit(
-                    deadline,
                     &request.request_id,
                     request.caller,
                     request.replay,
@@ -400,12 +532,8 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                 )
                 .await
             }
-            Operation::ConnEnvironmentRenew {
-                environment_id,
-                deadline,
-            } => {
+            Operation::ConnEnvironmentRenew { environment_id, .. } => {
                 crate::families::conn_tasks::conn::public::renew::commit(
-                    deadline,
                     &request.request_id,
                     request.caller,
                     request.replay,
@@ -415,14 +543,13 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
             }
             Operation::ConnGatewaySessionsRevoke {
                 environment,
-                deadline,
                 deferred,
+                ..
             } => {
                 if environment <= 0 || request.replay.is_some() {
                     Ok(invalid())
                 } else {
                     crate::families::conn_tasks::access_revoke::admit_cleanup(
-                        deadline,
                         &request.request_id,
                         request.caller,
                         environment,
@@ -510,8 +637,13 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                 Some("operation.admission_unavailable"),
                 Some(&err),
             );
-            unavailable()
+            unavailable(StatusCode::SERVICE_UNAVAILABLE)
         })
+    };
+    let result = if valid {
+        within_budget(budget, work)
+            .await
+            .unwrap_or_else(|| unavailable(StatusCode::REQUEST_TIMEOUT))
     } else {
         invalid()
     };
@@ -534,9 +666,9 @@ fn invalid() -> Answer {
     )
 }
 
-fn unavailable() -> Answer {
+fn unavailable(status: StatusCode) -> Answer {
     activity_http::error(
-        StatusCode::SERVICE_UNAVAILABLE,
+        status,
         "operation.admission_unavailable",
         "The Gateway could not reach the handler for this family.",
         json!({}),
@@ -632,10 +764,71 @@ mod tests {
                 json!({"kind":"caddy_contributions","node":node})
             );
             assert_eq!(
-                admit(Ok(Json(request))).await.status(),
+                admit(HeaderMap::new(), Ok(Json(request))).await.status(),
                 StatusCode::BAD_REQUEST
             );
         }
+    }
+
+    #[tokio::test]
+    async fn deadline_rolls_back_staged_rows_and_waits_for_an_authorized_commit() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let uri = format!("sqlite://{}", file.path().display());
+        let app = laravel::Application::configure()
+            .with_config(move |config, _| {
+                config.database.add_connection(
+                    "gateway",
+                    laravel::config::database::ConnectionConfig::new(uri),
+                );
+            })
+            .create();
+        app.scope(async || {
+            let db = activity_http::gateway_db().unwrap();
+            db.query("create table intents(id integer)")
+                .statement()
+                .await
+                .unwrap();
+
+            let mut tx = db.begin().await.unwrap();
+            tx.query("insert into intents values (1)")
+                .statement()
+                .await
+                .unwrap();
+            let expired = Admission {
+                deadline: Instant::now(),
+                committing: Cell::new(false),
+            };
+            assert!(ADMISSION.scope(expired, commit(tx)).await.is_err());
+            assert_eq!(
+                db.query("select count(*) from intents")
+                    .scalar::<i64>()
+                    .await
+                    .unwrap(),
+                Some(0)
+            );
+
+            let mut tx = db.begin().await.unwrap();
+            tx.query("insert into intents values (1)")
+                .statement()
+                .await
+                .unwrap();
+            let result = within_budget(Duration::from_millis(100), async {
+                commit(tx).await.unwrap();
+                let deadline = ADMISSION.with(|admission| admission.deadline);
+                sleep_until(deadline + Duration::from_millis(10)).await;
+                "accepted"
+            })
+            .await;
+            assert_eq!(result, Some("accepted"));
+            assert_eq!(
+                db.query("select count(*) from intents")
+                    .scalar::<i64>()
+                    .await
+                    .unwrap(),
+                Some(1)
+            );
+        })
+        .await;
     }
 
     #[test]

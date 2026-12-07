@@ -591,7 +591,7 @@ pub(crate) async fn commit(
     firewall_notices::worker_activity(&mut tx, activity, false).await?;
     firewall_notices::operation(&mut tx, operation, true, true).await?;
     let data = firewall::operation_data(&mut tx, operation, false).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     drop(_writer);
     if engine::publish_start(operation).await.is_err() {
         tracing::error!(

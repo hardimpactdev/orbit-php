@@ -743,6 +743,11 @@ fn main() -> ExitCode {
             }
             Ok::<(), laravel::Error>(())
         })
+        .with_middleware(move |middleware, _| {
+            if managed_gateway {
+                middleware.append(credential_admission::RelayDeadline);
+            }
+        })
         .with_routing(move |routing, _| {
             if worker {
                 routing.routes(|route| {

@@ -716,7 +716,7 @@ pub(crate) async fn admit(
     // The Operation's status also goes out on private-orbit, as PHP's broadcaster sends analytics.update.
     crate::firewall_notices::operation(&mut tx, id, true, true).await?;
     let response = public_http::operation_receipt(&mut tx, id, request_id).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     drop(writer);
     if engine::publish_start(id).await.is_err() {
         tracing::warn!(operation = id, "Analytics update start remains pending");

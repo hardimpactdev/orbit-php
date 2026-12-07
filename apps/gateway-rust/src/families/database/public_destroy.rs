@@ -180,7 +180,7 @@ pub(crate) async fn commit(
             .bind(target.id)
             .statement()
             .await?;
-        tx.commit().await?;
+        crate::credential_admission::commit(tx).await?;
         return Ok((
             StatusCode::OK,
             json!({"data":data,"meta":{"request_id":id}}),
@@ -189,7 +189,7 @@ pub(crate) async fn commit(
     };
     match admit_managed(&mut tx, id, replay.as_ref(), &target, server).await? {
         Ok((data, operation)) => {
-            tx.commit().await?;
+            crate::credential_admission::commit(tx).await?;
             destroy::worker::publish(operation).await;
             Ok(accepted(data, id))
         }
