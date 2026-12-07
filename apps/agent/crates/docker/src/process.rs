@@ -415,8 +415,10 @@ pub fn container_process_create(input: &Value, env: &[String]) -> Result<Value, 
         Some(found)
             if found.id == id && found.status == "running" && carries(&found, &input.labels) =>
         {
-            Ok(json!({"id": found.id, "started_at": found.started_at}))
+            Ok(json!({"id": found.id, "started_at": found.started_at, "status": found.status}))
         }
+        Some(found) if found.id == id && carries(&found, &input.labels) =>
+            Err(Failure::new("docker.readback_mismatch", input.name).with_runtime_state(found.status)),
         _ => Err(Failure::new("docker.readback_mismatch", input.name)),
     }
 }
@@ -630,9 +632,9 @@ pub fn container_process_replace(input: &Value, env: &[String]) -> Result<Value,
     if (running && found.status != "running")
         || (!running && !matches!(found.status.as_str(), "created" | "exited"))
     {
-        return Err(Failure::new("docker.readback_mismatch", input.name));
+        return Err(Failure::new("docker.readback_mismatch", input.name).with_runtime_state(found.status));
     }
-    Ok(json!({"id": found.id, "started_at": found.started_at}))
+    Ok(json!({"id": found.id, "started_at": found.started_at, "status": found.status}))
 }
 
 fn replacement_matches(inspect: &Value, body: &Value, id: &str, image_id: &str) -> bool {

@@ -435,7 +435,8 @@ mod tests {
                 Some(&json!({})),
                 Outcome::Failed {
                     code: RUN_INTERRUPTED.into(),
-                    detail: None
+                    detail: None,
+                    runtime_state: None,
                 }
             )),
             (

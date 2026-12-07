@@ -491,6 +491,7 @@ fn fenced_failure(code: &str, detail: &str) -> Outcome {
     Outcome::Failed {
         code: code.to_owned(),
         detail: diagnostic,
+        runtime_state: None,
     }
 }
 
@@ -847,7 +848,7 @@ fn host<T>(
     primitive(&system, order.input()).map_or_else(
         |failure| {
             log(&format!("{} {} failed: {} {}", order.action(), order.operation(), failure.code, failure.detail));
-            Outcome::failed(failure.code)
+            Outcome::failed_with_state(failure.code, failure.runtime_state)
         },
         answer,
     )
@@ -1008,7 +1009,7 @@ fn unit_restart(order: &VerifiedOrder, note: &dyn Fn(&serde_json::Value) -> Resu
     orbit_executor_host::unit_restart(&system, order.input(), attempt, note).map_or_else(
         |failure| {
             log(&format!("{} {} failed: {} {}", order.action(), order.operation(), failure.code, failure.detail));
-            Outcome::failed(failure.code)
+            Outcome::failed_with_state(failure.code, failure.runtime_state)
         },
         output,
     )
@@ -1051,7 +1052,7 @@ fn transient_paths() -> (String, String) {
 /// A docker primitive's failure: its code goes to the Gateway, its detail only to the log.
 fn docker_failed(order: &VerifiedOrder, failure: &orbit_executor_docker::Failure) -> Outcome {
     log(&format!("{} {} failed: {} {}", order.action(), order.operation(), failure.code, failure.detail));
-    Outcome::failed(failure.code)
+    Outcome::failed_with_state(failure.code, failure.runtime_state.clone())
 }
 
 /// A read of the incus family, `incus.acl.read`, `incus.instance.read`, `incus.pool.read`, `incus.profile.read`, `incus.project.read`, `incus.volume.list` or `incus.volume.read`: what it read as JSON in the receipt's output,

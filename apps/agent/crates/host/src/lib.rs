@@ -306,11 +306,18 @@ pub struct Failure {
     pub code: &'static str,
     /// What the executor logs. Never sent to the Gateway: it can name paths, never content.
     pub detail: String,
+    /// The public runtime state read by the primitive, if available.
+    pub runtime_state: Option<String>,
 }
 
 impl Failure {
     pub(crate) fn new(code: &'static str, detail: impl Into<String>) -> Self {
-        Self { code, detail: detail.into() }
+        Self { code, detail: detail.into(), runtime_state: None }
+    }
+
+    pub(crate) fn with_runtime_state(mut self, state: Option<&str>) -> Self {
+        self.runtime_state = state.map(str::to_owned);
+        self
     }
 }
 

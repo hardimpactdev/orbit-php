@@ -18,6 +18,7 @@ use App\Models\Operation;
 use App\Models\OperationEngineStep;
 use App\Models\Process;
 use App\Support\ValidatedData;
+use Illuminate\Support\Arr;
 use LogicException;
 use SensitiveParameter;
 use SodiumException;
@@ -424,8 +425,9 @@ final readonly class RustProcessLifecycle
         $failed = $status === 'failed';
         $timedOut = ($outcome['timed_out'] ?? false) === true;
         $failedStep = $failed && ! $timedOut ? ValidatedData::string($outcome['failed_step']) : null;
+        $result = ['result' => Arr::only($outcome, ['state'])];
         if (in_array($operation->kind, self::ControlKinds, true)) {
-            return self::controlOutcome($operation, $engine, $status, $timedOut, $failedStep);
+            return self::controlOutcome($operation, $engine, $status, $timedOut, $failedStep) + $result;
         }
         // A unit file or container that is not this Process's own: the publish or the create refused to replace it.
         $code = $failedStep === null ? null : OperationEngineStep::query()->where('operation_id', $operation->id)->where('name', $failedStep)->value('error_code');
@@ -442,6 +444,7 @@ final readonly class RustProcessLifecycle
             ...(new EngineRun($operation->id, [], ValidatedData::integer($engine['started_ms']), ValidatedData::integer($engine['finished_ms'])))->times(),
             'status' => $status,
             'error_code' => $timedOut ? 'operation.timed_out' : ($foreign ?? ($failed ? 'operation.native_failed' : null)),
+            ...$result,
             ...($failed && ! $timedOut ? ['failure' => [
                 'failed_step' => self::stepName(ValidatedData::string($outcome['failed_step']), $operation->kind),
                 'stderr_recorded' => false,

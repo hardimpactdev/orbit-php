@@ -339,13 +339,14 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
     }
     if let Some(active) = active.filter(|active| before.active != *active) {
         // Blocking: systemctl answers once the job has finished, and fails when it failed.
-        systemctl(&[if active == "active" { "start" } else { "stop" }], "unit.apply_failed")?;
+        systemctl(&[if active == "active" { "start" } else { "stop" }], "unit.apply_failed")
+            .map_err(|error| commands.with_process_readback(error))?;
         changes += 1;
     }
     if input.final_stop == Some(true) {
         // A plain stop after the converge, every time, so a unit that came back stops again. It waits for its job, as the
         // converge's stop does, and counts no change.
-        systemctl(&["stop"], "unit.stop_failed")?;
+        systemctl(&["stop"], "unit.stop_failed").map_err(|error| commands.with_process_readback(error))?;
     }
     let after = shown(&systemctl, input, at, "unit.read_failed")?;
     // With no `state`, the activity check below does not run. A requested reset must leave the failed state.
@@ -356,7 +357,7 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
         return Err(Failure::new(
             "unit.state_mismatch",
             format!("{}: LoadState={} ActiveState={} SubState={} UnitFileState={}", input.unit, after.load, after.active, after.sub, after.file),
-        ));
+        ).with_runtime_state(Some(&after.active)));
     }
     Ok(Ensured { changes, report: reported(input, changes, &after) })
 }
@@ -447,6 +448,16 @@ struct UnitCommands<'a, S> {
 }
 
 impl<S: System> UnitCommands<'_, S> {
+    fn with_process_readback(&self, error: Failure) -> Failure {
+        if self.at.is_some() || !self.input.unit.ends_with(".service") {
+            return error;
+        }
+        let answer = self.systemctl(&["show", "--property=ActiveState"], "unit.read_failed").ok();
+        error.with_runtime_state(answer.as_deref().and_then(|output| {
+            output.lines().find_map(|line| line.strip_prefix("ActiveState="))
+        }))
+    }
+
     fn run(&self, argv: &[String], code: &'static str) -> Result<crate::Exit, Failure> {
         let limit = Duration::from_millis(self.input.budget_ms);
         match self.at {
@@ -521,7 +532,7 @@ fn try_restart(system: &impl System, input: &Input, invocation: &str, at: Option
         }
         check_identity(input, &|args| systemctl(args, "unit.apply_failed").map_err(|error| error.detail))
             .map_err(|detail| Failure::new("unit.apply_failed", detail))?;
-        systemctl(&["try-restart"], "unit.apply_failed")?;
+        systemctl(&["try-restart"], "unit.apply_failed").map_err(|error| commands.with_process_readback(error))?;
         changes += 1;
     }
     let after = read("unit.read_failed")?;
@@ -533,7 +544,7 @@ fn try_restart(system: &impl System, input: &Input, invocation: &str, at: Option
         return Err(Failure::new(
             "unit.state_mismatch",
             format!("{}: LoadState={} ActiveState={} InvocationID={}", input.unit, after.load, after.active, after.invocation),
-        ));
+        ).with_runtime_state(Some(&after.active)));
     }
     Ok(Ensured { changes, report: None })
 }

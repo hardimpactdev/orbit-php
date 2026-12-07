@@ -1170,6 +1170,7 @@ mod tests {
                 Outcome::Failed {
                     code: "instance.power_discard_failed".to_owned(),
                     detail: Some("The legacy helper did not answer discarded.".to_owned()),
+                    runtime_state: None,
                 }
             }
         }

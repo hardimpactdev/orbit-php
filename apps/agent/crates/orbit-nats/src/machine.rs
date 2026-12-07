@@ -83,6 +83,9 @@ pub enum Outcome {
         /// Bounded public diagnostics for actions that provide them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// The last public runtime state read by the action, when available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runtime_state: Option<String>,
     },
     /// A desired-state primitive converged its resource and checked it (ADR 0271). A journal holding this outcome
     /// needs an executor that knows it: roll back only to a release that has the firewall family.
@@ -101,9 +104,15 @@ pub enum Outcome {
 impl Outcome {
     /// A failure with no public diagnostic.
     pub fn failed(code: impl Into<String>) -> Self {
+        Self::failed_with_state(code, None)
+    }
+
+    /// A failure with an optional runtime readback.
+    pub fn failed_with_state(code: impl Into<String>, runtime_state: Option<String>) -> Self {
         Self::Failed {
             code: code.into(),
             detail: None,
+            runtime_state,
         }
     }
 }
