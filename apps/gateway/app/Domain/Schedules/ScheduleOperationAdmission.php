@@ -99,14 +99,14 @@ final readonly class ScheduleOperationAdmission
     }
 
     /** @return array<string, mixed> */
-    public function inputFor(Schedule $schedule, string $verb, bool $cascade = false, ?Node $caller = null, bool $created = false): array
+    public function inputFor(Schedule $schedule, string $verb, bool $cascade = false, ?Node $caller = null, bool $created = false, bool $clone = false): array
     {
         if ($schedule->trigger === ScheduleTrigger::Container && ! $cascade) {
             throw new ResourceOperationException('schedule.target_unsupported',
                 'Container Schedule mutations are not available yet; list, show and logs remain available.', 409);
         }
         $target = match ($verb) {
-            'create' => $this->targets->forInstallation($schedule),
+            'create' => $this->targets->forInstallation($schedule, $clone),
             'destroy' => $this->targets->forRemoval($schedule),
             // A run reads the account on the Node itself (task-command-run); only Node timer units need it here.
             'run' => $this->targets->placementOf($schedule),

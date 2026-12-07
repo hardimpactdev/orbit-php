@@ -1,5 +1,7 @@
 //! Receipt graph for a fresh production checkout and its private preview.
 
+mod members;
+
 use orbit_executor_core::action::Action;
 use serde_json::{Value, json};
 
@@ -10,6 +12,7 @@ use crate::{
 
 pub(crate) const KIND: &str = "instance.clone";
 pub(crate) const PLAN: &str = "instance.clone.r1";
+const MEMBERS_PLAN: &str = "instance.clone.r2";
 
 const CANDIDATE_ACCOUNT: &str = "clone-candidate-account";
 const CANDIDATE: &str = "clone-candidate";
@@ -195,8 +198,10 @@ pub(crate) fn build(input: &Value) -> laravel::Result<Vec<Step>> {
     );
     append(&mut steps, destination, "clone-env-read", Action::FileRead);
     local(&mut steps, "clone-env-check", "clone.environment.check");
+    members::build(input, destination, &mut steps)?;
+    let before = previous(&steps);
     for step in publication.iter_mut().filter(|step| step.after.is_empty()) {
-        step.after.push("clone-env-check".into());
+        step.after.clone_from(&before);
     }
     if !publication.is_empty() {
         steps.append(&mut publication);
@@ -262,6 +267,9 @@ pub(crate) fn order(
     step: &Step,
     outputs: &Outputs,
 ) -> laravel::Result<Option<Value>> {
+    if step.name.starts_with("member-") {
+        return members::order(input, step, outputs);
+    }
     let candidate = &input["candidate"];
     let direct = &input["direct_provisioning"];
     let settings = &input["rust_clone"];
@@ -373,6 +381,9 @@ pub(crate) async fn local_step(
     step: &Step,
     outputs: &Outputs,
 ) -> laravel::Result<Option<String>> {
+    if step.name.starts_with("member-") {
+        return members::check(input, step, outputs);
+    }
     let held = observation(outputs, CANDIDATE)?;
     let settings = &input["rust_clone"];
     let direct = &input["direct_provisioning"];
@@ -487,6 +498,7 @@ pub(crate) async fn plan(
                 .is_some_and(|items| items.iter().any(|item| item == value))
         };
         let features: &[&str] = match step.name.as_str() {
+            name if name.starts_with("member-") => members::features(step),
             CANDIDATE => &[
                 "git.worktree.counts_only",
                 "git.worktree.renames",
@@ -527,7 +539,12 @@ pub(crate) async fn plan(
         .map(|step| {
             let mode = match step.action.parse::<Action>() {
                 _ if step.node_id == 0 => "local",
-                Ok(Action::AccountRead | Action::FileRead | Action::GitWorktreeRead) => "read",
+                Ok(
+                    Action::AccountRead
+                    | Action::FileRead
+                    | Action::GitWorktreeRead
+                    | Action::SystemdUnitRead,
+                ) => "read",
                 Ok(
                     Action::GitFetch
                     | Action::GitCheckout
@@ -578,6 +595,8 @@ pub(in crate::families) async fn execute(
                     "instance.clone_environment_link_conflict",
                     "instance.clone_environment_check_failed",
                     "instance.clone_account_conflict",
+                    members::CONFLICT,
+                    members::STATE_MISMATCH,
                     "app-dev.source_metadata_unsafe",
                 ]
                 .into_iter()
@@ -606,6 +625,16 @@ pub(in crate::families) async fn execute(
                         },
                         |stdout| Receipt::Done(stdout.into()),
                     ),
+                Ok(Some(line))
+                    if step.name.starts_with("member-") && line["status"] == "failed" =>
+                {
+                    Receipt::Failed {
+                        code: members::read_failure(
+                            &step.name,
+                            line["code"].as_str().unwrap_or("engine.receipt_invalid"),
+                        ),
+                    }
+                }
                 _ if step
                     .first_sent_ms
                     .is_some_and(|first| first + step.budget_ms <= engine::now_ms()) =>
@@ -745,6 +774,7 @@ fn adopt_check(account: &Value, marker: &Value, direct: &Value) -> laravel::Resu
 
 crate::families::engine_handler!(HANDLER);
 crate::families::local_plan!(PLAN);
+crate::families::local_plan!(MEMBERS_PLAN);
 
 #[cfg(test)]
 mod tests {
