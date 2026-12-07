@@ -40,12 +40,22 @@ final class UpdateInstanceCommand extends GatewayCommand
 
         if ($sharedPathsProvided) {
             try {
-                $sharedPaths = is_string($rawPaths) ? json_decode($rawPaths, flags: JSON_THROW_ON_ERROR) : false;
+                $decoded = is_string($rawPaths) ? json_decode($rawPaths, flags: JSON_THROW_ON_ERROR) : false;
             } catch (JsonException) {
-                $sharedPaths = false;
+                $decoded = false;
             }
-            if ($sharedPaths !== null && (! is_array($sharedPaths) || ! array_is_list($sharedPaths) || ! array_all($sharedPaths, static fn (mixed $path): bool => is_string($path)))) {
-                return $this->renderGatewayFailure('instance.shared_paths_invalid', 'Shared paths must be a JSON list of directory paths or null.');
+            if ($decoded !== null) {
+                if (! is_array($decoded) || ! array_is_list($decoded)) {
+                    return $this->renderGatewayFailure('instance.shared_paths_invalid', 'Shared paths must be a JSON list of directory paths or null.');
+                }
+
+                $sharedPaths = [];
+                foreach ($decoded as $path) {
+                    if (! is_string($path)) {
+                        return $this->renderGatewayFailure('instance.shared_paths_invalid', 'Shared paths must be a JSON list of directory paths or null.');
+                    }
+                    $sharedPaths[] = $path;
+                }
             }
         }
 
