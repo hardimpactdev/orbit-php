@@ -121,7 +121,7 @@ The groups `detect_plant group` plants stand for groups an earlier run or a pers
 
 ## Database user creation proof
 
-Run `python3 swamp/proof/runner/runner.py job database:user:create`. The 18 cases check HTTP and MCP replies, Rust-owned Operations, signed actions, SQL grants and login, Gateway records, and Reverb events. Product APIs provision the managed connections and servers. Labelled case inputs exercise a foreign role, a failed login, WAL settings, outstanding server locks and a missing executor recipient.
+Run `python3 swamp/proof/runner/runner.py job database:user:create`. The 20 cases check HTTP and MCP replies, Rust-owned Operations, signed actions, SQL grants and login, Gateway records, and Reverb events. Product APIs provision the managed connections and servers. Labelled case inputs exercise foreign PostgreSQL roles and MySQL accounts, failed rotation and grant restoration in both drivers, a tagged replication retry, WAL settings, outstanding server locks and a missing executor recipient.
 
 ## Outer machine and nested Nodes
 

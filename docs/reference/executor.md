@@ -1354,7 +1354,7 @@ The login read first offers a wrong password and requires the server to refuse i
 | `database.role.read` | The scoped role request | Administrative `password` | The server identity and role state (`absent` or `own`). A foreign role returns `database.name_conflict`. |
 | `database.role.ensure` | The `server` identity from the read and a `private_secret` content reference | Administrative `password`, user `credential` and PostgreSQL SCRAM `verifier` | The server identity, username, attempt and successful TCP login and grant checks. |
 
-`database.role.ensure_attempt` advertises the attempt-tagged write. The content reference points to a credential box sealed to the Node and signed order. The executor fetches it into memory. For rotation it keeps the previous verifier in memory until the new credential passes or the old verifier is restored.
+`database.role.ensure_attempt` advertises the attempt-tagged write. `database.role.ensure_restore_grants` advertises restoration of recorded grants on a failed rotation. The content reference points to a credential box sealed to the Node and signed order. The executor fetches it into memory. For rotation it keeps the previous verifier in memory until the new credential passes or the old verifier is restored.
 
 ##### Managed database removal
 

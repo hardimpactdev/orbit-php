@@ -200,11 +200,11 @@ cases:
   act:
   - database_user_case_facts: {connection: proof-dbuc-rotate, username: proof_rotate, mode: arm-login-fault}
   - database_user_case_api: {connection: proof-dbuc-rotate, username: proof_rotate, http: 202, status: failed, code: database.user_login_failed,
-      key: dbuc-rotate-fail, credential: rejected, save: failed}
+      key: dbuc-rotate-fail, credential: rejected, read_only: true, save: failed}
   - database_user_case_facts: {connection: proof-dbuc-rotate, username: proof_rotate, mode: clear-rotation-fault, roles: 1, user: true,
       same_user: '${recorded_user}'}
   - database_user_case_facts: {connection: proof-dbuc-rotate, username: proof_rotate, mode: verify-login, roles: 1, user: true,
-      credential: first, old: rejected}
+      credential: first, old: rejected, read_only: false}
   - database_user_case_api: {connection: proof-dbuc-rotate, username: proof_rotate, http: 202, read_only: true, status: succeeded,
       key: dbuc-rotate, save: op}
   expect:
@@ -238,6 +238,77 @@ cases:
         - {path: channel, equals: private-orbit}
         - {path: data.id, equals: '${failed}'}
         - {path: data.data.status, equals: failed}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${failed_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${failed_request}'}
+  timeout: 380
+- id: mysql-rotation-restore
+  batch: fresh-fleet
+  covers: []
+  summary: A labelled client-certificate requirement rejects the rotation login after MySQL applies the new credential and writer grants.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-mysql-rollback, server: proof-mysql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-mysql-rollback, username: proof_mysql_rollback, http: 202, read_only: true,
+      credential: first, status: succeeded, key: dbuc-mysql-rollback-create, save: first}
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-mysql-rollback, username: proof_mysql_rollback, roles: 1,
+      user: true, credential: first, operation: '${first}', read_only: true, save_user: recorded_user}
+  - database_user_case_facts: {mode: arm-mysql-login-fault, connection: proof-dbuc-mysql-rollback, username: proof_mysql_rollback}
+  - database_user_case_api: {connection: proof-dbuc-mysql-rollback, username: proof_mysql_rollback, http: 202, status: failed,
+      code: database.user_login_failed, credential: rejected, key: dbuc-mysql-rollback-fail, save: failed}
+  - database_user_case_facts: {mode: clear-mysql-login-fault, connection: proof-dbuc-mysql-rollback, username: proof_mysql_rollback}
+  expect:
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-mysql-rollback, username: proof_mysql_rollback, roles: 1,
+      user: true, credential: first, old: rejected, operation: '${failed}', read_only: true, same_user: '${recorded_user}'}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${first}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${first}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${first}'}
+        - {path: data.id, equals: '${first}'}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${first_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${first_request}'}
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${failed}'}
+        - {path: data.id, equals: '${failed}'}
       - event: activity.created
         where:
         - {path: data.data.command, equals: 'database:user:create'}
@@ -312,7 +383,7 @@ cases:
 - id: replication
   batch: fresh-fleet
   covers: []
-  summary: A dedicated PostgreSQL server runs with real logical WAL.
+  summary: Retry a tagged PostgreSQL replication role after a failed first login, then restore replication on the recorded user.
   setup:
   - api:
       method: POST
@@ -333,13 +404,64 @@ cases:
         - {path: status, equals: succeeded}
   - events_listen: {operation_kind: database_user.create}
   act:
-  - database_user_case_api: {connection: proof-dbuc-replication, username: proof_replicator, http: 202, replication: true, status: succeeded,
-      key: dbuc-replication, save: op}
+  - database_user_case_facts: {mode: arm-login-fault, connection: proof-dbuc-replication, username: proof_replicator}
+  - database_user_case_api: {connection: proof-dbuc-replication, username: proof_replicator, http: 202, replication: true,
+      status: failed, code: database.user_login_failed, key: dbuc-replication-failed, save: failed}
+  - database_user_case_facts: {mode: check-login-fault, connection: proof-dbuc-replication, username: proof_replicator,
+      roles: 1, user: false, replication: true, operation: '${failed}', tag: true, save_attempt: attempt}
+  - database_user_case_api: {connection: proof-dbuc-replication, username: proof_replicator, http: 202, read_only: true,
+      status: succeeded, key: dbuc-replication-retry, save: retry}
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-replication, username: proof_replicator,
+      roles: 1, user: true, read_only: true, replication: false, operation: '${retry}', tag: true, same_attempt: '${attempt}'}
+  - database_user_case_api: {connection: proof-dbuc-replication, username: proof_replicator, http: 202, replication: true,
+      status: succeeded, key: dbuc-replication, save: op}
   expect:
   - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-replication, username: proof_replicator, roles: 1, user: true,
-      operation: '${op}', read_only: true, replication: true, tag: true}
+      operation: '${op}', read_only: true, replication: true}
   - events:
       has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${failed}'}
+        - {path: data.id, equals: '${failed}'}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${failed_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${failed_request}'}
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${retry}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${retry}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${retry}'}
+        - {path: data.id, equals: '${retry}'}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${retry_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${retry_request}'}
       - event: operation.created
         where:
         - {path: channel, equals: private-orbit}
@@ -349,6 +471,10 @@ cases:
         - {path: channel, equals: private-orbit}
         - {path: data.id, equals: '${op}'}
         - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
       - event: activity.created
         where:
         - {path: data.data.command, equals: 'database:user:create'}
@@ -357,7 +483,7 @@ cases:
         where:
         - {path: data.data.command, equals: 'database:user:create'}
         - {path: data.data.request_id, equals: '${op_request}'}
-  timeout: 260
+  timeout: 570
 - id: wal-not-logical
   batch: fresh-fleet
   covers: []
@@ -506,6 +632,40 @@ cases:
       request: none}
   expect:
   - database_user_case_facts: {connection: proof-dbuc-foreign, username: proof_foreign_login, mode: verify-foreign, roles: 1, user: false}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: foreign-mysql-account
+  batch: fresh-fleet
+  covers: []
+  summary: Refuse a labelled outside MySQL account with the same password and a separate name bound to another host.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-mysql-foreign, server: proof-mysql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_facts: {mode: plant-foreign, connection: proof-dbuc-mysql-foreign, username: proof_mysql_foreign}
+  - database_user_case_facts: {mode: plant-foreign, connection: proof-dbuc-mysql-foreign, username: proof_mysql_local,
+      account_host: localhost}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-mysql-foreign, username: proof_mysql_foreign, http: 409,
+      code: database.name_conflict, request: none}
+  - database_user_case_api: {connection: proof-dbuc-mysql-foreign, username: proof_mysql_local, http: 409,
+      code: database.name_conflict, request: none}
+  expect:
+  - database_user_case_facts: {mode: verify-foreign, connection: proof-dbuc-mysql-foreign, username: proof_mysql_foreign,
+      roles: 1, user: false}
+  - database_user_case_facts: {mode: verify-foreign, connection: proof-dbuc-mysql-foreign, username: proof_mysql_local,
+      account_host: localhost, roles: 1, user: false}
   - events:
       has: []
       none:
