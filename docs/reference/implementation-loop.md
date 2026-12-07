@@ -67,6 +67,8 @@ Local `bin/ci-units run` timing files (`ci-unit-times.json`) are ignored by Git 
 
 The Docs job removes `GITHUB_TOKEN`, `GH_TOKEN` and `COMPOSER_AUTH` before the impact gate and the Pest suite. The suite runs Composer with a fresh configuration directory.
 
+The docs build renders the [Verification cases tables](/reference/verification-cases#steps) from `docs/proof-tables/<family>-<operation>.json`. Strict Docs lint checks that the generated page matches those files. The impact gate counts a change to an operation file as an update to the reference. The docs site workflow publishes the rendered page at the existing reference path.
+
 ### Full suites gate merges
 
 Pull requests run fast unit/static/control checks and selected proofs. The `merge_group` run adds the selected Swamp fixture shards. Every changed PHP project runs its full Pest suite in CI; Test Impact Analysis (`--tia`, `--locally`, `PEST_TIA`) is disabled.

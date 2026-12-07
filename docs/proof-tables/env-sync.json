@@ -1,0 +1,7 @@
+{
+  "env-steps": [
+    [3, "| `release_env_plant` | `setup` | Plant a labelled case input: an operator's hand edit of the serving release's `.env`, which no product path makes. It appends one `KEY=value` `line` inside the container that `production_release` bound as `release`, as its `orbit` account. |"],
+    [4, "| `release_env_facts` | `expect` | Read the serving release's `.env` inside the container that `production_release` bound as `release`, never a value: its owner and mode, its SHA-256, and its key names, sorted and as `has.<KEY>`. |"],
+    [5, "| `env_values` | `expect` | Read what the Gateway stores for `instance` after an import (`env-import-facts.php` `values`): its key names, and the SHA-256 of each value. No value leaves the nested Gateway. `expect` checks the answer. |"]
+  ]
+}

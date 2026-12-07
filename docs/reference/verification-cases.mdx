@@ -201,65 +201,25 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `analytics_disable_access` | `act` | Grant and revoke access through the API. A peer can detach the Instance while granted and cannot replay after revocation. |
-| `analytics_disable_facts` | `setup`, `expect` | Read the tracking host and leaf on serving Nodes, VPN records and catalog format, stored ownership and provider site. |
-| `analytics_disable_input` | `setup` | Use product enable and converge for published artifacts, including the canonical DNS catalog from role convergence. Label bindings from older runs, failed publications, previous placements and foreign files as inputs. |
-| `analytics_disable_receipt` | `act` | Hold the Caddy write until dispatch. Pause engine receipt delivery and the engine, release the write, drop only its applied receipt, then resume both. The busy and drift cases use the same write boundary. |
-| `analytics_fixture` | `setup` | The analytics role on the Node `on` through product APIs, as an operator assigns it ([analytics](/reference/analytics)): the `database` role, the `plausible-db` owner connection on proof-pgsql, a ClickHouse Process and then the analytics role. Runs alone. |
-| `plausible_facts` | `setup`, `expect` | Read what the analytics Node `on` runs (`docker inspect` and one GET of the health URL): the `plausible` container, a parked `-previous` one, leftover one-shot containers and the health status. `save` binds paths; `expect` checks them. No environment value is read. |
-| `plausible_fault` | `setup`, `act`, `expect` | Labelled case inputs on the analytics Node `on` (`do`): `park_main` (an interrupted earlier update), `stop_clickhouse` and `start_clickhouse` (health fails while the container runs), and `plant_migrate`. Runs alone. |
+<!-- proof-table: analytics-steps -->
 
 ### Cluster
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `cluster_activation_caddy_timeout` | `act` | Hold Caddy validation, verify the typed timeout and the committed Route checkpoint, then release validation. Retry and check that activation reuses the completed Caddy publication. |
-| `cluster_activation_facts` | `expect` | Check the live Router LAN rules and confirm that activation recorded no Operation. For a Route fixture, check its settled placement, private DNS answers and HTTPS response through the Router. |
-| `cluster_activation_firewall_timeout` | `act` | Stall a Router firewall `allow` or `delete` to check the typed timeout before or after cutover. Release the fault and retry the same activation. |
-| `cluster_activation_fixture` | `setup` | Create the Cluster, assign its Router and attach the requested member. For an app Node, publish a disposable Rust Route to repair legacy certificate directory ownership. Plant an unrelated firewall rule and, with `stale_rule`, an obsolete Orbit rule. |
-| `cluster_activation_grace_timeout` | `act` | Hold the Cluster lock long enough that the request has too little time left for DNS grace. Verify the saved DNS move time and old placement over HTTPS, then retry. |
-| `cluster_activation_shared_ingress_dns` | `expect` | Assign Ingress to the Router, plant an existing public Route placement as a case input, and repeat activation. Check the Router's WireGuard answer from the Gateway and its LAN answer from the member. |
+<!-- proof-table: cluster-steps -->
 
 ### Conn
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `renew_fixture`, `renew_facts` | `setup`; `setup`, `expect` | conn:environment:renew's fixture and its facts (`tools/swamp-proof-guest/conn_renew.py`). `renew_fixture` makes a disposable Project, its seeded default and one clone on app-dev through the public API with Conn on, so the clone's create registers its container server, and binds `env` (its environment id) and `instance`. With `sibling: true`, it creates a second clone on the same Node. It runs alone. `renew_facts` reads the Gateway's row of that server and whether its stored session works at the server (`conn-renew-facts.php` on the nested Gateway; no session leaves the guest), the live `Orbit Gateway` sessions the server lists by subject, and the exec output files app-dev's Incus keeps for the container. `after` adds `ends_later`, `cleanup_seconds` first waits for the cleanup a renewal admits, and `save` keeps fact paths as names. |
-| `conn_restart_history` | `setup` | Plant one completed legacy restart for the disposable Conn fixture as a case input from before route removal. Binds `historical_restart` for the public Operation read. |
-| `conn_restart_facts` | `setup`, `expect` | Read the disposable Conn servers' systemd invocations and count restart Operations, pending work and engine orders on its Node. `save` binds fact paths. |
+<!-- proof-table: conn-steps -->
 
 ### Database
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `database_facts` | `setup`, `expect` | Read what a managed database server really holds, with the credentials the Gateway stores (`tools/swamp-proof-guest/database-facts.php` on the nested Gateway). With `slug`: the connection's owner, databases and grants, and the owner's own login, which must refuse a wrong password. With `server` and `names`: whether a database or owner of each name exists. With `tables` (a connection slug): the tables and views of its database and each table's row count. With `transient_recipient` (a Node): whether the Gateway records the Node's [transient recipient](/reference/executor#the-transient-recipient-key) (`recorded`), and whether its executor reports that recipient's digest (`reported_recipient`) and the Gateway's catalogue digest (`reported_catalogue`). With `operation` (an id): the Operation's kind, status, engine owner, step actions, step count (`steps`), the plan name of the engine step that failed (`failed_step`), lock key and the name of its Node (`node`), read from the Gateway's own record, since the API reply has no state. With `operation` and `absent` (a text): also whether that text is missing from the Operation's input, state, result and engine step rows (`absent`). `expect` takes `json` assertions on those facts. No credential leaves the guest. |
-| `server_close_fixture` | `setup`, `expect` | Plant labelled Valkey case inputs, including an ACL that allows passwordless access, a missing connection password, an unreadable admin credential or a denied live ACL command. Check passwordless and admin PINGs on the published endpoint. |
-| `server_close_hold_default`, `server_close_default_survives` | `setup`, `expect` | Keep one default client connected through the close and compare its connection ID and PING reply. |
-| `server_close_runtime` | `setup`, `expect` | Compare the owned container run, volume and saved ACL. The drift input changes the saved default ACL on a product-created server. Evidence keeps the ACL state and file identity without its contents. |
-| `server_close_worker_unavailable` | `setup` | Case input denies the public listener access to its credential worker socket. Cleanup restores the socket ACL. |
-| `database_plant` | `setup` | Plant a case input that no current product path makes: someone else's database on a fixture server (`server`, `database`), a Database server record on app-dev with no Process (`record`: `slug`, `driver`, `status`), a PostgreSQL connection as the Swamp path recorded it (`legacy`), someone else's role (`role`, with a MySQL `host` on request), an outside change to a role (`alter`), a `CONNECT` grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`), a Valkey connection record (`valkey`), or someone else's database outside Orbit (`external`: `server`, `name`, `password`), a login and its own database with one `items` table. `save` binds facts of the answer, such as the external database's `host` and `port`. Label each plant in the cases file as a case input that Orbit made earlier or that someone else made. Operational state, such as keys, env and files, comes only from product paths. |
-| `database_user_case_api` | `setup`, `act` | Submit user creation through HTTP or MCP, optionally follow its Operation, and record only the reply status and public identifiers. |
-| `database_user_case_facts` | `setup`, `act`, `expect` | Read live user login, grants, ownership, WAL and Operation facts. Set up labelled test inputs for a foreign role, an unfinished Operation or a one-shot login fault. |
-| `database_user_external_fixture` | `setup` | Register a disposable outside PostgreSQL database through the API. |
-| `database_enroll` | `setup` | Enroll the executor of the Node `on` as a database recipient the supported way: a base converge of the Node, as the database fixture does for app-dev. It does nothing when the Gateway already records a recipient. |
-| `database_recipient_clear` | `setup` | Case input: the nested Gateway forgets the executor database recipient it records on the Node `on`, as on a Node no converge enrolled ([the database recipient key](/reference/executor#the-database-recipient-key)). The key on the Node stays; the case's cleanup puts the record back. Runs alone. |
-| `server_create_case_input` | `setup` | Case input marks a proof server as an interrupted removal. |
-| `server_create_counts` | `setup`, `expect` | Check that a refusal or replay creates no Server, Process, Operation or create Activity. |
-| `server_create_facts` | `setup`, `act`, `expect` | Read secret-free Server, Process, Operation and Docker facts, and verify SQL admin login from the nested Gateway. |
-| `server_create_start_fault` | `setup` | Case input briefly holds the requested port with an outside listener while the first create attempts to start. |
-| `server_create_valkey` | `setup`, `act`, `expect` | Check Valkey login, or plant outside ACL drift and track a client through live reconciliation. |
-| `database_write_sqlite_lock` | `setup`, `act` | An outside client acquires or releases a real SQLite write lock at the fixture `path`. Case cleanup releases a held lock. |
-| `database_write_mysql_lock` | `setup`, `act` | An outside client acquires or releases an InnoDB lock on row 1 in the external fixture's `items` table. Set `state` to `acquire` with `database`, `host`, `port`, and the fixture `password`, or to `release` with `database`. Case cleanup releases a held lock. |
-| `database_write_mysql_active` | `act`, `expect` | Use the external fixture login to check whether the MySQL process list contains a write with `marker`. `state: present` waits for it. `state: absent` checks immediately. Optional `quiet_seconds` waits after the check before the next assertion. |
-| `database_write_journal` | `act`, `expect` | Wait for a write claim or receipt in the executor journal for an `operation` on `app-dev` or the Node in `on`. With `interrupt: true`, restart the executor after observing an open claim. Evidence contains counts of identities and claims. |
-| `database_write_follow` | `act` | Wait for Reverb to confirm the private channel subscription for an `operation` after `events_listen` follows its kind. |
-| `database_write_events_redacted` | `expect` | Require that captured Reverb frames omit the synthetic text in `absent`. |
-| `dump_file` | `setup` | Caller input: write the dump a caller copies to a Node before `database:import`, as `scp` would. It writes `path` on `on` (default app-dev) as the Node's SSH user, the `user` the Node record shows. `content` is the text, and `gzip: true` compresses it. `owner: root` writes it as root (another user's file). `kind: symlink` (with `target`) and `kind: directory` make those instead. `save` binds the file's size in bytes. It writes no product state. |
-| `server_destroy_lock_input` | `setup` | Plant a labelled open create, destroy, or Process lock for a server the case made through the API. |
-| `server_destroy_non_docker_input` | `setup` | Change a proof server's recorded Process runtime to model a legacy link that server removal must refuse. |
-| `server_destroy_records` | `expect` | Read the server status, error code and Process link, check whether the Process row exists, and count removal Activities. |
-| `server_destroy_reverb_ready` | `act` | Wait for the private Operation subscription while the case holds engine delivery. |
-| `server_destroy_runtime` | `setup`, `act`, `expect` | Read the exact Docker ID, ownership labels and retained data volume. A labelled outside input may remove the container, replace it with a foreign container and volume, or recreate a legacy owned container with Docker auto-removal enabled. |
+<!-- proof-table: database-steps -->
 
 Run `runner.py job database:server:destroy` to verify removal through Rust. The job checks both HTTP and MCP, the stored Operation owner, the container and volumes, the Gateway records and the Reverb events. It uses public APIs to provision servers and connections.
 
@@ -267,184 +227,80 @@ Run `runner.py job database:server:destroy` to verify removal through Rust. The 
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `env_host_fixture` | `setup` | Plant a labelled case input: a host checkout that `instance:migrate` has not moved yet, which no current product path makes. It plants one Instance row on app-dev through `tools/swamp-proof-guest/env-import-facts.php`, under a Project from the public API. It makes the folder `/home/orbit/proof-env-<hex>-<name>` as the Node user and binds it as `<save>.path`, and with `env` a `.env` that `owner` holds (default the Node user, `root` for a foreign file). `laravel` marks the Instance as Laravel. `save` binds the Instance ID. |
-| `env_prod_fixture` | `setup` | Make a production Instance on app-prod with no release, through the public CLI only: `instance:clone` of the fleet's one active `default` Instance on app-dev. The clone makes the production account, its home and that home's `.env`. `save` binds the new Instance ID, and `<save>.home` its production home. |
-| `env_file` | `expect` | Read what a Node holds at `path` (`on`, default app-dev), never a value: its type, owner, group and mode, the SHA-256 of its bytes, and its dotenv key names, sorted and as `has.<KEY>`. A missing file answers `state: absent`. |
-| `release_env_plant` | `setup` | Plant a labelled case input: an operator's hand edit of the serving release's `.env`, which no product path makes. It appends one `KEY=value` `line` inside the container that `production_release` bound as `release`, as its `orbit` account. |
-| `release_env_facts` | `expect` | Read the serving release's `.env` inside the container that `production_release` bound as `release`, never a value: its owner and mode, its SHA-256, and its key names, sorted and as `has.<KEY>`. |
-| `env_values` | `expect` | Read what the Gateway stores for `instance` after an import (`env-import-facts.php` `values`): its key names, and the SHA-256 of each value. No value leaves the nested Gateway. `expect` checks the answer. |
+<!-- proof-table: env-steps -->
 
 ### Firewall
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `listener` | `setup` | Start TCP/UDP listeners on free ports (or consecutive `block` ranges). |
-| `ufw_concurrency` | `expect` | Race eight Instance route adds against a sibling delete and check each saved and kernel rule before and after reload. Runs exclusively on a disposable Node. |
-| `ufw_rule`, `ufw_delete` | `setup`, `negative` | Insert or delete test-owned UFW rules directly on a Node. |
+<!-- proof-table: firewall-steps -->
 
 ### Instance
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `clone_create_failed` | `act` | A clone whose create really fails: its default's seed snapshot is renamed away while the engine copies it, so the create fails with its Instance kept for a destroy. The snapshot gets its name back at once. |
-| `clone_fleet` | `act` | instance:fleet on a clone of a nested-fleet default (`name`, `sibling`, `answer`). Not built yet: its fixture needs such a default in the proof fleet, so its cases wait in the `fleet-deferred` batch. |
-| `production_release` | `setup`, `act` | Make a production Instance on app-prod that serves a release, through the public CLI only. It runs `instance:clone` of `candidate` (default: the fleet's one active `default` Instance on app-dev) to app-prod as `name` (default `production`) with `--preview-name=` `preview` (default `preview`), records each of `steps` with `instance:deploy-step:create` (default: one `composer` step, `composer install --no-dev --no-interaction --prefer-dist --no-progress --optimize-autoloader`, 600 s), runs `instance:deploy`, and requires the Instance's Route to answer HTTP 200 on `health` (default `/up`) from app-prod and app-dev, without a proxy. A step is `{name, command}` with optional `timeout` (default 300) and `phase`. A clone copies no dependencies, so a Laravel candidate without the composer step fails its first deploy at `Check the Instance candidate` with `deployment.not_ready`. It binds `<as>.instance`, `<as>.domain`, `<as>.release`, `<as>.commit` and `<as>.home`, and runs alone. A Project has one production Instance on a Node, and a deploy never overwrites the serving commit. So a later use in the same batch binds the existing Instance `name` and its newest succeeded release, read with `instance:deployment:list`, and clones, records and deploys nothing; it still checks the Route. That Instance must be active and serve a release, and another name for the same Project fails. The batch's `base` restore removes the Instance. |
-| `production_route` | `act`, `expect` | Read the Route of the Instance that `production_release` bound as `release` again: HTTP 200 on `health` (default `/up`) from app-prod and app-dev. The nested Gateway's own resolver routes only the VPN domain, so it never reads an app Route. |
-| `sleep_caller_input` | `act` | Plant a stale active task or the earlier cancelled launch and owned wake for the Conn cleanup worker to resume. |
-| `sleep_facts` | `setup`, `expect` | Read the live guest UUID, PID, cgroup, marker, timer link and recorded runtime. With an Operation ID, also read ownership, the signed guest, journal counts and measured outcome. With `measured_pid`, check whether the guest froze or stopped at the 32 MiB cutoff. |
-| `sleep_fixture` | `setup` | Create a product Project, default and clone with the requested web or nested placement. The nested case applies a labelled allow-list entry through the Project update action and converges its Node. On the Btrfs proof Node, a labelled case input leaves the default without an inner volume, and Orbit provisions its inner fleet in a directory. |
-| `sleep_held_anon` | `setup` | Run a guest workload that locks 48 MiB of anonymous memory. The executor measures what remains after reclaim. |
-| `sleep_idle_sweep` | `act` | Pause the periodic hibernator, run the product sweep at two scoped times one window apart, and follow the resulting Operation. The signed orders keep real deadlines. |
-| `sleep_missing_route_rule` | `act` | Remove the exact marker check from loaded Caddy config, exercise refusal and restore the config. |
-| `sleep_receipt_fault` | `act` | Drop the exact receipt or let the exact order expire while the consumer is paused. Check the hold, replay and journal settlement. |
-| `sleep_reclaim_fault` | `act` | Make the fixture guest's reclaim write fail after freeze, then clear the fault. |
-| `sleep_refusal` | `act` | Check an HTTP refusal, request header and unchanged Operation count. A request from a Node uses the agent’s pinned Gateway CA. |
-| `sleep_route` | `setup` | Check the Route that the fixture’s Instance creation published. |
-| `sleep_timer` | `setup` | Select the container Schedule plan for the helper process and use product Schedule admission to install an enabled timer. |
-| `prod_clone_fixture` | `setup` | Adopt the copy's bus, turn `instance.clone` on in the Rust plan, and make a Project (`project_type`, `root`; default `laravel-app` with web root `src`) with one host candidate on app-dev. Runs alone ([production clones](#signed-clone-lifecycle)). |
-| `prod_clone` | `act` | Clone the candidate onto app-prod as `name` through the public API on the Rust plan, to `expect` (default succeeded) with `code`; `branch`, a `local_branch` candidate and `fault: probe` are optional. |
-| `prod_clone_member_project` | `setup` | Save the Project and candidate IDs for public definition and environment setup. |
-| `prod_clone_member_run` | `act` | Admit and follow a member-bearing clone. Hold the app-prod executor until Reverb acknowledges the private Operation subscription, then check global and private events. Optionally check idempotent replay and changed-input refusal. |
-| `prod_clone_member_facts` | `act`, `expect` | Check member rows, unit markers and systemd state. Check the Process unit's reference to the shared Instance env and the clone's copied fixture value. |
-| `prod_clone_member_conflict` | `act`, `expect` | Plant or check an outside unit or unsafe env directory, with a sibling timer absent to detect a partial write. Restore the directory fixture between faults. |
-| `prod_clone_member_refused` | `act` | Mask app-prod host actions and check that HTTP, MCP or CLI refusal leaves no clone Operation, Activity, Instance, Route or member row. |
-| `prod_clone_refused` | `act` | With `family` off on app-prod, require `409 instance.executor_unavailable` and nothing recorded. |
-| `prod_preview_withdraw` | `act` | Require `instance:destroy` to refuse the production Instance and `route:destroy` to remove the failed preview's site and Route. |
-| `prod_foreign_account` | `act` | Plant an account of the Project's production name that Orbit did not make (case input). |
-| `prod_foreign_untouched` | `expect` | Require the foreign account unchanged, with no marker and no `.env`. |
-| `prod_failed_site_recorded` | `act`, `expect` | Require the failed clone's pending Route recorded as published, with its site on app-prod. |
-| `prod_clone_cleanup` | `expect` | Put back the probe fault, the executor family, the Gateway `.env` and the executors; a production target stays for the batch reset. |
+<!-- proof-table: instance-steps -->
 
 ### Metrics
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `grafana_credential` | `setup` | Keep the active Grafana password under the name `save` for a later `grafana_login`. It stays in memory, never in the evidence. |
-| `exporter_disable_events` | `setup` | Subscribe to Reverb's fleet channel and follow each created exporter-disable Operation on its private channel. |
-| `exporter_disable_facts` | `setup`, `expect` | Read the package, preference, install record and, for an Operation, its Rust owner, receipt Nodes and timestamps. |
-| `exporter_disable_input` | `setup`, `act` | Supply a labelled case input. Preinstall an operator-managed service or rename or pause the running scraper for a controlled failure. |
-| `exporter_legacy_fpm_rules` | `setup` | Plant the old FPM allow and deny for `address` on `on`. The allow uses the Metrics Node's `source` address. The enable case checks that both disappear while FPM metrics are inactive. |
-| `grafana_down`, `grafana_up` | `setup`; `act` | Case input, an outside fault: stop the Grafana container of the Metrics Node `on` (`grafana_down`, runs alone; the cleanup starts it again), or start it again and wait for its health check (`grafana_up`). |
-| `grafana_login` | `setup`, `expect` | Log in to the Grafana of the Metrics Node `on` from the Gateway Node with a kept `password` or the `current` stored one. `expect: admin` wants HTTP 200, `refused` HTTP 401. The password reaches curl on stdin, never argv or the evidence. |
-| `metrics_fixture` | Batch setup | The [Metrics fixture](#the-metrics-fixture) on `on`. `converge` names more Nodes the fixture base-converges after the role (Metrics exporter members). `enabled: false` stops after the family selection and the recipient enrollment, for the cases of a Gateway without a Metrics role. |
-| `metrics_scrape` | `setup`, `act`, `expect` | Read Prometheus on the Metrics Node `on`: its container's start time and the health of each active target, as described under [the Metrics fixture](#the-metrics-fixture). `save` keeps both under a name; `expect` checks them. |
-| `prometheus_down`, `prometheus_up` | `setup`, `act`; `act` | Case input, an outside fault: stop the Prometheus container of the Metrics Node `on` (`prometheus_down`, runs alone; the cleanup starts it again), or start it again and wait until it answers (`prometheus_up`). |
+<!-- proof-table: metrics-steps -->
 
 ### Node
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `agent_key` | `setup`, `expect` | Compare the agent key of the Node `on` with the Gateway's record (`tools/swamp-proof-guest/agent-key-facts.php`). The facts are `disk` (`current`, `pending`, `other` or `missing`), `pending`, a one-way `pending_tag`, `transfer`, `mode`, the `agent` unit's state, `wireguard_public_key`, `gateway_pub_sha256` and `leaked`, which is true when the key appears in the agent's or executor's journal, in an Operation of the Node or in the Gateway's logs. With `seconds`, it reads again until every assertion holds. No verifier or key reaches the evidence. |
-| `agent_plant` | `setup` | Plant a case input on the Node `on`: `kind: broken_unit` (an outside change that makes `orbit-agent.service` fail at its next start), `kind: crash_loop` (an outside change that makes the agent exit 3 s after each start while systemd restarts it) or `kind: foreign_key` (someone else's key in `/etc/orbit/agent/secret`). |
-| `agent_report`, `node_down` | `setup` | Wait for fresh agent facts, or stop agent + SSH until offline. |
-| `agent_verifier_plant` | `setup` | Plant a case input on the Gateway's record of the Node `on`: the digest of its agent key becomes the pending verifier and a random value the current one, the state a rekey leaves before its key settles. Stop the agent first, or its next login promotes the pending key. The case's cleanup restores the record. |
-| `caddy_validate_fault` | `setup`, `act` | Make `caddy validate` fail on the Node `on`: a `config.apply` of the Caddyfile then fails at its validator and puts the old file back, and the running Caddy keeps serving it. Every other Caddy command runs the real binary. `clear: true` puts the real binary back; so does the case's cleanup. |
-| `authorized_keys_plant` | `setup` | Plant a case input in the orbit user's `authorized_keys` on the Node `on`: a copy of the Gateway's key behind an options prefix (comment `orbit-gateway-copy`) and an unrelated Ed25519 key (comment `proof-unrelated`). A removal must take the copy and keep the unrelated line. |
-| `dns_listener_enable_fault` | `setup`, `act` | Make enabling the private DNS socket fail on the Node `on` while it keeps serving: the socket is disabled but stays active, and a regular file takes the place of `sockets.target.wants`. A private DNS publication still lands, and the step that enables the listener after it fails. `clear: true` puts the folder back and enables the socket; so does the case's cleanup. |
-| `dnsmasq_test_fault` | `setup`, `act` | Make `dnsmasq --test` fail on the Node `on`: a `config.apply` of the private DNS records then fails at its validator and puts the old files back, and the running dnsmasq keeps serving them. `clear: true` puts the real binary back; so does the case's cleanup. |
-| `node_access_remove`, `ipv6_addresses` | Batch setup | Remove a Node access grant, or assign IPv6 addresses on the proof bridge. |
-| `node_fixture`, `recorded_request` | `setup`, `act` | Seed a recorded Node fixture or send a request through the candidate Gateway HTTP kernel. Runs alone. A `managed` fixture runs no executor, so it has no capability report; `consumer` grants that Node access to it, and `rule` records one active firewall rule on it. |
+<!-- proof-table: node-steps -->
 
 ### Checkout unregister
 
 | Step | Where | Checks or prepares |
 | --- | --- | --- |
-| `unregister_checkout` | setup | A labelled legacy host checkout. Saves file hashes and can omit the commit from the record while retaining Git metadata. |
-| `unregister_checkout_kept` | expect | The checkout still has the same file hashes. |
-| `unregister_timer` | setup | Installs a seeded legacy timer through the Schedule API and captures its fire using the timer host's scoped Run authority. If the first fire is missing, it replays the invocation key from that host against the nested Gateway and records the HTTP status and error code. |
-| `unregister_timer_check` | expect | The timer is absent from the manager and disk, or retains its digest after refusal. |
-| `unregister_cron_fire` | setup, expect | A cron fire before unregister, then no new fire and retained history after the next due time. |
-| `unregister_docker_id` | setup | The immutable ID returned by Docker for the named Process. |
-| `unregister_process_absent` | expect | The unit, boot link and optional Docker ID are absent. |
-| `unregister_fault` | setup, act | A labelled case input that changes the second owned unit while its stop runs, or restores the saved revision. |
-| `unregister_refusal` | act | HTTP status, error code and request ID on a refusal. Removal and dependency records are unchanged. |
-| `unregister_facts` | act, expect | The removal UUID, retained manifest progress, surviving records and Operation ownership. |
+<!-- proof-table: unregister-steps -->
 
 
 ### Process
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `container_facts` | `setup`, `act`, `expect` | One Docker container on the Node `on`, by its exact `name`: present or absent, its ID, status, image, whether the image is pinned by digest, restart policy and count, Orbit's labels, and whether its environment names `env_name` (names only, never a value). `spec_matches` compares the installed label with the supplied `spec`. `expect` checks facts and `save` binds them. |
-| `container_plant` | `setup`, `act` | Labelled case input on the Node `on`: `kind: foreign` replaces the Process container `name` with one of the same name and image that carries none of Orbit's labels, so the Process stops owning it. |
-| `historical_process_plant` | `setup` | Replace the stopped `pc-docker-historical` proof Process container on app-dev with one carrying the SHA-256 label used before keyed digests. `save.spec` binds that synthetic fixture label for later comparisons. |
-| `http_probe` | `setup`, `expect` | Require text in a successful HTTP response from a fleet Node. |
-| `path_facts` | `setup`, `expect` | Read type, mode and owner. Save a fingerprint to compare file contents, inode and modification time after the Operation. |
-| `process_compare` | `expect` | Record the timings of the process lane's steps in the evidence. |
-| `process_destroy_facts` | `setup`, `expect` | Read the Process status and count its destroy Operations and deletion events. |
-| `process_env_compatibility` | `setup`, `act`, `expect` | Check whether a Process uses a legacy or keyed digest and whether the file matches the effective Docker environment. Evidence contains only the format and comparison result. |
-| `process_env_facts` | `setup`, `act`, `expect` | Read whether the Process directory exists and count digest files and outside entries. |
-| `process_env_plant` | `setup`, `act` | Give a proof Process files with HMAC and SHA-256 names or one labelled outside entry. |
-| `process_external_env_fixture` | `setup` | Give a labelled fixture unit an outside environment source to check after destroy. |
-| `process_image_fixture_facts` | `setup`, `expect` | Read which Docker images the proof Node already holds. |
-| `process_operation_subscription` | `act` | Wait up to 15 seconds for Reverb to acknowledge the named Operation’s private channel before resuming execution. |
-| `process_retired_fixture` | `setup` | Record a product unit before switching to Docker. Restore the exact unit as an earlier runtime left by a switch. |
-| `process_runtime_facts` | `setup`, `act`, `expect` | Read allowlisted systemd run and boot-link facts or Docker identity, volume and health facts. |
-| `process_stop_hold` | `setup`, `act`, `expect` | Hold and release a systemd stop job to check the Operation fence during cancellation. |
-| `process_unit_start_fault` | `setup`, `act` | Install or clear a labelled drop-in that makes the proof unit fail to start. |
-| `process_unread_reply` | `setup`, `act` | Send a keyed Process request and discard its reply to exercise replay. |
-| `process_update_facts` | `setup`, `act`, `expect` | Read Process recovery fields and count recorded updates without returning its configuration. |
-| `process_account_absent` | `setup` | Verify that a named proof account is absent on the Node. |
-| `process_expire_update` | `act` | Shorten the queued timeout fixture's deadline before dispatch so the engine settles the real timeout. |
-| `process_volume_present` | `expect` | Check that the proof's named Docker volume remains. |
-| `unit_facts` | `setup`, `expect` | One systemd unit on the Node `on` as process:create leaves it: its load, active, sub and file state and `User=`, and its file under `/etc/systemd/system` (presence, mode, owner, and the `marker` line X-Orbit-Process-ID). `expect` checks paths of those facts. |
-| `unit_plant` | `setup`, `act` | Labelled case input. `strip_marker` removes the Process ownership marker. `remove` deletes the unit file and reloads systemd. |
+<!-- proof-table: process-steps -->
 
 `swamp/proof/process/destroy.cases.yaml` runs the following cases through the public HTTP or MCP interface. It checks the Rust Operation owner, target state, Process row and Reverb events.
 
 | Destroy case | What it checks |
 | --- | --- |
-| Running, stopped and failed systemd | The owned unit, boot link, runtime and failed state are gone. An outside unit remains. |
-| Running and stopped Docker | The pinned container ID and exact name are absent. Named volumes and a foreign container survive. |
-| Old environment files | Files with HMAC and SHA-256 names and the Process directory are gone for systemd and Docker. Outside sources and sibling Processes survive. |
-| Unexpected environment entries | A symlink, nested directory or unexpected filename stays in place and the Operation reports `process.env_entry_invalid`. |
-| Runtime switch | The current and previous runtimes both disappear before the Gateway deletes the Process row. |
-| Refusals | Attached services, Routes, owning roles, caller access, a busy Process and missing executor capability prevent admission. |
-| Interrupted cleanup | A cancelled stop keeps the record and holds the fence until the receipt. Partial cleanup can be retried with a fresh key. A lost reply replays the same Operation. |
+<!-- proof-table: process-destroy-cases -->
 
 
 ### Project
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `detect_fixture` | `setup` | The [Project inspection fixture](#the-project-inspection-fixture). `head` and `releases` set what the stub forge and registry serve. `reset_log: false` keeps the stub's request log. `credentials: false` plants no App key. Runs alone. |
-| `detect_plant` | `setup` | Labelled case input. `age` makes the registry check and some cached facts older. `app: clear` removes the App credentials. `project` plants a Project row that the checked-in policy does not name and turns its maintenance on through the API. `group` plants top-level groups of Project 900001 for Orbit's package request of its current inspection: `shape` is `fixed` (Orbit's shape in backlog; `refused: true` adds the earlier backlog refusal that admission records), `edited` (the brief edited, its `Swamp schedule:` line kept), `completed` (a released ended group of the batch) or `unfinished` (other todo work of the Project), and `count` plants up to 3. `as` binds the first id and `<as>_ids` all of them; `batch_key` binds the request's key. `group: {clear: true}` removes the Project's groups, cancelling through the API (`discard: true`) one that holds a copy or a provision. Runs alone. |
-| `detect_facts` | `setup`, `expect` | Read what an inspection left: the Project's inspection row, the registry facts cache, its top-level groups and the stub's requests since its log was reset. Each entry of `groups` has `id`, `status`, `orchestration`, `mode`, `title`, `schedule_key` (from the `Swamp schedule:` line), `brief_sha256`, `maintenance` (`mode`, `stage`, `admission_pending`, `operation_id`, `source_commit`, `targets` as a count, `project_id`), the assistance fields, `capacity_wait_reason`, `copy`, `subtask_count`, `work` (`status`, `deliverable_ids`), `provision` (the Operations that provisioned it: id, kind, status), `provision_outcomes` and `provision_taken`: exactly one of provision started, a capacity wait or the provision refusal's assistance and `updated_at`; `group_count` counts them. `settle_seconds` first waits, in the guest helper, up to that long until no admitted group is still pending with nothing recorded. `save` binds paths; `expect` checks them. No key or token is read. |
+<!-- proof-table: project-steps -->
 
 ### Schedule
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `schedule_callback_container_probe` | `act` | Check direct and proxied requests from inside the recorded development or release container. Each path must refuse the host callback. The Caddy feature test covers the model forwarder path. |
-| `schedule_callback_fire` | `act` | Observe a real systemd fire in Gateway Activity and correlate the Run with the invocation key. Verify its terminal result and command effect. |
-| `schedule_callback_guest_target` | `setup` | Plant a retained host-timer Schedule on the container's host as a case input. The host can run this Schedule under the scoped rule. |
-| `schedule_callback_http` | `act` | Send a request from the Node using the retained service's CA file. Check its response, Operation ID or refusal, and whether it recorded an Operation. |
-| `schedule_callback_legacy` | `setup` | Plant a Schedule kept from an earlier release and any open Operation used as a case input. The public Schedule API installs the timer files. |
-| `schedule_callback_no_run` | `expect` | Compare Run Operation IDs with the expected receipts and verify the peer has no outgoing grants. |
-| `schedule_callback_release_fixture` | `setup` | Clone and deploy the default Project to a release container through the public API on the disposable app-prod Node. |
-| `schedule_callback_terminal` | `expect` | Wait for the accepted Run to succeed after migration releases it. |
-| `schedule_callback_timer_disabled` | `setup` | Verify on the Node that the installed fixture timer is disabled and inactive. |
-| `schedule_callback_ungrant` | `setup` | Remove inherited access grants from the designated caller through the public API. |
+<!-- proof-table: schedule-steps -->
 
 ### Vault
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `vault_credentials` | `setup` | Binds the fixture account for the case's requests: `${vault_url}`, `${vault_client_id}`, `${vault_client_secret}`, `${vault_master_password}`, `${vault_organization}` and `${vault_collection}`. The api evidence stores `client_secret` and `master_password` as `[REDACTED]`. |
-| `vault_facts` | `setup`, `expect` | Reads what vault:setup left (`tools/swamp-proof-guest/vault-facts.php` on the nested Gateway): the stored configuration's public fields and whether its secrets are the fixture account's, the verification time, the last error and the count of sealed snapshots. With `operation`, it also reads that Operation's owner, plan and status. With `activity: latest`, it reads the newest vault:setup Activity row. `vault_items` counts the ciphers, and `vault_devices` the devices the account logged in from, in Vaultwarden's own store. `leaks` says where a fixture secret, or a `wrong` text the case sent, appears: the Gateway's tables (apart from its encrypted settings), its journal, the kept Reverb events and its logs. No secret leaves the guests. |
-| `vault_fixture` | Batch setup | The [Vault fixture](#the-vault-fixture). |
-| `vault_items` | `setup`, `expect` | The person on the other side of Orbit reads the collection with the test-only checker `tools/swamp-proof-guest/vault-items.py` on the nested Gateway, logged in as the fixture account that `vault_credentials` bound (on stdin). Per source: its live and trashed item IDs, collections, installation mark, and whether its password is the one the case expects (`passwords`). `save` binds values. It prints no field value. |
-| `vault_plant` | `setup`, `act` | Case input by the person on the other side of Orbit, with the same checker: a second collection, their own or a marked item, a share into another collection, a manual edit, or an item in the trash. One kind per step. It prints no field value. |
+<!-- proof-table: vault-steps -->
 
 ### WebSocket
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `websocket_facts` | `setup`, `expect` | Read what the WebSocket registry holds and whether the nested Reverb serves an app (`tools/swamp-proof-guest/websocket-facts.php` on the nested Gateway). With `registry`: the revision, the app names, the count of registry receipts, and the count of Operations of each kind (`websocket.app_create`, `websocket.app_destroy`, `websocket.app_rotate` and `websocket.sync`). With `app` (a name): whether it is recorded, its secret's length and whether APP_KEY seals it, and its Instances. With `operation` (an id): kind, status, error code and engine owner. With `serving` and `seconds`: waits until the Gateway's no-runtime rule (the websocket role exists and a required runtime reported in the last 15 seconds) answers that value. With `reverb` (a name): joins Reverb with the app's key and subscribes to a private channel signed with its stored secret. With `reverb_key`: joins with a bare key and answers whether Reverb accepted it, or its `pusher:error` code. With `held` (a `websocket_hold` name) and `seconds`: whether that socket is still open, or closed with which close code; after a `4201` close, `old_secret_refused` says whether Reverb refused a subscription signed with the secret the hold read before the rotation. With `env` (`instance`, `app`): whether the Instance's stored `REVERB_*` values match the app, as booleans. `app` also answers the app's public app ID, key and credential generation, and with `since` the `generation_delta`. `serving` takes `within` to wait for a report that recent. `expect` takes `json` assertions; `save` binds values. No secret leaves the guest. |
-| `websocket_hold` | `setup` | Hold a Reverb socket of `app`, subscribed to a private channel signed with its stored secret, until the case ends (`websocket-facts.php` `hold`, in the background on the nested Gateway). `as` names it for `websocket_facts` `held`. The hold keeps the app's secret in memory only. The case's cleanup ends it, on failure too. |
+<!-- proof-table: websocket-steps -->
 
 
 A leased Executor parity fixture can select Rust for one `executor_round_trip` no-op or one `executor_power` sleep. Both legs still need a signed order and an independently observed executor receipt. [The proof Operation](/reference/executor#the-proof-operation)
+
+<!-- proof-table: other-steps -->
 
 ### Signed clone lifecycle
 
@@ -480,12 +336,7 @@ Run `python3 swamp/proof/runner/runner.py job instance:unregister` in a fresh mi
 
 | Case | What it checks |
 | --- | --- |
-| Legacy checkout | A Git-backed app-dev fixture with no recorded starting commit. MCP starts the Operation, Reverb reports removal, and the checkout hashes stay the same. |
-| Populated checkout | An active systemd unit and an owned Docker ID go. Instance, Process, SQLite registration and stored environment records go. Git, dependencies, `.env` and the SQLite file stay. An earlier key replays, and a fresh key gets 404. |
-| Timer and cron | A retained timer on an independent app-prod host and an Instance cron trigger. Both fire before unregister, then stop firing past their next due time. Timer files, link and manager state are checked. |
-| Refusals | A foreign timer marker, a missing executor on the recorded timer host, and placements with existing refusal contracts. |
-| Partial cleanup | A Process unit changes during stop. The removal stays failed and retains confirmed progress. Retry keeps the same removal ID and sends steps for the unfinished groups. |
-| Routed checkout | Route withdrawal remains with Swamp through U1. Its Rust proof belongs to U2. |
+<!-- proof-table: instance-unregister-cases -->
 
 
 `swamp/proof/task/sync.cases.yaml` proves `task:sync` of a task copy the same way. The `sync_fixture` step is `clone_fixture` with the `tasks.sync` route enabled too. The `sync_copy` step creates a sibling and a clone through the engine, binds the clone to a new external group as its copy, as `task:start` leaves one, and gives it a local branch, staged, unstaged, untracked and stashed work and a stale `origin/<default>`. Each `task_sync` step moves that ref back, posts `tasks/{group}/sync`, and checks that only the ref moved, to the mirror head the result names, with no root-owned file, no credential form in the copy's processes, files or Git configuration or in the Operation record, no base scratch, and the sibling unchanged. Its `receipt` fault drops the fetch receipt; its `held-ref` fault holds the ref's lock so the import fails after the fetch, then retries. The `sync_compare` step compares the signed and Swamp syncs of the same copy.
@@ -502,7 +353,7 @@ Run `runner.py job process:update` to prove the app-dev update over HTTP and MCP
 
 | Update case | What it checks |
 | --- | --- |
-| `env-file-entry-invalid` | An unexpected file blocks cleanup with `process.env_entry_invalid`. The replacement runs with the updated environment. Removing the file and retrying with a fresh key leaves one digest file. |
+<!-- proof-table: process-update-cases -->
 
 The case `production-process-stays-on-swamp` in `swamp/proof/process/start.cases.yaml` proves the non-production limit. The `production_fixture` step is `process_fixture` with the `process.start`, `process.stop` and `process.restart` routes enabled. The `prod_executor` step runs the executor on app-prod with the `host` and `process` families on. It requires app-prod's only Gateway role to be `app-prod` and the Node to report every process action. If the fleet's converge already enrolled an executor on app-prod, the step adopts it. That executor must name app-prod, run the batch setup's delivery and, on an adopted bus, trust the Gateway's keys and use its bus URL. The step keeps its settings aside and changes only its `enabled` families. If app-prod has no executor, the step installs the same delivery's. An executor with only part of the enrollment (the relay user, the binary, the unit, and `gateway.pub`, `node` and `enabled`), or one that fails a check, is refused. `process_create` with `node: app-prod` makes the Process there. The `prod_refused` step stops, starts and restarts it through the public CLI. Before each verb it requires app-prod to report the actions and features the engine composes that verb from: `systemd.unit.ensure` with `systemd.unit.strict` and `systemd.unit.strict_parity` for a stop or a start, and `systemd.unit.read` and `systemd.unit.restart` with `systemd.unit.read_replay` and `systemd.unit.restart_parity` for a restart. So only the placement keeps the verb on Swamp. Each Operation must run its Swamp workflow with no engine step, and the unit must follow the verb (a restart on a new `InvocationID`). The cleanup puts back an adopted executor's settings and leaves the executor in place. It removes an executor it installed. In both cases it removes any NATS rule it added for app-prod.
 
@@ -602,12 +453,7 @@ Run `runner.py job instance:sleep` on a fresh fleet with the Instance family rou
 
 | Case | Evidence |
 | --- | --- |
-| Routed and unrouted clones | HTTP and MCP Operation handles, Rust ownership, unchanged guest UUID and PID, frozen cgroup, marker, reclaim and Operation and Activity notices |
-| Nested clone | Unchanged guest UUID and PID, retained fleet obligation and frozen cgroup |
-| Swap pressure | Bounded guest memory held resident, confirmed Incus stop and the stored stopped outcome |
-| Timers and incomplete freeze | Timer quiesce before freeze, restoration after a route refusal, and wake lineage after reclaim fails |
-| Lost receipt and replay | One journaled freeze, one Operation, a held target during the missing receipt, and settlement through the signed journal read |
-| Scoped idle sweep | T3 idle result, sweep attribution, refusals for an ungranted caller and an active task |
+<!-- proof-table: instance-sleep-cases -->
 
 ### Analytics disable
 
@@ -615,8 +461,6 @@ The `instance:analytics:disable` job uses the standalone runner and the real Pla
 
 | Fixture or input | What the job checks |
 | --- | --- |
-| Real tracking site | Product enable issues the leaf and publishes the tracking host. Disable withdraws its files and records while its Plausible site stays. |
-| Earlier publication failure | A failed enable's confirmed Caddy revision stays in the shared snapshot. An ordinary sibling Route can publish before disable. |
-| Private, public and transitioning placements | The public case activates a Cluster and verifies that the VPN resolver returns the Router's address before withdrawal. The Router, a separate Ingress and the VPN retain only the sibling configuration. The recorded transition participates even after its older site has left. |
-| Receipt lost after Caddy applies | The test waits for the signed write behind the Caddy lock, drops its receipt after application and checks that retry holds the publication and verifies the live file. |
-| Foreign revision and changed placement | The foreign Caddyfile blocks publication. Placement drift leaves the Route, binding and leaf intact. |
+<!-- proof-table: instance-analytics-disable-cases -->
+
+<!-- proof-case-sections -->

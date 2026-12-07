@@ -1,0 +1,7 @@
+{
+  "env-steps": [
+    [0, "| `env_host_fixture` | `setup` | Plant a labelled case input: a host checkout that `instance:migrate` has not moved yet, which no current product path makes. It plants one Instance row on app-dev through `tools/swamp-proof-guest/env-import-facts.php`, under a Project from the public API. It makes the folder `/home/orbit/proof-env-<hex>-<name>` as the Node user and binds it as `<save>.path`, and with `env` a `.env` that `owner` holds (default the Node user, `root` for a foreign file). `laravel` marks the Instance as Laravel. `save` binds the Instance ID. |"],
+    [1, "| `env_prod_fixture` | `setup` | Make a production Instance on app-prod with no release, through the public CLI only: `instance:clone` of the fleet's one active `default` Instance on app-dev. The clone makes the production account, its home and that home's `.env`. `save` binds the new Instance ID, and `<save>.home` its production home. |"],
+    [2, "| `env_file` | `expect` | Read what a Node holds at `path` (`on`, default app-dev), never a value: its type, owner, group and mode, the SHA-256 of its bytes, and its dotenv key names, sorted and as `has.<KEY>`. A missing file answers `state: absent`. |"]
+  ]
+}

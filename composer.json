@@ -12,10 +12,14 @@
         "docs-build": [
             "bin/docs-navigation",
             "bin/docs-flows",
+            "bin/docs-proof-tables --output docs/generated/verification-cases.mdx",
             "@php apps/docs/artisan orbit:docs-index"
         ],
         "docs-context": "@php apps/docs/artisan orbit:docs-context",
-        "docs-lint": "@php apps/docs/artisan orbit:docs-lint --format=agent --strict",
+        "docs-lint": [
+            "bin/docs-proof-tables --check docs/generated/verification-cases.mdx",
+            "@php apps/docs/artisan orbit:docs-lint --format=agent --strict"
+        ],
         "docs-openapi": "bin/docs-openapi",
         "api-fixtures": "bin/api-fixtures --check",
         "mcp-tools": "bin/mcp-tools",

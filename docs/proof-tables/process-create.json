@@ -1,0 +1,12 @@
+{
+  "process-steps": [
+    [0, "| `container_facts` | `setup`, `act`, `expect` | One Docker container on the Node `on`, by its exact `name`: present or absent, its ID, status, image, whether the image is pinned by digest, restart policy and count, Orbit's labels, and whether its environment names `env_name` (names only, never a value). `spec_matches` compares the installed label with the supplied `spec`. `expect` checks facts and `save` binds them. |"],
+    [1, "| `container_plant` | `setup`, `act` | Labelled case input on the Node `on`: `kind: foreign` replaces the Process container `name` with one of the same name and image that carries none of Orbit's labels, so the Process stops owning it. |"],
+    [3, "| `http_probe` | `setup`, `expect` | Require text in a successful HTTP response from a fleet Node. |"],
+    [4, "| `path_facts` | `setup`, `expect` | Read type, mode and owner. Save a fingerprint to compare file contents, inode and modification time after the Operation. |"],
+    [10, "| `process_external_env_fixture` | `setup` | Give a labelled fixture unit an outside environment source to check after destroy. |"],
+    [16, "| `process_unit_start_fault` | `setup`, `act` | Install or clear a labelled drop-in that makes the proof unit fail to start. |"],
+    [22, "| `unit_facts` | `setup`, `expect` | One systemd unit on the Node `on` as process:create leaves it: its load, active, sub and file state and `User=`, and its file under `/etc/systemd/system` (presence, mode, owner, and the `marker` line X-Orbit-Process-ID). `expect` checks paths of those facts. |"],
+    [23, "| `unit_plant` | `setup`, `act` | Labelled case input. `strip_marker` removes the Process ownership marker. `remove` deletes the unit file and reloads systemd. |"]
+  ]
+}
