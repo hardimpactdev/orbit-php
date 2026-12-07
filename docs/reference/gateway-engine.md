@@ -19,6 +19,12 @@ Operation kinds move off Swamp one at a time. The owner recorded on the Operatio
 
 The managed public Rust listener delegates signed executor traffic and PHP providers to the private `engine:worker` Unix socket. The worker holds the executor signing key and NATS credentials. The listener accepts HTTP requests from the FrankenPHP account and uses its own system account to access the mounted SQLite store and worker RPC socket. [Service accounts and sockets](/reference/gateway-recovery#start-the-rust-gateway)
 
+## Credential admission deadline
+
+The private worker has eight seconds for most credential admissions. Analytics disable has 12 seconds and scheduled Vault sync has 10 seconds. Conn requests carry their own cutoff. For a relayed request, the worker also honors any earlier cutoff from the PHP relay.
+
+The worker checks the deadline while it holds SQLite's writer lock, before it starts the commit. If the deadline expires first, the worker rolls back staged rows and the route returns its unavailable response. A retry can use the same idempotency key. Once the worker starts the commit, the relay waits for its result. A same-key retry of an admitted Operation returns the recorded Operation.
+
 ## Metrics exporter Operations
 
 An exporter change with a Metrics Node uses a Rust receipt plan across the member and scraper. Disable holds the Metrics fence and any affected Caddy publication Node. PHP binds the plan before commit after signed live reads, and Rust sends the ordered executor steps over NATS. An executor that cannot take the plan gives `metrics.executor_unavailable` (409) before admission. [Exporter ownership and retries](/reference/metrics#exporter-selection)

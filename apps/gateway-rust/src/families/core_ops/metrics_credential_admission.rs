@@ -193,7 +193,7 @@ pub(crate) async fn commit(request_id: &str, identity: Option<Replay>) -> larave
     admit_step(&mut tx, id, node).await?;
     crate::firewall_notices::operation(&mut tx, id, true, true).await?;
     let answer = operation_receipt(&mut tx, id, request_id).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     drop(writer);
     if let Err(error) = engine::publish_start(id).await {
         tracing::warn!(operation = id, %error, "Metrics start remains pending");

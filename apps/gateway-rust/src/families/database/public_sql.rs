@@ -626,7 +626,7 @@ pub(crate) async fn commit(
             let (data, operation) =
                 super::import::record(&mut tx, id, replay.as_ref(), connection, node, &plan)
                     .await?;
-            tx.commit().await?;
+            crate::credential_admission::commit(tx).await?;
             drop(writer);
             super::import::publish(operation).await;
             Ok(accepted(data, id))
@@ -658,7 +658,7 @@ pub(crate) async fn commit(
                 };
             let (data, operation) =
                 super::read::record(&mut tx, id, replay.as_ref(), connection, node, &plan).await?;
-            tx.commit().await?;
+            crate::credential_admission::commit(tx).await?;
             drop(writer);
             super::read::publish(operation).await;
             Ok(accepted(data, id))
@@ -700,7 +700,7 @@ pub(crate) async fn commit(
             );
             let (data, operation) =
                 super::write::record(&mut tx, id, replay.as_ref(), connection, node, &plan).await?;
-            tx.commit().await?;
+            crate::credential_admission::commit(tx).await?;
             drop(writer);
             if engine::publish_start(operation).await.is_err() {
                 tracing::error!(operation, "Database write start publish was not confirmed");

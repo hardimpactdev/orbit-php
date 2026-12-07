@@ -248,7 +248,7 @@ async fn admit_close(
     worker::record_start(&mut tx, operation, &ENGINE).await?;
     crate::firewall_notices::operation(&mut tx, operation, true, true).await?;
     let data = operation_data(&mut tx, operation, false).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     drop(writer);
     if bus::publish_start(operation).await.is_err() {
         tracing::error!(operation, "Database close start publish was not confirmed");

@@ -571,7 +571,7 @@ pub(crate) async fn commit(
         firewall_notices::operation(&mut tx, operation, false, true).await?;
     }
     let data = firewall::operation_data(&mut tx, operation, false).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     Ok(accepted(data, id))
 }
 

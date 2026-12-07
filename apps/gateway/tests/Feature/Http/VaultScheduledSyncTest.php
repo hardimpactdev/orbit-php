@@ -74,3 +74,21 @@ it('records a skipped scheduled sync once when the worker cannot run it, and sta
         ->and(DB::table('settings')->where('key', 'vault.last_error')->first(['id', 'updated_at']))->toEqual($stored)
         ->and(Operation::query()->where('kind', 'vault.sync')->count())->toBe(0);
 });
+
+it('reports an expired worker admission as a skipped scheduled sync', function (): void {
+    scheduled_vault_gateway();
+    Http::fake(function (Request $request, array $options) {
+        expect($options['timeout'])->toBe(0)
+            ->and($options['connect_timeout'])->toBe(1);
+
+        return Http::response(['error' => ['code' => 'operation.admission_unavailable']], 408);
+    });
+
+    expect(app(SyncVaultAction::class)->scheduled())->toBeNull()
+        ->and(app(VaultSettings::class)->lastError())->toBe([
+            'code' => 'vault.worker_unavailable',
+            'message' => "The scheduled sync was skipped: the Gateway's Vault worker is unavailable (plan_unavailable).",
+        ])
+        ->and(Operation::query()->where('kind', 'vault.sync')->count())->toBe(0);
+    Http::assertSentCount(1);
+});

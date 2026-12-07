@@ -17,7 +17,7 @@ use crate::{
     public_http::accepted_operation,
 };
 
-use super::conn::public::{self, relay::Deadline};
+use super::conn::public;
 use crate::families::{EngineHandler, receipt_plan};
 
 pub(crate) const CLEANUP: &str = "conn.gateway_sessions_revoke";
@@ -51,13 +51,11 @@ const GATEWAY: &str = "select n.id from nodes n join node_roles r on r.node_id =
 
 /// Private entry for the registration and Instance after-commit hooks, sweep, and owed work.
 pub(crate) async fn admit_cleanup(
-    deadline: Deadline,
     request_id: &str,
     caller: i64,
     environment: i64,
     deferred: bool,
 ) -> laravel::Result<Answer> {
-    deadline.check()?;
     if !public::enabled().await? {
         return Ok(conflict(
             "operation.kind_unavailable",
@@ -160,7 +158,7 @@ pub(crate) async fn admit_cleanup(
     bind(&mut tx, operation, gateway, &lock, order, expect, recipient).await?;
     crate::firewall_notices::operation(&mut tx, operation, true, true).await?;
     let answer = accepted_operation(&mut tx, operation, false, request_id).await?;
-    deadline.commit(tx).await?;
+    crate::credential_admission::commit(tx).await?;
     drop(writer);
     if engine::publish_start(operation).await.is_err() {
         tracing::warn!(operation, "Conn cleanup start remains pending");

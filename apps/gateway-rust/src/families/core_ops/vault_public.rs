@@ -696,7 +696,7 @@ pub(crate) async fn commit(
         firewall_notices::committed_operation(&mut tx, operation, false, true).await?;
     }
     let data = firewall::operation_data(&mut tx, operation, false).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     if local && let Err(error) = engine::publish_start(operation).await {
         // The reconciler republishes the start of a queued run whose event was lost.
         tracing::warn!(operation, %error, "Vault setup start remains pending");
@@ -806,7 +806,7 @@ mod tests {
                     "master_password": "fixture-password", "organization": "Orbit", "collection": "Databases"}}}
             }))
             .unwrap();
-            let response = credential_admission::admit(Ok(Json(request))).await;
+            let response = credential_admission::admit(Default::default(), Ok(Json(request))).await;
             assert_eq!(response.status(), StatusCode::CONFLICT);
             let body = to_bytes(response.into_body(), 8192).await.unwrap();
             assert_eq!(

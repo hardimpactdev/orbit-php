@@ -393,7 +393,7 @@ pub(crate) async fn commit(
         crate::firewall_notices::operation(&mut tx, id, true, true).await?;
     }
     let answer = public_http::accepted_operation(&mut tx, id, false, request).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     drop(writer);
     if !empty && engine::publish_start(id).await.is_err() {
         tracing::warn!(operation = id, "Analytics disable start remains pending");

@@ -481,7 +481,7 @@ pub(crate) async fn commit(
         };
         match admit_managed(&mut tx, id, replay.as_ref(), &actor.name, &input, &server).await? {
             Ok((data, operation)) => {
-                tx.commit().await?;
+                crate::credential_admission::commit(tx).await?;
                 create::worker::publish(operation).await;
                 return Ok(accepted(data, id));
             }
@@ -502,7 +502,7 @@ pub(crate) async fn commit(
             Err(answer) => return Ok(answer),
         }
     };
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     Ok(answer)
 }
 

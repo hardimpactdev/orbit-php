@@ -161,6 +161,16 @@ final readonly class RouteRustFamily
             'The gateway could not complete the request.', [], 413);
     }
 
+    private static function awaitsCredentialAdmission(Request $request, string $family): bool
+    {
+        return match ($family) {
+            'analytics', 'database', 'database_import', 'database_server', 'database_user', 'instance', 'metrics', 'vault' => true,
+            'conn' => $request->routeIs('conn:instance:create', 'conn:instance:destroy', 'conn:environment:renew'),
+            'websocket' => $request->routeIs('websocket:app:create', 'websocket:app:rotate'),
+            default => false,
+        };
+    }
+
     public function passThrough(Request $request, string $family, string $socket): Response
     {
         $body = $request->getContent();
@@ -205,10 +215,12 @@ final readonly class RouteRustFamily
                 // Both listeners run on the Gateway. Leave time to finish the Activity and return the response.
                 $headers['X-Orbit-Merge-Deadline-Ms'] = (string) (int) ((microtime(true) + $timeout - 0.25) * 1000);
             }
-            if ($request->routeIs('conn:instance:create', 'conn:instance:destroy', 'conn:environment:renew')) {
+            $credentialAdmission = self::awaitsCredentialAdmission($request, $family);
+            if ($credentialAdmission) {
                 $headers['X-Orbit-Admission-Deadline-Ms'] = (string) (int) ((microtime(true) + $timeout - 0.25) * 1000);
             }
-            $upstream = Http::withoutRedirecting()->connectTimeout(1)->timeout($timeout)
+            // The worker can reject before committing. Once it starts committing, wait for the outcome.
+            $upstream = Http::withoutRedirecting()->connectTimeout(1)->timeout($credentialAdmission ? 0 : $timeout)
                 ->setHandler(new CurlHandler(['handle_factory' => new PassThroughCurlFactory($target)]))
                 ->withOptions([
                     'expect' => false,

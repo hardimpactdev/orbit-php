@@ -234,6 +234,25 @@ it('forwards Project maintenance operations and keeps Project reads on PHP', fun
     Http::assertSentCount(2);
 });
 
+it('passes the mail admission deadline to Rust and waits for the worker result', function (): void {
+    config(['orbit.rust_families' => 'instance', 'orbit.rust_socket' => '/test/backend.sock']);
+    $before = microtime(true);
+    Http::fake(function (Request $request, array $options) use ($before): PromiseInterface {
+        $cutoff = (int) ($request->header('X-Orbit-Admission-Deadline-Ms')[0] ?? 0);
+        expect($cutoff)->toBeGreaterThan($before * 1000)
+            ->and($cutoff)->toBeLessThanOrEqual((microtime(true) + 2.75) * 1000)
+            ->and($options['timeout'])->toBe(0)
+            ->and($options['connect_timeout'])->toBe(1);
+
+        return Http::response(['data' => ['id' => 77]], 202);
+    });
+
+    app(CommandDeadline::class)->within(3, fn () => $this->postJson('/api/v1/instances/12/mail', [], [
+        'X-Orbit-Admission-Deadline-Ms' => '1',
+    ])->assertAccepted()->assertJsonPath('data.id', 77));
+    Http::assertSentCount(1);
+});
+
 it('sets the Project merge admission cutoff from the remaining relay budget', function (): void {
     config(['orbit.rust_families' => 'project', 'orbit.rust_socket' => '/test/backend.sock']);
     Http::fake(fn () => Http::response(['data' => ['id' => 77]], 202));

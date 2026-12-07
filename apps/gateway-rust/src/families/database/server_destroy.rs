@@ -317,7 +317,7 @@ pub(crate) async fn commit(
         let operation =
             remove_record(&mut tx, target.server, target.node, id, admission.key()).await?;
         let data = firewall::operation_data(&mut tx, operation, false).await?;
-        tx.commit().await?;
+        crate::credential_admission::commit(tx).await?;
         return Ok(accepted(data, id));
     };
     tx.rollback().await?;
@@ -338,7 +338,7 @@ pub(crate) async fn commit(
     }
     let operation = admit_container(&mut tx, &target, container, expected_id, &admission).await?;
     let data = firewall::operation_data(&mut tx, operation, false).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     drop(writer);
     if let Err(error) = engine::publish_start(operation).await {
         tracing::error!(operation, %error, "Database server removal start publish was not confirmed");
@@ -676,7 +676,10 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn record_removal_and_keyed_receipt_commit_together() {
+    async fn expired_admission_leaves_the_server_and_allows_one_same_key_retry() {
+        use crate::credential_admission::{self, Operation, Request};
+        use laravel::axum::{Json, body::to_bytes};
+
         let file = tempfile::NamedTempFile::new().unwrap();
         let uri = format!("sqlite://{}", file.path().display());
         let app = laravel::Application::configure()
@@ -690,31 +693,76 @@ mod tests {
             .unwrap();
         app.scope(async || {
             let conn = gateway_db().unwrap();
-            conn.query("create table database_servers (id integer primary key, process_id integer)")
-                .statement().await.unwrap();
-            conn.query("create table operations (
-                id integer primary key, operation_version integer, kind text, target_type text, target_id integer,
-                node_id integer, input text, state text, result text, status text, sequence integer, attempts integer,
-                triggered_by text, request_id text, idempotency_key text, idempotency_fingerprint text,
-                started_at text, finished_at text, created_at text, updated_at text)")
-                .statement().await.unwrap();
-            conn.query("create table processes (id integer primary key)").statement().await.unwrap();
-            conn.query("insert into processes values (9)").statement().await.unwrap();
-            conn.query("insert into database_servers values (1,null), (2,9)").statement().await.unwrap();
+            for sql in [
+                "create table nodes (id integer primary key, name text, status text)",
+                "create table node_roles (node_id integer, role text, status text)",
+                "create table database_servers (id integer primary key, node_id integer, process_id integer,
+                    slug text, driver text, status text, default_open integer, tag text, port integer)",
+                "create table database_connections (id integer primary key, database_server_id integer)",
+                "create table processes (id integer primary key)",
+                "create table operations (
+                    id integer primary key, operation_version integer, kind text, target_type text, target_id integer,
+                    node_id integer, input text, state text, result text, status text, sequence integer, attempts integer,
+                    triggered_by text, request_id text, idempotency_key text, idempotency_fingerprint text,
+                    started_at text, finished_at text, created_at text, updated_at text, lock_key text,
+                    current_step text, failed_step text, error_code text, cancel_requested_at text)",
+                "create table operation_idempotency_aliases (kind text, key text, operation_id integer, fingerprint text)",
+                "create table activity_log (operation_id integer)",
+                "create trigger record_activity after insert on operations
+                    begin insert into activity_log values (new.id); end",
+                "insert into nodes values (1,'gateway','active')",
+                "insert into node_roles values (1,'gateway','active')",
+                "insert into processes values (9)",
+                "insert into database_servers values
+                    (1,1,null,'fixture','mysql','active',1,'8.4',3306),
+                    (2,1,9,'other','mysql','active',1,'8.4',3306)",
+            ] {
+                conn.query(sql).statement().await.unwrap();
+            }
+            let request = || Json(Request {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                caller: 1,
+                replay: Some(Replay { key: "key".into(), fingerprint: "a".repeat(64) }),
+                operation: Operation::ServerDestroy { slug: "fixture".into() },
+            });
+
+            let writer = engine::WRITER.lock().await;
+            let mut headers = HeaderMap::new();
+            headers.insert(credential_admission::DEADLINE_HEADER, (engine::now_ms() + 30).into());
+            let response = tokio::time::timeout(
+                Duration::from_secs(2),
+                credential_admission::admit(headers, Ok(request())),
+            ).await.expect("admission returns while the writer is blocked");
+            assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+            drop(writer);
+
+            let count = |sql| {
+                let conn = &conn;
+                async move { conn.query(sql).scalar::<i64>().await.unwrap().unwrap() }
+            };
+            assert_eq!(count("select count(*) from operations").await, 0);
+            assert_eq!(count("select count(*) from activity_log").await, 0);
+            assert_eq!(count("select count(*) from database_servers").await, 2);
+
+            let mut first = None;
+            for _ in 0..2 {
+                let response = credential_admission::admit(HeaderMap::new(), Ok(request())).await;
+                assert_eq!(response.status(), StatusCode::ACCEPTED);
+                let body = to_bytes(response.into_body(), 8192).await.unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let id = body["data"]["id"].as_i64().unwrap();
+                assert_eq!(*first.get_or_insert(id), id);
+            }
+            assert_eq!(count("select count(*) from operations where status='succeeded' and
+                idempotency_key='key' and sequence=2").await, 1);
+            assert_eq!(count("select count(*) from activity_log").await, 1);
+            assert_eq!(count("select count(*) from database_servers where id=1").await, 0);
 
             let mut tx = conn.begin().await.unwrap();
-            let id = remove_record(&mut tx, 1, 3, "request", Some(("key", "digest"))).await.unwrap();
-            tx.commit().await.unwrap();
-            assert_eq!(conn.query("select id from database_servers where id=1").scalar::<i64>().await.unwrap(), None);
-            assert_eq!(conn.query("select sequence from operations where id=? and status='succeeded'
-                and idempotency_key='key' and idempotency_fingerprint='digest' and result=?")
-                .bind(id).bind(json!({"backend":"absent"}).to_string()).scalar::<i64>().await.unwrap(), Some(2));
-
-            let mut tx = conn.begin().await.unwrap();
-            assert!(remove_record(&mut tx, 2, 3, "request", None).await.is_err());
+            assert!(remove_record(&mut tx, 2, 1, "request", None).await.is_err());
             tx.rollback().await.unwrap();
-            assert_eq!(conn.query("select count(*) from operations").scalar::<i64>().await.unwrap(), Some(1));
-            assert_eq!(conn.query("select process_id from database_servers where id=2").scalar::<i64>().await.unwrap(), Some(9));
+            assert_eq!(count("select count(*) from operations").await, 1);
+            assert_eq!(count("select count(*) from database_servers where id=2 and process_id=9").await, 1);
         }).await;
     }
 

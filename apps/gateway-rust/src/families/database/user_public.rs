@@ -546,7 +546,7 @@ pub(crate) async fn commit(
     super::engine::record_start(&mut tx, operation, &user_create::ENGINE).await?;
     crate::firewall_notices::operation(&mut tx, operation, true, true).await?;
     let data = operation_data(&mut tx, operation, false).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     drop(writer);
     if engine::publish_start(operation).await.is_err() {
         tracing::error!(

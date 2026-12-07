@@ -25,7 +25,7 @@ final readonly class AdmitConnCleanupAction
             throw self::unavailable();
         }
         try {
-            $reply = Http::withoutRedirecting()->connectTimeout(1)->timeout(12)
+            $reply = Http::withoutRedirecting()->connectTimeout(1)->timeout(0)
                 ->withOptions(['proxy' => '', 'curl' => [CURLOPT_UNIX_SOCKET_PATH => $socket]])
                 ->post('http://127.0.0.1/engine/credential-admission', [
                     'request_id' => (string) Str::uuid(), 'caller' => $caller->id, 'replay' => null,
