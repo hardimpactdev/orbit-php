@@ -146,7 +146,7 @@ Every Operation exposes a consistent structure:
 | `poll_after_seconds` | Recommended polling delay (`2`–`15` s while active, `null` when terminal) |
 | `hold_wait_reason`, `ready_at` | Route wait reason (if waiting) and wake readiness timestamp (for `instance.wake`) |
 
-Public list, show, and cancel endpoints apply `Operation::scopePubliclyVisible`, which excludes the `PrivateHistoricalKinds` Operations (Conn launch rows left from before the launch removal), so general callers never see them from general callers.
+Public list, show, and cancel endpoints apply `Operation::scopePubliclyVisible`, which excludes the `PrivateHistoricalKinds` Operations (Conn launch rows left from before the launch removal), so general callers never see them.
 
 ### Operation versions across a Gateway release
 
