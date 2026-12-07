@@ -22,6 +22,7 @@ use App\Models\ConnServerNode;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Tool;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
@@ -573,7 +574,7 @@ final readonly class ConnServerRollout
 
     private function assertNoActiveRollout(): void
     {
-        if (ToolConvergeIntent::writers()->where('kind', self::Kind)->exists()) {
+        if (ToolConvergeIntent::hasWriters(static fn (Builder $query): Builder => $query->where('kind', self::Kind))) {
             throw new ResourceOperationException('operation.target_busy', 'Another Conn Server rollout holds the rollout lock.', 409);
         }
     }

@@ -47,7 +47,7 @@ final readonly class ManageToolPolicyAction
             if ($before->mode === $mode && $before->catalogPath === $path) {
                 return $this->state($before);
             }
-            if (ToolConvergeIntent::writers()->exists()) {
+            if (ToolConvergeIntent::hasWriters()) {
                 throw new ResourceOperationException('tool.mode_busy', 'Wait for the running Tool Operations before changing mode.', 409);
             }
 

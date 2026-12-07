@@ -12,7 +12,9 @@ use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Tool;
 use App\Support\ValidatedData;
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 
 final readonly class ToolConvergeIntent
 {
@@ -156,14 +158,58 @@ final readonly class ToolConvergeIntent
         return $scopes;
     }
 
-    /** @return Builder<Operation> */
-    public static function writers(): Builder
+    /**
+     * Each way a Tool writer stays active is read through its own index, so the JSON predicates run on the few open or locked rows only.
+     *
+     * @param  (Closure(Builder<Operation>): Builder<Operation>)|null  $narrow
+     * @return list<Builder<Operation>>
+     */
+    private static function writerQueries(?Closure $narrow = null): array
     {
-        return Operation::query()->where(static fn ($query) => $query->whereIn('status', OperationStatus::openValues())->orWhereNotNull('lock_key'))
-            ->where(static fn ($query) => $query->where('kind', 'like', 'tool.%')->orWhere('kind', ConnServerRollout::Kind)
-                ->orWhere(static fn ($node) => $node->where('kind', 'node.converge')
-                    ->where(static fn ($intent) => $intent->where('input->_converge->tool_scope', true)
+        $queries = [
+            Operation::query()->forceIndex('operations_status_id_index')->whereIn('status', OperationStatus::openValues()),
+            Operation::query()->forceIndex('operations_lock_key_unique')->whereNotNull('lock_key'),
+        ];
+
+        foreach ($queries as $index => $query) {
+            $query->where(static fn (Builder $writers): Builder => $writers
+                ->where('kind', 'like', 'tool.%')
+                ->orWhere('kind', ConnServerRollout::Kind)
+                ->orWhere(static fn (Builder $node): Builder => $node->where('kind', 'node.converge')
+                    ->where(static fn (Builder $intent): Builder => $intent
+                        ->where('input->_converge->tool_scope', true)
                         ->orWhereJsonLength('input->_converge->intent->tools', '>', 0))));
+            if ($narrow !== null) {
+                $queries[$index] = $narrow($query);
+            }
+        }
+
+        return $queries;
+    }
+
+    /**
+     * @param  (Closure(Builder<Operation>): Builder<Operation>)|null  $narrow
+     * @return Collection<int, Operation>
+     */
+    public static function writers(?Closure $narrow = null): Collection
+    {
+        return collect(self::writerQueries($narrow))
+            ->flatMap(static fn (Builder $query): Collection => $query->get())
+            ->unique('id')
+            ->sortBy('id')
+            ->values();
+    }
+
+    /** @param  (Closure(Builder<Operation>): Builder<Operation>)|null  $narrow */
+    public static function hasWriters(?Closure $narrow = null): bool
+    {
+        foreach (self::writerQueries($narrow) as $query) {
+            if ($query->exists()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -175,8 +221,15 @@ final readonly class ToolConvergeIntent
         if ($scopes === []) {
             return;
         }
-        $writers = self::writers()->where(static fn ($query) => $query->where('node_id', $nodeId)->orWhere('kind', ConnServerRollout::Kind))
-            ->whereKeyNot(array_values(array_filter([$owner, ...$beside], 'is_int')))->get();
+        $excluded = array_values(array_filter([$owner, ...$beside], 'is_int'));
+        $writers = self::writers(static function (Builder $query) use ($nodeId, $excluded): Builder {
+            $query->where(static fn (Builder $scope): Builder => $scope->where('node_id', $nodeId)->orWhere('kind', ConnServerRollout::Kind));
+            if ($excluded !== []) {
+                $query->whereKeyNot($excluded);
+            }
+
+            return $query;
+        });
         foreach ($writers as $writer) {
             $held = $this->writerScopes($writer, $nodeId);
             if ($held !== [] && (in_array('*', $held, true) || array_intersect($held, $scopes) !== [])) {
