@@ -182,6 +182,8 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `database.owner.read` | The server identity and whether one owner and its planned databases are free on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The name guard of the `operation-database-create` batch |
 | `database.removal.drop` | The databases and users a removal read found Orbit's, dropped by OID behind a journaled connection fence (PostgreSQL) or after a fresh check in the same session (MySQL) | Built ([contract](#managed-database-removal)) | The fence, drop, check and restore batches of the `operation-database-destroy` workflow |
 | `database.removal.read` | The classification of one connection's owner, extra users and databases, and what still uses them, on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-removal)) | The blocker query of the `operation-database-destroy` drop batch |
+| `database.role.ensure` | Ensure an owned SQL login and verify it on the exact PostgreSQL or MySQL run | Built ([contract](#managed-database-users)) | The apply and login checks of the database user batch |
+| `database.role.read` | Read ownership of one live SQL login and PostgreSQL WAL qualification | Built ([contract](#managed-database-users)) | The role and WAL guards of the database user batch |
 | `database.schema.create` | The planned databases of one owner and their grants on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The database and grant part of the `operation-database-create` batch |
 | `database.sql.read` | One bounded read as the connection's user, answered as text: a managed or external server's `READ ONLY` transaction, or a SQLite file opened read only | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
 | `database.sql.write` | One journaled SQL statement as the connection's user, with only a typed count in the receipt | Built ([contract](#database-writes)) | `database.write` |
@@ -1342,6 +1344,17 @@ On MySQL the test prefix grant covers every database under the prefix. The read 
 The schema create makes each database for the owner and reads its grants back. On PostgreSQL it sets the owner and locale, revokes `PUBLIC` and grants the public schema to the owner. On MySQL it grants the owner each database and the test prefix first, then creates the databases.
 
 The login read first offers a wrong password and requires the server to refuse it (`database.login_unverified` otherwise), then logs in as the owner on its first database. Capability features `database.owner.create_attempt` and `database.schema.create_attempt` report attempt tagging. Failures carry a code only: `database.connect_failed`, `database.query_failed`, `database.run_unavailable` or `database.owner_login_failed`.
+
+##### Managed database users
+
+`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt` and a `grants` object with `read_only`, `replication` and `recorded_replication`. The Gateway sets `adopt` only for a user recorded on that connection. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
+
+| Action | Additional input | Box's `secret` | JSON receipt output |
+| --- | --- | --- | --- |
+| `database.role.read` | The scoped role request | Administrative `password` | The server identity and role state (`absent` or `own`). A foreign role returns `database.name_conflict`. |
+| `database.role.ensure` | The `server` identity from the read and a `private_secret` content reference | Administrative `password`, user `credential` and PostgreSQL SCRAM `verifier` | The server identity, username, attempt and successful TCP login and grant checks. |
+
+`database.role.ensure_attempt` advertises the attempt-tagged write. The content reference points to a credential box sealed to the Node and signed order. The executor fetches it into memory. For rotation it keeps the previous verifier in memory until the new credential passes or the old verifier is restored.
 
 ##### Managed database removal
 

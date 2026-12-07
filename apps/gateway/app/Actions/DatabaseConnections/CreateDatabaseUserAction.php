@@ -4,37 +4,26 @@ declare(strict_types=1);
 
 namespace App\Actions\DatabaseConnections;
 
-use App\Actions\DatabaseServers\RecordDatabaseOperationAction;
 use App\Data\DatabaseConnections\CreateDatabaseUserData;
 use App\Domain\DatabaseConnections\DatabaseDriver;
 use App\Domain\DatabaseServers\DatabaseDestroySafety;
 use App\Domain\DatabaseServers\DatabaseUserPrivileges;
-use App\Domain\Operations\OperationStore;
 use App\Domain\Shared\ResourceOperationException;
-use App\Infrastructure\Processes\DockerProcessRenderer;
-use App\Infrastructure\Swamp\SwampSshExecutionInput;
 use App\Models\DatabaseConnection;
 use App\Models\DatabaseServer;
 use App\Models\DatabaseUser;
-use App\Models\Operation;
 
-/**
- * Adds or updates a SQL login and replaces its grants. Replication users get reader grants.
- * On a Valkey
- * server each user is a connection of its own, so `database:create --server` adds it instead.
- */
+/** Public validation when the Rust database user route is unavailable. */
 final readonly class CreateDatabaseUserAction
 {
     public function __construct(
         private DatabaseUserPrivileges $privileges,
-        private RecordDatabaseOperationAction $operations,
     ) {}
 
     public function execute(
         DatabaseConnection $connection,
         CreateDatabaseUserData $data,
-        string $createdBy,
-    ): Operation {
+    ): never {
         $server = $connection->server;
 
         if ($data->replication && ($connection->driver !== DatabaseDriver::Pgsql || ($server instanceof DatabaseServer && $server->driver !== DatabaseDriver::Pgsql))) {
@@ -97,27 +86,10 @@ final readonly class CreateDatabaseUserAction
             );
         }
 
-        app(SwampSshExecutionInput::class)->forNode($server->node);
-        $knownUser = DatabaseUser::query()->where('database_connection_id', $connection->id)->where('username', $data->username)->exists();
-        $readOnly = $data->readOnly || $data->replication;
-        $safe = ['driver' => $server->driver->value,
-            'container' => app(DockerProcessRenderer::class)->containerName($server->process ?? throw new ResourceOperationException('database.server_command_failed', 'The server has no Process.', 502)),
-            'database' => $connection->database, 'owner_username' => $connection->username,
-            'username' => $data->username, 'read_only' => $readOnly,
-            'replication' => $data->replication, 'known_user' => $knownUser];
-
-        return $this->operations->execute('database_user.create', 'database_server', $server->id, $server->node_id,
-            ['connection_id' => $connection->id, ...$safe],
-            // The run reads the admin login from the server's own vault key (R3); only the user's password is recorded here.
-            ['database-apply' => ['name' => 'database_user.create', 'input' => [...$safe,
-                'payload' => ['password' => $data->password, 'salt' => base64_encode(random_bytes(16))]],
-                'protected' => ['payload'], 'redactions' => [$data->password]]], ['upsert_user' => [
-                    'database_connection_id' => $connection->id, 'username' => $data->username, 'password' => $data->password,
-                    'privileges' => $this->privileges->text($server->driver, $connection->database, $readOnly), 'replication' => $data->replication,
-                    'created_by' => $createdBy,
-                ]],
-            // One user create per server at a time: a second create of the same new name on another connection would
-            // pass the Gateway check and the batch guard before the first run creates the account.
-            OperationStore::lockKey('database_user', $server->id));
+        throw new ResourceOperationException(
+            'database.executor_unavailable',
+            'The Node cannot create this database user on its executor.',
+            409,
+        );
     }
 }

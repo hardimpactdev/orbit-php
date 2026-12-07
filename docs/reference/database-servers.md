@@ -9,7 +9,7 @@ covers:
   - apps/gateway/{app/Models/DatabaseServer.php,database/migrations/2026_12_03_000000_allow_cold_recipe_image_rebuilds.php,database/migrations/2026_12_30_000000_add_test_processes_to_database_connections.php}
   - apps/cli/app/Commands/Database/{CreateDatabaseServerCommand,ListDatabaseServersCommand,ShowDatabaseServerCommand,DestroyDatabaseServerCommand,CreateDatabaseUserCommand}.php
   - packages/php-sdk/src/{Requests,Responses}/DatabaseServers/**
-  - swamp/workflows/workflow-operation-database-{server-create,server-destroy,server-close,create,destroy,user-create}.yaml
+  - swamp/workflows/workflow-operation-database-{server-create,server-destroy,server-close,create,destroy}.yaml
 ---
 
 # Database servers
@@ -202,7 +202,17 @@ orbit database:user:create dlf-leden --username=reporting --read-only
 
 The CLI reads the password from piped standard input or prompts interactively; see [`database:user:create`](/cli/database/user-create). A read-only user gets `SELECT`; a regular MySQL user gets all privileges on the database, and a regular PostgreSQL user gets data-write and sequence privileges on `public`. Repeating the command rotates the password and replaces privileges.
 
-Orbit refuses external connections (`database.server_required`, 422), `redis` servers (`database.driver_unsupported`, 422), reserved system names such as `root`, `mysql`, `sys`, `postgres`, `public`, or `pg_*` (`database.user_reserved`, 422), and usernames already owned by another connection or unrecorded account on the server (`database.name_conflict`, 409). Only one user creation runs per server at a time (`operation.target_busy`, 409). After updating grants, Orbit logs in as the new user over TCP to verify credentials and grants (`database.user_login_failed` if the check fails), then stores the password encrypted so it can be [published to Vaultwarden](/reference/vaultwarden#database-user-passwords).
+The executor uses sqlx on the server's published endpoint. Orbit returns HTTP 202 after admission. Follow the [Operation](/reference/operations) to success before using the new credential. If the Gateway cannot route the request to Rust, or the Node lacks a running Docker Process, a database recipient or the required actions, Orbit returns `database.executor_unavailable` (409) before recording an Operation, intent or user.
+
+Orbit refuses external connections (`database.server_required`, 422), Valkey (`database.driver_unsupported`, 422), and reserved system names (`database.user_reserved`, 422). Only one user creation runs per server at a time (`operation.target_busy`, 409). An unfinished removal returns `database.server_in_use` (409).
+
+An existing plain login must have a user row for this connection or carry the exact creation attempt tag for this server, connection and username. A password or verifier match alone returns `database.name_conflict` (409) and leaves the role and grants intact. The same code applies to a connection owner, a user recorded for another connection and a live role with administrative rights.
+
+### Rotate a user
+
+Submit the same username with a new password and the desired grants. Orbit swaps the credential and verifies a fresh TCP login as that user. PostgreSQL holds one verifier per role, so the old password can briefly stop working before verification. If the new login or grant check fails, the executor restores the previous verifier and the Operation fails with `database.user_login_failed`. MySQL restores the previous credential through its authentication plugin. On success Orbit updates the same user row and stores the password encrypted for [Vaultwarden](/reference/vaultwarden#database-user-passwords). The previous verifier stays in executor memory.
+
+A new login created before a failed check stays tagged. A retry can resume it with a new Operation, and the user row is stored only after the login and grants pass.
 
 ### Logical replication users
 
@@ -218,7 +228,7 @@ The user receives `LOGIN REPLICATION`, database `CONNECT`, `public` schema `USAG
 
 ## How Orbit runs admin commands
 
-`database:create` and `database:destroy` log in with sqlx at the server's published endpoint, through the executor actions in [Managed database creation](/reference/executor#managed-database-creation) and [Managed database removal](/reference/executor#managed-database-removal). The admin password reaches the executor sealed to the Node's database recipient.
+`database:create`, `database:user:create` and `database:destroy` log in with sqlx at the server's published endpoint, through the executor actions in [Managed database creation](/reference/executor#managed-database-creation) and [Managed database removal](/reference/executor#managed-database-removal). The admin password reaches the executor sealed to the Node's database recipient. [Managed database users](/reference/executor#managed-database-users)
 
 Other admin batches run via `docker exec -i` inside the server container, reading the admin password from the first line of standard input followed by the statements. Passwords never appear in command arguments, host environment variables, Docker exec metadata, or files on disk. Connection [writes](/reference/database-connections#direct-sql-writes) run the same way as the connection's own user. Connection [reads](/reference/database-connections#inspect-a-registered-connection) run no client program: the executor logs in as the connection's user at the server's published port.
 
@@ -293,12 +303,13 @@ Database server commands return these error codes:
 | `database.server_connection_managed` | 409 | An update would replace a managed connection's identity or credentials. |
 | `database.required_by_analytics` | 409 | Analytics uses this connection; move the role first. |
 | `database.in_use` | 409 | A session, replication object, prepared transaction, or user dependency blocks removal. |
+| `database.executor_unavailable` | 409 | The Node cannot run the database Operation on its executor. Nothing is recorded. |
 | `database.name_conflict` | 409 | The name is taken on the server, a test member has a foreign owner, or the managed role is missing. |
 | `database.slug_conflict` | 409 | The connection slug exists and the request is not an identical PostgreSQL pool retry. |
 | `process.required_by_database_server` | 409 | `process:destroy` names a server Process, or a Valkey Process update violates the [image-update rule](#update-a-valkey-servers-image). |
 | `database.server_required` | 422 | The connection has no server. |
 | `database.driver_unsupported` | 422 | The driver does not support this operation (for example `instance_id` or `database:user:create` on `redis`, or `--replication` outside `pgsql`). |
-| `database.wal_level_not_logical` | 422 | PostgreSQL server `wal_level` is not `logical`. |
+| `database.wal_level_not_logical` | Operation | PostgreSQL server `wal_level` is not `logical`. The executor refuses before changing the role. |
 | `database.lan_unavailable` | 422 | The server or consumer Node is not eligible for LAN endpoints. |
 | `database.acl_rules_invalid` | 422 | Valkey refused a key pattern or rule. |
 | `process.wireguard_ip_missing` | 422 | The target Node has no WireGuard IP address. |

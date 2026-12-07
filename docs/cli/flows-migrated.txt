@@ -9,7 +9,6 @@ conn.session_hold
 database.update
 database_server.close
 database_server.destroy
-database_user.create
 fleet.peer_dns
 gateway.release
 instance.clone
