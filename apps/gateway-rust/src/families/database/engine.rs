@@ -403,6 +403,7 @@ fn fleet_broadcast(kind: &str) -> bool {
         || kind == super::server_create::KIND
         || kind == super::write::KIND
         || kind == super::server_close::KIND
+        || kind == super::server_destroy::KIND
         || kind == super::user_create::KIND
 }
 

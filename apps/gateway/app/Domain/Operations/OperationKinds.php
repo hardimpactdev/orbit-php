@@ -33,6 +33,7 @@ final readonly class OperationKinds
         'tasks.cancel' => ['executor' => 'gateway'],
         'tasks.maintenance_finish' => ['executor' => 'gateway'],
         'database.read' => ['executor' => 'gateway'],
+        'database_server.destroy' => ['executor' => 'gateway'],
         'database.write' => ['executor' => 'gateway'],
         'database_server.close' => ['executor' => 'gateway'],
         'database_user.create' => ['executor' => 'gateway'],

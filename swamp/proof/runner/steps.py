@@ -1744,7 +1744,7 @@ def api_from(run, node, request):
         raise fleet_module.FleetError(f"{request['method']} {request['path']} as {name}: no JSON") from error
 
 
-@registry.step('api', ('setup', 'act', 'expect'), {'method', 'path'}, {'body', 'key', 'expect', 'save', 'as'})
+@registry.step('api', ('setup', 'act', 'expect'), {'method', 'path'}, {'body', 'key', 'expect', 'save', 'as', 'client'})
 def api(run, args):
     """One public HTTP request as the operator: its status, error code and body, and with `operation` the Operation it started, followed
     to its end. `save` binds values of the body. `request: none` requires that it started no Operation."""
@@ -1752,6 +1752,8 @@ def api(run, args):
     path = '/api/v1/' + str(args['path']).lstrip('/')
     label = f'api {method} {path}'
     headers = {'Idempotency-Key': str(args['key'])} if args.get('key') is not None else {}
+    if 'client' in args:
+        headers['X-Orbit-Client'] = str(args['client'])
     found = FIREWALL_PATH.match(path)
     node_id = int(found[1]) if found else None
     answer, before = reply_call(run, label, args, {'method': method, 'path': path, 'body': args.get('body'), 'headers': headers}, node_id)
