@@ -382,7 +382,6 @@ const convergeCallsFor = (nodes: number[], host = true) => {
   const first = 901 + gateway.length / 2;
   return [...gateway, ...apps.map((node) => convergeAdmit(node, host)), ...(apps.length > 0 ? [convergeRead(...apps.map((_, index) => first + index))] : [])];
 };
-const convergeCalls = convergeCallsFor([1, 2, 3], true);
 /** The record keys of the three nested Nodes' converge digests and last converge times. */
 const convergeKeys = ["gateway", "app_dev", "app_prod"].map((role) => `converge_${role}`);
 const convergedKeys = ["gateway", "app_dev", "app_prod"].map((role) => `converged_${role}`);
@@ -1873,37 +1872,58 @@ Deno.test({
 });
 
 Deno.test({
-  name: "a shrink that still runs stops before the refresh writes anything; a check that fails keeps base and a start that fails is named",
+  name: "a running shrink stops before refresh removes its saved record",
   ignore: !hasAnsible,
   fn() {
     const f = refreshedOnce();
     try {
-      // A shrink that a refresh started still runs: the next refresh stops it before it removes its record, so no shrink runs while
-      // it holds base. Without a record that shrink is due again and starts again after base.
+      // The refresh must stop the previous shrink before removing the record. It can start a new one after base.
       f.change((state) => {
         state.shrinkRuns = true;
         state.shrinkUnit = "running";
         state.shrink = { due: true, reason: "packages" };
       });
-      f.calls();
-      assert(f.run("refresh").ok);
+      const result = f.run("refresh");
+      assert(result.ok, result.output);
       const calls = f.calls();
       assertEquals([f.state().shrinkStopped, f.state().shrinkUnit], [1, "running"]);
-      assert(calls.indexOf(shrinkStop) < calls.indexOf(recordRemove), calls.join("\n"));
-      f.change((state) => {
-        delete state.shrinkRuns;
-        delete state.shrinkUnit;
-        state.shrinkExit = 124;
-      });
-      assert(f.run("refresh").ok);
+      const stopped = calls.indexOf(shrinkStop);
+      assert(stopped >= 0 && stopped < calls.indexOf(recordRemove), calls.join("\n"));
+    } finally {
+      f.cleanup();
+    }
+  },
+});
+
+Deno.test({
+  name: "a shrink check that times out keeps base",
+  ignore: !hasAnsible,
+  fn() {
+    const f = refreshedOnce();
+    try {
+      f.change((state) => state.shrinkExit = 124);
+      const result = f.run("refresh");
+      assert(result.ok, result.output);
       assertEquals(f.calls().filter((call) => call.startsWith("incus snapshot create ")), []);
       assertEquals(shrunk(f.refreshed()), ["kept", "skipped", "unreadable"]);
+    } finally {
+      f.cleanup();
+    }
+  },
+});
+
+Deno.test({
+  name: "a shrink start that fails is reported after base is retaken",
+  ignore: !hasAnsible,
+  fn() {
+    const f = refreshedOnce();
+    try {
       f.change((state) => {
-        delete state.shrinkExit;
+        state.shrink = { due: true, reason: "packages" };
         state.shrinkStartFails = true;
       });
-      const failed = f.run("refresh");
-      assert(failed.ok, failed.output);
+      const result = f.run("refresh");
+      assert(result.ok, result.output);
       assertEquals(shrunk(f.refreshed()), ["retaken", "failed", "packages"]);
     } finally {
       f.cleanup();

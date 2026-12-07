@@ -1,7 +1,6 @@
 """Fixture selection, bounded packing, process deadlines and the required matrix gate."""
 import contextlib
 import io
-import heapq
 import math
 import json
 import os
@@ -1370,35 +1369,35 @@ class PopulationTest(unittest.TestCase):
         self.assertEqual(result['capacity'], [{'file': 'swamp/cases.ts', 'seconds': 2650, 'self_hosted': False, 'shards': 7, 'workers': 28},
                                               {'unplaced': sorted(f'swamp/cases.ts#{k}/25' for k in range(25))}])
 
-    def test_fleet_refresh_costs_keep_every_case_and_bound_each_refresh(self):
+    def test_fleet_refresh_costs_use_queue_timings_and_keep_each_scenario_in_its_own_unit(self):
         budget, fixtures, defaults = units.configuration()
         file = 'swamp/tests/ansible_instance_fleet_test.ts'
-        evidence = json.loads((ROOT / 'tools/tests/ci-fleet-cost-evidence.json').read_text())
-        speed = json.loads((ROOT / 'tools/tests/ci-fleet-speed-evidence.json').read_text())
-        self.assertEqual(len(speed['cases']), 10)
-        for row in speed['cases']:
-            self.assertIn(row['name'], fixtures[file]['cases'])
-            self.assertEqual(fixtures[file]['case_costs'][row['name']], math.ceil(row['after_seconds'] * speed['estimate_factor']) + 1)
-            evidence['case_seconds'][row['name']] = row['after_seconds']
-        result = units.plan([file], budget, fixtures, defaults)
-        for name in evidence['single_refresh_cases']:
-            self.assertIn(name, fixtures[file]['cases'])
-            self.assertLessEqual(fixtures[file]['case_costs'][name] + budget['slice_startup_seconds'], 90, name)
-        self.assertFalse(result.get('capacity'))
-        self.assertLessEqual(len(result['shards']), budget['pr_shards'])
-        seen = []
-        for shard in result['shards']:
-            loads = [0.] * budget['shard_workers']
-            for unit in shard['units']:
-                cases = units.case_names(unit, fixtures)
-                self.assertEqual(len(cases), 1, unit)
-                seen.extend(cases)
-                # Later main cases retain their own table estimates; replay measured split cases from evidence.
-                seconds = sum(math.ceil(evidence['case_seconds'][name] * evidence['estimate_factor']) + 1
-                              if name in evidence['case_seconds'] else fixtures[file]['case_costs'][name] for name in cases)
-                heapq.heapreplace(loads, loads[0] + seconds + budget['slice_startup_seconds'])
-            self.assertLess(max(loads), budget['shard_deadline_seconds'], shard['name'])
-        self.assertCountEqual(seen, fixtures[file]['cases'])
+        fixture = fixtures[file]
+        evidence = json.loads((ROOT / 'tools/tests/ci-fleet-cost-evidence.json').read_text())['merge_queue']
+        limit = budget['shard_seconds'] - budget['slice_startup_seconds']
+        observed = {name: max(seconds, evidence['longest_cut_body_seconds'].get(name, 0))
+                    for name, seconds in evidence['completed_body_p80_seconds'].items()}
+        expected = {name: min(limit, math.ceil(seconds * evidence['headroom'])) for name, seconds in observed.items()}
+        split = evidence['split_shrink']
+        local = split['local_body_seconds']
+        self.assertEqual(len(local), 3)
+        scale = split['combined_cut_seconds'] * split['headroom'] / sum(local.values())
+        expected.update({name: math.ceil(seconds * scale) for name, seconds in local.items()})
+        self.assertEqual(fixture['case_costs'], expected)
+        self.assertEqual(fixture['cost'], sum(expected.values()))
+
+        by_case = {}
+        for unit, cost in units.units_for(fixture, budget):
+            cases = units.case_names(unit, fixtures)
+            self.assertEqual(len(cases), 1)
+            self.assertLessEqual(cost, budget['shard_seconds'])
+            by_case[cases[0]] = unit
+        self.assertCountEqual(by_case, fixture['cases'])
+        for path in (file, 'swamp/ansible/tasks/instance-fleet-refresh.yml', 'swamp/ansible/instance_fleet_shrink.py'):
+            with self.subTest(path=path):
+                planned = units.plan([path], budget, fixtures, defaults)
+                self.assertFalse(planned.get('capacity'))
+                self.assertTrue(set(by_case.values()).issubset(units.planned_units(planned)))
 
     def test_reboot_slices_cover_every_case_with_measured_headroom(self):
         budget, fixtures, defaults = units.configuration()
