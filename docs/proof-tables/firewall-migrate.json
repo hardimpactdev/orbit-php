@@ -1,6 +1,7 @@
 {
   "firewall-steps": [
     "| `firewall_migrate` | `setup` | Move each named Node to Orbit's nftables table through `firewall:migrate` with a short soak. Holds the whole fleet. |",
+    "| `nft_apply_fault` | `setup`, `act` | Bump the applied generation on an `nft` Node so the next policy apply fails (`firewall.generation_stale`), or restore it (`clear: true`). |",
     "| `rule` | `setup` | Make a rule through the public API and bind it for `rules`. `sources` names Nodes; the source is then the smallest network that holds their addresses. |",
     "| `rule_add` | `setup` | Add an operator's own rule by hand to the end of Orbit's nftables table, on an `nft` Node only. |",
     "| `rule_delete` | `setup`, `negative` | Remove matching rules by hand: from Orbit's nftables table on an `nft` Node, else from UFW. |",

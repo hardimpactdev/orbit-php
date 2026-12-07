@@ -149,7 +149,7 @@ def local_refusals(run, node, proto, family, numbers):
     return run.fleet.sh(node, f"for port in {' '.join(map(str, numbers))}; do {check} || echo $port; done").stdout.split()
 
 
-@registry.step('ufw_rule', ('setup',), {'on', 'action', 'proto', 'port'}, {'as', 'from', 'above', 'below', 'family', 'comment'}, names_node=True, expand=('proto', 'family'))
+@registry.step('ufw_rule', ('setup',), {'on', 'action', 'proto', 'port'}, {'as', 'from', 'above', 'below', 'family', 'comment', 'in_interface'}, names_node=True, expand=('proto', 'family'))
 def ufw_rule(run, args):
     family_of(args, 'ufw_rule', (4,))
     node, port, proto = args['on'], args['port'], protocols(args)[0]
@@ -157,6 +157,9 @@ def ufw_rule(run, args):
     comment = args.get('comment') or 'proof:' + name
     if "'" in comment:
         raise Infra('ufw_rule comment holds no quote')
+    in_interface = args.get('in_interface')
+    if in_interface is not None and not re.fullmatch(r'[A-Za-z0-9._-]+', str(in_interface)):
+        raise Infra(f'ufw_rule invalid in_interface: {in_interface!r}')
     source = args.get('from', 'any')
     anchor = args.get('above') or args.get('below')
     if anchor in run.rules and proto not in run.rules[anchor]:
@@ -169,13 +172,15 @@ def ufw_rule(run, args):
         if not found:
             raise Unrun(f'ufw_rule {name}: no row to place it relative to: {anchor}')
         position = found[0] if args.get('above') else found[0] + 1
-    words = f"{args['action']} proto {proto} from {source} to any port {port} comment '{comment}'"
+    iface = f'in on {in_interface} ' if in_interface else ''
+    words = f"{args['action']} {iface}proto {proto} from {source} to any port {port} comment '{comment}'"
     inserted = run.fleet.sh(node, f'ufw insert {position} {words}' if position else f'ufw {words}')
     if inserted.returncode:
         return [f'ufw_rule {name} failed: {(inserted.stdout + inserted.stderr).strip()[-200:]}']
-    run.rules.setdefault(name, {})[proto] = {'to': f'{port}/{proto}', 'action': args['action'].upper(), 'from': 'Anywhere' if source == 'any' else source, 'comment': comment}
+    to = f'{port}/{proto} on {in_interface}' if in_interface else f'{port}/{proto}'
+    run.rules.setdefault(name, {})[proto] = {'to': to, 'action': args['action'].upper(), 'from': 'Anywhere' if source == 'any' else source, 'comment': comment}
     rows = family_rows(ufw_rows(run, node)[1], 4)
-    mine = [row['n'] for row in rows if row['comment'] == comment and row['to'] == f'{port}/{proto}']  # one name may stand for a row per protocol
+    mine = [row['n'] for row in rows if row['comment'] == comment and row['to'] == to]  # one name may stand for a row per protocol
     if len(mine) != 1:
         return [f'ufw_rule {name}: expected one row with the comment, found {len(mine)}']
     if anchor:
@@ -1625,6 +1630,9 @@ def cleanup(run):
         role_firewall_fault(run, node, clear=True)
     for node in sorted(getattr(run, 'caddy_faults', ())):
         restore_caddy(run, node)
+    for node in sorted(getattr(run, 'nft_apply_faults', ())):
+        from step_ops.firewall_nftables import restore_nft_fault
+        restore_nft_fault(run, node)
     for node in sorted(getattr(run, 'dnsmasq_faults', ())):
         restore_dnsmasq(run, node)
     for node in sorted(getattr(run, 'dns_listener_faults', ())):

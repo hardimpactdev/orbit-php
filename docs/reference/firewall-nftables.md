@@ -77,7 +77,7 @@ The shadow chains run at `filter + 5`, after ufw's chains, so a packet ufw alrea
 
 ## The live view
 
-On an `nft` Node, `firewall:list --live` reads the agent's `firewall` fact. Its `rules` are the Gateway's rules as the table holds them. The executor reads them back from their expressions and leaves out its floor, its shadow rules, the Docker hand-off and the pre-DNAT twin of an operator rule.
+On an `nft` Node, `firewall:list --live` reads the agent's `firewall` fact. Its `rules` are the Gateway's rules as the table holds them. The executor reads them back from their expressions and leaves out its floor, its shadow rules, and the pre-DNAT twin of an operator rule; the Gateway leaves out its Docker bridge hand-off.
 
 The rules have the shape of the `ufw` fact's rules, so the comparison is the same. An operator rule matches by its name `orbit:rule-<id>` and its tuple, a managed rule by its comment. A rule someone added to the table by hand is `unmanaged`. A recorded rule whose rule is gone is `missing`. A rule with a recorded rule's name and another tuple is `drift`.
 

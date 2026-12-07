@@ -11,8 +11,20 @@ import time
 
 import fleet as fleet_module
 import registry
-from steps import (API_OPERATION_SECONDS, NFT_STATUS_SECONDS, NFT_TABLE, Infra, matches, node_backend, node_rows, nft_rows,
-                   nodes_of, protocols, rows_of, ufw_delete)
+from steps import (
+    API_OPERATION_SECONDS,
+    NFT_STATUS_SECONDS,
+    NFT_TABLE,
+    Infra,
+    matches,
+    nft_rows,
+    node_backend,
+    node_rows,
+    nodes_of,
+    protocols,
+    rows_of,
+    ufw_delete,
+)
 
 
 @registry.step('rules', ('expect',), {'on', 'rows'}, {'family', 'absent'}, lock='read')
@@ -160,3 +172,37 @@ def firewall_migrate(run, args):
             failures.append(f"firewall_migrate {node}: HTTP {answer.get('status')}, Operation {operation.get('status')}, "
                             f"{operation.get('error_code')} at {operation.get('failed_step')}")
     return failures
+
+
+NFT_APPLIED_STATE = '/var/lib/orbit/executor/firewall/applied.json'
+NFT_APPLIED_BACKUP = '/var/lib/orbit/executor/firewall/applied.json.proof-real'
+
+
+@registry.step('nft_apply_fault', ('setup', 'act'), {'on'}, {'clear'}, names_node=True)
+def nft_apply_fault(run, args):
+    """Raise the stored generation in `/var/lib/orbit/executor/firewall/applied.json` on an `nft` Node so the next
+    `firewall.policy.apply` fails cleanly with `firewall.generation_stale` without touching the kernel table.
+    `clear: true` (and case teardown) puts the backed-up file back."""
+    node = nodes_of(run, 'nft_apply_fault', args['on'])[0]
+    if args.get('clear'):
+        restore_nft_fault(run, node)
+        return []
+    script = (
+        f'set -e; [ -f {NFT_APPLIED_STATE} ]; '
+        f'[ -e {NFT_APPLIED_BACKUP} ] || cp -a {NFT_APPLIED_STATE} {NFT_APPLIED_BACKUP}; '
+        f'python3 -c \'import json; p = "{NFT_APPLIED_STATE}"; d = json.load(open(p)); '
+        f'd["policy"]["generation"] = int(d["policy"]["generation"]) + 100000; '
+        f'open(p, "w").write(json.dumps(d))\''
+    )
+    done = run.fleet.sh(node, script)
+    if done.returncode:
+        raise Infra(f'nft_apply_fault {node}: {done.stderr.strip()[-200:]}')
+    run.__dict__.setdefault('nft_apply_faults', set()).add(node)
+    return []
+
+
+def restore_nft_fault(run, node):
+    done = run.fleet.sh(node, f'[ ! -e {NFT_APPLIED_BACKUP} ] || mv -f {NFT_APPLIED_BACKUP} {NFT_APPLIED_STATE}')
+    if done.returncode:
+        raise Infra(f'nft_apply_fault cleanup {node}: {done.stderr.strip()[-200:]}')
+    run.__dict__.setdefault('nft_apply_faults', set()).discard(node)

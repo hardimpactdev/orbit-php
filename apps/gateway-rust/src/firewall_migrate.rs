@@ -287,9 +287,9 @@ async fn admit(
         }
     };
     let rows = tx
-        .query("select id, action, port, protocol, source from firewall_rules where node_id = ? order by id")
+        .query("select id, action, port, protocol, source, status from firewall_rules where node_id = ? order by id")
         .bind(target.id)
-        .select_as::<firewall_policy::OperatorRow>()
+        .select_as::<ExistingRow>()
         .await?;
     let hub: u16 = firewall::vpn_port(&mut tx)
         .await?
@@ -585,6 +585,34 @@ impl Sorted {
     }
 }
 
+/// One recorded `firewall_rules` row, including its status so `sort` distinguishes rows the nftables policy will render
+/// (`provisioning` and `active`) from unrendered `failed`/`removing` rows.
+#[derive(Debug, Clone, PartialEq, Eq, laravel::db::FromRow)]
+pub(crate) struct ExistingRow {
+    pub id: i64,
+    pub action: String,
+    pub port: String,
+    pub protocol: String,
+    pub source: Option<String>,
+    pub status: String,
+}
+
+impl ExistingRow {
+    fn is_rendered(&self) -> bool {
+        matches!(self.status.as_str(), "provisioning" | "active")
+    }
+
+    fn operator_row(&self) -> firewall_policy::OperatorRow {
+        firewall_policy::OperatorRow {
+            id: self.id,
+            action: self.action.clone(),
+            port: self.port.clone(),
+            protocol: self.protocol.clone(),
+            source: self.source.clone(),
+        }
+    }
+}
+
 fn any_address(value: &str) -> bool {
     matches!(value, "any" | "0.0.0.0/0" | "::/0" | "")
 }
@@ -592,11 +620,10 @@ fn any_address(value: &str) -> bool {
 fn source_of(value: &str) -> String {
     if any_address(value) {
         "any".to_owned()
+    } else if value.contains(':') {
+        value.trim_end_matches("/128").to_owned()
     } else {
-        value
-            .trim_end_matches("/32")
-            .trim_end_matches("/128")
-            .to_owned()
+        value.trim_end_matches("/32").to_owned()
     }
 }
 
@@ -627,7 +654,7 @@ fn covered(rule: &Value, by: &DesiredRule) -> bool {
 pub(crate) fn sort(
     fact: &Value,
     catalog: &[DesiredRule],
-    rows: &[firewall_policy::OperatorRow],
+    rows: &[ExistingRow],
     ports: &[u16],
 ) -> Vec<Sorted> {
     let mut seen: Vec<Value> = Vec::new();
@@ -713,12 +740,7 @@ pub(crate) fn sort(
     out
 }
 
-fn sort_one(
-    rule: &Value,
-    catalog: &[DesiredRule],
-    rows: &[firewall_policy::OperatorRow],
-    ports: &[u16],
-) -> Sorted {
+fn sort_one(rule: &Value, catalog: &[DesiredRule], rows: &[ExistingRow], ports: &[u16]) -> Sorted {
     let sorted = |class, note: &str, row| Sorted {
         class,
         rule: rule.clone(),
@@ -757,13 +779,16 @@ fn sort_one(
         } else {
             port.to_owned()
         };
-        if rows.iter().any(|r| {
+        if let Some(matched) = rows.iter().find(|r| {
             r.action == action
                 && r.port == row_port
                 && r.protocol == protocol
                 && r.source.as_deref().unwrap_or("any") == source
         }) {
-            return sorted(Class::Row, "a recorded firewall rule", None);
+            if matched.is_rendered() {
+                return sorted(Class::Row, "a recorded firewall rule", None);
+            }
+            return sorted(Class::Unsupported, "its record's last change failed", None);
         }
     }
     let floor_port = port.parse::<u16>().ok();
@@ -1368,10 +1393,14 @@ fn verify_order_equivalence(
     raw_entries: &[(usize, &Value)],
     out: &mut [Sorted],
     catalog: &[DesiredRule],
-    rows: &[firewall_policy::OperatorRow],
+    rows: &[ExistingRow],
     ports: &[u16],
 ) {
-    let mut all_rows: Vec<firewall_policy::OperatorRow> = rows.to_vec();
+    let mut all_rows: Vec<firewall_policy::OperatorRow> = rows
+        .iter()
+        .filter(|r| r.is_rendered())
+        .map(ExistingRow::operator_row)
+        .collect();
     let mut next_id = rows.iter().map(|r| r.id).max().unwrap_or(0) + 1;
     for item in out.iter() {
         if item.class == Class::Adopt

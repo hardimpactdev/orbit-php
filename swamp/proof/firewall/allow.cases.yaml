@@ -24,6 +24,14 @@ fixtures:
       - rule: {as: deny, on: app-dev, action: deny, proto: "${proto}", port: "${port}", sources: "${sources}", family: "${family}"}
       - probe: {from: "${sources}", to: app-dev, family: "${family}", proto: "${proto}", port: "${control}", expect: connect}
       - probe: {from: "${sources}", to: app-dev, family: "${family}", proto: "${proto}", port: "${port}", expect: blocked}
+  ufw-blocked-port:
+    summary: Healthy listeners blocked by a test-owned UFW deny above proof-network, with a reachable control port.
+    params: {proto: [tcp], family: 4}
+    steps:
+      - listener: {on: app-dev, proto: "${proto}", family: "${family}", ports: [port, control]}
+      - ufw_rule: {as: deny, on: app-dev, action: deny, proto: "${proto}", port: "${port}", above: proof-network}
+      - probe: {from: "${sources}", to: app-dev, family: "${family}", proto: "${proto}", port: "${control}", expect: connect}
+      - probe: {from: "${sources}", to: app-dev, family: "${family}", proto: "${proto}", port: "${port}", expect: blocked}
   reachable-port:
     summary: Healthy listeners reachable through proof-network, for structural checks of any-source allows only.
     params: {proto: [tcp, udp], family: 4}
@@ -33,9 +41,6 @@ fixtures:
 
 # Each entry names a missing proof capability, not a passing case.
 uncovered:
-  "case:partial-application": "Orbit's nftables table is replaced in one atomic netlink batch from the records, so a partly applied rule, an interrupted reorder or a line without a record cannot exist on an nft Node (crates/firewall/tests/netns.rs a_refused_batch_changes_nothing)."
-  "case:interrupted-reorder": "Orbit's nftables table is replaced in one atomic netlink batch from the records, so a partly applied rule, an interrupted reorder or a line without a record cannot exist on an nft Node (crates/firewall/tests/netns.rs a_refused_batch_changes_nothing)."
-  "case:failure-after-partial-change": "Orbit's nftables table is replaced in one atomic netlink batch from the records, so a partly applied rule, an interrupted reorder or a line without a record cannot exist on an nft Node (crates/firewall/tests/netns.rs a_refused_batch_changes_nothing)."
   "negative:ipv6": "Need IPv6-capable ufw_delete for family-ipv6 and family-ipv6-host-cidr. The current step filters IPv4 rows, so an IPv6 negative would fail as infrastructure, not prove the assertion."
   "negative:non-traffic": "Need named CLI, record, UFW and unchanged assertions with safe mutations for required-only, any-source-ipv6, protected skips, range-beyond-protected-port, prompt and refusal cases. Probe-only negatives cannot prove these contracts; never delete protected management rules."
   "negative:staged-repair": "Need stage-selective negatives for interrupted-reorder and failure-after-partial-change; the runner rejects multi-stage negatives."
@@ -606,6 +611,164 @@ cases:
     node: app-dev
     covers: []
     summary: A Node whose current report lacks the action its firewall backend needs (firewall.policy.apply) is refused with 409 firewall.executor_unavailable, reason unsupported, before the protected-access skip.
+    setup:
+      - listener: {on: app-dev, proto: tcp, ports: [port]}
+      - executor_families: {on: app-dev, without: [firewall]}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/allow"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/allow"
+          body: {port: "22"}
+          expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
+      - mcp:
+          tool: firewall-allow
+          arguments: {node: "${app-dev.id}", port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          is_error: true
+          expect: {code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 0}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+      - events:
+          has:
+            - {event: activity.updated, where: [{path: data.data.command, equals: "firewall:allow"}, {path: data.data.status, equals: failed}, {path: data.data.error_code, equals: firewall.executor_unavailable}]}
+
+  - id: nft-failed-apply-fails-the-rule
+    batch: nft-fleet
+    node: app-dev
+    covers: [changes-needed, failed, succeeded]
+    summary: On an nft Node, a failed firewall.policy.apply marks the Operation and rule failed with no table change, and a repeat after recovery succeeds.
+    setup:
+      - use: blocked-port
+      - nft_apply_fault: {on: app-dev}
+      - events_listen: {}
+    stages:
+      - act:
+          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {exit: 1, status: failed, code: firewall.generation_stale}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, status: failed}, count: 1}
+          - rules: {on: app-dev, family: 4, rows: [{ref: deny}], absent: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}]}
+          - probe: {from: gateway, to: app-dev, port: "${port}", expect: blocked}
+          - events:
+              has:
+                - {event: operation.updated, where: [{path: data.data.status, equals: failed}]}
+              none:
+                - {event: firewall.created, where: [{path: data.data.port, equals: "${port}"}]}
+      - act:
+          - nft_apply_fault: {on: app-dev, clear: true}
+          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {exit: 0, status: succeeded}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, status: active}, count: 1}
+          - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+          - probe: {from: gateway, to: app-dev, port: "${port}", expect: connect}
+
+  - id: ufw-new-restricted-allow
+    batch: fresh-fleet
+    covers: [main, operator-rule, changes-needed, succeeded]
+    summary: On a ufw Node, an address opens the port only for that source, ahead of a broad deny.
+    setup:
+      - use: ufw-blocked-port
+    act:
+      - cli: {run: [firewall:allow, "@main_rule", "--from=${gateway.src}", --protocol=tcp], expect: {exit: 0, status: succeeded}}
+    expect:
+      - probe: {id: gateway-connects, from: gateway, to: app-dev, port: "${port}", expect: connect}
+      - probe: {from: app-prod, to: app-dev, port: "${port}", expect: blocked}
+      - probe: {from: "${sources}", to: app-dev, port: "${control}", expect: connect}
+      - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: tcp, source: "${gateway.src}", status: active}, count: 1}
+      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+      - unchanged: {since: act, except: {port: "${port}"}}
+      - doctor: {node: app-dev, drift: 0}
+    negative:
+      after: act
+      do:
+        - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+      must_fail: [gateway-connects]
+
+  - id: partial-application
+    batch: fresh-fleet
+    covers: [changes-needed, succeeded]
+    summary: On a ufw Node, an existing TCP allow is kept and the missing UDP allow is added instead of reporting a skip.
+    setup:
+      - use: {fixture: ufw-blocked-port, proto: [tcp, udp]}
+      - ufw_rule: {as: existing, on: app-dev, action: allow, proto: tcp, port: "${port}", from: "${gateway.src}", above: deny}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+      - probe: {from: gateway, to: app-dev, proto: udp, port: "${port}", expect: blocked}
+    act:
+      - cli: {run: [firewall:allow, "@rule"], expect: {exit: 0, status: succeeded, steps: {name: ensure-0, count: 1}}}
+    expect:
+      - probe: {id: gateway-connects, from: gateway, to: app-dev, proto: [tcp, udp], port: "${port}", expect: connect}
+      - probe: {from: app-prod, to: app-dev, proto: [tcp, udp], port: "${port}", expect: blocked}
+      - ufw: {on: app-dev, family: 4, rows: [{ref: existing}, {ref: deny}]}
+      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/udp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+      - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: any, status: active}, count: 1}
+      - unchanged: {since: act, except: {port: "${port}"}}
+    negative:
+      after: act
+      do:
+        - ufw_delete: {on: app-dev, to: "${port}/udp", from: "${gateway.src}"}
+      must_fail: [gateway-connects]
+
+  - id: interrupted-reorder
+    batch: fresh-fleet
+    covers: [changes-needed, failed, succeeded]
+    summary: On a ufw Node, the command stops after deleting a misplaced line; the failure stays visible and a repeat puts the line back in place.
+    setup:
+      - use: ufw-blocked-port
+      - ufw_rule: {as: misplaced, on: app-dev, action: allow, proto: tcp, port: "${port}", from: "${gateway.src}", below: deny}
+      - fault: {on: app-dev, command: ufw, fail_after: {match: delete, count: 1}}
+    stages:
+      - act:
+          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {status: failed}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: failed}, count: 1}
+          - ufw: {on: app-dev, family: 4, rows: [{ref: deny}], absent: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}]}
+          - unchanged: {since: act, except: {port: "${port}"}}
+      - act:
+          - fault: {clear: true}
+          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {exit: 0, status: succeeded}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: active}, count: 1}
+          - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+          - probe: {from: gateway, to: app-dev, port: "${port}", expect: connect}
+          - unchanged: {since: act, except: {port: "${port}"}}
+
+  - id: failure-after-partial-change
+    batch: fresh-fleet
+    covers: [changes-needed, failed, succeeded]
+    summary: On a ufw Node, a partial failure keeps the failed record and applied line; an ordinary repeat completes the rule without duplicates.
+    setup:
+      - use: {fixture: ufw-blocked-port, proto: [tcp, udp]}
+      - fault: {on: app-dev, command: ufw, fail_after: {match: allow, count: 1}}
+    stages:
+      - act:
+          - cli: {run: [firewall:allow, "@rule"], expect: {exit: 1, status: failed, code: firewall.apply_failed}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: failed}, count: 1}
+          - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}], absent: [{to: "${port}/udp", action: ALLOW, from: "${gateway.src}"}]}
+          - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+          - probe: {from: gateway, to: app-dev, proto: udp, port: "${port}", expect: blocked}
+          - unchanged: {since: act, except: {port: "${port}"}}
+      - act:
+          - fault: {clear: true}
+          - cli: {run: [firewall:allow, "@rule"], expect: {exit: 0, status: succeeded}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: active}, count: 1}
+          - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {to: "${port}/udp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+          - probe: {from: gateway, to: app-dev, proto: [tcp, udp], port: "${port}", expect: connect}
+          - probe: {from: app-prod, to: app-dev, proto: [tcp, udp], port: "${port}", expect: blocked}
+          - probe: {from: "${sources}", to: app-dev, proto: [tcp, udp], port: "${control}", expect: connect}
+          - unchanged: {since: act, except: {port: "${port}"}}
+
+  - id: ufw-executor-without-the-action-refused
+    batch: fresh-fleet
+    node: app-dev
+    covers: []
+    summary: On a ufw Node, a report lacking ufw.ensure_rule is refused with 409 firewall.executor_unavailable, reason unsupported, before the protected-access skip.
     setup:
       - listener: {on: app-dev, proto: tcp, ports: [port]}
       - executor_families: {on: app-dev, without: [firewall]}

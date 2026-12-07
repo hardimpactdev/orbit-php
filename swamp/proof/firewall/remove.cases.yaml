@@ -23,7 +23,6 @@ fixtures:
       - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
 
 uncovered:
-  "case:failed-apply-fails-the-rule": "The fault step wraps a program on the Node; Orbit's nftables primitive runs no program, so a failed apply has no fault point in a clone. Its failure mapping is covered by the executor's store tests (a refused load leaves no pending file) and the netns test a_refused_batch_changes_nothing."
   "code:firewall.platform_unsupported": "Need a non-Linux recorded-target fixture with an executor report to check the platform refusal before the executor read."
   "case:node-access-required": "Need a caller without a grant to the target; the runner's API caller is the fleet operator."
   "case:retain-only-the-protocols-a-role-rule-owns": "Need a nested Node where a role rule owns one protocol of an operator rule's port from any, with no destination and no interface. The fleet has none: the recovery SSH rule exists only on a Node with no active role. Rust (firewall_remove tests, public_firewall_audit firewall_remove_targets_unowned_udp_when_executor_reports_capability) and PHP (FirewallEngineTest) prove the order names only the unowned protocol with retain false."
@@ -97,7 +96,6 @@ cases:
           body: {port: "${port}"}
           expect: {status: 404, code: firewall.rule_not_found, request: none}
     expect:
-      - unchanged: {since: act, what: [rules, firewall_records, operations]}
       - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: several-matches-are-ambiguous
@@ -290,5 +288,172 @@ cases:
     expect:
       - record: {list: firewall:list, via: api, node: app-dev, where: {id: "${rule}", status: active}, count: 1}
       - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}]}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+
+  - id: nft-failed-apply-fails-the-rule
+    batch: nft-fleet
+    node: app-dev
+    covers: [changes-needed, failed]
+    summary: On an nft Node, a failed firewall.policy.apply ends the Operation failed and marks the rule failed; its line and its record stay.
+    setup:
+      - use: denied-port
+      - nft_apply_fault: {on: app-dev}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/remove"
+          body: {port: "${port}"}
+          save: {data.id: op}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: firewall.generation_stale}]}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {id: "${rule}", status: failed}, count: 1}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}]}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+          none:
+            - {event: firewall.deleted, where: [{path: data.id, equals: "${rule}"}]}
+
+  - id: ufw-remove-deletes-the-rule
+    batch: fresh-fleet
+    covers: [main, changes-needed, succeeded]
+    summary: On a ufw Node, a remove runs one engine order with ensure absent, deletes the rule's own line and its record, and reopens the port.
+    setup:
+      - use: denied-port
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/remove"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: firewall.remove}
+              - {path: data.status, equals: queued}
+              - {path: data.input.rule_id, equals: "${rule}"}
+              - {path: data.input.firewall.ensure, equals: absent}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: kind, equals: firewall.remove}
+              - {path: error_code, equals: null}
+    expect:
+      - probe: {id: gateway-connects, from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+      - ufw: {on: app-dev, family: 4, rows: [], absent: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}]}
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 0}
+      - unchanged: {since: act, except: {port: "${port}"}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: firewall.deleted, where: [{path: data.id, equals: "${rule}"}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "firewall:remove"}, {path: data.data.target_node_id, equals: "${app-dev.id}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: lines-already-gone-is-a-skip
+    batch: fresh-fleet
+    covers: [already-applied, succeeded]
+    summary: On a ufw Node, a rule whose line is already gone from UFW ends succeeded with skipped firewall.rule_absent and loses its record.
+    setup:
+      - use: denied-port
+      - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/remove"
+          body: {port: "${port}"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.skipped, equals: firewall.rule_absent}]}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 0}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+
+  - id: ufw-only-line-is-not-found
+    batch: fresh-fleet
+    covers: []
+    summary: On a ufw Node, a port with a UFW line but no record is 404 firewall.rule_not_found; no order runs and the line stays.
+    setup:
+      - listener: {on: app-dev, proto: tcp, ports: [port]}
+      - ufw_rule: {as: hand, on: app-dev, action: deny, proto: tcp, port: "${port}", from: "${gateway.src}", above: proof-network}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/remove"
+          body: {port: "${port}"}
+          expect: {status: 404, code: firewall.rule_not_found, request: none}
+    expect:
+      - ufw: {on: app-dev, family: 4, rows: [{ref: hand}]}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+
+  - id: ufw-partial-remove-deletes-remaining-line
+    batch: fresh-fleet
+    covers: [changes-needed, succeeded]
+    summary: On a ufw Node, removing an any-protocol rule when one protocol line is already gone deletes the remaining protocol line instead of skipping.
+    setup:
+      - listener: {on: app-dev, proto: [tcp, udp], ports: [port]}
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", source: "${gateway.src}"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+      - probe: {from: gateway, to: app-dev, proto: udp, port: "${port}", expect: blocked}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/remove"
+          body: {port: "${port}"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.backend, equals: absent}]}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 0}
+      - ufw: {on: app-dev, family: 4, rows: [], absent: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}, {to: "${port}/udp", action: DENY, from: "${gateway.src}"}]}
+      - probe: {from: gateway, to: app-dev, proto: [tcp, udp], port: "${port}", expect: connect}
+
+  - id: failed-apply-fails-the-rule
+    batch: fresh-fleet
+    covers: [changes-needed, failed]
+    summary: On a ufw Node, a ufw failure ends the Operation failed and marks the rule failed; its line and its record stay.
+    setup:
+      - use: denied-port
+      - fault: {on: app-dev, command: ufw, fail_after: {match: delete, count: 0}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/remove"
+          body: {port: "${port}"}
+          save: {data.id: op}
+          expect: {status: 202, operation: [{path: status, equals: failed}]}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {id: "${rule}", status: failed}, count: 1}
+      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}]}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+          none:
+            - {event: firewall.deleted, where: [{path: data.id, equals: "${rule}"}]}
+
+  - id: ufw-executor-without-the-action-refused
+    batch: fresh-fleet
+    node: app-dev
+    covers: []
+    summary: On a ufw Node, a report lacking ufw.ensure_rule is refused with 409 firewall.executor_unavailable, reason unsupported; the rule and its line stay.
+    setup:
+      - use: denied-port
+      - executor_families: {on: app-dev, without: [firewall]}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/remove"
+          body: {port: "${port}"}
+          expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {id: "${rule}", status: active}, count: 1}
+      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}]}
       - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
       - unchanged: {since: act, what: [rules, firewall_records, operations]}

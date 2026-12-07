@@ -102,7 +102,13 @@ final readonly class ListLiveFirewallRulesAction
             return $data;
         }
         $loaded = ($data['live_present'] ?? null) === true && ($data['state'] ?? null) !== 'absent';
+        $rules = is_array($data['rules'] ?? null)
+            ? array_values(array_filter(
+                $data['rules'],
+                static fn (mixed $rule): bool => ! is_array($rule) || ($rule['comment'] ?? null) !== 'orbit:docker-bridges',
+            ))
+            : [];
 
-        return ['installed' => true, 'enabled' => $loaded, 'rules' => is_array($data['rules'] ?? null) ? array_values($data['rules']) : []];
+        return ['installed' => true, 'enabled' => $loaded, 'rules' => $rules];
     }
 }

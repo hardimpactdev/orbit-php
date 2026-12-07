@@ -393,11 +393,18 @@ async fn for_node(node: &ListedNode, managed: bool, live: bool) -> Result<Value,
 }
 
 /// The `firewall` fact of an nftables Node as the `ufw` fact the comparison reads: the table is the backend, active while
-/// it is loaded, and its rules are the ones the executor read back.
+/// it is loaded, and its rules are the ones the executor read back (excluding the Gateway's internal Docker bridge hand-off).
 fn nft_fact(data: &str) -> Value {
     let fact = serde_json::from_str::<Value>(data).unwrap_or(Value::Null);
     let loaded = fact["live_present"] == true && fact["state"] != "absent";
-    json!({"installed": true, "enabled": loaded, "rules": fact["rules"].as_array().cloned().unwrap_or_default()})
+    let rules: Vec<Value> = fact["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|rule| rule["comment"].as_str() != Some("orbit:docker-bridges"))
+        .cloned()
+        .collect();
+    json!({"installed": true, "enabled": loaded, "rules": rules})
 }
 
 /// `observed_at->toIso8601ZuluString()` of a stored UTC datetime.

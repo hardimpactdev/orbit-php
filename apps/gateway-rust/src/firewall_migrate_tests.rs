@@ -1,7 +1,24 @@
 use serde_json::json;
 
 use super::*;
-use crate::firewall_policy::OperatorRow;
+
+fn existing(
+    id: i64,
+    action: &str,
+    port: &str,
+    protocol: &str,
+    source: &str,
+    status: &str,
+) -> ExistingRow {
+    ExistingRow {
+        id,
+        action: action.into(),
+        port: port.into(),
+        protocol: protocol.into(),
+        source: Some(source.into()),
+        status: status.into(),
+    }
+}
 
 fn desired(
     comment: &str,
@@ -121,13 +138,7 @@ fn the_nested_fleets_rules_all_sort() {
 
 #[test]
 fn a_recorded_rule_is_a_row_and_an_unknown_orbit_rule_odd_shape_or_interface_deny_refuses() {
-    let rows = [OperatorRow {
-        id: 4,
-        action: "deny".into(),
-        port: "9000".into(),
-        protocol: "tcp".into(),
-        source: Some("any".into()),
-    }];
+    let rows = [existing(4, "deny", "9000", "tcp", "any", "active")];
     let route = json!({"action": "allow", "protocol": "tcp", "port": "3773", "destination": "10.0.0.5", "source_port": "any", "source": "0.0.0.0/0",
         "direction": "fwd", "in_interface": "orbit", "out_interface": "spiket3br0", "family": "v4", "comment": "spike-t3 T3 from WireGuard", "app": false});
     let fact = json!({"rules": [
@@ -291,13 +302,7 @@ fn a_broader_allow_before_a_narrower_deny_is_refused() {
 #[test]
 fn an_adopted_deny_before_an_existing_recorded_wider_allow_is_refused() {
     // Existing row id=1 (`allow 5430:5440/tcp from any`) would be placed ahead of adopted id=2 (`deny 5432/tcp from any`).
-    let rows = [OperatorRow {
-        id: 1,
-        action: "allow".into(),
-        port: "5430:5440".into(),
-        protocol: "tcp".into(),
-        source: Some("any".into()),
-    }];
+    let rows = [existing(1, "allow", "5430:5440", "tcp", "any", "active")];
     let fact = json!({"rules": [
         live("deny", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "deny-pg", "v4"),
         live("allow", "5430:5440", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "orbit", "v4"),
@@ -425,4 +430,42 @@ fn duplicate_tuple_and_single_family_any_on_dual_stack_are_refused() {
             ("v4-only-pg", "unsupported"),
         ]
     );
+}
+
+#[test]
+fn a_live_rule_matching_a_failed_or_removing_record_is_refused_and_never_modelled() {
+    // Row 1 `allow 5432/tcp` is active; row 2 `deny 5432/tcp from 203.0.113.0/24` ended `failed` after ufw applied it.
+    // `firewall_policy::compute` renders only `provisioning` and `active`, so classifying the live deny as `row` would
+    // drop it from the nftables table and open 5432 to 203.0.113.0/24. Both `failed` and `removing` records must refuse.
+    for status in ["failed", "removing"] {
+        let rows = [
+            existing(1, "allow", "5432", "tcp", "any", "active"),
+            existing(2, "deny", "5432", "tcp", "203.0.113.0/24", status),
+        ];
+        let fact = json!({"rules": [
+            live("deny", "5432", "tcp", "203.0.113.0/24", "0.0.0.0/0", None, "orbit block", "v4"),
+            live("allow", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "orbit pg", "v4"),
+        ]});
+        let sorted = sort(&fact, &[], &rows, &[51820]);
+        assert_eq!(
+            classes(&sorted),
+            [("orbit block", "unsupported"), ("orbit pg", "row")],
+            "{status}"
+        );
+        assert_eq!(
+            sorted[0].note, "its record's last change failed",
+            "{status}"
+        );
+        assert!(sorted[0].row.is_none(), "{status}");
+    }
+}
+
+#[test]
+fn source_of_strips_host_prefix_only_for_its_own_family() {
+    assert_eq!(source_of("2001:db8::/32"), "2001:db8::/32");
+    assert_eq!(source_of("2001:db8::1/128"), "2001:db8::1");
+    assert_eq!(source_of("10.0.0.1/32"), "10.0.0.1");
+    assert_eq!(source_of("10.0.0.0/24"), "10.0.0.0/24");
+    assert_eq!(source_of("0.0.0.0/0"), "any");
+    assert_eq!(source_of("::/0"), "any");
 }

@@ -823,7 +823,7 @@ pub struct LiveRule {
 
 /// Comments of the rules the executor adds itself, which the live view leaves out.
 fn internal(comment: &str) -> bool {
-    comment.starts_with("floor:") || comment.starts_with("would-drop") || comment == "policy" || comment == "orbit:docker-bridges"
+    comment.starts_with("floor:") || comment.starts_with("would-drop") || comment == "policy"
 }
 
 fn interface_text(data: &[u8]) -> String {

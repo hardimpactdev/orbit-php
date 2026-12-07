@@ -249,7 +249,8 @@ fn nft_decodes_every_rule_as_written() {
         ("orbit:wireguard-members".to_owned(), "allow".to_owned(), "any".to_owned(), "any".to_owned()),
         ("orbit:rule-1".to_owned(), "allow".to_owned(), "6000:6100".to_owned(), "198.51.100.0/24".to_owned()),
         ("orbit:rule-2".to_owned(), "deny".to_owned(), "9000".to_owned(), "2001:db8::/32".to_owned()),
-    ], "the container deny's pre-DNAT twin and the Docker hand-off are not live rules");
+        ("orbit:docker-bridges".to_owned(), "allow".to_owned(), "any".to_owned(), "any".to_owned()),
+    ], "the container deny's pre-DNAT twin is left out; the Gateway filters its own Docker hand-off");
     assert_eq!(status.rules[0].destination, "10.45.0.2");
     assert_eq!(status.rules[0].in_interface.as_deref(), Some("orbit"));
 
