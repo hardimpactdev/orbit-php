@@ -1347,7 +1347,7 @@ The login read first offers a wrong password and requires the server to refuse i
 
 ##### Managed database users
 
-`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt` and a `grants` object with `read_only`, `replication` and `recorded_replication`. The Gateway sets `adopt` only for a user recorded on that connection. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
+`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt` and a `grants` object with `read_only`, `replication`, `recorded_replication` and `recorded_read_only`. The Gateway sets `adopt` only for a user recorded on that connection and supplies that user’s recorded grant mode for restoration. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
 
 | Action | Additional input | Box's `secret` | JSON receipt output |
 | --- | --- | --- | --- |
