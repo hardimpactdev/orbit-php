@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     activity_http::{Answer, error},
     families::conn_tasks::conn::public::readiness::instance_recipe,
+    firewall_desired::{fleet_marker_present, is_fleet_node},
 };
 
 const WORKSPACE: &str = "/srv/workspace";
@@ -72,7 +73,11 @@ async fn pool_driver(node: i64) -> Option<String> {
     pool["driver"].as_str().map(str::to_owned)
 }
 
-fn inner_volume_intent(name: &str, driver: Option<&str>) -> Result<Value, Answer> {
+fn inner_volume_intent(
+    name: &str,
+    driver: Option<&str>,
+    fleet_node: bool,
+) -> Result<Value, Answer> {
     let (size, config) = match driver {
         Some("zfs") => (
             "30GiB",
@@ -83,7 +88,10 @@ fn inner_volume_intent(name: &str, driver: Option<&str>) -> Result<Value, Answer
                 "security.shifted": "true",
             }),
         ),
-        Some("btrfs") => ("0GiB", json!({"security.shifted": "true"})),
+        Some("btrfs") => (
+            "0GiB",
+            json!({"security.shifted": (!fleet_node).to_string()}),
+        ),
         None | Some("") => {
             return Err(error(
                 StatusCode::CONFLICT,
@@ -362,6 +370,7 @@ struct CloneRow {
     node_architecture: Option<String>,
     node_wireguard_ip: Option<String>,
     node_instance_bridge: Option<String>,
+    node_public_ssh_host: Option<String>,
     node_public_ssh_port: i64,
     node_settings: Option<String>,
     runtime_incus_project: String,
@@ -404,7 +413,8 @@ pub(crate) async fn build_direct_provisioning(
                     p.repository_url as project_repository_url,p.nested_fleet as project_nested_fleet,
                     n.name as node_name,n.user as node_user,n.platform as node_platform,
                     n.architecture as node_architecture,n.wireguard_ip as node_wireguard_ip,
-                    n.instance_bridge as node_instance_bridge,n.public_ssh_port as node_public_ssh_port,
+                    n.instance_bridge as node_instance_bridge,n.public_ssh_host as node_public_ssh_host,
+                    n.public_ssh_port as node_public_ssh_port,
                     n.settings as node_settings,
                     r.incus_project as runtime_incus_project,r.container_name as runtime_container_name,
                     r.bridge_address as runtime_bridge_address,r.t3_port as runtime_t3_port,
@@ -1000,7 +1010,9 @@ async fn build_container_intent(
         }
         if let Some(inner) = &row.runtime_inner_volume {
             let driver = pool_driver(row.node_id).await;
-            let intent = match inner_volume_intent(inner, driver.as_deref()) {
+            let fleet_node =
+                is_fleet_node(fleet_marker_present(), row.node_public_ssh_host.as_deref());
+            let intent = match inner_volume_intent(inner, driver.as_deref(), fleet_node) {
                 Ok(intent) => intent,
                 Err(answer) => return Ok(Err(answer)),
             };
@@ -1566,7 +1578,7 @@ mod inner_volume_tests {
 
     #[test]
     fn clone_inner_volume_uses_the_target_pool_driver() {
-        let zfs = inner_volume_intent("inner-42", Some("zfs")).unwrap();
+        let zfs = inner_volume_intent("inner-42", Some("zfs"), true).unwrap();
         assert_eq!(zfs["size"], "30GiB");
         assert_eq!(
             zfs["config"],
@@ -1576,17 +1588,33 @@ mod inner_volume_tests {
             })
         );
 
-        let btrfs = inner_volume_intent("inner-42", Some("btrfs")).unwrap();
+        let btrfs = inner_volume_intent("inner-42", Some("btrfs"), false).unwrap();
         assert_eq!(btrfs["size"], "0GiB");
         assert_eq!(btrfs["config"], json!({"security.shifted": "true"}));
         assert_eq!(btrfs["inner_pool"]["source"], "/srv/inner-pool/pool");
         assert_eq!(
-            inner_volume_intent("inner-42", Some("dir")).unwrap_err().2,
+            inner_volume_intent("inner-42", Some("dir"), false)
+                .unwrap_err()
+                .2,
             Some("instance.pool_driver_unsupported")
         );
         assert_eq!(
-            inner_volume_intent("inner-42", None).unwrap_err().2,
+            inner_volume_intent("inner-42", None, false).unwrap_err().2,
             Some("instance.host_unavailable")
         );
+    }
+
+    #[test]
+    fn btrfs_copy_shifts_on_disk_only_on_the_nested_app_dev_node() {
+        for (marker, address, shifted) in [
+            (true, Some("10.232.2.12"), "false"),
+            (false, Some("10.232.2.12"), "true"),
+            (true, Some("10.232.2.13"), "true"),
+            (true, None, "true"),
+        ] {
+            let fleet_node = is_fleet_node(marker, address);
+            let volume = inner_volume_intent("inner-42", Some("btrfs"), fleet_node).unwrap();
+            assert_eq!(volume["config"]["security.shifted"], shifted);
+        }
     }
 }

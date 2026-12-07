@@ -585,6 +585,8 @@ Projects with `nested_fleet` enabled run an isolated three-Node Orbit fleet (`ga
 
 Each new nested-fleet default attaches a dedicated `inner-<id>` volume for inner Incus storage. On a ZFS Node, it uses a 30 GiB zvol formatted as Btrfs. On a Btrfs Node, it uses a native Btrfs subvolume without a separate quota. On the nested fleet's App Dev Node, Incus shifts the private volume on disk because the Node's pool is already on an ID-mapped mount. Both volumes hold the inner pool at `/srv/inner-pool/pool`. A clone copies the volume from the default's seed.
 
+On the nested fleet's App Dev Node, attaching each copy shifts the volume file by file to the copy's ID map. The measured cost was about 31 to 39 s and 455 MB per copy. [Decision 0250](/decisions/0250-run-instances-and-task-groups-in-incus-containers)
+
 Orbit reads the target Node's Incus pool driver before recording a create that needs an inner volume. Other drivers refuse with `instance.pool_driver_unsupported`. An unreadable pool refuses with `instance.host_unavailable`.
 
 ### The fleet step
