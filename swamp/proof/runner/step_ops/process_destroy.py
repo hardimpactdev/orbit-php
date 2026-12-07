@@ -138,7 +138,7 @@ def fixture_env_names(run, pid):
     return names
 
 
-@registry.step('process_env_facts', ('setup', 'expect'), {'on', 'process'}, {'expect', 'save'}, lock='read', names_node=True)
+@registry.step('process_env_facts', ('setup', 'act', 'expect'), {'on', 'process'}, {'expect', 'save'}, lock='read', names_node=True)
 def process_env_facts(run, args):
     """Read presence and entry counts without reading filenames or file contents."""
     node = nodes_of(run, 'process_env_facts', args['on'])[0]

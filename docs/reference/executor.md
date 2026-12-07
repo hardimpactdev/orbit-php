@@ -167,10 +167,10 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `ca.trust.ensure` | One certificate in a trust store | Built | The trust steps of `route.publish_site` and `instance.prepare` |
 | `cgroup.busy.read` | Whether one cgroup path has a live member process, read only: busy, idle or absent | Built | Partial. A restart still needs the main PID, allowed workers, terminals and a readable child-cgroup layout. |
 | `config.apply` | One set of configuration files that share a lock | Built | `dns.publish_records`; the Caddy and PHP-FPM parts of `route.publish_site` and `route.withdraw_site` |
-| `conn.guest_project.inspect` | One existing Conn project and provider catalogue in a verified local Incus guest | Built ([contract](#the-conn-server-primitives)) | Workspace preparation of `conn.launch_inspect` |
+| `conn.guest_project.inspect` | One existing Conn project and provider catalogue in a verified local Incus guest | Built ([contract](#the-conn-server-primitives)) | No Gateway caller |
 | `conn.guest_session.issue` | One Conn Server or T3 session in a verified local Incus guest | Built ([contract](#the-conn-server-primitives)) | The local session issue of `conn.environment_renew` |
-| `conn.guest_thread.read` | The acceptance of one exact first message in a verified guest Conn thread | Built ([contract](#the-conn-server-primitives)) | Acceptance recovery for `conn.launch_dispatch` |
-| `conn.guest_thread.send` | Submit one first message to a verified guest Conn thread | Built ([contract](#the-conn-server-primitives)) | First-message submission for `conn.launch_dispatch` |
+| `conn.guest_thread.read` | The acceptance of one exact first message in a verified guest Conn thread | Built ([contract](#the-conn-server-primitives)) | No Gateway caller |
+| `conn.guest_thread.send` | Submit one first message to a verified guest Conn thread | Built ([contract](#the-conn-server-primitives)) | No Gateway caller |
 | `conn.pairing.issue` | One pairing link of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
 | `conn.project.ensure` | One project of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
 | `conn.session.issue` | One session of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
@@ -201,6 +201,8 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `docker.container.oneshot` | One container from a pinned image, run to completion; answers only its exit code | Built; [its contract](#process-container-replacement) | `analytics.update`'s `createdb` and `migrate` |
 | `docker.container.owned.read` | The containers of one name prefix and owner label, with their state, read only | Built; [its contract](#process-container-replacement) | `analytics.update`'s check for a one-shot of another Operation |
 | `docker.container.process.create` | One Process container at a vacant name from a pinned image, its environment from a sealed box | Built; [its contract](#process-container-replacement) | `analytics.update`'s new `plausible` container; `process.create`'s container |
+| `docker.container.process.remove` | Remove one container with a matching owner label and full ID, keeping volumes | Built; [contract](#process-update) | `process.update` |
+| `docker.container.process.replace` | Converge one container from a pinned image and a verified definition | Built; [contract](#process-update) | `process.update` |
 | `docker.container.read` | The run, status and image of one Docker container, read only; with `replay` (feature `docker.container.read_replay`) its first answer [journaled](#journaled-reads) | Built; [its contract](#the-docker-family) | The container branch of `process.read_instance` |
 | `docker.container.rename` | One container, matched by its full ID, moved to another name, stopped before or started after | Built; [its contract](#process-container-replacement) | `analytics.update`'s move aside and restore |
 | `docker.container.restart` | One run of one Docker container, restarted at most once per order | Built; [its contract](#the-docker-family) | The container branches of the process family |
@@ -225,6 +227,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `file.overwrite_in_place` | One existing regular file rewritten through its own inode, guarded by its current digest | Built ([contract](#the-host-family)) | The Prometheus configuration publish under a single-file bind mount |
 | `file.private.match` | One private file compared with an admitted digest | Built ([contract](#host-identity-and-network-checks)) | Independent file check of `node.agent_rekey` |
 | `file.read` | The digest, type, owner and mode of one path, read only; content only when asked, by range (feature `file.read_content`) | Built | The unguarded Caddyfile, pool and dnsmasq catalog writes of `route.publish_site` and `dns.publish_records`: it reads the live digest that `config.apply` takes as `from_sha256` |
+| `file.sealed.digest.ensure` | Publish one private immutable digest file from signed ciphertext | Built; [contract](#process-update) | `process.update` |
 | `file.sealed.ensure` | One private file written from a signed sealed box | Built ([contract](#host-identity-and-network-checks)) | Private write of `node.agent_rekey` |
 | `file.stat` | The modification time or absence of one regular file | Built; [its contract](#bounded-host-reads) | Fleet reboot assessment |
 | `firewall.policy.apply` | A Node's whole firewall policy as one `inet` nftables table, loaded in one atomic netlink batch behind a fixed lockout floor; enforce or shadow; optionally pending until confirmed | Built; [its contract](#the-nftables-policy) | `ufw.ensure_rule` and the ufw writes of roles, Instances and converge, once the Gateway sends whole policies (phase 1, PR 1b and 2) |
@@ -351,6 +354,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `systemd.unit.exec_start.read` | One loaded service command and a caller-named numeric address option | Built | Conn Server rollout dry run |
 | `systemd.unit.executable.read` | SHA-256 of one active service MainPID executable, bound to its systemd invocation and process | Built; [its contract](#systemdunitread-and-restart-parity) | Observer delivery verification |
 | `systemd.unit.failed_list` | The local system manager’s failed units | Built; [its contract](#bounded-host-reads) | Fleet reboot assessment |
+| `systemd.unit.file.converge` | Activate or retire one owned systemd unit with a guarded file revision and invocation | Built; [contract](#process-update) | `process.update` |
 | `systemd.unit.read` | The load, active and boot state of one unit and its run's `InvocationID`, read only; with `replay` (feature `systemd.unit.read_replay`) its first answer [journaled](#journaled-reads) | Built; [its contract](#systemdunitread-and-restart-parity) | `process.read_instance` for units |
 | `systemd.unit.restart` | One run of one unit, restarted at most once per order; with `parity` (feature `systemd.unit.restart_parity`) once per order, as `process.restart` restarts a unit | Built | `process.read_instance` and `process.restart` for units; the reload of `instance.names` |
 | `systemd.unit.signal` | One run of one unit, signalled at most once per order | Built | `process.read_instance` and `process.restart` for units; the reload of `instance.names` |
@@ -1273,8 +1277,10 @@ Every database operation that seals a secret for the executor reads the recipien
 | `postgres.role.read` | `role`. `run.user` is `postgres`. | `password` | `system_id`, postmaster `epoch` in microseconds, and `role_oid`. A null OID records absence at the time of the read. |
 | `postgres.row.update` | `database`, `schema`, `table`, `key_column`, `value_column` | `password`, signed 64-bit integer `key` and `value` | `committed: true`, `row_count` of 0 or 1. |
 | `postgres.schema_acl.read` | `cluster`, `database`, `owner`, and `schema` | `password` | `cluster`, `identity`, and at most 64 ordered `relations` with `oid`, `name`, and `kind`. |
-| `valkey.acl_user.ensure` | `acl_file`, the absolute configured ACL file inside the container. `run.user` is `default`. | `password`, `new_password` | `id`, `started_at`, `saved: true`. |
+| `valkey.acl_user.ensure` | `acl_file`, the absolute configured ACL file inside the container. `run.user` is `default`. `mode` is `close` or `verify_closed`. | `password`, `new_password` | `id`, `started_at`, `saved: true`. A fallback restart adds `restarted: true` with the new start time of the same ID. |
 | `valkey.config.read` | `key: "databases"` | `password` | `id`, `started_at`, positive integer `databases`. |
+
+The `valkey.acl_user.ensure_verify_closed` capability covers both close and repeat close. `close` checks for another `default` session before changing an open ACL. `verify_closed` reads the configured ACL file and checks the live and saved password hash. Matching ACLs need no write. The executor checks for other `default` sessions before repairing an open live ACL, writes the ACL file and tries `ACL LOAD`. A server without `ACL LOAD` can use a restart of the same container ID after checking for other `default` sessions. The separate `valkey.endpoint.read` action verifies that a fresh passwordless `PING` gets `NOAUTH`.
 
 PostgreSQL creation actions take a `cluster` with the PostgreSQL `system_id` as a decimal string and the postmaster start time as `epoch` in microseconds. The ACL `identity` contains `database_oid`, `owner_oid`, and `schema_oid`. The `resource.kind` selects `database` for CONNECT, `schema` for USAGE, `relation` with a `relation` object for SELECT, or `default` with `object` set to `table` or `sequence` for default SELECT. The schema inventory requires owner-controlled tables and sequences and refuses PUBLIC grants outside the supported scope. Run these actions with quiescent DDL and exclusive administrative writers.
 
@@ -1347,14 +1353,14 @@ The login read first offers a wrong password and requires the server to refuse i
 
 ##### Managed database users
 
-`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt` and a `grants` object with `read_only`, `replication` and `recorded_replication`. The Gateway sets `adopt` only for a user recorded on that connection. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
+`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt` and a `grants` object with `read_only`, `replication`, `recorded_replication` and `recorded_read_only`. The Gateway sets `adopt` only for a user recorded on that connection and supplies that user’s recorded grant mode for restoration. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
 
 | Action | Additional input | Box's `secret` | JSON receipt output |
 | --- | --- | --- | --- |
 | `database.role.read` | The scoped role request | Administrative `password` | The server identity and role state (`absent` or `own`). A foreign role returns `database.name_conflict`. |
 | `database.role.ensure` | The `server` identity from the read and a `private_secret` content reference | Administrative `password`, user `credential` and PostgreSQL SCRAM `verifier` | The server identity, username, attempt and successful TCP login and grant checks. |
 
-`database.role.ensure_attempt` advertises the attempt-tagged write. The content reference points to a credential box sealed to the Node and signed order. The executor fetches it into memory. For rotation it keeps the previous verifier in memory until the new credential passes or the old verifier is restored.
+`database.role.ensure_attempt` advertises the attempt-tagged write. `database.role.ensure_restore_grants` advertises restoration of recorded grants on a failed rotation. The content reference points to a credential box sealed to the Node and signed order. The executor fetches it into memory. For rotation it keeps the previous verifier in memory until the new credential passes or the old verifier is restored.
 
 ##### Managed database removal
 
@@ -1984,13 +1990,13 @@ An executor reports `hostname.ensure` in its actions from agent 0.42.0, so the G
 
 #### The Conn Server primitives
 
-`conn.guest_project.inspect` takes the Incus guest in `at`, the absolute `workspace`, and a `server` with its pinned `binary`, state `home`, non-root numeric `uid` and `gid`, expected `environment_id`, and a leaf `witness_folder`. It connects to the server's literal loopback origin inside the verified guest and uses a one-minute session with orchestration read access. It creates an empty mode-0600 marker named for the probe session in the supplied witness folder. The marker is part of the incarnation fence and lives with the database state through recovery. The result returns the existing unarchived project's identity and the witness. The requested `seal_to` key encrypts the bounded provider catalogue. The Gateway selects the model from that catalogue.
+`conn.guest_project.inspect` takes the Incus guest in `at`, the absolute `workspace`, and a `server` with its pinned `binary`, state `home`, non-root numeric `uid` and `gid`, expected `environment_id`, and a leaf `witness_folder`. It connects to the server's literal loopback origin inside the verified guest and uses a one-minute session with orchestration read access. It creates an empty mode-0600 marker named for the probe session in the supplied witness folder. The marker is part of the incarnation fence and lives with the database state through recovery. The result returns the existing unarchived project's identity and the witness. The requested `seal_to` key encrypts the bounded provider catalogue.
 
 `conn.guest_thread.send` and `conn.guest_thread.read` take the same guest and server fields, the expected `incarnation`, and one sealed request. The envelope binds the action, target, Operation and expected incarnation. The open journal record omits the envelope, so recovery answers an interrupted send as uncertain. The read checks the exact project, thread, message ID and message digest in the Conn thread projection. If the projection omits the message, Conn 0.7.0’s bounded history window is read by its turn-item ID. The transport caps each reply at 1 MiB under the same deadline. Both actions return the accepted timestamp and incarnation.
 
 These guest actions address one Conn project or one message in one Conn thread. The signed input names the guest, account, binary, workspace, witness folder and message identities. The RPC methods and session commands are fixed. The Gateway owns provider selection, workspace policy and recovery decisions. Inspect creates one marker for its probe session and reads it back. A repeat of the same order returns its recorded outcome, and a new inspect establishes a new witness. Send is also bound to its order, and read observes acceptance without changing the thread.
 
-The executor opens the envelope with the Node's `conn.key` beside its pinned Gateway public key. The file contains the raw 32-byte X25519 private key and belongs to root with mode 0600. The capability report names `conn.guest_thread.recipient.<sha256>` for the public key fingerprint. Set `ORBIT_CONN_LAUNCH_RECIPIENTS` to a JSON object keyed by Node ID with each Node's base64-encoded raw public key as its value, such as `{"42":"<base64 public key>"}`. The Gateway requires the reported fingerprint to match before admitting either action.
+The executor opens the envelope with the Node's `conn.key` beside its pinned Gateway public key. The file contains the raw 32-byte X25519 private key and belongs to root with mode 0600. The capability report names `conn.guest_thread.recipient.<sha256>` for the public key fingerprint.
 
 `conn.session.issue`, `conn.project.ensure` and `conn.pairing.issue` act on one Conn Server on the Node. Each takes `server`: `{"binary", "home", "user", "group"}`. The binary and the state home are absolute paths, and the account owns the home. They run the server's own local control plane, the commands `instance.t3` runs, with a fixed argv: `/usr/bin/setpriv --reuid <uid> --regid <gid> --clear-groups -- /proc/self/fd/<n> <command…> --base-dir <home>`. Each call runs under `timeout` 15 s with an empty environment.
 
@@ -4018,7 +4024,7 @@ When `ORBIT_EXECUTOR_WAKE_ENABLED` or `ORBIT_EXECUTOR_POWER_ENABLED` is enabled 
 
 ### Wake handoff recovery
 
-Visitor requests never enqueue follow-up jobs synchronously. Committed signed wakes and notices are picked up every 5 seconds by `ReconcileExecutorWakes` on `operations-prompt` (processing up to 50 completion handoffs and 50 lifecycle hook handoffs per pass, with 60-second retry leases and local kernel locks preventing concurrent hook execution). Durable Conn launches share the same admission lock so cancelling a launch never interrupts a wake joined by a visitor.
+Visitor requests never enqueue follow-up jobs synchronously. Committed signed wakes and notices are picked up every 5 seconds by `ReconcileExecutorWakes` on `operations-prompt` (processing up to 50 completion handoffs and 50 lifecycle hook handoffs per pass, with 60-second retry leases and local kernel locks preventing concurrent hook execution).
 
 ### Signed power delivery
 
@@ -4098,3 +4104,17 @@ A Wake admitted to the development Gateway's Rust worker keeps the decimal Opera
 | `done` | Container is running and answering, with all planned pages restored |
 | `partial` (`instance.restore_deadline`, `instance.restore_stalled`, `instance.restore_read_failed`, `instance.restore_no_plan`, `instance.restore_plan_stale`, `instance.restore_plan_invalid`) | Container is running and answering, though memory pre-faulting was partial or skipped |
 | `failed` (`instance.container_stopped`, `instance.container_start_failed`, `instance.container_frozen_unmanaged`, `instance.web_unready`, `instance.restore_readers_busy`) | Wake did not complete; asleep marker stays on `web_unready` |
+
+### Process update
+
+`process.update` uses the Docker Engine API and systemd D-Bus. Host actions operate on paths derived from the Process ID.
+
+| Action | Input | Verification |
+| --- | --- | --- |
+| `docker.container.process.replace` | `image`, optional `environment_file`, and `definition` content references carrying the container spec, `owner_label` and `running` | Checks the old owner and ID before removal. Verifies image, command, environment, ports and mounts before start. |
+| `docker.container.process.remove` | `name`, `owner_label`, `owner_value`, `timeout_seconds` | Removes the same owned ID by name and keeps its volumes. An absent container needs no change. |
+| `systemd.unit.file.converge` | `unit`, `owner_line`, `activation_path`, optional `verified_revision` and `installation` containing `running`, `pending` and unit content references | Checks the live owner and revision. With an installation, publishes the unit and converges its boot policy and run. Without an installation, stops and retires it. |
+| `file.sealed.digest.ensure` | `path`, `recipient_path`, `sealed` ciphertext content references | Opens the Node's sealed box and verifies a root-only file at the keyed digest name. |
+| [`process.environment.prune`](#the-process-family) | `process_id`, optional `keep_digest` | Keeps the active digest and prunes the other environment files after runtime verification. |
+
+The replace receipt includes the container ID and start time.

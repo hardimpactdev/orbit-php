@@ -31,14 +31,19 @@ final readonly class DatabaseServerProcessOwnership implements ProcessRemovalGua
         }
     }
 
-    public function assertUpdatable(#[SensitiveParameter] Process $process, #[SensitiveParameter] UpdateProcessData $update): void
+    public function assertUpdatable(#[SensitiveParameter] Process $process, #[SensitiveParameter] UpdateProcessData $update, bool $direct = false): void
     {
-        $server = DatabaseServer::query()
-            ->where('process_id', $process->id)
-            ->where('driver', DatabaseDriver::Redis)
-            ->first();
+        $query = DatabaseServer::query()->where('process_id', $process->id);
+        $server = $direct ? $query->first() : $query->where('driver', DatabaseDriver::Redis)->first();
 
         if ($server instanceof DatabaseServer) {
+            if ($direct) {
+                throw new ResourceOperationException(
+                    errorCode: 'process.required_by_database_server',
+                    message: "Database server [{$server->slug}] owns updates to Process [{$process->name}].",
+                    status: 409,
+                );
+            }
             if ($update->providedFields === ['image']
                 && is_string($update->specification->image)
                 && preg_match('/\Avalkey\/valkey:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z/D', $update->specification->image) === 1) {

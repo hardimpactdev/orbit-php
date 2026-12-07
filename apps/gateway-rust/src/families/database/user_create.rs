@@ -139,6 +139,7 @@ pub(super) const FEATURES: &[&str] = &[
     "docker.container.read_membership",
     "docker.container.read_replay",
     "database.role.ensure_attempt",
+    "database.role.ensure_restore_grants",
 ];
 
 pub(super) fn unavailable() -> Answer {
@@ -240,7 +241,8 @@ fn role_input(intent: &Value, previous: Option<&Value>) -> laravel::Result<Value
         "driver":intent["driver"],"database":intent["database"],"owner":intent["owner"],
         "username":intent["username"],"attempt":intent["create_attempt"],"adopt":intent["known_user"],
         "grants":{"read_only":intent["read_only"],"replication":intent["replication"],
-                  "recorded_replication":intent["recorded_replication"]},
+                  "recorded_replication":intent["recorded_replication"],
+                  "recorded_read_only":intent["recorded_read_only"]},
     }))
 }
 

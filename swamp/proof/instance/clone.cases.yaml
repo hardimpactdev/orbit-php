@@ -3,6 +3,30 @@ chart: instance/clone
 target: app-prod
 sources: [gateway]
 baseline: [operations]
+fixtures:
+  members:
+    summary: Product Process and Schedule definitions for a disposable production clone.
+    steps:
+      - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
+      - prod_clone_member_project: {save: {project: member_project, candidate: member_candidate}}
+      - api:
+          method: POST
+          path: "projects/${member_project}/process-definitions"
+          body: {name: clone-worker, environments: [production],
+                 spec: {runtime: systemd, command: [/bin/sleep, "731"]}}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: "projects/${member_project}/schedule-definitions"
+          body: {name: clone-timer, environments: [production],
+                 spec: {command: /usr/bin/true, calendar: "*-*-* 03:00:00", timeout_seconds: 30}}
+          expect: {status: 201}
+      - api:
+          method: PUT
+          path: "instances/${member_candidate}/environment/CLONE_PROOF_VALUE"
+          body: {value: fixture}
+          expect: {status: 200}
+      - events_listen: {operation_kind: instance.clone}
 # This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
 batches:
   prod-clone:
@@ -29,10 +53,29 @@ batches:
     summary: >-
       As fresh-fleet. One production clone case (executor refusal): its target on app-prod cannot be removed (production Instances are not
       removable), so no other case may share the fleet it leaves.
+  prod-clone-members:
+    summary: A production clone installs its Process and Node timer.
+    budget_seconds: 2200
+  prod-clone-members-preview:
+    summary: A production clone leaves its members stopped after a failed preview.
+    budget_seconds: 2200
+  prod-clone-members-retry:
+    summary: A production clone retries after a Project Process definition edit.
+    budget_seconds: 2600
+  prod-clone-members-unit-conflict:
+    summary: A production clone retry finds a foreign Process unit.
+    budget_seconds: 2600
+  prod-clone-members-env-conflict:
+    summary: A production clone retry encounters an unsafe Process environment directory.
+    budget_seconds: 3000
+  prod-clone-members-refused:
+    summary: A member-bearing production clone is refused before admission when app-prod lacks host capability.
+    budget_seconds: 1800
 
 uncovered:
-  production-checkout-exception: "Process and Schedule members, SQLite snapshots and Vite+ checkouts (PRs 2b, 2c, 4) are covered by Gateway tests only until their own cases land."
+  production-checkout-exception: "Docker Process members, SQLite snapshots and Vite+ checkouts (PRs 2d, 2c, 4) stay outside these cases."
   first-production-from-container-default: "A container default candidate (PR 3) is covered by Gateway tests only until its case lands."
+  contradictory-executor-readback: "The Rust unit test covers instance.clone_member_state_mismatch. A live case would need to make systemd report a wrong state after a successful stop."
 cases:
   - id: invalid-candidate
     batch: fresh-fleet
@@ -147,5 +190,115 @@ cases:
       - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
     act:
       - prod_clone_refused: {name: refused, family: host}
+    expect:
+      - prod_clone_cleanup: {}
+
+  - id: installs-systemd-process-and-node-timer
+    batch: prod-clone-members
+    covers: []
+    summary: Clone leaves its members stopped on the Rust plan. The same key returns the same Operation, and changed input with that key is refused.
+    exclusive: true
+    timeout: 1500
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: members, replay: true}
+    expect:
+      - prod_clone_member_facts: {name: members, command: "731"}
+      - prod_clone_cleanup: {}
+
+  - id: failed-preview-keeps-members-stopped
+    batch: prod-clone-members-preview
+    covers: []
+    summary: The preview probe fails after the Rust plan installs the member units. They stay stopped, and both rows fail with the clone's error.
+    exclusive: true
+    timeout: 1500
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: preview, fault: probe, status: failed, code: instance.clone_publication_failed}
+    expect:
+      - prod_clone_member_facts: {name: preview, command: "731"}
+      - prod_clone_cleanup: {}
+
+  - id: retry-rewrites-owned-process-render
+    batch: prod-clone-members-retry
+    covers: []
+    summary: The Project Process definition changes after a failed preview. The same clone request rewrites its owned stopped unit with the new render.
+    exclusive: true
+    timeout: 2000
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: rerender, fault: probe, status: failed, code: instance.clone_publication_failed}
+      - prod_clone_member_facts: {name: rerender, command: "731"}
+      - api:
+          method: PUT
+          path: "projects/${member_project}/process-definitions/clone-worker"
+          body: {name: clone-worker, environments: [production], spec: {command: [/bin/sleep, "732"]}}
+          expect: {status: 200, json: [{path: data.spec.command, equals: [/bin/sleep, "732"]}]}
+      - prod_clone_member_facts: {name: rerender, command: "731"}
+      - prod_clone_member_run: {name: rerender}
+    expect:
+      - prod_clone_member_facts: {name: rerender, command: "732"}
+      - prod_clone_cleanup: {}
+
+  - id: refuses-foreign-member-unit-before-writes
+    batch: prod-clone-members-unit-conflict
+    covers: []
+    summary: The Rust plan refuses a same-name outside unit and does not restore an absent sibling timer.
+    exclusive: true
+    timeout: 2000
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: unitconflict, fault: probe, status: failed, code: instance.clone_publication_failed}
+      # Outside case input. Remove the Process unit marker and set the sibling timer file aside.
+      - prod_clone_member_conflict: {name: unitconflict, kind: unit, phase: plant}
+      - prod_clone_member_run: {name: unitconflict, status: failed, code: instance.clone_member_conflict}
+    expect:
+      - prod_clone_member_conflict: {name: unitconflict, kind: unit, phase: check}
+      - prod_clone_cleanup: {}
+
+  - id: refuses-unsafe-process-env-directory-before-writes
+    batch: prod-clone-members-env-conflict
+    covers: []
+    summary: The Rust plan refuses a Process env directory with the wrong mode or owner, or a symlink, without changing the path or restoring an absent sibling timer.
+    exclusive: true
+    timeout: 2300
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: envconflict, fault: probe, status: failed, code: instance.clone_publication_failed}
+      # Outside case input. Plant a same-path directory in mode 0755 and set the sibling timer file aside.
+      - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: plant}
+      - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
+      - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: check}
+      - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: restore}
+      # Outside case input. Plant a mode 0700 directory under a non-root identity.
+      - prod_clone_member_conflict: {name: envconflict, kind: owner, phase: plant}
+      - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
+      - prod_clone_member_conflict: {name: envconflict, kind: owner, phase: check}
+      - prod_clone_member_conflict: {name: envconflict, kind: owner, phase: restore}
+      # Outside case input. Plant a symlink at the env directory path and set the sibling timer file aside again.
+      - prod_clone_member_conflict: {name: envconflict, kind: symlink, phase: plant}
+      - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
+    expect:
+      - prod_clone_member_conflict: {name: envconflict, kind: symlink, phase: check}
+      - prod_clone_cleanup: {}
+
+  - id: refuses-to-record-members-on-an-incapable-node
+    batch: prod-clone-members-refused
+    covers: []
+    summary: An incapable app-prod Node refuses HTTP, MCP and CLI clone admission without recording an Operation, Activity or resource.
+    exclusive: true
+    timeout: 1200
+    setup:
+      - use: members
+    act:
+      # Case input. Mask app-prod's host actions from its executor report.
+      - prod_clone_member_refused: {name: unavailable-http, caller: http}
+      - prod_clone_member_refused: {name: unavailable-mcp, caller: mcp}
+      - prod_clone_member_refused: {name: unavailable-cli, caller: cli}
     expect:
       - prod_clone_cleanup: {}

@@ -404,16 +404,6 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
         .strip_prefix("/api/v1/conn/environments/")
         .and_then(|path| path.split_once('/'))
         .is_some_and(|(environment, action)| !environment.is_empty() && action == "session");
-    let public_conn_launch = request.method() == laravel::axum::http::Method::POST
-        && (request.uri().path() == "/api/v1/conn/launches"
-            || request
-                .uri()
-                .path()
-                .strip_prefix("/api/v1/conn/launches/")
-                .and_then(|path| path.split_once('/'))
-                .is_some_and(|(operation, action)| {
-                    !operation.is_empty() && matches!(action, "cancel" | "retry")
-                }));
     let public_conn_cancel = request.method() == laravel::axum::http::Method::POST
         && request
             .uri()
@@ -453,7 +443,6 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
         && !public_analytics_disable
         && !public_conn_held_session
         && !public_conn_cancel
-        && !public_conn_launch
         && !public_conn_instance_alias
         && !public_conn_provider
         && !public_database_user

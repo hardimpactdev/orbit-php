@@ -9,7 +9,7 @@ covers:
   - apps/gateway/{app/Models/DatabaseServer.php,database/migrations/2026_12_03_000000_allow_cold_recipe_image_rebuilds.php,database/migrations/2026_12_30_000000_add_test_processes_to_database_connections.php}
   - apps/cli/app/Commands/Database/{CreateDatabaseServerCommand,ListDatabaseServersCommand,ShowDatabaseServerCommand,DestroyDatabaseServerCommand,CreateDatabaseUserCommand}.php
   - packages/php-sdk/src/{Requests,Responses}/DatabaseServers/**
-  - swamp/workflows/workflow-operation-database-{server-create,server-destroy,server-close,create,destroy}.yaml
+  - swamp/workflows/workflow-operation-database-{server-create,server-destroy,create,destroy}.yaml
 ---
 
 # Database servers
@@ -90,13 +90,11 @@ Repeating `database:server:create` with the same `--idempotency-key` returns the
 
 List and show return `id`, `slug`, `driver`, `node_id`, `process_id`, `tag`, `port`, `status`, `default_open`, and `databases_count`. Show also returns `databases`. Passwords never appear in responses.
 
-The server's Process is an ordinary Docker Node Process that you can inspect, stop, start, or restart with [`process`](/cli/process) commands. `process:destroy` refuses it with `process.required_by_database_server`; destroy the server instead. Replacing a server's Process preserves its Docker health check.
+The server's Process is a Docker Node Process that you can inspect, stop, start, or restart with [Process commands](/cli/process). The Database server owns updates and removal of this Process. To remove it, destroy the Database server.
 
 ### Update a Valkey server's image
 
-For a `redis` server, `process:update` accepts only an image-only change to `valkey/valkey:<tag>` (for example `orbit process:update 41 --image=valkey/valkey:8.1.3`), keeping the command, `--aclfile`, and volume mounts intact. Tags must be 1 through 128 letters, digits, underscores, periods, or hyphens, starting with a letter, digit, or underscore.
-
-Invalid input (such as supplying `user`, `start`, an empty `command`, or whitespace in the image reference) returns HTTP 422. Valid input that changes any field other than `image`, omits `image`, or names another repository returns `process.required_by_database_server` (409).
+Direct Process updates return HTTP 409 `process.required_by_database_server`, including image-only patches to `valkey/valkey:<tag>`. Orbit keeps the existing container, its ACL command, volume mounts, and health check. Invalid request fields still return HTTP 422 before the ownership check.
 
 ## Close an adopted server
 
@@ -106,7 +104,13 @@ Invalid input (such as supplying `user`, `start`, an empty `command`, or whitesp
 orbit database:server:update beast-valkey --require-password
 ```
 
-The API endpoint is `PATCH /api/v1/database-servers/{database_server}` with `{"require_password": true}`. Orbit refuses with `database.server_in_use` (409) without changing anything if a connection on the server has no password or another client is currently connected as `default`. Otherwise it updates `default` to require the admin password, runs `ACL SAVE`, disconnects other `default` sessions, and verifies that an unauthenticated `PING` returns `NOAUTH`. No option reopens passwordless access.
+The API endpoint is `PATCH /api/v1/database-servers/{database_server}` with `{"require_password": true}`. MCP exposes the same request as `database-server-update`. Orbit answers `409 database.server_in_use` before recording an [Operation](/reference/operations) if a registered connection has no password. A Node that cannot run the close on its executor gets `409 database.executor_unavailable` before Orbit records anything.
+
+An accepted close returns HTTP 202. Follow the Operation for the result. If another client is connected as `default` on an open server, the Operation fails with `database.server_in_use`. The client stays connected and the server stays open. Otherwise the executor saves the password requirement and probes the published endpoint. Orbit sets `default_open` to false after a passwordless `PING` returns `NOAUTH`.
+
+Repeat the same HTTP request with its `Idempotency-Key` to get the original Operation. Reusing the key with a different target or body returns `409 operation.idempotency_conflict`.
+
+A repeat close verifies the live and saved ACL and repeats the endpoint probe. It preserves existing authenticated `default` sessions when the ACL is correct. If the ACL has drifted and the executor can still authenticate, it repairs the file and tries `ACL LOAD` first. If Valkey lacks `ACL LOAD`, the executor can restart the verified container after checking for other `default` sessions.
 
 ## Create a database on a server
 
@@ -210,7 +214,9 @@ An existing plain login must have a user row for this connection or carry the ex
 
 ### Rotate a user
 
-Submit the same username with a new password and the desired grants. Orbit swaps the credential and verifies a fresh TCP login as that user. PostgreSQL holds one verifier per role, so the old password can briefly stop working before verification. If the new login or grant check fails, the executor restores the previous verifier and the Operation fails with `database.user_login_failed`. MySQL restores the previous credential through its authentication plugin. On success Orbit updates the same user row and stores the password encrypted for [Vaultwarden](/reference/vaultwarden#database-user-passwords). The previous verifier stays in executor memory.
+Submit the same username with a new password and the desired grants. Orbit swaps the credential and verifies a fresh TCP login as that user. PostgreSQL holds one verifier per role, so the old password can briefly stop working before verification. If the new login or grant check fails, the executor restores the previous verifier and recorded grants, and the Operation fails with `database.user_login_failed`. PostgreSQL restores the verifier, grants, and replication attribute in one transaction. MySQL restores the verifier through its authentication plugin and restores grants on the same admin session. MySQL commits these statements separately.
+
+On success Orbit updates the same user row and stores the password encrypted for [Vaultwarden](/reference/vaultwarden#database-user-passwords). The previous verifier stays in executor memory.
 
 A new login created before a failed check stays tagged. A retry can resume it with a new Operation, and the user row is stored only after the login and grants pass.
 
@@ -297,16 +303,15 @@ Database server commands return these error codes:
 | `database.server_port_in_use` | 409 | Another Process on the Node publishes the port. |
 | `database.server_removing` | 409 | The server is currently being removed. |
 | `database.server_busy` | 409 | Another server Operation is already in progress. |
+| `database.executor_unavailable` | 409 | The Node lacks the executor, actions or recipient key the request needs. Close also requires a running managed Valkey Process. Orbit records nothing. |
 | `database.server_in_use` | 409 | A connection still points to the server, another removal or ACL change is running, or closing would lock out a client. |
-| `database.executor_unavailable` | 409 | Server create requires an executor that reports its actions and a database recipient key. The request records nothing. |
 | `database.server_inactive` | 409 | The server is not active yet. Repeat `database:server:create` to finish it. |
 | `database.server_connection_managed` | 409 | An update would replace a managed connection's identity or credentials. |
 | `database.required_by_analytics` | 409 | Analytics uses this connection; move the role first. |
 | `database.in_use` | 409 | A session, replication object, prepared transaction, or user dependency blocks removal. |
-| `database.executor_unavailable` | 409 | The Node cannot run the database Operation on its executor. Nothing is recorded. |
 | `database.name_conflict` | 409 | The name is taken on the server, a test member has a foreign owner, or the managed role is missing. |
 | `database.slug_conflict` | 409 | The connection slug exists and the request is not an identical PostgreSQL pool retry. |
-| `process.required_by_database_server` | 409 | `process:destroy` names a server Process, or a Valkey Process update violates the [image-update rule](#update-a-valkey-servers-image). |
+| `process.required_by_database_server` | 409 | A direct Process update or removal targets a [Database-server Process](#update-a-valkey-servers-image). |
 | `database.server_required` | 422 | The connection has no server. |
 | `database.driver_unsupported` | 422 | The driver does not support this operation (for example `instance_id` or `database:user:create` on `redis`, or `--replication` outside `pgsql`). |
 | `database.wal_level_not_logical` | Operation | PostgreSQL server `wal_level` is not `logical`. The executor refuses before changing the role. |

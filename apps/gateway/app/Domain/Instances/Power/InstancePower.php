@@ -31,10 +31,8 @@ use App\Models\Operation;
 use App\Models\OperationEngineStep;
 use App\Models\Task;
 use App\Support\ValidatedData;
-use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
-use LogicException;
 
 /**
  * Sleep and wake of a development container (docs/reference/development-containers.md#sleep-and-wake). The sleep freezes the whole
@@ -96,12 +94,6 @@ abstract readonly class InstancePower implements DirectOperationProjection, Dire
 
     public function start(Instance $instance, ?string $caller, ?string $requestId): Operation
     {
-        return $this->startWhen($instance, $caller, $requestId) ?? throw new LogicException('Power admission requires a receipt.');
-    }
-
-    /** @param  (Closure(Instance): bool)|null  $guard  A condition checked under the Instance lock after the preflight. */
-    protected function startWhen(Instance $instance, ?string $caller, ?string $requestId, ?Closure $guard = null): ?Operation
-    {
         if (($replay = app(OperationIdempotency::class)->replay($this->kind())) !== null) {
             return $replay;
         }
@@ -110,18 +102,15 @@ abstract readonly class InstancePower implements DirectOperationProjection, Dire
         ['runtime' => $runtime, 'open' => $open] = $this->admissible($instance);
         $prepared = $open === null ? $this->beforeAdmission($instance, $runtime) : [];
 
-        return DB::transaction(function () use ($instance, $caller, $requestId, $guard, $prepared): ?Operation {
+        return DB::transaction(function () use ($instance, $caller, $requestId, $prepared): Operation {
             if ($this->kind() === InstanceSleep::Kind) {
-                // SQLite's lockForUpdate is a no-op. Reserve the writer before rechecking the guard and runtime.
+                // SQLite's lockForUpdate is a no-op. Reserve the writer before rechecking the runtime.
                 DB::table('instances')->where('id', 0)->update(['id' => 0]);
                 if (($replay = app(OperationIdempotency::class)->replay($this->kind())) !== null) {
                     return $replay;
                 }
             }
             $instance = Instance::query()->with(['node', 'project'])->lockForUpdate()->findOrFail($instance->id);
-            if ($guard !== null && ! $guard($instance)) {
-                return null;
-            }
             ['runtime' => $runtime, 'open' => $open] = $this->admissible($instance, join: true);
             if ($open !== null) {
                 return $open;

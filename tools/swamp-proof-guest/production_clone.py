@@ -135,7 +135,8 @@ class ProductionCloneLane(CloneLane):
 
     # Acts.
 
-    def clone_run(self, name, candidate='main', branch=None, fault=None, expect='succeeded', code=None, local_branch=None):
+    def clone_run(self, name, candidate='main', branch=None, fault=None, expect='succeeded', code=None, local_branch=None,
+                  *, expected_owner='rust', after_admit=None, replay=False):
         """POST instances/{candidate}/clone onto app-prod and follow its Operation: on the Rust plan, to `expect`."""
         if candidate not in self.candidates:
             self.candidate(candidate, local_branch)
@@ -148,12 +149,22 @@ class ProductionCloneLane(CloneLane):
             # A repeat of the identical request is a new admission (a retry), so each attempt has its own idempotency key.
             attempt = self.attempts.get(name, 0) + 1
             self.attempts[name] = attempt
-            row = self.admitted('POST', f"instances/{source['instance']}/clone", body, f'{name}-clone-{attempt}')
+            path = f"instances/{source['instance']}/clone"
+            key = f'{name}-clone-{attempt}'
+            row = self.admitted('POST', path, body, key)
             operation = int(row['id'])
             # The reserved target is the fixture's to remove from admission on, whatever the run or the assertions find.
             target = int(self.db(f'SELECT target_id FROM operations WHERE id={operation}')[0]['target_id'])
             self.targets.setdefault(name, {'operation': operation, 'instance': target, 'domain': f'{preview}.nested-prod'})
+            if after_admit is not None:
+                after_admit(operation)
             done = self.terminal(operation, expect=expect, seconds=CLONE_SECONDS)
+            if replay:
+                repeated = self.admitted('POST', path, body, key)
+                require(int(repeated['id']) == operation, 'the same clone key returned a different Operation')
+                status, _, error = self.api('POST', path, {**body, 'name': f'{name}-other'}, key)
+                require((status, error) == (409, 'operation.idempotency_conflict'),
+                        f'the same clone key accepted different input: HTTP {status} {error}')
         finally:
             if fault == 'probe':
                 self.block_probe(False)
@@ -166,7 +177,7 @@ class ProductionCloneLane(CloneLane):
                  'result': json.loads(facts['result']) if facts['result'] else None, 'node': self.facts(target, domain)}
         self.targets[name] = state
         self.record(name + '-clone', state | {'steps': self.steps(operation)})
-        require(facts['owner'] == 'rust', f'{name}: the clone ran on {facts["owner"]}, not the Rust plan')
+        require(facts['owner'] == expected_owner, f'{name}: the clone ran on {facts["owner"]}, expected {expected_owner}')
         if expect == 'succeeded':
             result = state['result'] or {}
             same = branch is None or branch == source['branch']
@@ -185,7 +196,7 @@ class ProductionCloneLane(CloneLane):
                 require(node['site'] and self.answer(domain) == ('503', UNAVAILABLE), f'{name}: the preview site does not answer as unavailable')
             else:
                 require(route is None and not node['site'], f'{name}: a Project without a web root got a preview: {route}')
-        else:
+        elif code is not None:
             require(state['error_code'] == code, f'{name}: failed with {state["error_code"]}, expected {code}')
         return []
 

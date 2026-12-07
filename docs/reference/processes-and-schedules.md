@@ -176,13 +176,19 @@ A Gateway release container runs the Gateway's scheduler as a systemd timer that
 
 The process family's own actions (`process.ensure_state`, `process.read_instance`, `process.restart`) are deleted. A step an Operation bound to one before that release fails without an order, and the Operation records the failure a base run recorded for that phase.
 
-A plain Node-owned systemd or Docker Process, stopped or started, is always created by signed executor steps on any active Linux Node. A unit file carries `X-Orbit-Process-ID=<id>`, and the create refuses a unit file without that line (`process.unit_foreign`). A container carries `orbit.managed` and `orbit.process.id`, and the create refuses another container at its name (`process.container_foreign`). A Docker image is pulled by its tag and pinned to the digest the pull answers. A managed environment is sealed to the Node; a container's never touches the host's disk. A Node whose executor cannot run the steps refuses the create with `process.executor_unavailable` (409). Instance-owned creates keep the native workflow ([process:create](/cli/process/create)).
+A plain Node-owned systemd or Docker Process, stopped or started, is always created by signed executor steps on any active Linux Node. A unit file carries `X-Orbit-Process-ID=<id>`, and the create refuses a unit file without that line (`process.unit_foreign`). A container carries `orbit.managed` and `orbit.process.id`, and the create refuses another container at its name (`process.container_foreign`).
 
-The development Gateway can select signed executor steps for an argv-only edit of an active and running Node-owned unit with no required mounts, or removal of an active and running Node-owned unit. The update scope uses ordinary units without managed private environment. Requests outside these scopes use the native workflows. [Process lifecycle receipt plans](/reference/gateway-engine#process-lifecycle-receipt-plans)
+A Docker image is pulled by its tag and pinned to the digest the pull answers. A managed environment is sealed to the Node. Docker creation passes it directly to the container. A Node whose executor cannot run the steps refuses the create with `process.executor_unavailable` (409). Instance-owned creates keep the native workflow ([process:create](/cli/process/create)).
 
 ### Update in place
 
 [`process:update`](/cli/process/update) (`PATCH /api/v1/processes/{process}`) updates only the fields you send, keeping the Process ID, name, owner, and desired state intact. Omitted fields keep their stored values; send `working_directory: null` to restore the default, or an empty map/list (`{}` / `[]`) to clear a collection. Switching runtimes returns `process.option_invalid` (422) if an omitted field from the old runtime would be discarded.
+
+Plain Node-owned systemd and Docker Processes on app-dev use signed Rust executor orders. If the Node lacks the plan, actions, or recipient key it needs, Orbit returns `409 process.executor_unavailable` before recording the update. Serving-Gateway release units, host Horizon, Instance-owned Processes, and Vite Processes keep their existing execution paths. Direct Database-server Process updates return `409 process.required_by_database_server`. [Database-server Process ownership](/reference/database-servers#update-a-valkey-servers-image)
+
+A stopped Process stays stopped. For Docker, Orbit checks the existing container's owner and immutable ID, verifies the replacement's image digest and bindings, and keeps named volumes. An older Docker Process gets the current keyed spec label on its next update.
+
+A Docker update writes a managed environment to a root-owned `0600` file at `/etc/orbit/processes/{id}/{digest}.env`. The filename uses a keyed digest. After verifying the updated runtime, Orbit keeps the active file and prunes old environment digest files without following links. An unexpected entry stays in place and the Operation fails with `process.env_entry_invalid`. The container retains its verified runtime state. Remove the unexpected entry and retry with a fresh idempotency key.
 
 Ordinary systemd Processes also accept `required_mount_paths` (up to 64 unique normalized absolute paths), rendered as a `RequiresMountsFor=` directive and checked for existence before activation.
 
@@ -190,7 +196,7 @@ Updates that preserve a targeting Route's exact resolved TCP listener succeed wi
 
 ### Persisted intent and retry recovery
 
-Orbit validates the request, acquires locks, and persists the new specification before mutating the Node. If convergence fails or is interrupted, applied files remain in place and no automatic rollback runs. Inspect the Process and repeat the same create or update request to converge; retries preserve ownership checks, named volumes, and desired state.
+Orbit validates the request, acquires locks, and persists the new specification before mutating the Node. If convergence fails or is interrupted, applied files remain in place and no automatic rollback runs. Inspect the Process and repeat the same create or update request to converge. A replay with the same idempotency key returns its original Operation. A new key rechecks live state and completes any remaining activation or runtime retirement. An identical update that has already converged preserves the active invocation or container.
 
 Competing Process mutations return `operation.target_busy` (409). Competing Instance Process operations wait up to 30 seconds before returning `process.operation_busy`, and competing Instance lifecycle operations return `instance.lifecycle_busy` (409).
 
@@ -207,13 +213,13 @@ A Project can store Process and Schedule definitions under `/api/v1/projects/{pr
 - Development `instance:create` (and `instance:register --setup`) creates and starts `development` Process definitions after setup finishes. Container defaults reconcile edited or removed definitions on their next deployment.
 - Production cloning copies `production` Process and Schedule definitions into the new Instance.
 - Process definition `PUT` merges supplied `spec` fields with stored values (preserving `[REDACTED]` environment keys). Schedule definition `PUT` replaces the whole definition.
-- Editing a definition never mutates existing production copies or existing clones; deleting a Project deletes its definitions.
+- Editing a definition leaves existing production copies alone. Retrying a failed production clone can refresh the unfinished systemd Process render. Deleting a Project deletes its definitions.
 
 ## Production copies
 
 [Cloning](/reference/instance-cloning) a production Instance copies every `production` Process and Schedule definition from the Project (ignoring the candidate's own Processes and Schedules). Each Process installs stopped and each Schedule installs disabled so workers and cron jobs never run before the new Instance's data is ready. Start them with [`process:start`](/cli/process/start) and [`schedule:enable`](/cli/schedule/enable) when ready.
 
-A copy is independent of its definition after creation. A name conflict stops preparation with `process.name_taken` or `schedule.retry_conflict`, and retries install only unfinished copies.
+A settled copy is independent of its definition. A name conflict stops preparation with `process.name_taken` or `schedule.retry_conflict`, and retries install only unfinished copies.
 
 ## Why it works this way
 

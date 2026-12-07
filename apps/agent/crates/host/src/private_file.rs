@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::conditional::{cleanup, conflict, object, regular, same_revision, Entry};
 use crate::lock::FileLock;
-use crate::{bounded, invalid, sha256, Failure, Ids, Owner, System, DIGEST};
+use crate::{bounded, invalid, sha256, BlobRef, Failure, Ids, Owner, System, DIGEST};
 
 const MAX_KEYS: usize = 1024 * 1024;
 const MAX_PRIVATE: usize = 1024;
@@ -359,6 +359,133 @@ pub fn sealed_file_ensure(system: &impl System, input: &serde_json::Value) -> Re
     )
 }
 
+const PROCESS_ENV_LIMIT: usize = 2 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessEnvironment {
+    path: String,
+    recipient_path: String,
+    sealed: Vec<BlobRef>,
+}
+
+/// Writes a private digest file from ciphertext. The signed path names the file, while the
+/// ciphertext carries authenticated contents. No plaintext hash enters the order.
+///
+/// # Errors
+///
+/// Refuses invalid input, an unsafe directory or recipient, and conflicting file contents.
+pub fn process_environment_ensure(system: &impl System, value: &serde_json::Value) -> Result<u32, Failure> {
+    let input: ProcessEnvironment = object(value)?;
+    if !bounded(&input.path) || !bounded(&input.recipient_path) || input.path == input.recipient_path {
+        return Err(invalid("sealed digest file"));
+    }
+    let path = Path::new(&input.path);
+    let (Some(leaf), Some(folder), Some(parent)) = (path.file_name(), path.parent().and_then(Path::file_name),
+        path.parent().and_then(Path::parent).and_then(Path::file_name)) else {
+        return Err(invalid("sealed digest file path"));
+    };
+    let root_dir = path.parent().and_then(Path::parent).and_then(Path::to_str)
+        .ok_or_else(|| invalid("sealed digest file parent"))?;
+    let failed = || Failure::new("file.sealed_failed", "sealed digest file could not be published");
+    let ids = private_ids(system);
+    let recipient = Entry::open(system, &input.recipient_path).map_err(|_| failed())?;
+    let key = snapshot(system, &recipient, RECIPIENT_TEXT + 1).map_err(|_| failed())?.ok_or_else(failed)?;
+    if attributes(&key.meta) != ids {
+        return Err(failed());
+    }
+    let key = recipient_secret(&key.bytes).ok_or_else(failed)?;
+    let sealed = process_content(system, &input.sealed, PROCESS_ENV_LIMIT + 48)?;
+    let bytes = Zeroizing::new(SecretKey::from(*key).unseal(&sealed).map_err(|_| failed())?);
+    if bytes.is_empty() || bytes.len() > PROCESS_ENV_LIMIT {
+        return Err(failed());
+    }
+
+    let root = Entry::open(system, root_dir).map_err(|_| failed())?;
+    let root = process_env_folder(&root.folder, parent, ids).map_err(|_| failed())?;
+    let folder = process_env_folder(&root, folder, ids).map_err(|_| failed())?;
+    let mut entry = Entry::at(folder, leaf);
+    entry.lock_folder().map_err(|_| failed())?;
+    let existing = snapshot(system, &entry, PROCESS_ENV_LIMIT).map_err(|_| failed())?;
+    if let Some(existing) = existing {
+        if attributes(&existing.meta) != ids || existing.bytes.as_slice() != bytes.as_slice() {
+            return Err(conflict());
+        }
+        return Ok(0);
+    }
+    replace(system, &entry, None, ids, &bytes, PROCESS_ENV_LIMIT, failed)
+}
+
+pub(crate) fn process_content(system: &impl System, parts: &[BlobRef], limit: usize) -> Result<Vec<u8>, Failure> {
+    if parts.is_empty() || parts.len() > 12 {
+        return Err(invalid("process content"));
+    }
+    let mut content = Vec::new();
+    for part in parts {
+        let bytes = part.bytes(system)?;
+        if bytes.len() > limit.saturating_sub(content.len()) {
+            return Err(invalid("process content size"));
+        }
+        content.extend(bytes);
+    }
+    Ok(content)
+}
+
+/// Read the signed Process container definition from its content references.
+///
+/// # Errors
+///
+/// Refuses missing, changed, oversized or non-JSON content.
+pub fn process_container_definition(system: &impl System, value: &serde_json::Value) -> Result<serde_json::Value, Failure> {
+    let parts: Vec<BlobRef> = crate::parse(value)?;
+    let bytes = process_content(system, &parts, 4 * 1024 * 1024)?;
+    serde_json::from_slice(&bytes).map_err(|_| invalid("process container definition"))
+}
+
+/// Read one managed Docker environment from the verified Process digest path for an executor action.
+///
+/// # Errors
+///
+/// Refuses a foreign path, file or recipient-owned directory, and invalid bytes.
+pub fn process_environment_read(system: &impl System, path: &str) -> Result<Vec<String>, Failure> {
+    if !bounded(path) {
+        return Err(invalid("sealed digest file path"));
+    }
+    let unavailable = || Failure::new("process.environment_unavailable", "the verified Process environment is unavailable");
+    let entry = Entry::open(system, path).map_err(|_| unavailable())?;
+    let ids = private_ids(system);
+    let meta = entry.folder.metadata().map_err(|_| unavailable())?;
+    if meta.uid() != ids.uid || meta.mode() & 0o022 != 0 {
+        return Err(unavailable());
+    }
+    let file = snapshot(system, &entry, PROCESS_ENV_LIMIT).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+    if attributes(&file.meta) != ids {
+        return Err(unavailable());
+    }
+    let text = std::str::from_utf8(&file.bytes).map_err(|_| unavailable())?;
+    Ok(text.lines().map(str::to_owned).collect())
+}
+
+fn process_env_folder(parent: &File, name: &std::ffi::OsStr, ids: Ids) -> io::Result<File> {
+    use rustix::fs::{mkdirat, openat, Mode, OFlags};
+    use rustix::io::Errno;
+
+    let meta = parent.metadata()?;
+    if meta.uid() != ids.uid || meta.mode() & 0o022 != 0 {
+        return Err(io::Error::other("unsafe parent"));
+    }
+    match mkdirat(parent, name, Mode::from_bits_truncate(0o700)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let folder = File::from(openat(parent, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?);
+    let meta = folder.metadata()?;
+    if meta.uid() != ids.uid || meta.mode() & 0o022 != 0 {
+        return Err(io::Error::other("unsafe environment folder"));
+    }
+    Ok(folder)
+}
+
 /// The recipient's 32 secret bytes, from the raw bytes or their padded standard base64 with at most one
 /// trailing newline. Anything else answers `None`, so no part of the file reaches an error.
 fn recipient_secret(file: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
@@ -449,13 +576,13 @@ fn attributes(meta: &Metadata) -> Ids {
     }
 }
 
-struct Snapshot {
-    meta: Metadata,
-    bytes: Zeroizing<Vec<u8>>,
+pub(crate) struct Snapshot {
+    pub(crate) meta: Metadata,
+    pub(crate) bytes: Zeroizing<Vec<u8>>,
     acl: Option<Vec<u8>>,
 }
 
-fn snapshot(system: &impl System, entry: &Entry, limit: usize) -> io::Result<Option<Snapshot>> {
+pub(crate) fn snapshot(system: &impl System, entry: &Entry, limit: usize) -> io::Result<Option<Snapshot>> {
     let Some((file, meta)) = regular(&entry.path)? else {
         return Ok(None);
     };
@@ -472,11 +599,11 @@ fn snapshot(system: &impl System, entry: &Entry, limit: usize) -> io::Result<Opt
     Ok(Some(Snapshot { meta, bytes, acl }))
 }
 
-fn unchanged(path: &Path, meta: &Metadata) -> bool {
+pub(crate) fn unchanged(path: &Path, meta: &Metadata) -> bool {
     fs::symlink_metadata(path).is_ok_and(|live| same_revision(meta, &live))
 }
 
-fn replace(
+pub(crate) fn replace(
     system: &impl System,
     entry: &Entry,
     before: Option<&Snapshot>,

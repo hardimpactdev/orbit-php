@@ -313,7 +313,7 @@ Loopback socket proxies on `127.0.0.1:1025` and `127.0.0.1:2525` forward contain
 
 ### Container server
 
-Projects select `container_server` (`conn` by default, or `t3`; task copies always use `conn`). The core recipe pins the Linux Conn Server tarball, T3, and `chrome-headless-shell`. The Conn launch check uses the contract version reported by the pinned release. `/etc/orbit/instance` gates `t3.service` so default Instances never boot T3.
+Projects select `container_server` (`conn` by default, or `t3`; task copies always use `conn`). The core recipe pins the Linux Conn Server tarball, T3, and `chrome-headless-shell`. `/etc/orbit/instance` gates `t3.service` so default Instances never boot T3.
 
 #### Conn Server pin
 
@@ -434,10 +434,6 @@ Clone creation starts T3 on its allocated host proxy port, creates the workspace
 ### Threads
 
 Developers interact with a clone's T3 server directly through Conn; task copies run turns via Swamp.
-
-### Conn launch transport
-
-[Durable Conn launches](/reference/conn#durable-launches-v1) wake or create the container, verify T3 readiness, and deliver the initial prompt over the sealed session.
 
 ### Swamp drives T3
 
@@ -567,7 +563,7 @@ Container Schedule mutations require a running guest and return `schedule.target
 
 Container checkout waits for the guest to accept a command before it touches the workspace. A guest that stays unavailable fails with `instance.container_checkout_not_ready`. Checkout attempts to remove the staged bundle only after the guest accepts commands, and gives that cleanup 10 seconds before terminating it.
 
-Idle development containers sleep through the [Rust executor](/reference/executor#rust-sleep-and-discard). It freezes the guest and reclaims memory to swap. The same signed plan serves manual sleep and Conn's restoration of a cancelled launch.
+Idle development containers sleep through the [Rust executor](/reference/executor#rust-sleep-and-discard). It freezes the guest and reclaims memory to swap.
 
 ### The Node resumes a frozen container
 
@@ -583,7 +579,7 @@ Projects with `nested_fleet` enabled run an isolated three-Node Orbit fleet (`ga
 
 ### The inner volume
 
-Each new nested-fleet default attaches a dedicated `inner-<id>` volume for inner Incus storage. On a ZFS Node, it uses a 30 GiB zvol formatted as Btrfs. On a Btrfs Node, it uses a native Btrfs subvolume without a separate quota. Both volumes use ID shifting and hold the inner pool at `/srv/inner-pool/pool`. A clone copies the volume from the default's seed.
+Each new nested-fleet default attaches a dedicated `inner-<id>` volume for inner Incus storage. On a ZFS Node, it uses a 30 GiB zvol formatted as Btrfs. On a Btrfs Node, it uses a native Btrfs subvolume without a separate quota. On the nested fleet's App Dev Node, Incus shifts the private volume on disk because the Node's pool is already on an ID-mapped mount. Both volumes hold the inner pool at `/srv/inner-pool/pool`. A clone copies the volume from the default's seed.
 
 Orbit reads the target Node's Incus pool driver before recording a create that needs an inner volume. Other drivers refuse with `instance.pool_driver_unsupported`. An unreadable pool refuses with `instance.host_unavailable`.
 

@@ -78,6 +78,7 @@ mod directory;
 mod leaf_retire;
 mod observe;
 mod private_file;
+mod process_unit;
 mod phpactor_index;
 pub use phpactor_index::{phpactor_index_ensure, PhpactorIndex};
 mod php_version;
@@ -234,7 +235,8 @@ pub use leaf_retire::tls_leaf_retire;
 pub use observe::{platform_read, private_dns_query, symlink_digest_read};
 pub use guest_conn_message::{guest_thread_read, guest_thread_recipient, guest_thread_send};
 pub use guest_conn_project::guest_project_inspect;
-pub use private_file::{authorized_key_ensure, private_file_match, sealed_file_ensure};
+pub use private_file::{authorized_key_ensure, private_file_match, process_container_definition, process_environment_ensure, process_environment_read, sealed_file_ensure};
+pub use process_unit::process_unit_converge;
 pub use wireguard::{wireguard_dns_hook_ensure, wireguard_key_read, wireguard_link_read, wireguard_peers_ensure, wireguard_peers_read};
 pub use package::{package_ensure, package_read, PackageRead};
 pub use hostname::hostname_ensure;
@@ -1042,6 +1044,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "account.ensure", &["account.ensure_assigned"]),
     (5, "account.ensure", &["account.ensure_guest_member"]),
     (5, "account.read", &["account.read_group"]),
+    (5, "valkey.acl_user.ensure", &["valkey.acl_user.ensure_verify_closed"]),
     // `laravel.config.cache` without `at`: one host release's existing cache on the Node, as its non-root account.
     (5, "laravel.config.cache", &["laravel.config.cache_node"]),
     (5, "archive.pack", &["archive.pack.checkout", "archive.pack.source_identity"]),
@@ -1110,7 +1113,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "postgres.database.create", &["postgres.database.create_attempt"]),
     // database.create (sqlx): the owner and its databases are tagged with the create attempt, so a repeat answers its own.
     (5, "database.owner.create", &["database.owner.create_attempt"]),
-    (5, "database.role.ensure", &["database.role.ensure_attempt"]),
+    (5, "database.role.ensure", &["database.role.ensure_attempt", "database.role.ensure_restore_grants"]),
     (5, "database.schema.create", &["database.schema.create_attempt"]),
     (5, "postgres.database.guard", &["postgres.database.guard_create_binding"]),
     (5, "postgres.role.drop", &["postgres.role.drop_create_binding"]),

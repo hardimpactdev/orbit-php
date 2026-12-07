@@ -27,6 +27,19 @@ struct Grants {
     read_only: bool,
     replication: bool,
     recorded_replication: bool,
+    recorded_read_only: Option<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum GrantMode {
+    Reader,
+    Writer,
+}
+
+impl From<bool> for GrantMode {
+    fn from(read_only: bool) -> Self {
+        if read_only { Self::Reader } else { Self::Writer }
+    }
 }
 
 impl UserInput {
@@ -104,11 +117,10 @@ async fn pg_role(
 ) -> Result<Option<PgRole>, Failure> {
     let found = sqlx::query_as::<_, (i64, Option<String>, bool, bool, bool)>(
         "SELECT oid::bigint AS oid, shobj_description(oid, 'pg_authid') AS tag, rolcanlogin AS open,
-           NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR (rolreplication AND NOT $2)) AS plain, rolreplication
+           NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls) AS plain, rolreplication
          FROM pg_catalog.pg_authid WHERE rolname = $1::name",
     )
     .bind(&input.username)
-    .bind(input.grants.replication || input.adopt && input.grants.recorded_replication)
     .fetch_optional(&mut *connection)
     .await
     .map_err(|_| query_failed())?;
@@ -124,7 +136,11 @@ async fn pg_role(
             input,
             role.tag.as_deref(),
             RoleAccess {
-                plain: role.plain,
+                plain: role.plain
+                    && (!role.replication
+                        || input.grants.replication
+                        || role.tag.as_deref() == Some(&input.attempt)
+                        || input.adopt && input.grants.recorded_replication),
                 open: role.open,
             },
         )?;
@@ -234,6 +250,14 @@ pub fn database_role_read(order: &VerifiedOrder, key: &Path) -> Result<Value, Fa
 pub fn database_role_ensure(order: &VerifiedOrder, key: &Path) -> Result<Value, Failure> {
     let input: UserInput = database_run::input(order)?;
     input.validate()?;
+    let recorded_mode = if input.adopt {
+        Some(GrantMode::from(
+            input.grants.recorded_read_only
+                .ok_or_else(|| invalid("missing recorded database user grants"))?,
+        ))
+    } else {
+        None
+    };
     let secret: UserSecret = database_run::private_secret(order, key)?;
     if secret.credential.is_empty()
         || secret.credential.chars().count() > 1024
@@ -260,8 +284,8 @@ pub fn database_role_ensure(order: &VerifiedOrder, key: &Path) -> Result<Value, 
             return Err(stale());
         }
         match &mut session {
-            Session::Pg(connection) => pg_ensure(connection, &input, &exact, &secret).await?,
-            Session::My(connection) => my_ensure(connection, &input, &exact, &secret).await?,
+            Session::Pg(connection) => pg_ensure(connection, &input, &exact, &secret, recorded_mode).await?,
+            Session::My(connection) => my_ensure(connection, &input, &exact, &secret, recorded_mode).await?,
         }
         exact.check().map_err(|_| unknown())?;
         Ok(
@@ -327,6 +351,7 @@ async fn pg_ensure(
     input: &UserInput,
     exact: &Exact<'_>,
     secret: &UserSecret,
+    recorded_mode: Option<GrantMode>,
 ) -> Result<(), Failure> {
     let verifier = secret
         .verifier
@@ -337,7 +362,7 @@ async fn pg_ensure(
     let prior = pg_role(connection, input).await?;
     let user = &input.username;
     let rollback = if let Some(role) = &prior {
-        if input.adopt {
+        if let Some(mode) = recorded_mode {
             let stored: Option<String> = sqlx::query_scalar(
                 "SELECT rolpassword FROM pg_catalog.pg_authid WHERE oid::bigint = $1",
             )
@@ -345,7 +370,7 @@ async fn pg_ensure(
             .fetch_one(&mut *connection)
             .await
             .map_err(|_| query_failed())?;
-            Some((role, stored.map(Zeroizing::new)))
+            Some((role, stored.map(Zeroizing::new), mode))
         } else {
             None
         }
@@ -364,14 +389,14 @@ async fn pg_ensure(
         format!("ALTER ROLE \"{user}\" LOGIN {replication}"),
     )
     .await?;
-    pg_exec(connection, pg_grants(input)).await?;
+    pg_exec(connection, pg_grants(input, input.grants.read_only.into())).await?;
     sqlx::raw_sql("COMMIT")
         .execute(&mut *connection)
         .await
         .map_err(|_| unknown())?;
 
     if attest(input, exact, &secret.credential).await.is_err() {
-        if let Some((role, before)) = rollback {
+        if let Some((role, before, mode)) = rollback {
             // Restore the same role only while it still has this action's verifier.
             pg_begin(connection).await.map_err(|_| unknown())?;
             let unchanged: bool = sqlx::query_scalar(
@@ -405,6 +430,9 @@ async fn pg_ensure(
             )
             .await
             .map_err(|_| unknown())?;
+            pg_exec(connection, pg_grants(input, mode))
+                .await
+                .map_err(|_| unknown())?;
             sqlx::raw_sql("COMMIT")
                 .execute(connection)
                 .await
@@ -415,22 +443,19 @@ async fn pg_ensure(
     Ok(())
 }
 
-fn pg_grants(input: &UserInput) -> String {
+fn pg_grants(input: &UserInput, mode: GrantMode) -> String {
     let UserInput {
         username: user,
         database,
         owner,
         ..
     } = input;
-    let tables = if input.grants.read_only {
-        "SELECT"
-    } else {
-        "SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER"
-    };
-    let sequences = if input.grants.read_only {
-        "SELECT"
-    } else {
-        "USAGE, SELECT, UPDATE"
+    let (tables, sequences) = match mode {
+        GrantMode::Reader => ("SELECT", "SELECT"),
+        GrantMode::Writer => (
+            "SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER",
+            "USAGE, SELECT, UPDATE",
+        ),
     };
     format!("REVOKE ALL ON DATABASE \"{database}\" FROM \"{user}\";
         GRANT CONNECT ON DATABASE \"{database}\" TO \"{user}\";
@@ -459,6 +484,7 @@ async fn my_ensure(
     input: &UserInput,
     exact: &Exact<'_>,
     secret: &UserSecret,
+    recorded_mode: Option<GrantMode>,
 ) -> Result<(), Failure> {
     let user = &input.username;
     let account = format!("'{user}'@'%'");
@@ -468,14 +494,18 @@ async fn my_ensure(
         .execute(&mut *connection).await.map_err(|_| query_failed())?;
 
     let previous = if let Some(role) = &prior {
-        let verifier: String = sqlx::query_scalar(
-            "SELECT authentication_string FROM mysql.user WHERE User = ? AND Host = '%'",
-        )
-        .bind(user)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(|_| query_failed())?;
-        let stored = input.adopt.then(|| Zeroizing::new(verifier));
+        let stored = if let Some(mode) = recorded_mode {
+            let verifier: String = sqlx::query_scalar(
+                "SELECT authentication_string FROM mysql.user WHERE User = ? AND Host = '%'",
+            )
+            .bind(user)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| query_failed())?;
+            Some((Zeroizing::new(verifier), mode))
+        } else {
+            None
+        };
         let plugin = &role.plugin;
         my_exec(
             connection,
@@ -496,21 +526,8 @@ async fn my_ensure(
         .map_err(|_| unknown())?;
         None
     };
-    let db = crate::mysql::escape_grant_database(&input.database);
-    let privilege = if input.grants.read_only {
-        "SELECT"
-    } else {
-        "ALL PRIVILEGES"
-    };
     let finish = async {
-        let grant = |privilege: &str| format!("GRANT {privilege} ON `{db}`.* TO {account}");
-        my_exec(connection, grant("SELECT")).await?;
-        my_exec(
-            connection,
-            format!("REVOKE ALL PRIVILEGES ON `{db}`.* FROM {account}"),
-        )
-        .await?;
-        my_exec(connection, grant(privilege)).await?;
+        my_grants(connection, input, &account, input.grants.read_only.into()).await?;
         if prior.as_ref().is_none_or(|role| role.open == 0) {
             my_exec(connection, format!("ALTER USER {account} ACCOUNT UNLOCK")).await?;
         }
@@ -518,7 +535,7 @@ async fn my_ensure(
     }
     .await;
     if let Err(failure) = finish {
-        if let Some(verifier) = previous {
+        if let Some((verifier, mode)) = previous {
             let plugin = prior.ok_or_else(unknown)?.plugin;
             my_exec(
                 connection,
@@ -529,10 +546,35 @@ async fn my_ensure(
             )
             .await
             .map_err(|_| unknown())?;
+            // MySQL account management statements commit separately on this admin session.
+            my_grants(connection, input, &account, mode)
+                .await
+                .map_err(|_| unknown())?;
         }
         return Err(failure);
     }
     Ok(())
+}
+
+async fn my_grants(
+    connection: &mut MySqlConnection,
+    input: &UserInput,
+    account: &str,
+    mode: GrantMode,
+) -> Result<(), Failure> {
+    let db = crate::mysql::escape_grant_database(&input.database);
+    let grant = |privilege: &str| format!("GRANT {privilege} ON `{db}`.* TO {account}");
+    my_exec(connection, grant("SELECT")).await?;
+    my_exec(
+        connection,
+        format!("REVOKE ALL PRIVILEGES ON `{db}`.* FROM {account}"),
+    )
+    .await?;
+    let privilege = match mode {
+        GrantMode::Reader => "SELECT",
+        GrantMode::Writer => "ALL PRIVILEGES",
+    };
+    my_exec(connection, grant(privilege)).await
 }
 
 async fn attest(input: &UserInput, exact: &Exact<'_>, password: &str) -> Result<(), Failure> {
