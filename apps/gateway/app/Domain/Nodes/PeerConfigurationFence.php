@@ -11,6 +11,7 @@ use App\Domain\Shared\ResourceOperationException;
 use App\Models\Operation;
 use App\Support\ValidatedData;
 use Closure;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 
@@ -56,10 +57,12 @@ final readonly class PeerConfigurationFence
             // Wait out an outer admission transaction that released its process
             // lock before committing. Release the database writer before remote I/O.
             DB::transaction(static function () use ($nodes): void {
-                $operations = Operation::query()->whereIn('kind', self::Kinds)
-                    ->where(static fn ($query) => $query->whereNotIn('status', OperationStatus::terminalValues())
-                        ->orWhere(static fn ($timeout) => $timeout->whereNotNull('state->native_timeout')->whereNotNull('lock_key')))
-                    ->get();
+                // Each way an Operation stays open is read through its own index, so historical converges are never scanned.
+                $operations = collect([
+                    Operation::query()->forceIndex('operations_status_id_index')->whereIn('status', OperationStatus::openValues())->whereIn('kind', self::Kinds),
+                    Operation::query()->forceIndex('operations_lock_key_unique')->whereNotNull('lock_key')
+                        ->whereIn('kind', self::Kinds)->whereNotNull('state->native_timeout'),
+                ])->flatMap(static fn (Builder $query) => $query->get())->unique('id');
 
                 foreach ($operations as $operation) {
                     if (! $operation->status->terminal() || ExpireOperationAction::awaitsSettlement($operation)) {

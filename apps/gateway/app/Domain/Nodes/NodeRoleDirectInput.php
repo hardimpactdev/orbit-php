@@ -62,6 +62,31 @@ final readonly class NodeRoleDirectInput
             'cli' => $includeCli ? $this->cli->input($node, $cli) : null, 'runtime' => $this->runtime->capture($node, $assignment)];
     }
 
+    /**
+     * Minimal role snapshot consumed by Node convergence: skips footprint, publication, CLI and metrics-fleet captures that
+     * NodeDesiredConvergeInput discards.
+     *
+     * @return array<string,mixed>
+     */
+    public function captureForConverge(Node $node, NodeRole $assignment): array
+    {
+        if ($assignment->node_id !== $node->id) {
+            throw new ResourceOperationException('operation.execution_forbidden', 'The role snapshot requires its admitted Node assignment.', 422);
+        }
+        $role = $assignment->role;
+        $prerequisites = $this->prerequisites->input($node, $role,
+            new ManagedUserAccount($node->user, NodeConvergeInput::GroupToken, NodeConvergeInput::HomeToken));
+        unset($prerequisites['user'], $prerequisites['group'], $prerequisites['home']);
+
+        return ['schema_version' => 1, 'node_id' => $node->id, 'agent_sha256' => $this->delivery->pin($node),
+            'assignment_id' => $assignment->id, 'role' => $role->value,
+            'prerequisites' => $prerequisites,
+            'certificates' => app(NodeRoleCertificateInput::class)->captureForExecution($node, $role),
+            'metrics_fleet' => null,
+            'gateway_dns' => $role === RoleName::Gateway ? app(GatewayPrivateDnsInput::class)->capture($node) : null,
+            'runtime' => $this->runtime->capture($node, $assignment)];
+    }
+
     /** Canonical read-only ownership check for the role root and its protected hash source. */
     public static function ownerId(Operation $operation): ?int
     {

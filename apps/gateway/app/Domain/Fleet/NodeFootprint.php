@@ -24,12 +24,19 @@ final readonly class NodeFootprint
         #[Tag(NodeFootprintArtifact::class)] private iterable $artifacts,
     ) {}
 
-    /** What the Gateway renders for the Node now. It never reads the Node. */
-    public function expected(Node $node): NodeFootprintPlan
+    /**
+     * What the Gateway renders for the Node now. It never reads the Node.
+     *
+     * @param  list<string>|null  $only  Limit rendering to these artifact names when supplied.
+     */
+    public function expected(Node $node, ?array $only = null): NodeFootprintPlan
     {
         $digests = [];
 
         foreach ($this->artifacts as $artifact) {
+            if ($only !== null && ! in_array($artifact->name(), $only, true)) {
+                continue;
+            }
             try {
                 if ($artifact->applies($node)) {
                     $digests[$artifact->name()] = $this->artifactDigest($artifact, $node);

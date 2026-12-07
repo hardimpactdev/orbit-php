@@ -35,6 +35,8 @@ use App\Domain\Releases\ReleaseAlertSubject;
 use App\Domain\Releases\ReleaseIncident;
 use App\Domain\Shared\LifecycleStatus;
 use App\Domain\Shared\ResourceOperationException;
+use App\Domain\Tools\ActiveToolPolicy;
+use App\Domain\Tools\ToolPolicy;
 use App\Infrastructure\AgentCommands\AgentDelivery;
 use App\Infrastructure\AgentView\AgentReportedVersions;
 use App\Infrastructure\GatewayReleases\GatewayReleaseLock;
@@ -55,8 +57,12 @@ use Throwable;
  * @phpstan-type Legacy array{trees: array<string, string|null>, unreadable: bool, folders: list<string>}
  * @phpstan-type HostCheck array{host: string, accept: bool, known: bool}
  * @phpstan-type RoleInputs array<int, array{role:string,digest:string}>
- * @phpstan-type NodeInputs array{approved: string|null, host: HostCheck|Throwable, roles: RoleInputs|Throwable, gateway: RoleInputs|Throwable}
- * @phpstan-type Prepared array{baselines: array<int, string|null>, legacy: Legacy|null, nodes: array<int, NodeInputs>, conn_server_pin: ConnServerRelease|ResourceOperationException|null}
+ * @phpstan-type PolicyState array{mode: string, catalog_path: string|null}
+ * @phpstan-type PreparedPolicy array{state: PolicyState, active: ActiveToolPolicy|Throwable}
+ * @phpstan-type AgentPin array{pin: string, reported_version: string}
+ * @phpstan-type ReportedVersion array{version: string, at: float}|null
+ * @phpstan-type NodeInputs array{approved: string|null, host: HostCheck|Throwable, roles: RoleInputs|Throwable, gateway: RoleInputs|Throwable, agent_key: string, agent: AgentPin|Throwable, reported: ReportedVersion}
+ * @phpstan-type Prepared array{baselines: array<int, string|null>, legacy: Legacy|null, nodes: array<int, NodeInputs>, conn_server_pin: ConnServerRelease|ResourceOperationException|null, tool_policy: PreparedPolicy|null}
  */
 final readonly class ContinueReleaseFleetAction
 {
@@ -127,9 +133,19 @@ final readonly class ContinueReleaseFleetAction
     /** @param Prepared $prepared */
     private function advance(GatewayRelease $release, ?DesiredCliReleaseData $cli, bool $cliUnavailable, array $prepared): ?int
     {
+        $writeStarted = hrtime(true);
+        $delay = null;
+        $outcome = 'failed';
         try {
             $delay = DB::transaction(fn (): ?int => $this->pass($release, $cli, $cliUnavailable, $prepared));
+            $outcome = 'committed';
         } finally {
+            Log::info('Release fleet pass ran.', [
+                'release_id' => $release->id,
+                'held_ms' => round((hrtime(true) - $writeStarted) / 1_000_000, 3),
+                'outcome' => $outcome,
+                'delay' => $delay,
+            ]);
             // The release trees read from Git for this pass.
             foreach ($prepared['legacy']['folders'] ?? [] as $folder) {
                 File::deleteDirectory($folder);
@@ -260,7 +276,7 @@ final readonly class ContinueReleaseFleetAction
      */
     private function prepare(GatewayRelease $release, array $members): array
     {
-        $prepared = ['baselines' => $this->hostBaselines($release->previous_release_id, $members), 'legacy' => null, 'nodes' => [], 'conn_server_pin' => null];
+        $prepared = ['baselines' => $this->hostBaselines($release->previous_release_id, $members), 'legacy' => null, 'nodes' => [], 'conn_server_pin' => null, 'tool_policy' => null];
         if (! config('fleet.rollout')) {
             return $prepared;
         }
@@ -271,12 +287,21 @@ final readonly class ContinueReleaseFleetAction
 
             return $prepared;
         }
+        $policyState = self::toolPolicyState();
+        try {
+            $activePolicy = app(ToolPolicy::class)->active();
+        } catch (Throwable $failure) {
+            $activePolicy = $failure;
+        }
+        $prepared['tool_policy'] = ['state' => $policyState, 'active' => $activePolicy];
         $inputs = app(ReleaseNodeInputs::class);
         try {
             $legacy = $prepared['legacy'] = $this->legacyTrees($release, $inputs, $members);
         } catch (Throwable) {
             return $prepared;
         }
+        $delivery = app(AgentDelivery::class);
+        $reportedVersions = app(AgentReportedVersions::class);
         foreach ($members as $node) {
             $approved = self::legacyApproval($node);
             try {
@@ -308,10 +333,25 @@ final readonly class ContinueReleaseFleetAction
             } catch (Throwable $failure) {
                 $gateway = $failure;
             }
-            $prepared['nodes'][$node->id] = ['approved' => $approved, 'host' => $check, 'roles' => $roles, 'gateway' => $gateway];
+            try {
+                $agent = ['pin' => $delivery->pin($node), 'reported_version' => $delivery->reportedVersion($node)];
+            } catch (Throwable $failure) {
+                $agent = $failure;
+            }
+            $prepared['nodes'][$node->id] = ['approved' => $approved, 'host' => $check, 'roles' => $roles, 'gateway' => $gateway,
+                'agent_key' => AgentDelivery::key($node), 'agent' => $agent, 'reported' => $reportedVersions->get($node->id)];
         }
 
         return $prepared;
+    }
+
+    /** @return PolicyState */
+    private static function toolPolicyState(): array
+    {
+        $row = DB::table('tool_policy')->where('id', 1)->first(['mode', 'catalog_path']);
+
+        return ['mode' => is_string($row?->mode) ? $row->mode : 'database',
+            'catalog_path' => is_string($row?->catalog_path) ? $row->catalog_path : null];
     }
 
     /** @param Prepared $prepared */
@@ -357,8 +397,13 @@ final readonly class ContinueReleaseFleetAction
 
             return null;
         }
+        if ($prepared['tool_policy'] !== null && self::toolPolicyState() !== $prepared['tool_policy']['state']) {
+            // Tool policy mode or catalog path changed after it was read. The next pass reads it before taking the writer.
+            return 10;
+        }
+        $toolPolicy = $prepared['tool_policy']['active'] ?? null;
         try {
-            $canary = app(ConnServerRollout::class)->releaseGate($pin);
+            $canary = app(ConnServerRollout::class)->releaseGate($pin, $toolPolicy);
         } catch (ResourceOperationException $failure) {
             if ($failure->errorCode === 'operation.target_busy') {
                 return 15;
@@ -400,8 +445,9 @@ final readonly class ContinueReleaseFleetAction
             return null;
         }
         if (array_any($members, static fn (Node $node): bool => ! isset($prepared['nodes'][$node->id])
-            || $prepared['nodes'][$node->id]['approved'] !== self::legacyApproval($node))) {
-            // Membership or a host approval changed after the inputs were read. The next pass reads them again.
+            || $prepared['nodes'][$node->id]['approved'] !== self::legacyApproval($node)
+            || $prepared['nodes'][$node->id]['agent_key'] !== AgentDelivery::key($node))) {
+            // Membership, host approval, or platform changed after the inputs were read. The next pass reads them again.
             return 10;
         }
         unset($phase['error_code']);
@@ -419,7 +465,7 @@ final readonly class ContinueReleaseFleetAction
             // never stays listed.
             unset($row['waiting_for']);
             try {
-                $delay = $this->visit($release, $node, $row, $prepared['nodes'][$node->id], $cli, $cliUnavailable);
+                $delay = $this->visit($release, $node, $row, $prepared['nodes'][$node->id], $cli, $cliUnavailable, $toolPolicy);
                 if ($delay !== null) {
                     $this->save($release, $phase, 'pending');
 
@@ -575,7 +621,7 @@ final readonly class ContinueReleaseFleetAction
      * @param  array<string,mixed>  $row
      * @param  NodeInputs  $inputs
      */
-    private function visit(GatewayRelease $release, Node $node, array &$row, array $inputs, ?DesiredCliReleaseData $cli, bool $cliUnavailable): ?int
+    private function visit(GatewayRelease $release, Node $node, array &$row, array $inputs, ?DesiredCliReleaseData $cli, bool $cliUnavailable, ActiveToolPolicy|Throwable|null $toolPolicy): ?int
     {
         $recorded = $node->release_inputs ?? [];
         if ($inputs['host'] instanceof Throwable) {
@@ -604,16 +650,18 @@ final readonly class ContinueReleaseFleetAction
         $desired = $inputs['roles'];
         $applied = (array) ($recorded['roles'] ?? []);
         $changed = array_filter($desired, static fn (array $role, int $id): bool => ($applied[$id] ?? null) !== $role['digest'], ARRAY_FILTER_USE_BOTH);
-        $delivery = app(AgentDelivery::class);
-        $pin = $delivery->pin($node);
+        if ($inputs['agent'] instanceof Throwable) {
+            throw $inputs['agent'];
+        }
+        ['pin' => $pin, 'reported_version' => $expectedVersion] = $inputs['agent'];
         $deliveryOperation = $this->operation($row, 'delivery_operation_id');
         // Only a converge that started after the Node's last delivery counts: a later delivery may change what it applied.
         $roleOperation = $this->operation($row, 'role_operation_id');
         if ($roleOperation !== null && $deliveryOperation !== null && $roleOperation->id < $deliveryOperation->id) {
             $roleOperation = null;
         }
-        $reported = app(AgentReportedVersions::class)->get($node->id);
-        $drifted = $reported !== null && $reported['version'] !== $delivery->reportedVersion($node)
+        $reported = $inputs['reported'];
+        $drifted = $reported !== null && $reported['version'] !== $expectedVersion
             && ($deliveryOperation?->finished_at === null || $reported['at'] > (float) $deliveryOperation->finished_at->format('U.u'));
         $needsDelivery = static fn (array $applied): bool => ($applied['agent'] ?? null) !== $pin || $drifted
             || ($cli !== null && (! $cli->isAvailable() || ($applied['cli'] ?? null) !== $cli->version));
@@ -709,7 +757,7 @@ final readonly class ContinueReleaseFleetAction
             }
             $prepared = ['roles' => $desired + $inputs['gateway'], 'host' => $host];
             ksort($prepared['roles']);
-            $row['role_operation_id'] = app(StartNodeConvergeAction::class)->execute($node, automatic: true, releaseInputs: $prepared, cli: $cli)->id;
+            $row['role_operation_id'] = app(StartNodeConvergeAction::class)->execute($node, automatic: true, releaseInputs: $prepared, cli: $cli, toolPolicy: $toolPolicy)->id;
 
             return 10;
         }

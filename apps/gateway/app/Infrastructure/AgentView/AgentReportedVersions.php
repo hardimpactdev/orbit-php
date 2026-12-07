@@ -11,8 +11,9 @@ use Illuminate\Contracts\Cache\Repository;
  * with every channel authorization, so a restarted agent reports its new version at once. An agent that
  * stays connected for weeks never joins again, so the entry has no expiry. It lives in the agent view's
  * file store and never touches the database.
+ * Not final: a test decorates its reads to prove the fleet pass never runs them under the SQLite writer.
  */
-final readonly class AgentReportedVersions
+readonly class AgentReportedVersions
 {
     private const string KEY = 'agent-view.version.';
 

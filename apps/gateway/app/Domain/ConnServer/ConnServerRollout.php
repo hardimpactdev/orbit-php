@@ -27,6 +27,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * @phpstan-type ConnServerNodeIntent array{
@@ -141,7 +142,7 @@ final readonly class ConnServerRollout
     }
 
     /** The release pass holds the release lock and database writer. It resumes from durable Operations. */
-    public function releaseGate(?ConnServerRelease $pin): ?Operation
+    public function releaseGate(?ConnServerRelease $pin, ActiveToolPolicy|Throwable|null $activePolicy = null): ?Operation
     {
         if (! $pin?->releaseCanary) {
             return null;
@@ -153,7 +154,8 @@ final readonly class ConnServerRollout
         if ($designated->count() !== 1 || $designee === null || $designee->tool_withdrawn || $designee->managedTool === null) {
             return null;
         }
-        $servers = $this->reviewedTargets($configured, $this->policy->active(), $pin);
+        $active = $activePolicy instanceof Throwable ? throw $activePolicy : ($activePolicy ?? $this->policy->active());
+        $servers = $this->reviewedTargets($configured, $active, $pin);
         $canary = $servers->firstWhere('canary', true);
         if ($canary === null) {
             return null;
@@ -419,12 +421,12 @@ final readonly class ConnServerRollout
         ));
     }
 
-    private function desired(ActiveToolPolicy $active, ?Tool $member, ?string $version = null): ?string
+    private function desired(ActiveToolPolicy $active, ?Tool $member, ?string $version = null, ?ConnServerRelease $knownPin = null): ?string
     {
         $legacyOverride = $active->mode === 'database' && $member === null ? $version : null;
 
         try {
-            return $this->definitions->resolve('update', $this->manager, ConnServerToolManager::Package, $member, $legacyOverride, null, null, $active)->version;
+            return $this->definitions->resolve('update', $this->manager, ConnServerToolManager::Package, $member, $legacyOverride, null, null, $active, $knownPin)->version;
         } catch (InvalidArgumentException $failure) {
             throw $this->catalogUnavailable($failure);
         }
@@ -450,7 +452,7 @@ final readonly class ConnServerRollout
 
         return $servers->filter(fn (ConnServerNode $server): bool => ! $server->tool_withdrawn && $server->managedTool !== null
             && ($active->mode === 'file' ? $fileVersion : $server->managedTool->desired_version) === $pin->version
-            && $this->desired($active, $server->managedTool) === $pin->version);
+            && $this->desired($active, $server->managedTool, knownPin: $pin) === $pin->version);
     }
 
     /** @return Collection<int, ConnServerNode> */

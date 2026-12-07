@@ -12,7 +12,8 @@ use InvalidArgumentException;
 use Symfony\Component\Yaml\Exception\ParseException;
 use Symfony\Component\Yaml\Yaml;
 
-final readonly class ToolPolicy
+/** Not final: a test decorates its reads to prove the fleet pass never runs them under the SQLite writer. */
+readonly class ToolPolicy
 {
     public function __construct(private ToolManagerRegistry $managers) {}
 

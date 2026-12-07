@@ -15,8 +15,9 @@ use RuntimeException;
  * CI writes the manifest next to the tested artifacts: the source commit, the Cargo version, and for each
  * platform the SHA-256 and either a file beside the manifest or a release URL. A release URL is downloaded
  * once into `ORBIT_HOME/agent-artifacts/<sha256>` and checked before use.
+ * Not final: a test decorates its reads to prove the fleet pass never runs them under the SQLite writer.
  */
-final class AgentDelivery
+class AgentDelivery
 {
     private ?string $commit = null;
 

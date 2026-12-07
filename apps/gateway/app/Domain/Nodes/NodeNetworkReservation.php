@@ -10,6 +10,7 @@ use App\Models\Node;
 use App\Models\Operation;
 use App\Support\ValidatedData;
 use Closure;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -37,18 +38,19 @@ final readonly class NodeNetworkReservation
             $hub = self::hub();
             Node::query()->whereKey(array_values(array_unique([$node->id, $hub->id ?? $node->id])))->orderBy('id')->lockForUpdate()->get();
             $node->refresh();
-            $open = Operation::query()->where('kind', 'node.converge')
-                ->where(static function ($query): void {
-                    $query->whereNotIn('status', OperationStatus::terminalValues())
-                        ->orWhere(static fn ($expired) => $expired->where('status', OperationStatus::Failed)
-                            ->where('error_code', 'operation.timed_out')->whereNotNull('lock_key'));
-                })
-                ->where(function ($query) use ($node, $hub): void {
-                    $query->where('node_id', $node->id);
-                    if ($hub !== null) {
-                        $query->orWhere('input->_converge->network->hub_id', $hub->id);
-                    }
-                })->get();
+            $target = static function (Builder $query) use ($node, $hub): void {
+                $query->where('node_id', $node->id);
+                if ($hub !== null) {
+                    $query->orWhere('input->_converge->network->hub_id', $hub->id);
+                }
+            };
+            // Each way an Operation stays open is read through its own index, so historical converges are never scanned.
+            $open = collect([
+                Operation::query()->forceIndex('operations_status_id_index')->whereIn('status', OperationStatus::openValues())->where('kind', 'node.converge')->where($target),
+                Operation::query()->forceIndex('operations_lock_key_unique')->whereNotNull('lock_key')
+                    ->where('kind', 'node.converge')->where('status', OperationStatus::Failed)
+                    ->where('error_code', 'operation.timed_out')->where($target),
+            ])->flatMap(static fn (Builder $query) => $query->get())->unique('id');
             // A converge of the same Node always conflicts. Through the hub, two peers pass each other; beside a converge of the hub
             // Node itself, only two base converges pass. An Operation without the base mark counts as one with roles.
             $busy = $open->contains(static fn (Operation $operation): bool => $operation->node_id === $node->id
