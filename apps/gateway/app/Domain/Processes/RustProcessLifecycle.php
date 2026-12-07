@@ -423,7 +423,7 @@ final readonly class RustProcessLifecycle
         $status = ValidatedData::string($outcome['status']);
         $failed = $status === 'failed';
         $timedOut = ($outcome['timed_out'] ?? false) === true;
-        $failedStep = $failed ? ValidatedData::string($outcome['failed_step']) : null;
+        $failedStep = $failed && ! $timedOut ? ValidatedData::string($outcome['failed_step']) : null;
         if (in_array($operation->kind, self::ControlKinds, true)) {
             return self::controlOutcome($operation, $engine, $status, $timedOut, $failedStep);
         }

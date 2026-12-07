@@ -152,6 +152,40 @@ def process_update_facts(run, args):
     return [f'process_update_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
 
 
+@registry.step('process_account_absent', ('setup',), {'on', 'user'}, lock='read', names_node=True)
+def process_account_absent(run, args):
+    """Case input: verify the named proof account is absent without creating or removing users."""
+    node = nodes_of(run, 'process_account_absent', args['on'])[0]
+    user = args['user']
+    if not isinstance(user, str) or not re.fullmatch(r'proof-[a-z0-9-]{1,26}', user):
+        raise Infra('process_account_absent needs a proof- Linux account name')
+    done = run.fleet.sh(node, shlex.join(['getent', 'passwd', user]), timeout=10)
+    if done.returncode != 2:
+        raise Infra(f'process_account_absent: expected an absent account on {node} (exit {done.returncode})')
+    return []
+
+
+@registry.step('process_expire_update', ('act',), {'operation', 'process'}, set(), lock='global')
+def process_expire_update(run, args):
+    """Case fault: shorten the queued timeout fixture's deadline before the engine runs it."""
+    operation = process_id(args['operation'])
+    process = process_id(args['process'])
+    rows = gateway_rows(run, f"""
+        UPDATE operations
+        SET state = json_set(state, '$.engine.deadline_ms', json_extract(state, '$.engine.admitted_ms'))
+        WHERE id={operation} AND target_id={process} AND target_type='process'
+            AND kind='process.update' AND status='queued'
+            AND json_extract(state, '$.engine.owner')='rust'
+            AND json_extract(state, '$.engine.start_pending')=1
+            AND json_extract(state, '$.engine.deadline_ms') > json_extract(state, '$.engine.admitted_ms')
+            AND EXISTS (SELECT 1 FROM processes WHERE id={process} AND name='proof-update-timeout')
+        RETURNING id
+    """)
+    if rows != [{'id': operation}]:
+        raise Infra('process_expire_update needs the queued, undispatched timeout fixture Operation')
+    return []
+
+
 ENV_COMPATIBILITY = r"""
 import hashlib
 import json

@@ -6,10 +6,13 @@ use App\Domain\Agents\AgentStateView;
 use App\Domain\Engine\NodeReadBus;
 use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Nodes\RoleName;
+use App\Domain\Operations\OperationStatus;
+use App\Domain\Processes\ProcessControlProjection;
 use App\Domain\Processes\ProcessRuntimeDigest;
 use App\Domain\Processes\ProcessTarget;
 use App\Domain\Processes\RustProcessUpdate;
 use App\Infrastructure\AgentView\CacheAgentStateView;
+use App\Models\Activity;
 use App\Models\Instance;
 use App\Models\Node;
 use App\Models\Operation;
@@ -25,10 +28,11 @@ beforeEach(function (): void {
     Queue::fake();
     config(['orbit.executor.signing_key' => base64_encode(sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair()))]);
     $this->nodeResponds = true;
+    $this->nodeAccount = '{"state":"present","user":"orbit","uid":1000,"home":"/home/orbit"}';
     $this->mock(NodeReadBus::class)->shouldReceive('readAll')->andReturnUsing(function (int $node, array $orders): array {
         return array_map(fn (SignedExecutorOrder $order): ?array => $this->nodeResponds ? [
             'status' => 'output', 'action' => 'account.read', 'target' => (string) $node, 'operation' => $order->operation,
-            'stdout' => '{"state":"present","user":"orbit","uid":1000,"home":"/home/orbit"}',
+            'stdout' => $this->nodeAccount,
         ] : null, $orders);
     });
     $this->executor = RustExecutorFixture::install(
@@ -107,6 +111,50 @@ it('binds a guarded update under the Process fence and persists the activation o
     $this->patchJson('/api/v1/processes/'.$process->id, ['command' => ['/bin/sleep', '300']])
         ->assertAccepted()->assertJsonPath('data.id', $response->json('data.id'));
     expect(Operation::query()->count())->toBe(1);
+});
+
+it('projects an update that timed out before dispatch without a failed step', function (): void {
+    $this->node->roles()->create(['role' => RoleName::AppDev, 'status' => 'active']);
+    $process = installedUpdateUnit($this->node);
+    $this->patchJson('/api/v1/processes/'.$process->id, ['command' => ['/bin/sleep', '300']])->assertAccepted();
+
+    $operation = Operation::query()->sole();
+    $state = $operation->state;
+    $state['engine'] = [
+        ...$state['engine'],
+        'start_pending' => false,
+        'started_ms' => 1000,
+        'finished_ms' => 1001,
+        'receipt_outcome' => ['status' => 'failed', 'timed_out' => true, 'failed_step' => null, 'published' => false],
+    ];
+    $operation->forceFill(['status' => OperationStatus::Running, 'state' => $state])->save();
+
+    app(ProcessControlProjection::class)->applyReceipt($operation);
+
+    expect($operation->refresh()->status)->toBe(OperationStatus::Failed)
+        ->and($operation->error_code)->toBe('operation.timed_out')
+        ->and($operation->result)->toBe(['error_code' => 'operation.timed_out'])
+        ->and($operation->lock_key)->toBeNull()
+        ->and($process->refresh()->status->value)->toBe('failed')
+        ->and($process->systemd_activation_pending)->toBeTrue();
+});
+
+it('refuses an update when the selected systemd user is absent', function (): void {
+    $this->node->roles()->create(['role' => RoleName::AppDev, 'status' => 'active']);
+    $this->nodeAccount = '{"state":"absent","user":"proof-update-missing"}';
+    $process = installedUpdateUnit($this->node);
+    $before = $process->refresh()->getAttributes();
+
+    $this->patchJson('/api/v1/processes/'.$process->id, ['user' => 'proof-update-missing'])
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'process.user_unavailable')
+        ->assertHeader('X-Orbit-Request-Id');
+
+    $activity = Activity::query()->where('command', 'process:update')->sole();
+    expect($activity->status)->toBe('failed')
+        ->and($activity->error_code)->toBe('process.user_unavailable')
+        ->and($process->refresh()->getAttributes())->toBe($before)
+        ->and(Operation::query()->count())->toBe(0);
 });
 
 it('writes and keeps the single keyed environment file used by a Docker replacement', function (): void {

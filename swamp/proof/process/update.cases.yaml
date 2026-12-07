@@ -1168,6 +1168,169 @@ cases:
         where:
         - {path: data.data.kind, equals: process.update}
         - {path: data.data.target_id, equals: '${pid}'}
+- id: missing-account
+  batch: fresh-fleet
+  covers: [refusal, systemd, account]
+  summary: Refuse a valid but absent systemd account before recording an update.
+  timeout: 600
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-update-account
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-update-missing-account
+      expect:
+        status: 202
+        operation: [{path: status, equals: succeeded}]
+      save: {data.target_id: pid}
+  - process_account_absent: {'on': app-dev, user: proof-update-missing}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-update-account.service
+      expect: [{path: state, equals: active}]
+      save: {invocation: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: {user: proof-update-missing}
+      key: update-missing-account
+      expect: {status: 422, code: process.user_unavailable, request: none, request_id: true}
+  expect:
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-update-account.service
+      expect:
+      - {path: state, equals: active}
+      - {path: invocation, equals: '${old}'}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 0}
+      - {path: status, equals: active}
+  - events:
+      has:
+      - event: activity.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.error_code, equals: process.user_unavailable}
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+      - event: operation.updated
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+- id: terminal-timeout
+  batch: fresh-fleet
+  covers: [admitted-failure, systemd, timeout]
+  summary: Expire the queued update and verify that the engine leaves the original invocation active.
+  timeout: 600
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-update-timeout
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-update-terminal-timeout
+      expect:
+        status: 202
+        operation: [{path: status, equals: succeeded}]
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-update-timeout.service
+      expect: [{path: state, equals: active}]
+      save: {invocation: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  # Hold dispatch until Reverb subscribes and the fixture can shorten this Operation's deadline.
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-terminal-timeout
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_id, equals: '${pid}'}
+  - process_operation_subscription: {operation: '${op}'}
+  - process_expire_update: {operation: '${op}', process: '${pid}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: status, equals: failed}
+        - {path: error_code, equals: operation.timed_out}
+        - {path: result.error_code, equals: operation.timed_out}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-update-timeout.service
+      expect:
+      - {path: state, equals: active}
+      - {path: invocation, equals: '${old}'}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 1}
+      - {path: latest, equals: '${op}'}
+      - {path: status, equals: failed}
+      - {path: activation_pending, equals: true}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
 - id: missing-mount
   batch: fresh-fleet
   covers: [mount, admitted-failure]
