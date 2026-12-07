@@ -69,7 +69,10 @@ final readonly class ProcessOperationCompletion
             default => $process->desired_state,
         };
         $attributes = ['status' => LifecycleStatus::Active, 'desired_state' => $desired,
-            'failed_step' => null, 'error_code' => null, 'retired_runtime' => null];
+            'failed_step' => null, 'error_code' => null];
+        if (in_array($kind, ['process.create', 'process.update'], true)) {
+            $attributes['retired_runtime'] = null;
+        }
         if (isset($input['content_hash'])) {
             $attributes['systemd_activation_hash'] = $input['content_hash'];
             $attributes['systemd_activation_pending'] = false;
