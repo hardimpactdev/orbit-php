@@ -8,22 +8,12 @@ use App\Actions\Tasks\CreateTaskGroupAction;
 use App\Actions\Tasks\UpdateTaskGroupAction;
 use App\Data\Tasks\CreateTaskGroupData;
 use App\Data\Tasks\TaskInputData;
-use App\Domain\GitHub\GitHubAccessToken;
-use App\Domain\GitHub\GitHubAppStore;
-use App\Domain\GitHub\GitHubRepository;
-use App\Domain\GitHub\GitHubTokenGrant;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\DirectOperationProjection;
-use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Tasks\AssistanceKind;
 use App\Domain\Tasks\TaskAssistance;
-use App\Domain\Tasks\TaskCancelIntent;
-use App\Domain\Tasks\TaskExecutionHold;
 use App\Domain\Tasks\TaskGroupStatus;
-use App\Domain\Tasks\TaskStatus;
-use App\Infrastructure\GitHub\HttpGitHubApi;
-use App\Infrastructure\Swamp\SwampCommandStep;
 use App\Models\Operation;
 use App\Models\Project;
 use App\Models\Task;
@@ -39,29 +29,7 @@ final readonly class ProjectMaintenanceProjection implements DirectOperationProj
 
     public function input(Operation $operation): array
     {
-        $copies = [];
-        if ($operation->kind === 'project.observe' && ($operation->input['pr_urls'] ?? []) !== []) {
-            $copies['github_token'] = app(SwampCommandStep::class)->executionCopy('orbit-control-inputs', 'project-dependency-read-'.$operation->id,
-                $this->token($operation, ['contents' => 'read', 'pull_requests' => 'read'])->reveal());
-        }
-
-        return ['intent' => $operation->input, 'execution_secrets' => $copies];
-    }
-
-    /** @param  array<string, string>  $permissions */
-    private function token(Operation $operation, array $permissions): GitHubAccessToken
-    {
-        $project = ValidatedData::object($operation->input['project']);
-        $repository = GitHubRepository::fromOrigin(ValidatedData::string($project['repository']));
-        if ($repository === null) {
-            throw new ResourceOperationException('project.maintenance_unavailable', 'The admitted repository is unavailable.', 422);
-        }
-        $credentials = app(GitHubAppStore::class)->credentials();
-        if ($credentials === null) {
-            throw new ResourceOperationException('operation.github_token_unavailable', 'Repository installation unavailable.', 503);
-        }
-
-        return app(HttpGitHubApi::class)->scopedRepositoryToken($credentials, GitHubTokenGrant::from(['repository' => $repository->owner.'/'.$repository->name, 'permissions' => $permissions]));
+        return ['intent' => $operation->input, 'execution_secrets' => []];
     }
 
     public function apply(Operation $operation, array $data): Operation
@@ -71,79 +39,14 @@ final readonly class ProjectMaintenanceProjection implements DirectOperationProj
             if ($operation->status->terminal() || ProjectRustSettlement::hasCompletedProvider($operation)) {
                 return $operation;
             }
-            $result = ValidatedData::object($data['result'] ?? []);
-            if (in_array($operation->kind, ['project.observe', 'project.routine'], true)) {
-                $result = ValidatedData::object($result['maintenance'] ?? []);
-            }
+            $result = ValidatedData::object(ValidatedData::object($data['result'] ?? [])['maintenance'] ?? []);
             if ($data['status'] === 'succeeded' && ($result['project_id'] ?? null) !== $operation->target_id) {
                 throw new ResourceOperationException('operation.result_invalid', 'Project result identity differs from the admitted input.', 422);
             }
-            if ($operation->kind === 'project.observe' && $data['status'] === 'succeeded') {
-                if (($operation->state[ProjectRustSettlement::Provider] ?? null) === true) {
-                    app(DirectOperation::class)->assertRun($operation, ValidatedData::string($data['run_id']));
-                    if (app(ProjectRustObservation::class)->handoff($operation, $data, $result)) {
-                        return $operation;
-                    }
-                }
-                $this->observe($operation, $result);
-            }
-            unset($result['findings_refresh']);
             $result = $this->admit($operation, $result, $data['status'] === 'succeeded');
 
             return app(DirectOperation::class)->project($operation, $data, $result);
         });
-    }
-
-    /** @param array<string,mixed> $result */
-    private function observe(Operation $operation, array $result): void
-    {
-        $admitted = ValidatedData::object($operation->input['project']);
-        $project = Project::query()->find($operation->target_id);
-        if ($project === null || ! $project->maintenance || $project->repositoryUrl() !== ($admitted['repository'] ?? null)
-            || $project->default_branch !== ($admitted['default_branch'] ?? null) || $project->task_check !== ($admitted['check'] ?? null)) {
-            return;
-        }
-        $repository = GitHubRepository::fromOrigin(ValidatedData::string($admitted['repository']));
-        foreach (Arr::array($result, 'resume_group_ids', []) as $groupId) {
-            $group = Task::topLevel()->where('project_id', $operation->target_id)->whereKey(ValidatedData::integer($groupId))->lockForUpdate()->first();
-            $captured = collect(Arr::array($operation->input, 'groups', []))->firstWhere('id', $groupId);
-            if ($group !== null && is_array($captured) && ($captured['maintenance'] ?? null) === $group->maintenance
-                && $group->status === TaskGroupStatus::Todo && $group->taskable_id === null
-                && ($group->maintenance['admission_pending'] ?? false) === true && ! $group->assistance_requested
-                && ! TaskExecutionHold::active($group)) {
-                DB::afterCommit(fn () => app(ProjectMaintenanceProvision::class)->start($group));
-            }
-        }
-        foreach (array_map(ValidatedData::object(...), Arr::array($result, 'observations', [])) as $observation) {
-            $group = Task::topLevel()->where('project_id', $operation->target_id)->whereKey(ValidatedData::integer($observation['group_id']))->lockForUpdate()->first();
-            if ($group === null || $group->watched_pr_url !== ($observation['url'] ?? null)) {
-                continue;
-            }
-            $captured = collect(Arr::array($operation->input, 'groups', []))->firstWhere('id', $group->id);
-            if (! is_array($captured) || ($captured['watched_pr_state'] ?? null) !== $group->watched_pr_state) {
-                continue;
-            }
-            $number = $repository?->pullRequestNumber(ValidatedData::string($observation['url']));
-            $state = $observation['state'] ?? null;
-            if ($number === null || ! in_array($state, ['open', 'closed', 'merged'], true)) {
-                throw new ResourceOperationException('operation.result_invalid', 'The PR observation differs from its admitted Project.', 422);
-            }
-            $group->update(['watched_pr_number' => $number, 'watched_pr_state' => $state]);
-            if ($group->maintenance !== null && in_array($state, ['merged', 'closed'], true)
-                && $group->pr_url === $group->watched_pr_url && ! TaskExecutionHold::active($group)
-                && $group->tasks()->where('status', '!=', TaskStatus::Completed)->doesntExist()
-                && ! $group->assistance_requested) {
-                $key = 'maintenance-finish:'.$group->id.':'.ValidatedData::integer($group->maintenance['publish_operation_id']);
-                try {
-                    app(OperationIdempotency::class)->under('tasks.maintenance_finish', $key, hash('sha256', $key), function () use ($group, $state): void {
-                        $group->update(['status' => TaskGroupStatus::Settling, 'watched_pr_completion' => $state]);
-                        app(TaskCancelIntent::class)->finishMaintenance($group);
-                    });
-                } catch (ResourceOperationException $exception) {
-                    TaskAssistance::apply($group, AssistanceKind::RemovalFailure, reason: 'Maintenance cleanup admission refused: '.$exception->errorCode);
-                }
-            }
-        }
     }
 
     /**

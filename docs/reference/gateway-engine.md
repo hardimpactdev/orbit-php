@@ -339,6 +339,14 @@ A run that a worker loses still ends:
 - **Deadline:** admission schedules a deadline event one second after the budget ends. That event, or any later start, settles the inspection as `operation.timed_out`.
 - **Panic:** a run that panics fails the inspection with `project.scan_failed`, and the worker can run it again.
 
+### project.observe
+
+The hourly tick admits Observe on the active Gateway Node and publishes its start over NATS. The worker has 900 seconds to run. The tick logs a refusal of `project.executor_unavailable` (409) and continues with the other Projects. An ineligible worker or invalid forge origins cause this refusal before an Operation is created.
+
+The Gateway worker keeps one GitHub App token in memory and scopes it to the admitted repository. It requests `contents: read` and adds `pull_requests: read` for a watch list. It reads the PRs and prepares findings and registry facts before taking the database writer. The worker may resume an interrupted start within its budget.
+
+Settlement rechecks the Project and its live task groups. It records the eligible PR updates, a maintenance finish when due, and one-shot resume requests for the [minute sweep](/reference/projects#admitted-maintenance-groups). It publishes changed findings only if the inspection revision it read is still current. The worker records the result and emits the Operation update in the same transaction. A forge or App read failure leaves the group and findings rows untouched.
+
 ## Task checks
 
 PHP admits `tasks.check` and binds a receipt plan (`tasks.check.r1`) for a baseline check of a task copy. The Node needs the [task check actions](/reference/executor#task-check-reads). A check that neither this plan nor the handoff plan can run answers 409 `tasks.executor_unavailable`; no check runs through Swamp. [Baseline check](/reference/tasks#baseline-check)

@@ -9,6 +9,7 @@ import hashlib
 import http.server
 import json
 import os
+import select
 import socketserver
 import subprocess
 import sys
@@ -42,6 +43,31 @@ def state():
             return {'head': 'a', 'releases': 'p2', **json.load(stream)}
     except (OSError, ValueError):
         return {'head': 'a', 'releases': 'p2'}
+
+
+def observe_input():
+    path = os.path.join(STATE, 'observe-pull.json')
+    try:
+        with open(path) as stream:
+            return json.load(stream)
+    except FileNotFoundError:
+        return {}
+
+
+def observe_gate(settings, route):
+    """Hold only the named fixture read, so a case can change live state before settlement."""
+    if settings.get('hold') != route:
+        return
+    gate = os.path.join(STATE, 'observe-gate')
+    release = os.open(gate + '.release', os.O_RDWR | os.O_NONBLOCK)
+    try:
+        with open(gate + '.entered', 'w'):
+            pass
+        ready, _, _ = select.select([release], [], [], 55)
+        if ready:
+            os.read(release, 1)
+    finally:
+        os.close(release)
 
 
 def blob_sha(content):
@@ -120,9 +146,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 scope = None
         self.note(credential, scope)
         parsed = urllib.parse.urlsplit(self.path)
-        getattr(self, self.role)(parsed, credential, body)
+        getattr(self, self.role)(parsed, credential, body, scope)
 
-    def github(self, parsed, credential, body):
+    def github(self, parsed, credential, body, scope):
         repository = REPOSITORY['repository']
         base = f'/repos/{repository}'
         head = REPOSITORY['heads'][state()['head']]
@@ -135,6 +161,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             request = json.loads(body or b'{}')
             if request.get('repositories') != [repository.split('/')[1]]:
                 return self.answer(422, {'message': 'Repository not in installation'})
+            settings = observe_input()
+            if settings.get('state') == 'token-unavailable' and scope == 'contents,pull_requests':
+                observe_gate(settings, 'mint')
+                return self.answer(403, {'message': 'Fixture installation refused the token'})
             token = f'stub-token-{len(TOKENS) + 1}'
             TOKENS[token] = ','.join(sorted(request.get('permissions', {})))
             expires = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600))
@@ -146,10 +176,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(404 if credential == 'token' else 401, {'message': 'Not Found'})
         rest = path[len(base) + 1:]
         if rest == f"commits/{REPOSITORY['branch']}":
+            observe_gate(observe_input(), 'commit')
             return self.answer(200, head['commit'].encode(), 'application/vnd.github.sha')
         if rest == f"git/trees/{head['commit']}":
             entries = [{'path': name, 'mode': '100644', 'type': 'blob', 'sha': blob_sha(text)} for name, text in sorted(head['files'].items())]
             return self.answer(200, {'sha': 'c' * 40, 'truncated': False, 'tree': entries})
+        if rest == 'pulls/42':
+            settings = observe_input()
+            if settings.get('state') is None or 'pull_requests' not in (scope or '').split(','):
+                return self.answer(404, {'message': 'Not Found'})
+            observe_gate(settings, 'pull')
+            pull_state = settings['state']
+            if pull_state == 'unavailable':
+                return self.answer(503, {'message': 'Fixture forge unavailable'})
+            return self.answer(200, {
+                'number': 42, 'html_url': f'https://github.com/{repository}/pull/42',
+                'state': 'open' if pull_state == 'open' else 'closed', 'merged': pull_state == 'merged',
+                'head': {'sha': 'd' * 40},
+            })
         if rest.startswith('git/blobs/'):
             wanted = rest[len('git/blobs/'):]
             for files in (heads['files'] for heads in REPOSITORY['heads'].values()):
@@ -158,7 +202,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return self.answer(200, text.encode(), 'application/vnd.github.raw+json')
         return self.answer(404, {'message': 'Not Found'})
 
-    def packagist(self, parsed, credential, body):
+    def packagist(self, parsed, credential, body, scope):
         releases = PACKAGIST[state()['releases']]
         if parsed.path.startswith('/p2/') and parsed.path.endswith('.json'):
             name = parsed.path[4:-5]
@@ -169,7 +213,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {'advisories': {name: PACKAGIST['advisories'][name] for name in names if name in PACKAGIST['advisories']}})
         return self.answer(404, {})
 
-    def npm(self, parsed, credential, body):
+    def npm(self, parsed, credential, body, scope):
         return self.answer(404, {'error': 'Not found'})
 
 

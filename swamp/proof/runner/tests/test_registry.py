@@ -80,7 +80,10 @@ class RegistryTest(unittest.TestCase):
             steps.FUNCTIONS['clone_fleet'](None, {})
 
     def test_rust_families_are_the_union_of_the_cases_files(self):
-        self.assertEqual(fleet.RUST_FAMILIES, ('analytics', 'database', 'database_import', 'database_server', 'database_user', 'instance', 'metrics', 'websocket'))
+        self.assertEqual(fleet.RUST_FAMILIES, (
+            'analytics', 'database', 'database_import', 'database_server', 'database_user',
+            'instance', 'metrics', 'project', 'websocket',
+        ))
 
 
 if __name__ == '__main__':

@@ -359,4 +359,4 @@ it('compares Project maintenance from the native forge reads', function (string 
     }
 
     expect($comparison['rust'])->toBe($comparison['stock']);
-})->with(['project.detect', 'project.observe']);
+})->with(['project.detect']);

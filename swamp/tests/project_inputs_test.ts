@@ -1,7 +1,6 @@
 import {
     assertEquals,
     assertMatch,
-    assertRejects,
 } from "jsr:@std/assert@1.0.19";
 import { behavior as metadata } from "../extensions/behaviors/operations/project-maintenance/metadata.ts";
 import projects from "../extensions/behaviors/operations/project-maintenance/projects.json" with {
@@ -102,49 +101,6 @@ Deno.test("Project routine does not re-request a completed pre-upgrade weekly ro
     assertEquals(f.result().key, "20-routine-2026-10-26");
     assertEquals(f.result().requests, []);
     assertEquals(f.result().blocked, []);
-});
-
-Deno.test("native PR reads reject a different repository before exposing the vault credential", async () => {
-    for (
-        const url of [
-            "https://github.com/nckrtl/other/pull/17",
-            "https://other.invalid/nckrtl/launch/pull/17",
-        ]
-    ) {
-        let writes = 0;
-        await assertRejects(
-            () =>
-                metadata.methods.read.execute({
-                    operation_id: 1,
-                    node_id: 209,
-                    kind: "project.detect",
-                    intent: {
-                        project: {
-                            id: 32,
-                            repository: "https://github.com/nckrtl/launch.git",
-                            default_branch: "main",
-                            check: "composer check",
-                        },
-                        groups: [{
-                            id: 7,
-                            project_id: 32,
-                            pr_url: url,
-                            watched_pr_url: url,
-                        }],
-                        admitted_at: "2026-11-01T04:00:00Z",
-                    },
-                }, {
-                    queryData: () => Promise.resolve([]),
-                    writeResource: () => {
-                        writes++;
-                        return Promise.resolve({});
-                    },
-                }),
-            Error,
-            "pr_identity_mismatch",
-        );
-        assertEquals(writes, 0);
-    }
 });
 
 Deno.test("native schedule tick takes the Project policy from the data file and reads no model data and makes no Gateway call", async () => {

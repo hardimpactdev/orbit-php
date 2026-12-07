@@ -80,16 +80,15 @@ final readonly class ScheduledProjectMaintenance implements ScheduledResultProje
                         continue;
                     }
                     try {
-                        // An inspection from the Schedule opens its update group. A refused inspection must not roll back
-                        // the routines and observations of this tick.
+                        // An inspection from the Schedule opens its update group.
                         $operation = app(OperationIdempotency::class)->under('project.'.$mode, 'native-maintenance:'.$key,
                             hash('sha256', json_encode([$project->id, $mode, $key, $this->identity($project)], JSON_THROW_ON_ERROR)),
                             fn () => app(ProjectMaintenanceIntent::class)->start($project, $mode, open: true));
                     } catch (ResourceOperationException $exception) {
-                        if ($mode !== 'detect') {
+                        if ($mode === 'routine') {
                             throw $exception;
                         }
-                        Log::warning('A scheduled Project inspection was refused.', ['project_id' => $project->id, 'error' => $exception->errorCode]);
+                        Log::warning('Scheduled Project maintenance was refused.', ['project_id' => $project->id, 'mode' => $mode, 'error' => $exception->errorCode]);
 
                         continue;
                     }
