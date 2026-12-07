@@ -100,6 +100,8 @@ The `tasks/task-question-close` fixtures record a question closed as `superseded
 
 The `tasks/task-list` fixtures record list rows: subtasks carry no `completion_summary` or `fixup_problem`, `default` and `empty` are last pages with a null `meta.next_cursor`, and `next-page` is a full page at `limit=1` whose `next_cursor` is the id of its only row. The SDK and CLI replay both. See [List tasks](/reference/tasks#list-tasks).
 
+The `tasks/task-agent-list/default` fixture includes `is_task_copy` (`false` on the host `t3` thread, `true` on the task-copy `t3` thread) so the SDK and CLI replay both thread types.
+
 The `tasks/task-agent-show` fixtures record four Gateway snapshots. `default` is a running thread with a saved transcript. `after-sequence` returns a complete snapshot even when a cursor was supplied. `pending` has no recorded transcript. `archived` is a saved transcript from an ended thread. Every cursor is null. `archived` means a stored transcript exists; later turns can replace it. The SDK and CLI replay all four. See [Read a thread](/reference/tasks#read-a-thread).
 
 Node fixtures include `agent`, the [agent liveness](/reference/node-agent#liveness). `NodeResponseFixturesTest` seeds the agent-view cache, so the Gateway Node is offline since a fixed time and the app-dev Node is online. Re-record the node-list, node-show and node-add responses together when `agent` changes.

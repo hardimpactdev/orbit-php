@@ -29,6 +29,7 @@ use Orbit\Sdk\Requests\Tasks\TurnTaskRequest;
 use Orbit\Sdk\Requests\Tasks\UpdateTaskRequest;
 use Orbit\Sdk\Responses\Operations\OperationResponse;
 use Orbit\Sdk\Responses\Tasks\SubtaskResponse;
+use Orbit\Sdk\Responses\Tasks\TaskAgentResponse;
 use Orbit\Sdk\Responses\Tasks\TaskAgentSnapshotResponse;
 use Orbit\Sdk\Responses\Tasks\TaskAgentsResponse;
 use Orbit\Sdk\Responses\Tasks\TaskAssistanceResponse;
@@ -695,9 +696,20 @@ describe('task responses from recorded Gateway fixtures', function (): void {
             ->and($agents->agents[1]->peakContextTokens)->toBeNull()
             // A thread whose last turn asked keeps its questions in the agent's own words.
             ->and($agents->agents[0]->questions)->toBe([])
+            ->and($agents->agents[0]->isTaskCopy)->toBeFalse()
             ->and($agents->agents[1]->questions[0]['question'] ?? null)->toBe('Which color?')
+            ->and($agents->agents[1]->isTaskCopy)->toBeTrue()
+            ->and($agents->toArray()['agents'][0]['is_task_copy'])->toBeFalse()
+            ->and($agents->toArray()['agents'][1]['is_task_copy'])->toBeTrue()
             ->and($agents->toArray()['agents'][1]['questions'][0]['options'][1]['label'] ?? null)->toBe('Blue')
             ->and($agents->toArray()['agents'][0])->not->toHaveKey('request_id');
+
+        // An older Gateway response without `is_task_copy` defaults safely to false.
+        $legacy = TaskAgentResponse::fromGatewayData([
+            'id' => 9, 'task_group_id' => 1, 'role' => 'implementer', 'driver' => 't3', 'external_id' => 'legacy-t3',
+        ], '0198e15c-bf97-7c23-8f1f-61b8fe67a844');
+        expect($legacy->isTaskCopy)->toBeFalse()
+            ->and($legacy->toArray()['is_task_copy'])->toBeFalse();
     });
 
     it('keeps the destination order, the null port of a name and the sources of an egress row', function (): void {

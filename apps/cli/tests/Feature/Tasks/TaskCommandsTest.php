@@ -620,13 +620,24 @@ describe('prompts', function (): void {
         'yes' => [['y', Key::ENTER], 0, 'consented'],
     ]);
 
-    it('offers only agent threads that have a transcript', function (): void {
+    it('offers task-copy T3 and Pi agent threads while skipping host T3 threads', function (): void {
         $mock = task_prompt_mock();
         [$status, $display] = task_prompt_run('select-agent', [Key::ENTER]);
 
         expect($status)->toBe(0)
-            ->and($display)->toContain('selected 4')
-            ->not->toContain('stored-t3-thread')->not->toContain('t3 ');
+            ->and($display)->toContain('selected 3')
+            ->and($display)->toContain('t3')
+            ->and($display)->toContain('pi')
+            ->not->toContain('stored-t3-thread')
+            ->not->toContain('reviewer');
+        $mock->assertSent(ListTaskAgentsRequest::class);
+
+        MockClient::destroyGlobal();
+        $mock = task_prompt_mock();
+        [$secondStatus, $secondDisplay] = task_prompt_run('select-agent', [Key::DOWN, Key::ENTER]);
+
+        expect($secondStatus)->toBe(0)
+            ->and($secondDisplay)->toContain('selected 4');
         $mock->assertSent(ListTaskAgentsRequest::class);
     });
 
@@ -660,8 +671,10 @@ function task_prompt_mock(): MockClient
         },
         ShowTaskRequest::class => MockResponse::make(['data' => $group(1, 'Feature', 'backlog'), 'meta' => $meta]),
         ListTaskAgentsRequest::class => MockResponse::make(['data' => [
-            ['id' => 2, 'task_group_id' => 1, 'task_id' => null, 'role' => 'reviewer', 'driver' => 't3', 'external_id' => 'stored-t3-thread', 'state' => 'done'],
-            ['id' => 4, 'task_group_id' => 1, 'task_id' => 7, 'role' => 'implementer', 'driver' => 'pi', 'external_id' => 'session-4', 'state' => 'working'],
+            ['id' => 2, 'task_group_id' => 1, 'task_id' => null, 'role' => 'reviewer', 'driver' => 't3', 'external_id' => 'stored-t3-thread', 'state' => 'done', 'is_task_copy' => false],
+            ['id' => 5, 'task_group_id' => 1, 'task_id' => null, 'role' => 'reviewer', 'driver' => 't3', 'external_id' => 'legacy-t3-thread', 'state' => 'done'],
+            ['id' => 3, 'task_group_id' => 1, 'task_id' => 7, 'role' => 'implementer', 'driver' => 't3', 'external_id' => 'copy-t3-thread', 'state' => 'working', 'is_task_copy' => true],
+            ['id' => 4, 'task_group_id' => 1, 'task_id' => 7, 'role' => 'implementer', 'driver' => 'pi', 'external_id' => 'session-4', 'state' => 'working', 'is_task_copy' => false],
         ], 'meta' => $meta]),
         ListProjectsRequest::class => MockResponse::make(['data' => [
             ['id' => 7, 'name' => 'Alpha', 'slug' => 'alpha', 'type' => 'monorepo', 'repository_url' => 'https://example.test/alpha.git'],

@@ -14,7 +14,7 @@ orbit task:agent:show [task] [session] [--after-sequence=CURSOR] [--json]
 | `session` | the task's agent threads | The numeric agent thread ID, as `task:agent:list` shows it and a [copy turn's result](/cli/task/turn#a-task-that-runs-in-a-copy) names it in `agent_id`. T3's own thread id is not one. |
 | `--after-sequence=CURSOR` | the `cursor` of a previous read | Accepted; recorded reads return a snapshot with a null cursor. |
 
-In a terminal the command prompts for each omitted input. The thread list shows the ID, role, subtask ID, driver, and state. It leaves out stored `t3` threads, which have no transcript. A noninteractive call fails before the request with `task.task_required` or `task.agent_thread_required`, and an invalid ID fails with `task.task_invalid` or `task.agent_thread_invalid`. The command needs Gateway access.
+In a terminal the command prompts for each omitted input. The thread list shows the ID, role, subtask ID, driver, and state. It offers task-copy `t3` threads (`is_task_copy: true`) and leaves out host `t3` threads not backed by a task copy (`is_task_copy: false`), which have no transcript. A noninteractive call fails before the request with `task.task_required` or `task.agent_thread_required`, and an invalid ID fails with `task.task_invalid` or `task.agent_thread_invalid`. The command needs Gateway access.
 
 Human output shows the recorded state, token metrics and transcript entries. The kind is always `snapshot` and the cursor is null. JSON output includes `request_id`. The source is `saved transcript` (`archived: true`) when recorded entries exist.
 

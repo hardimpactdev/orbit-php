@@ -25,7 +25,8 @@
                 "model_calls": null,
                 "peak_context_tokens": null,
                 "lines_added": null,
-                "lines_deleted": null
+                "lines_deleted": null,
+                "is_task_copy": true
             },
             {
                 "id": 22,
@@ -48,7 +49,8 @@
                 "model_calls": 11,
                 "peak_context_tokens": 118000,
                 "lines_added": 142,
-                "lines_deleted": 46
+                "lines_deleted": 46,
+                "is_task_copy": true
             }
         ],
         "meta": {
