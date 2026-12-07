@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Orbit\Extensions\Conn\Domain;
 
 use App\Domain\Operations\DirectOperationContribution;
-use App\Domain\Operations\OperationKinds;
 
 final readonly class ConnDirectOperations implements DirectOperationContribution
 {
@@ -40,12 +39,6 @@ final readonly class ConnDirectOperations implements DirectOperationContribution
                 ['vault' => 'orbit-control-inputs', 'key_pattern' => '^nckrtl-conn-session-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}-(?:link-link-pairing-[1-9][0-9]*-credential|hold-held-pairing-[1-9][0-9]*-access_token)$']]];
 
         // conn.environment_renew runs only on the executor: ConnReceiptProjections names its receipt projection.
-
-        $launch = ['workflow' => 'operation-conn-launch', 'projection' => ConnLaunchNativeProjection::class,
-            'workflow_inputs' => true, 'terminal_result' => ['job' => 'launch', 'step' => 'result']];
-        $kinds[OperationKinds::ConnLaunchInspect] = $launch;
-        $kinds[OperationKinds::ConnLaunchDispatch] = [...$launch,
-            'execution_copies' => [['vault' => ConnLaunchNativeProjection::Vault, 'key_pattern' => '^conn-launch-dispatch-[1-9][0-9]*$']]];
 
         return $kinds;
     }

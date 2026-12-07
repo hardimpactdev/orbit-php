@@ -188,7 +188,7 @@ final readonly class RustInstanceAdmission
     public function complete(Instance $instance, InstanceRuntime $runtime, Operation $create, array $input, ?string $caller, ?string $requestId): ?Operation
     {
         if (! self::selected('instance:complete') || $caller !== 'node:'.$instance->node_id || $instance->name === 'default'
-            || $instance->task_workspace_owner_id !== null || isset($create->state['conn_launch_owner'])
+            || $instance->task_workspace_owner_id !== null
             || $runtime->incus_project !== 'orbit-instances' || $runtime->power_state !== InstanceRuntimePowerState::Running
             || $runtime->fleet_start_pending || InstanceFleetOperation::open($instance->id)
             || ($create->result['fleet_start'] ?? null) === 'background'

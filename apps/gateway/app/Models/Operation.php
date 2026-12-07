@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Domain\Fleet\FleetPublicationLease;
-use App\Domain\Operations\OperationKinds;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\RoutePublicationHolds;
 use App\Domain\Operations\RouteWriteNodes;
@@ -129,23 +128,21 @@ final class Operation extends Model
         $query->where('kind', '!=', 'tasks.cancel');
     }
 
+    // Retired launches and their provider receipts were never visible on general Operation routes.
+    public const array PrivateHistoricalKinds = ['conn.launch', 'conn.launch_inspect', 'conn.launch_dispatch'];
+
     /** @param Builder<self> $query */
     public function scopePubliclyVisible(Builder $query): void
     {
-        $query->whereNotIn('kind', OperationKinds::PrivateConnKinds);
+        $query->whereNotIn('kind', self::PrivateHistoricalKinds);
     }
 
     #[\Override]
     public function resolveRouteBinding($value, $field = null): ?self
     {
         $query = self::query()->withCallerNodeName()->where($field ?? $this->getRouteKeyName(), $value);
-        if (request()->routeIs('operation:direct:*')) {
-            $query->where('kind', '!=', OperationKinds::ConnLaunch);
-        } else {
-            $query->publiclyVisible();
-        }
 
-        return $query->first();
+        return $query->publiclyVisible()->first();
     }
 
     #[\Override]

@@ -339,31 +339,6 @@ cases:
           has: []
           none: [*unexpected-sleep]
 
-  - id: conn-restore-wake
-    batch: sleep-sweep
-    covers: [conn, frozen]
-    summary: Conn cleanup restores a cancelled launch's own successful wake through Rust.
-    timeout: 850
-    setup:
-      - sleep_fixture: {repository: "https://github.com/laravel/serializable-closure.git", branch: 2.x, save: {instance: instance}}
-      - sleep_facts: {save: {pid: pid, uuid: uuid, runtime_id: runtime_id}}
-      - events_listen: {}
-    act:
-      # Case input: a cancelled launch with its own settled wake before dispatch. Cleanup checks the real guest and evidence.
-      - sleep_caller_input: {state: conn-restore, save: {operation: op}}
-    expect:
-      - sleep_facts:
-          operation: "${op}"
-          expect:
-            - {path: operation.owner, equals: rust}
-            - {path: operation.t3_turn, equals: not_checked}
-            - {path: runtime_id, equals: "${runtime_id}"}
-            - {path: uuid, equals: "${uuid}"}
-            - {path: pid, equals: "${pid}"}
-            - {path: freeze, equals: "1"}
-            - {path: power_state, equals: stopped}
-      - events: {has: [*sleep-created, *sleep-succeeded]}
-
   - id: idle-sweep
     batch: sleep-sweep
     covers: [idle, frozen]

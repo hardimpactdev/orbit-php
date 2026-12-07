@@ -61,7 +61,7 @@ Successful calls return the API JSON as text. API errors return a normal MCP res
 
 `OrbitServer` instructions and the generated `task-create` / `task-update` tool descriptions surface Orbit's [todo brief contract](/reference/tasks#todo-brief-contract) upfront: prefer small standalone PRs over subtasks (never 1 subtask), structure group briefs with `**Problem:**`, `**Expected outcome:**`, and `**Guardrails:**` list items (plus `**Slice:**` on subtasks and no unresolved `<Owner:` markers), and include a `command` deliverable unless `**Proof:**` explains manual verification. Backlog task responses return inline `todo_readiness`, and `todo` refusals return `422 tasks.brief_invalid` or `422 tasks.command_deliverable_required` with failing items and `required_template` in `error.details`.
 
-Machine callbacks, streaming endpoints, browser pages, direct Swamp internal endpoints (`operation-direct-*`), Conn launch HTTP endpoints, internal WebSocket registry hooks, and the OpenAPI document itself (`gateway-openapi`) are excluded from the catalogue in `bin/mcp-tools`. Log tools (`instance-logs`, `process-logs`, `schedule-logs`) and `task-swamp-runs` return bounded snapshots rather than streams.
+Machine callbacks, streaming endpoints, browser pages, direct Swamp internal endpoints (`operation-direct-*`), internal WebSocket registry hooks, and the OpenAPI document itself (`gateway-openapi`) are excluded from the catalogue in `bin/mcp-tools`. Log tools (`instance-logs`, `process-logs`, `schedule-logs`) and `task-swamp-runs` return bounded snapshots rather than streams.
 
 ### Operations
 

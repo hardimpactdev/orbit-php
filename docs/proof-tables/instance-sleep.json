@@ -18,6 +18,6 @@
     [2, "| Swap pressure | Bounded guest memory held resident, confirmed Incus stop and the stored stopped outcome |"],
     [3, "| Timers and incomplete freeze | Timer quiesce before freeze, restoration after a route refusal, and wake lineage after reclaim fails |"],
     [4, "| Lost receipt and replay | One journaled freeze, one Operation, a held target during the missing receipt, and settlement through the signed journal read |"],
-    [5, "| Scoped idle sweep and Conn cleanup | T3 idle result, sweep attribution, refusals for an ungranted caller and an active task, and the same guest frozen by a cancelled launch's restore-wake operation |"]
+    [5, "| Scoped idle sweep | T3 idle result, sweep attribution, refusals for an ungranted caller and an active task |"]
   ]
 }

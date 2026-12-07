@@ -177,7 +177,7 @@ Each entry in `cases` defines one independent test (no cleanup needed because ba
 
 The runner supports a closed set of steps (`swamp/proof/runner/registry.py`). JSON assertions (`json`, `operation`, `where`) take a `path` and one of `equals`, `absent: true`, `present: true` or `at_most`. A path segment in double quotes is one literal key, dots and slashes included: `result.units."orbit-agent.service".active`. The waits of `api`, `mcp`, `events` and `executor_families` run in the guest helpers under `tools/swamp-proof-guest`, never in step code.
 
-Each step is declared in code with `@registry.step(name, phases, required, optional, lock=..., names_node=...)` on its function, or with `registry.register(...)` for a factory-made or not-yet-built step (`swamp/proof/runner/registry.py`). A new operation puts its steps in its own module, `swamp/proof/runner/step_ops/<family>_<command>.py`, which the runner imports by name. Add its row to `docs/proof-tables/<family>-<operation>.json` under the family table name used below. Use `other-steps` for a family without a table. The registry test fails when a step has no documentation.
+Each step is declared in code with `@registry.step(name, phases, required, optional, lock=..., names_node=...)` on its function, or with `registry.register(...)` for a factory-made or not-yet-built step (`swamp/proof/runner/registry.py`). A new operation puts its steps in its own module, `swamp/proof/runner/step_ops/<family>_<command>.py`, which the runner imports by name. Add its row to the table of its family below, in name order; a new family gets its own `###` table in name order. `swamp/proof/runner/tests/test_registry.py` fails when a step has no row here.
 
 ### Shared steps
 
