@@ -6,7 +6,6 @@ import shlex
 from contextlib import ExitStack
 from pathlib import Path
 
-import api_call
 import registry
 from clone_lifecycle import wait_for
 from route_lifecycle import RouteLane
@@ -196,13 +195,21 @@ def public_cluster(run, helper):
             raise Infra('could not attach a publication participant to the Cluster')
     require_operation(call(run, 'PUT', f'clusters/{cluster}/router/{helper.node_id}', follow='data.id', seconds=330), 'Router assignment')
     require_operation(call(run, 'POST', f'nodes/{ingress}/roles', {'role': 'ingress'}, follow='data.id', seconds=330), 'Ingress assignment')
-    # Activation waits for Route cutover and the private DNS expiry before replying.
-    status, _, reply, _ = api_call.curl(f'https://{fleet_module.NESTED_GATEWAY}', fleet_module.outer_ca(),
-                                        'POST', f'/api/v1/clusters/{cluster}/activate', timeout=240)
-    code = (api_call.parse(reply) or {}).get('error', {}).get('code')
-    run.evidence_text('analytics-cluster-activation.json', json.dumps({'status': status, 'error_code': code}))
-    if status != 200:
-        raise Infra(f'Cluster activation: HTTP {status} {code}')
+    # A bounded activation timeout can leave a Route checkpoint that the same request resumes.
+    attempts = []
+    for _ in range(2):
+        answer = call(run, 'POST', f'clusters/{cluster}/activate')
+        body = answer.get('body') or {}
+        status = answer['status']
+        code = (body.get('error') or {}).get('code')
+        active = body.get('data') or {}
+        attempts.append({'status': status, 'error_code': code, 'request_id': answer.get('request_id'),
+                         'state': active.get('state')})
+        if (status, code) != (504, 'cluster.activation_timeout'):
+            break
+    run.evidence_text('analytics-cluster-activation.json', json.dumps(attempts, indent=2))
+    if status != 200 or active.get('id') != cluster or active.get('state') != 'active':
+        raise Infra(f'Cluster activation: HTTP {status} {code}, state {active.get("state")}')
     return cluster
 
 
@@ -236,7 +243,15 @@ print(json.dumps({'body': host in body, 'scope': scope in body, 'loaded': f'"{ho
                   'leaf': leaf.exists() or leaf.is_symlink(), 'copy': home.exists() or home.is_symlink()}))
 ''', host, scope, CADDY)
         caddy[node] = json.loads(facts)
-    dns = helper.guest('gateway', 'python3', '-c', '''
+    target = int(run.names['analytics_instance'])
+    rows = helper.db(f"""SELECT EXISTS (SELECT id FROM routes WHERE id={route}) AS route,
+        EXISTS (SELECT route_id FROM route_analytics_trackings WHERE route_id={route} AND instance_id={target}) AS link,
+        EXISTS (SELECT id FROM settings WHERE scope_type='gateway' AND scope_id=0 AND key='analytics.site.{target}') AS binding""")
+    return {'caddy': caddy, 'dns': dns_publication(helper, host), 'stored': rows[0]}
+
+
+def dns_publication(helper, host):
+    observed = helper.guest('gateway', 'python3', '-c', '''
 import json,pathlib,subprocess,sys
 host,records,catalog=sys.argv[1:]
 lines=pathlib.Path(records).read_text().splitlines()
@@ -252,11 +267,21 @@ print(json.dumps({'explicit': any(line.startswith(f"host-record={host},") for li
                   'canonical_empty_map': catalog_text == canonical and has_empty_map(data),
                   'answers': query.stdout.split()}))
 ''', host, RECORDS, CATALOG)
-    target = int(run.names['analytics_instance'])
-    rows = helper.db(f"""SELECT EXISTS (SELECT id FROM routes WHERE id={route}) AS route,
-        EXISTS (SELECT route_id FROM route_analytics_trackings WHERE route_id={route} AND instance_id={target}) AS link,
-        EXISTS (SELECT id FROM settings WHERE scope_type='gateway' AND scope_id=0 AND key='analytics.site.{target}') AS binding""")
-    return {'caddy': caddy, 'dns': json.loads(dns), 'stored': rows[0]}
+    return json.loads(observed)
+
+
+def sibling_publication(helper, sibling):
+    host = sibling['host']
+    if not HOST.fullmatch(host):
+        raise Infra('invalid sibling hostname')
+    loaded = {}
+    for node in sibling['nodes']:
+        admin = helper.guest(node, 'curl', '--noproxy', '*', '-fsS', '--max-time', '5', 'http://127.0.0.1:2019/config/')
+        loaded[node] = f'"{host}"' in admin
+    result = {'loaded': loaded}
+    if sibling.get('dns'):
+        result['dns'] = dns_publication(helper, host)
+    return result
 
 
 @registry.step('analytics_disable_facts', ('setup', 'expect'), set(), {'expect', 'sibling'}, lock='read')
@@ -266,10 +291,7 @@ def analytics_disable_facts(run, args):
         facts = publications(run, helper)
         facts['provider'] = provider_facts(run, helper)
         if sibling := args.get('sibling'):
-            if not HOST.fullmatch(sibling):
-                raise Infra('invalid sibling hostname')
-            admin = helper.guest('app-dev', 'curl', '--noproxy', '*', '-fsS', '--max-time', '5', 'http://127.0.0.1:2019/config/')
-            facts['sibling'] = f'"{sibling}"' in admin
+            facts['sibling'] = sibling_publication(helper, sibling)
     else:
         target = int(run.names['analytics_instance'])
         facts = helper.db(f"SELECT count(*) AS binding FROM settings WHERE scope_type='gateway' AND scope_id=0 AND key='analytics.site.{target}'")[0]

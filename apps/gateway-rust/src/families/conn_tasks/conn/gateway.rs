@@ -25,10 +25,6 @@ pub(in crate::families::conn_tasks) fn register(routing: &mut Routing) {
         router.post("/v1/private/conn/session-hold/redeem", hold_redeem);
         router.post("/v1/private/conn/pairing-revoke", pairing_revoke);
         router.post(
-            "/v1/private/conn/launch-settlement",
-            super::launch::settlement,
-        );
-        router.post(
             "/v1/private/conn/gateway-sessions-revoke",
             gateway_sessions_revoke,
         );

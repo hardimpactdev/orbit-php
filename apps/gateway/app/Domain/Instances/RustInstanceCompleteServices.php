@@ -62,7 +62,7 @@ final readonly class RustInstanceCompleteServices
             || $run !== 'engine-'.$create->id || ($create->state['swamp_run_id'] ?? null) !== $run
             || ($result['instance_id'] ?? null) !== $create->target_id || ($result['ready'] ?? false) !== true
             || ($result['services'] ?? null) === 'seed' || ($result['fleet_start'] ?? null) === 'background'
-            || isset($create->input['route_id']) || isset($create->input['conn_launch_operation_id']) || isset($create->state['conn_launch_owner'])
+            || isset($create->input['route_id'])
             || ($create->input['completion_deferred'] ?? false) === true) {
             return $this->refused('handover');
         }

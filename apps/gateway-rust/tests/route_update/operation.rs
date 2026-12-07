@@ -83,6 +83,22 @@ fn every_selected_host_input_matches_the_stock_signed_payload() {
         .into_iter()
         .find(|(part, _)| step.name.contains(&format!("-{part}-")))
         {
+            let (phase_and_part, number) = step.name.rsplit_once('-').unwrap();
+            let phase = phase_and_part.strip_suffix(&format!("-{part}")).unwrap();
+            let leaf = &plan["leaves"][number.parse::<usize>().unwrap()];
+            let scope = leaf["scope"].as_str().unwrap();
+            let target = leaf["target"].as_str().unwrap();
+            let home = "/home/orbit/.orbit";
+            let (path, after) = match part {
+                "orbitdir" => (home.to_owned(), "current"),
+                "certdir" => (format!("{home}/certificates"), "orbitdir"),
+                "scopedir" => (format!("{home}/certificates/{scope}"), "certdir"),
+                "versions" => (format!("{home}/certificates/{scope}/versions"), "scopedir"),
+                "folder" => (format!("{home}/certificates/{scope}/{target}"), "versions"),
+                _ => unreachable!(),
+            };
+            assert_eq!(step.after, [format!("{phase}-{after}-{number}")]);
+            assert_eq!(value["path"], path);
             assert_eq!(step.action, "file.ensure");
             assert_eq!(value["state"], "directory");
             assert_eq!(

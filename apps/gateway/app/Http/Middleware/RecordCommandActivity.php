@@ -154,8 +154,23 @@ final readonly class RecordCommandActivity
         }
 
         // These unselected routes refuse before admitting work or recording Activity.
-        if ($request->routeIs('database:server:create', 'instance:mail:update')) {
+        if ($request->routeIs('database:server:create', 'database:server:update', 'instance:mail:update')) {
             return $next($request);
+        }
+
+        if ($request->routeIs('database:user:create')) {
+            // The PHP fallback only validates or refuses. Wait for its result before recording an Activity.
+            try {
+                $this->deadline->cap(Config::float('orbit.command_timeout', 570.0));
+
+                return $next($request);
+            } catch (Throwable $exception) {
+                if (! $exception instanceof ResourceOperationException || $exception->errorCode !== 'database.executor_unavailable') {
+                    $this->fail($this->start($request), $request, $exception, $startedAt);
+                }
+
+                throw $exception;
+            }
         }
 
         $activity = $this->start($request);

@@ -319,7 +319,7 @@ If a committed edit still needs its runtime refresh, retry reads the current `.e
 
 ### Container server
 
-Projects select `container_server` (`conn` by default, or `t3`; task copies always use `conn`). The core recipe pins the Linux Conn Server tarball, T3, and `chrome-headless-shell`. The Conn launch check uses the contract version reported by the pinned release. `/etc/orbit/instance` gates `t3.service` so default Instances never boot T3.
+Projects select `container_server` (`conn` by default, or `t3`; task copies always use `conn`). The core recipe pins the Linux Conn Server tarball, T3, and `chrome-headless-shell`. `/etc/orbit/instance` gates `t3.service` so default Instances never boot T3.
 
 #### Conn Server pin
 
@@ -440,10 +440,6 @@ Clone creation starts T3 on its allocated host proxy port, creates the workspace
 ### Threads
 
 Developers interact with a clone's T3 server directly through Conn; task copies run turns via Swamp.
-
-### Conn launch transport
-
-[Durable Conn launches](/reference/conn#durable-launches-v1) wake or create the container, verify T3 readiness, and deliver the initial prompt over the sealed session.
 
 ### Swamp drives T3
 
@@ -573,7 +569,7 @@ Container Schedule mutations require a running guest and return `schedule.target
 
 Container checkout waits for the guest to accept a command before it touches the workspace. A guest that stays unavailable fails with `instance.container_checkout_not_ready`. Checkout attempts to remove the staged bundle only after the guest accepts commands, and gives that cleanup 10 seconds before terminating it.
 
-Idle development containers sleep through the [Rust executor](/reference/executor#rust-sleep-and-discard). It freezes the guest and reclaims memory to swap. The same signed plan serves manual sleep and Conn's restoration of a cancelled launch.
+Idle development containers sleep through the [Rust executor](/reference/executor#rust-sleep-and-discard). It freezes the guest and reclaims memory to swap.
 
 ### The Node resumes a frozen container
 

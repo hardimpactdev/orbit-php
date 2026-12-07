@@ -59,20 +59,12 @@ try {
             file_put_contents("$dir/signing", base64_encode(sodium_crypto_sign_secretkey($keys)));
             file_put_contents("$dir/gateway.pub", base64_encode(sodium_crypto_sign_publickey($keys))."\n");
             file_put_contents("$dir/nats.seed", NatsCredentials::newSeed());
-            if (is_file("$dir/launch.php")) {
-                $recipient = sodium_crypto_box_keypair();
-                file_put_contents("$dir/conn.key", sodium_crypto_box_secretkey($recipient));
-                file_put_contents("$dir/conn-recipients.json", json_encode([2 => base64_encode(sodium_crypto_box_publickey($recipient))], JSON_THROW_ON_ERROR));
-            }
             break;
         case 'seed':
             app(ExtensionStore::class)->set('conn', true);
             [, , , $gatewayIp, $nodeIp, $id, $url] = $argv;
             [, $hostKey] = explode(' ', trim(file_get_contents("$dir/../ssh-host.pub")), 3);
             foreach ([1 => [$gatewayIp, ['gateway', 'vpn']], 2 => [$nodeIp, ['app-dev']], 209 => ['127.0.0.1', ['swamp']]] as $nodeId => [$address, $roles]) {
-                if ($nodeId === 209 && is_file("$dir/../staging-host.pub")) {
-                    [, $hostKey] = explode(' ', trim(file_get_contents("$dir/../staging-host.pub")), 3);
-                }
                 $node = Node::withoutEvents(fn () => Node::query()->forceCreate([
                     'id' => $nodeId, 'name' => "proof-node-$nodeId", 'status' => 'active', 'wireguard_ip' => $address,
                     'public_ssh_host' => $address, 'user' => 'orbit', 'platform' => 'linux', 'architecture' => 'x86_64',
@@ -114,14 +106,6 @@ try {
             break;
         case 'capabilities':
             $bus = app(MachineBus::class);
-            if (is_file("$dir/../launch.php")) {
-                $required = ['conn.guest_project.inspect', 'conn.guest_thread.send', 'conn.guest_thread.read'];
-                check(array_diff($required, $bus->nodeActions(2)) === [], 'executor-launch-actions-missing');
-                $recipients = json_decode(file_get_contents("$dir/../conn-recipients.json"), true, flags: JSON_THROW_ON_ERROR);
-                $fingerprint = hash('sha256', base64_decode($recipients[2], true));
-                check(in_array('conn.guest_thread.recipient.'.$fingerprint, $bus->nodeFeatures(2), true), 'executor-launch-recipient-missing');
-                break;
-            }
             check(in_array('conn.guest_session.issue', $bus->nodeActions(2), true), 'executor-session-missing');
             check(in_array('systemd.unit.read_guest_processes', $bus->nodeFeatures(2), true), 'executor-processes-missing');
             break;
@@ -135,12 +119,7 @@ try {
                 usleep(100_000);
             }
         case 'observe':
-            [, , , $owner, $gateway, $proof] = $argv;
-            if ($proof === 'launch') {
-                require $dir.'/../launch.php';
-                echo json_encode(observeLaunch($gateway, $owner, $argv[6]), JSON_THROW_ON_ERROR)."\n";
-                break;
-            }
+            [, , , $owner, $gateway] = $argv;
             $http = Http::asJson()->acceptJson()->connectTimeout(2)->timeout(20);
             $environment = ConnEnvironment::query()->sole();
             $initialSession = $environment->admin_session;

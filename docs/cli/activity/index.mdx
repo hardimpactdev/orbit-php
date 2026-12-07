@@ -68,6 +68,8 @@ Instance mail update records Activity after successful admission. An `instance.e
 
 Database Server create records Activity with an admitted Operation. An executor refusal or an idempotent replay adds no create Activity.
 
+Database user creation records Activity after the admission check. A `database.executor_unavailable` refusal leaves no Activity. [Create a database user](/cli/database/user-create)
+
 ## Interrupted requests
 
 A request can end before it records its outcome. PHP-FPM ends a Gateway request that passes its 600-second limit, the kernel can kill a worker that runs out of memory, and a Gateway deploy restarts its workers. The Gateway then ends the record as `failed` with the error code `activity.interrupted`. Its duration and exit code stay null.
