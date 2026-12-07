@@ -1331,6 +1331,13 @@ cases:
         where:
         - {path: channel, equals: private-orbit}
         - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: active}
+        - {path: data.data.error_code, equals: operation.timed_out}
 - id: missing-mount
   batch: fresh-fleet
   covers: [mount, admitted-failure]
@@ -1444,6 +1451,13 @@ cases:
         where:
         - {path: channel, equals: private-orbit}
         - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: active}
+        - {path: data.data.error_code, equals: operation.native_failed}
 - id: foreign-unit
   batch: fresh-fleet
   covers: [ownership, foreign-unit]
@@ -1549,6 +1563,13 @@ cases:
         where:
         - {path: channel, equals: private-orbit}
         - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: active}
+        - {path: data.data.error_code, equals: process.unit_foreign}
 - id: foreign-container
   batch: fresh-fleet
   covers: [ownership, foreign-container]
@@ -1640,6 +1661,13 @@ cases:
         where:
         - {path: channel, equals: private-orbit}
         - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: running}
+        - {path: data.data.error_code, equals: process.container_foreign}
 - id: incomplete-activation
   batch: fresh-fleet
   covers: [retry, failed-activation, same-key-replay]
@@ -1789,6 +1817,13 @@ cases:
         - {path: channel, equals: private-orbit}
         - {path: data.id, equals: '${pid}'}
         - {path: data.data.status, equals: active}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: active}
+        - {path: data.data.error_code, equals: operation.native_failed}
 - id: lost-reply-replay
   batch: lost-reply-replay
   covers: [idempotency, lost-reply]
@@ -2298,5 +2333,12 @@ cases:
         - {path: channel, equals: private-orbit}
         - {path: data.id, equals: '${pid}'}
         - {path: data.data.status, equals: active}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: running}
+        - {path: data.data.error_code, equals: process.env_entry_invalid}
 uncovered: {excluded-placements: 'App-prod, dual-role, Instance, Vite, release and Horizon keep their current paths. Pest
     covers the routing predicate.'}
