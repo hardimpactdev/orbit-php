@@ -63,9 +63,9 @@ Include `database` in `ORBIT_RUST_FAMILIES` to route Database connection creatio
 
 Include `database` in `ORBIT_RUST_FAMILIES` to route SQL query Operations through Rust. Include `database_import` to route MySQL and PostgreSQL imports, including gzip dumps. An import runs on the server Node's executor, with no Swamp path ([Managed database import](/reference/gateway-engine#managed-database-import)). SQL query Operations run through the existing Swamp workflows.
 
-Include `database_server` in `ORBIT_RUST_FAMILIES` to route Database Server creation, close and destroy through the Rust Gateway. Creation runs on the target Node’s executor through NATS. Close and destroy still use their Swamp plans. PHP serves Database Server lists and details.
+Include `database_server` in `ORBIT_RUST_FAMILIES` to route Database Server creation, close and destroy through the Rust Gateway. The operations run on the target Node's executor through NATS when they need to act on the Node. With the family unselected, PHP refuses these requests with `409 database.executor_unavailable`. PHP serves Database Server lists and details.
 
-Include `database_user_create` in `ORBIT_RUST_FAMILIES` to select creation of fresh read-only PostgreSQL users. This selection is independent of `database_user`. The Rust listener and worker seal to the Node's recorded [database recipient key](/reference/executor#the-database-recipient-key). [PostgreSQL reader creation](/reference/gateway-engine#postgresql-reader-creation-in-the-development-spike)
+Include `database_user` in `ORBIT_RUST_FAMILIES` to admit MySQL and PostgreSQL user creation and rotation through Rust. The executor uses the Node's [database recipient key](/reference/executor#the-database-recipient-key). Without the family or a qualified executor, admission returns 409 `database.executor_unavailable`. [Managed database user creation](/reference/gateway-engine#managed-database-user-creation)
 
 Set `ORBIT_RUST_HOST_CONTROL=true` with `ORBIT_RUST_ENGINE_SOCKET` to opt in to eligible app-dev systemd Process controls and first activation of a retained Schedule timer. Add `process.start`, `process.stop`, `process.restart` or `schedule.enable` to `ORBIT_ENGINE_KINDS` for the controls you want to enable. The flag defaults to false. Keep the worker and PHP engine subscriber running until their admitted work settles after clearing the flag. [Rust development worker](/reference/gateway-engine#rust-development-worker)
 
@@ -79,9 +79,9 @@ Add `tasks.pr_ready` or `tasks.pr_merge` to `ORBIT_ENGINE_KINDS` with `ORBIT_RUS
 
 Add `tasks.dependency_merge` to `ORBIT_ENGINE_KINDS` with `ORBIT_RUST_ENGINE_SOCKET` to opt in to the dependency merge worker. Install the read-only `operation-dependency-merge-read` workflow with ID `4822e726-4db4-4247-a400-97d45ab3f3cc` in the serving Swamp repository. PHP checks the deployed workflow and worker plan before choosing this path. [Task pull request plans](/reference/gateway-engine#task-pull-request-plans)
 
-Include `project` in `ORBIT_RUST_FAMILIES`, configure `ORBIT_RUST_ENGINE_SOCKET`, and include the desired Project kinds in `ORBIT_ENGINE_KINDS`. PHP admits requests and keeps the existing provider workflows. The worker settles eligible unchanged-source Detect runs, Observe runs with qualified findings evidence, Project PR merges with a verified receipt, and manual keyed Routine runs with a fulfilled weekly slot. A selected admission returns `project.gateway_unavailable` if the listener cannot confirm the plan and the same SQLite store.
+Include `project` in `ORBIT_RUST_FAMILIES`, configure `ORBIT_RUST_ENGINE_SOCKET`, and include the desired Project kinds in `ORBIT_ENGINE_KINDS`. Detection and observation use Gateway-local Rust plans. For `project.observe`, the worker reads the GitHub REST API at the configured [forge origin](#forge-and-registry-origins) and writes to the Gateway findings tables. An unavailable worker, invalid forge origins or a missing active Gateway Node refuse observation with `409 project.executor_unavailable`. Keep the engine listener and subscriber available until outstanding Rust-owned work settles.
 
-Add `tasks.maintenance_finish` with `project.observe` to enable atomic settlement for eligible maintenance groups. Clear the Project setting to restore PHP admission for new work. Keep the engine listener and subscriber available until outstanding Rust-owned work settles.
+The worker still supports Project PR merges with verified receipts and manual keyed routine runs with a fulfilled weekly slot. These selected admissions return `project.gateway_unavailable` if the listener cannot confirm the plan and the same SQLite store.
 
 ### Node worker first-pin fixture
 
@@ -162,7 +162,7 @@ During a Gateway release, `Renew Swamp tokens` starts `orbit-swamp-token-renewal
 
 ## Forge and registry origins
 
-These settings name the outside services the Gateway reads. Every Gateway runtime client uses them: the PHP GitHub clients (the App, pull requests, reviews, Actions, releases and the CLI release catalog), the Rust worker's pull request and merge evidence reads, and Project dependency inspection.
+These settings name the outside services the Gateway reads. Every Gateway runtime client uses them: the PHP GitHub clients (the App, pull requests, reviews, Actions, releases and the CLI release catalog), the Rust worker's pull request and merge evidence reads, and Project dependency inspection and observation.
 
 | Variable | Default | Used for |
 | --- | --- | --- |

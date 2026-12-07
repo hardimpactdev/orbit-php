@@ -11,15 +11,9 @@ use App\Domain\GitHub\GitHubPullRequestState;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Projects\ProjectRustSettlement;
-use App\Domain\Projects\ScheduledProjectMaintenance;
-use App\Domain\Settings\SettingScopeType;
 use App\Domain\Shared\ResourceOperationException;
-use App\Domain\Tasks\TaskExtensionState;
 use App\Models\Operation;
 use App\Models\Project;
-use App\Models\ProjectInspection;
-use App\Models\Setting;
-use App\Models\Task;
 use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Queue;
@@ -46,7 +40,6 @@ it('pins the authenticated native result before waking the Project worker', func
     $project->forceFill(['id' => 32])->save();
     $head = str_repeat('b', 40);
     $sha = str_repeat('c', 40);
-    $pr = 'https://github.com/nckrtl/launch/pull/42';
     if ($kind === 'project.pr_merge') {
         app(GitHubAppStore::class)->put(new GitHubAppCredentials(4242, 'gate', 'gate', 'example', 'organization', 'https://github.com/apps/gate', 'unused'));
         $github = Mockery::mock(GitHubApi::class);
@@ -65,46 +58,8 @@ it('pins the authenticated native result before waking the Project worker', func
         ]);
         app()->instance(GitHubApi::class, $github);
     }
-    $inspection = ProjectInspection::query()->create([
-        'project_id' => 32, 'source_commit' => str_repeat('a', 40), 'manifests' => [], 'sources' => [],
-        'targets' => [], 'blocked' => [], 'inspected_at' => now(), 'registry_checked_at' => now(),
-    ]);
-    $group = Task::topLevel()->create([
-        'project_id' => 32, 'title' => 'Watch a PR', 'brief' => 'A group without maintenance.',
-        'status' => 'todo', 'orchestration' => 'external', 'implementer_model' => 'claude-opus-5-5', 'reviewer_model' => 'claude-opus-5-5',
-        'watched_pr_url' => $kind === 'project.observe' ? $pr : null, 'watched_pr_state' => 'open',
-    ]);
-    $capture = match ($kind) {
-        'project.observe' => ['maintenance' => [
-            'project_id' => 32, 'requests' => [], 'resume_group_ids' => [],
-            'findings_refresh' => ['status' => 'refreshed', 'revision' => '73a1e6af-1db2-49e5-ae67-d5de086832ba'],
-            'observations' => [['group_id' => $group->id, 'url' => $pr, 'state' => 'closed', 'head' => $head]],
-        ]],
-        'project.pr_merge' => ['pr_receipt' => json_encode(['merged' => true, 'sha' => $sha], JSON_THROW_ON_ERROR)],
-    };
-    if ($kind === 'project.observe') {
-        app(TaskExtensionState::class)->enable();
-        Setting::withoutEvents(fn () => Setting::query()->create([
-            'scope_type' => SettingScopeType::Gateway, 'scope_id' => 0,
-            'key' => ScheduledProjectMaintenance::StateKey, 'is_secret' => false,
-            'value' => json_encode(['admissions' => ['32:routine' => ['key' => '32-routine-2026-11-02']]], JSON_THROW_ON_ERROR),
-        ]));
-    }
-    $admit = function (bool $worker) use ($kind, $project, $head): Operation {
-        if ($kind === 'project.observe') {
-            $minute = $worker ? '31' : '30';
-            app(ScheduledProjectMaintenance::class)->applyScheduled(
-                ScheduledProjectMaintenance::Workflow,
-                ['id' => 'fixture-tick-'.$minute, 'startedAt' => "2026-11-04T10:{$minute}:00Z", 'status' => 'succeeded'],
-                ['tick_json' => json_encode(['projects' => [[
-                    'id' => $project->id, 'repository' => 'github.com/nckrtl/launch',
-                    'default_branch' => 'main', 'check' => 'composer check',
-                    'keys' => ['routine' => '32-routine-2026-11-02', 'observe' => "32-observe-2026-11-04T10:{$minute}"],
-                ]]], JSON_THROW_ON_ERROR)],
-            );
-
-            return Operation::query()->where('kind', $kind)->latest('id')->firstOrFail();
-        }
+    $capture = ['pr_receipt' => json_encode(['merged' => true, 'sha' => $sha], JSON_THROW_ON_ERROR)];
+    $admit = function (bool $worker) use ($project, $head): Operation {
         $url = '/api/v1/projects/'.$project->id;
         $response = $this->postJson($url.'/pr-merge', ['pull_request' => 42, 'head_sha' => $head], ['Idempotency-Key' => $worker ? 'merge-worker' : 'merge-stock']);
 
@@ -134,8 +89,6 @@ it('pins the authenticated native result before waking the Project worker', func
             'pull_request_number' => 42, 'head_sha' => $head, 'merged' => true, 'merge_sha' => $sha,
         ]);
     }
-    $inspection->refresh()->update(['source_commit' => str_repeat('a', 40)]);
-    $group->refresh()->update(['watched_pr_state' => 'open', 'watched_pr_number' => null]);
 
     $socket = getenv('PROJECT_PROOF_WORKER_SOCKET');
     config(['orbit.rust_engine_socket' => $socket ?: '/fixture/worker.sock', 'orbit.engine.kinds' => [$kind]]);
@@ -173,17 +126,12 @@ it('pins the authenticated native result before waking the Project worker', func
         ->and($operation->error_code)->toBeNull()
         ->and($operation->result)->toEqual($stock->result)
         ->and($operation->lock_key)->toBeNull();
-    if ($kind === 'project.observe') {
-        expect($group->fresh()->watched_pr_state)->toBe('closed')
-            ->and($group->fresh()->watched_pr_number)->toBe(42);
-    }
     $sequence = $operation->sequence;
     $proof->deliverStart($operation);
     expect($operation->refresh()->sequence)->toBe($sequence);
     expect($admit(true)->id)->toBe($operation->id);
     expect(Operation::query()->where('kind', $kind)->count())->toBe(2);
 })->with([
-    'Observe without a findings index' => ['project.observe'],
     'PR merge refusal' => ['project.pr_merge', false, true],
     'PR merge receipt' => ['project.pr_merge'],
     'PR merge with confirmed timeout readback' => ['project.pr_merge', true],

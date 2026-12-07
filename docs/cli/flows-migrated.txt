@@ -6,9 +6,6 @@ conn.pairing_create
 conn.pairing_revoke
 conn.session_hold
 database.update
-database_server.close
-database_server.destroy
-database_user.create
 fleet.peer_dns
 gateway.release
 instance.clone
@@ -30,8 +27,6 @@ process.destroy
 process.restart
 process.start
 process.stop
-process.update
-project.observe
 project.pr_merge
 project.routine
 route.caddy_converge

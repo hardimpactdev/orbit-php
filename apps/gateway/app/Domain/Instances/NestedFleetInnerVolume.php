@@ -7,6 +7,7 @@ namespace App\Domain\Instances;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Engine\RustReceiptPlan;
 use App\Models\InstanceRuntime;
+use App\Models\Node;
 
 /**
  * The inner volume of a nested-fleet Instance (docs/reference/development-containers.md#the-inner-volume): one custom btrfs volume
@@ -64,9 +65,10 @@ final readonly class NestedFleetInnerVolume
         }
 
         // A Btrfs subvolume already supplies the filesystem. Zero avoids the qgroup limit that a nested Node cannot set.
+        // The fleet Node's Btrfs mount is already ID-mapped. Incus must shift the private volume on disk there.
         [$size, $config] = match ($driver) {
             'zfs' => ['30GiB', self::ZfsConfig],
-            'btrfs' => ['0GiB', ['security.shifted' => 'true']],
+            'btrfs' => ['0GiB', ['security.shifted' => ContainerNodes::fleetNode(Node::query()->findOrFail($nodeId)) ? 'false' : 'true']],
             default => throw new ResourceOperationException('instance.pool_driver_unsupported', 'Nested fleet inner volumes require a ZFS or Btrfs Incus pool.', 409),
         };
 

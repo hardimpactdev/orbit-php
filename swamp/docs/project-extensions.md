@@ -2,10 +2,7 @@
 
 `extensions/behaviors/operations/project-maintenance/projects.json` holds the
 repository identity, maintenance paths, package managers, check, branch and
-release-age policy of every maintained Project, one entry each. The
-`project-maintenance-input` extension is its only reader: it imports the file and
-validates an entry against `_lib/dependency_project_schema.ts` when a run names a
-Project. A Project without an entry is refused with
+release-age policy of every maintained Project, one entry each. The routine and schedule extension validates each entry against `_lib/dependency_project_schema.ts`. The Rust Gateway reads the same policy for inspection and observation. A Project without an entry is refused with
 `project.maintenance_not_configured`. To maintain a new Project, add its entry.
 Shared ecosystem policy belongs in the Composer and JavaScript extensions.
 [Recorded project configuration](maintained-project-extensions.md) and its
@@ -29,8 +26,7 @@ local CLI repository argument and group discovery path. Retained worker-model ca
 checkout is not a fallback.
 
 The Project routine entrypoint `project-routine` takes the full Gateway-selected Project snapshot as run inputs and runs on
-Node209. Project inspection (`project.detect`) no longer runs on Swamp: the Gateway's Rust plan reads GitHub and the registries
-itself ([Projects: Maintenance](../../docs/reference/projects.md#maintenance)). The configuration file holds data only; it does not publish a pair of workflows or a baked-in Project schedule. Producers
+Node 209. The Gateway's Rust plans run Project inspection (`project.detect`) and observation (`project.observe`) and read GitHub and the registries ([Projects: Maintenance](../../docs/reference/projects.md#maintenance)). The configuration file holds data only; it does not publish a pair of workflows or a baked-in Project schedule. Producers
 supply the Project and group state when they admit a run.
 
 The native-host dispatcher's `project_scan` and `project_routine` actions are
@@ -42,7 +38,7 @@ Project maintenance admits the Project repository, default branch, check, curren
 
 Routine and batch selection produce typed requests in the terminal result. The Gateway applies those requests through its normal group and Operation admissions. Swamp does not create groups, post task Operations or start nested CLI processes. Native failures keep their original status; they do not fabricate a successful downstream admission.
 
-The frozen Orbit rule accepts vault values in command environments, so acquisition uses a fixed native `command/shell` Git invocation with its authorization header in the Git environment. The Gateway derives that header from the same scoped token before writing its execution copy. Native PR reads receive the token through a separate execution copy. This adds no Git transport or credential helper.
+The frozen Orbit rule accepts vault values in command environments, so acquisition uses a fixed native `command/shell` Git invocation with its authorization header in the Git environment. The Gateway derives that header from the same scoped token before writing its execution copy. This adds no Git transport or credential helper.
 
 ## Scheduled producer boundary
 

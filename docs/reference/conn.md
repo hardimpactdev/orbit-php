@@ -1,6 +1,6 @@
 ---
 title: "Conn layer"
-description: "How the Gateway authenticates Conn devices as Nodes, shares settings through profiles, manages T3 server admin sessions and pairings, creates clones, and tracks durable launches."
+description: "How the Gateway authenticates Conn devices as Nodes, shares settings through profiles, manages T3 server admin sessions and pairings, and creates clones."
 covers:
   - '{apps/gateway/extensions/conn/**,apps/gateway-rust/swamp/conn/gateway-parity/evidence/*.json}'
   - swamp/extensions/behaviors/operations/conn-*/**
@@ -29,8 +29,6 @@ Every caller is authenticated by its active WireGuard Node IP (`403 peer.identit
 | Server list, pairing endpoints, held session, thread record (`POST /environments/{id}/threads`), attention (`POST /environments/{id}/attention`) | The Node that registered the server, or node access to it |
 | `GET /me`, `PUT /me/profile`, `PUT/GET/DELETE /me/push-device`, profiles/settings, Conn Operations, `GET /projects`, `GET /threads` | Node access to at least one Node (results filter to accessible Nodes) |
 | `POST /projects/{id}/instances`, `GET /projects/{id}/branches`, `GET /projects/{id}/instances/check` | Node access to the Node hosting the Project's default Instance |
-| `POST /launches` | Active peer; `expected_node_id`, `expected_profile_id`, and target Node access enforced inside the admission transaction (`withoutMiddleware(RequireNodeAccess::class)`) |
-| `GET /launches`, `GET /launches/{id}`, cancel, retry | Active peer bound to the recorded profile with access to the target Node |
 | `POST /environments` (registration) | Active WireGuard peer (no node access edge required) |
 
 A Node reaches the servers it registered and the server of each Instance it hosts, with no access edge to itself, while it has node access to at least one Node. When it loses its last access edge, it loses its own servers too, and its [held sessions](#held-sessions) on them are withdrawn and revoked like any other. Gateway Nodes and peers with Gateway access reach every server.
@@ -354,12 +352,6 @@ When the Node's agent reports `instance.t3_pairing` in `features`, the reserved 
 
 If a user deletes a clone while `instance.complete` is running, Conn admits `instance.destroy` with `after_operation_id` pointing at the completion Operation so destroy waits cleanly and starts immediately when completion ends.
 
-## Durable launches v1
-
-Durable launches (`POST /api/v1/conn/launches`, `GET /api/v1/conn/launches`, `GET /api/v1/conn/launches/{launch}`, `cancel`, `retry`) coordinate waking or creating a container Instance, preparing its T3 server, and delivering the first user message (with `model_selection` capped at 16,384 bytes) under one durable Gateway record.
-
-Launches pin child Operation versions at admission, never lock the parent synchronously from inside a child's terminal transaction, and recover missed settlements inside `ReconcileSwampOperations`. Conflicting scope edits return `409 conn.launch_scope_changed`; retrying or cancelling after handoff commits returns `409 conn.launch_handoff_committed`.
-
 ## Push notifications
 
 iOS push notifications for Conn threads that need attention sit behind `orbit.conn.push` (`ORBIT_CONN_PUSH`, off by default). While the switch is off, every push route returns `conn.push_disabled` (404) and `SendConnPushJob` sends nothing.
@@ -404,5 +396,4 @@ All Conn endpoints live under `/api/v1/conn` and are summarized below:
 | `GET /projects`, `GET /projects/{project}/branches`, `GET /projects/{project}/instances/check`, `POST /projects/{project}/instances` | Project discovery, branch listing, and clone creation |
 | `GET /instances/{instance}/work`, `POST /instances/{instance}/{complete,destroy}` | Clone workspace inspection, completion, and removal |
 | `GET /operations/{operation}`, `POST /operations/{operation}/cancel` | Conn Operation reads and cancellation |
-| `GET/POST /launches`, `GET /launches/{launch}`, `POST /launches/{launch}/{cancel,retry}` | Durable launch lifecycle |
 | `GET /tasks`, `GET /tasks/{task}` | Tasks panel reads |

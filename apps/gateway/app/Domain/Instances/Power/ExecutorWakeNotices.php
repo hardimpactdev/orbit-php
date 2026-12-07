@@ -7,7 +7,6 @@ namespace App\Domain\Instances\Power;
 use App\Domain\Broadcasting\RecordEventType;
 use App\Infrastructure\Executor\ExecutorWakeLock;
 use App\Jobs\Operations\BroadcastOperationNotice;
-use App\Jobs\Operations\ReconcileSwampOperations;
 use App\Models\Operation;
 use App\Support\ValidatedData;
 use Illuminate\Support\Facades\Bus;
@@ -23,8 +22,8 @@ final readonly class ExecutorWakeNotices
     public function record(Operation $operation, RecordEventType $type, array $notice, string $channel): void
     {
         DB::table(self::Table)->insert(['operation_id' => $operation->id, 'type' => $type->value, 'channel' => $channel,
-            'notice' => json_encode($notice, JSON_THROW_ON_ERROR), 'reconcile_conn' => $channel === 'orbit' && $operation->status->terminal()
-                && is_int($operation->state['conn_launch_owner'] ?? null)]);
+            // The installed schema requires this value. The relay treats each row as an ordinary wake notice.
+            'notice' => json_encode($notice, JSON_THROW_ON_ERROR), 'reconcile_conn' => false]);
     }
 
     public function pending(): bool
@@ -40,9 +39,6 @@ final readonly class ExecutorWakeNotices
                 $notices->where('operation_id', $operationId);
             }
             foreach ($notices->orderBy('id')->limit(50)->get() as $row) {
-                if ($row->reconcile_conn) {
-                    ReconcileSwampOperations::dispatch();
-                }
                 $notice = ValidatedData::object(json_decode((string) $row->notice, true, flags: JSON_THROW_ON_ERROR));
                 Bus::dispatch(new BroadcastOperationNotice(RecordEventType::from((string) $row->type), (int) $row->operation_id, $notice, (string) $row->channel));
                 DB::table(self::Table)->where('id', $row->id)->delete();

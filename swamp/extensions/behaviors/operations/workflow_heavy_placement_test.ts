@@ -16,7 +16,6 @@ const read = async (name: string) =>
     ) as Workflow;
 const native = [
     "project-routine",
-    "project-observe",
     "maintenance-projects",
     "dependency-upgrade",
 ];

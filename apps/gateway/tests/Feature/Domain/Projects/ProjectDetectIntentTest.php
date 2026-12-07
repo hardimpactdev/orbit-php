@@ -11,19 +11,20 @@ use App\Domain\Shared\ResourceOperationException;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Project;
+use App\Models\Task;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 
 uses(LazilyRefreshDatabase::class);
 
 /** A maintained Project and the Gateway Node; `$rust` configures the Rust plan, whose worker this test cannot reach. */
-function detectFixture(bool $rust = false): Project
+function detectFixture(bool $rust = false, string $kind = 'project.detect'): Project
 {
     $gateway = Node::withoutEvents(fn () => Node::query()->create([
         'name' => 'gateway', 'status' => 'active', 'platform' => 'linux', 'wireguard_ip' => '10.44.0.2', 'public_ssh_host' => '10.44.0.2', 'user' => 'orbit',
     ]));
     $gateway->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
     if ($rust) {
-        config(['orbit.rust_families' => 'project', 'orbit.engine.kinds' => ['project.detect'], 'orbit.rust_engine_socket' => '/fixture/worker.sock']);
+        config(['orbit.rust_families' => 'project', 'orbit.engine.kinds' => [$kind], 'orbit.rust_engine_socket' => '/fixture/worker.sock']);
     }
 
     return Project::query()->create(['name' => 'launch', 'slug' => 'launch', 'repository_url' => 'https://github.com/nckrtl/launch.git',
@@ -44,19 +45,33 @@ it('refuses an inspection on a Gateway that cannot run the plan, with or without
     'a Rust plan whose worker does not answer' => [true, false, 'project.executor_unavailable'],
 ]);
 
-it('schedules an inspection deadline with its start, so a run that never ends times out', function (string $kind, bool $deadline): void {
+it('schedules an inspection deadline with its start, so a run that never ends times out', function (string $kind, ?string $deadline): void {
     $project = detectFixture();
     $operation = Operation::query()->create(['kind' => $kind, 'target_type' => 'project', 'target_id' => $project->id, 'node_id' => null,
         'input' => [], 'status' => OperationStatus::Queued, 'sequence' => 1, 'attempts' => 1]);
     $bus = Mockery::mock(MachineBus::class);
     $bus->shouldReceive('publishStart')->once()->with($operation->id);
-    $bus->shouldReceive('scheduleDeadline')->times($deadline ? 1 : 0)
-        ->withArgs(fn (int $id, string $step, int $sends, int $at): bool => [$id, $step, $sends] === [$operation->id, 'detect', 1]
+    $bus->shouldReceive('scheduleDeadline')->times($deadline === null ? 0 : 1)
+        ->withArgs(fn (int $id, string $step, int $sends, int $at): bool => [$id, $step, $sends] === [$operation->id, $deadline, 1]
             && $at === $operation->refresh()->state['engine']['deadline_ms'] + 1000);
     app()->instance(MachineBus::class, $bus);
 
     app(ProjectRustSettlement::class)->bind($operation);
 })->with([
-    'an inspection' => ['project.detect', true],
-    'a routine' => ['project.routine', false],
+    'an inspection' => ['project.detect', 'detect'],
+    'an observation' => ['project.observe', 'observe'],
+    'a routine' => ['project.routine', null],
 ]);
+
+it('refuses scheduled observe admission without a worker, with no task change or Operation', function (bool $rust): void {
+    $project = detectFixture($rust, 'project.observe');
+    $group = Task::topLevel()->create([
+        'project_id' => $project->id, 'title' => 'Watch a pull request', 'brief' => 'Update',
+        'status' => 'todo', 'watched_pr_url' => 'https://github.com/nckrtl/launch/pull/42', 'watched_pr_state' => 'open',
+    ]);
+    $before = $group->refresh()->getAttributes();
+    expect(fn () => app(ProjectMaintenanceIntent::class)->start($project, 'observe'))
+        ->toThrow(fn (ResourceOperationException $exception) => expect([$exception->errorCode, $exception->status])->toBe(['project.executor_unavailable', 409]))
+        ->and(Operation::query()->count())->toBe(0)
+        ->and($group->refresh()->getAttributes())->toBe($before);
+})->with(['unselected family' => [false], 'unreachable worker' => [true]]);

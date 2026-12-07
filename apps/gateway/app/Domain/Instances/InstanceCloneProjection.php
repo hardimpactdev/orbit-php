@@ -137,6 +137,7 @@ final readonly class InstanceCloneProjection implements DirectOperationLateResul
                 $label = match (true) {
                     str_starts_with($name, 'clone-candidate'), str_starts_with($name, 'clone-profile'), $name === 'clone-ready' => 'Check the candidate',
                     str_starts_with($name, 'clone-env') => 'Write the environment',
+                    str_starts_with($name, 'member-') => 'Install the Processes and Schedules',
                     str_starts_with($name, 'clone-') => 'Prepare the source',
                     $name === 'probe-0' => 'Check the preview',
                     default => 'Publish the preview',

@@ -1,0 +1,6 @@
+apps/gateway-rust/src/families/database/user_create.rs database:user:create
+apps/gateway-rust/src/families/database/user_public.rs database:user:create
+apps/gateway/app/Actions/DatabaseConnections/CreateDatabaseUserAction.php database:user:create
+apps/agent/crates/host/src/sql_user*.rs database:user:create
+swamp/proof/database/user-create.cases.yaml database:user:create
+swamp/proof/runner/step_ops/database_user_create.py database:user:create

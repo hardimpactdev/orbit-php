@@ -1,5 +1,6 @@
 order = 930
 cases = [
+  "converge reports the executor's recipients from a passed agent phase, and only public keys",
   "converge reports each container without Chromium's trust store and why, and only those fixed reasons",
   "converge reports all phases, live no-op counts and measured elapsed time; hub changes are not target changes",
   "converge stops reporting success at input and preserves the first failure",

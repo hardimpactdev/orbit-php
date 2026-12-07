@@ -1932,21 +1932,21 @@ async fn reconcile_graph_runs() -> laravel::Result<()> {
          and (kind in ('route.create','route.update','route.destroy',?,?,?)
               or json_extract(state,'$.engine.plan') in ('schedule.first-timer-enable')
               or (kind in ('analytics.update','conn.gateway_sessions_revoke') and json_extract(state,'$.engine.receipt_plan.kind') = kind)
-              or (kind in ('metrics.credentials_reset','project.detect') and json_extract(state,'$.engine.local_plan') = kind))
+              or (kind in ('metrics.credentials_reset','project.detect','project.observe') and json_extract(state,'$.engine.local_plan') = kind))
          and updated_at <= datetime('now','-5 seconds')",
     ).bind(route_caddy::KIND).bind(route_target_set::KIND).bind(analytics_disable::KIND).select_as::<Run>().await?;
     for run in runs {
         if matches!(
             run.kind.as_str(),
-            "metrics.credentials_reset" | "project.detect"
+            "metrics.credentials_reset" | "project.detect" | "project.observe"
         ) {
             // A local plan's start again: a worker restart lost its run, or a run still going ignores it.
             let id = run.id;
             let tick = now_ms().div_euclid(5_000);
-            let plan = if run.kind == "project.detect" {
-                "project-detect"
-            } else {
-                "metrics-reset"
+            let plan = match run.kind.as_str() {
+                "project.detect" => "project-detect",
+                "project.observe" => "project-observe",
+                _ => "metrics-reset",
             };
             publish(
                 subjects::ENGINE_START.into(),

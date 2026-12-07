@@ -121,14 +121,13 @@ class MandatoryRegistryTest(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, 'mandatory_cases'):
                 units.configuration()
 
-    def test_parsed_yaml_opt_in_requires_exact_declared_nonmandatory_paths(self):
+    def test_parsed_yaml_opt_in_requires_exact_declared_yaml_paths(self):
         original, inventory = units.registry.load(ROOT)
         valid = 'swamp/ansible/tasks/instance-fleet.yml'
         fleet = 'swamp/tests/ansible_instance_fleet_test.ts'
         settings = [(fleet, value) for value in
                     (valid, [42], [valid, valid], ['swamp/ansible/tasks/instance-fleet*.yml'],
                      ['swamp/ansible/instance-container.yml'], ['swamp/ansible/fleet-converge-inputs.json'])]
-        settings.append((IMAGE, [HOST]))
         for file, value in settings:
             config = copy.deepcopy(original)
             entry = next(f for f in config['fixture'] if f['file'] == file)
@@ -137,6 +136,47 @@ class MandatoryRegistryTest(unittest.TestCase):
                     patch.object(units.registry, 'load', return_value=(config, inventory)), \
                     self.assertRaisesRegex(ValueError, 'parsed_yaml_inputs'):
                 units.configuration()
+
+    def test_fleet_refresh_inputs_reserve_the_refresh_boundary(self):
+        budget, fixtures, defaults = units.configuration()
+        fleet = 'swamp/tests/ansible_instance_fleet_test.ts'
+        intent = 'swamp/ansible/tasks/instance-fleet.yml'
+        record = 'swamp/tests/fixtures/instance-fleet-refreshed.json'
+        fixture = fixtures[fleet]
+        expected = [name for name in fixture['cases'] if name.startswith('the next refresh repeats no part:')]
+        self.assertEqual(len(expected), 4)
+        expected += ['the saved refreshed fleet boundary matches a real first refresh and start',
+                     'a refresh whose inputs did not change converges nothing, keeps the fleet running and base as it is, and still waits for readiness']
+        converge_inputs = 'swamp/ansible/fleet-converge-inputs.json'
+        refresh_tasks = 'swamp/ansible/tasks/instance-fleet-refresh.yml'
+        self.assertIn(converge_inputs, fixture['phase_inputs'])
+        self.assertIn(refresh_tasks, fixture['phase_inputs'])
+        original_converge_cases = [
+            'a changed input runs only its due parts: a swamp file the base converge reads converges',
+            'a converge with changed tasks retakes base only for the changed Node and Gateway',
+        ]
+        for path, extra in ((intent, []), (record, []), (refresh_tasks, []), (converge_inputs, original_converge_cases)):
+            with self.subTest(path=path):
+                result = units.plan([path], budget, fixtures, defaults)
+                reserved = next(entry for entry in result['mandatory'] if entry['file'] == fleet)
+                self.assertCountEqual(reserved['cases'], expected + extra)
+                self.assertTrue(set(reserved['units']).issubset(names(result)))
+        # A comment-only intent edit remains ignored even when another changed path selects this file.
+        result = units.plan([intent, 'swamp/ansible/tasks/instance-fleet-ready.yml'], budget, fixtures, defaults,
+                            comment_only_yaml={intent})
+        self.assertNotIn(fleet, {entry['file'] for entry in result.get('mandatory', [])})
+
+    def test_ansible_and_output_case_changes_reserve_the_command_output_audit(self):
+        budget, fixtures, defaults = units.configuration()
+        audit = 'swamp/tests/ansible_command_output_test.py'
+        for path in ('swamp/ansible/tasks/instance-fleet-start.yml',
+                     'swamp/ansible/instance_fleet_runtime.py',
+                     'swamp/tests/fixtures/command-output/cases.yaml'):
+            with self.subTest(path=path):
+                result = units.plan([path], budget, fixtures, defaults)
+                reserved = next(entry for entry in result['mandatory'] if entry['file'] == audit)
+                self.assertEqual(reserved['units'], [audit])
+                self.assertIn(audit, names(result))
 
     def test_host_change_and_full_pressure_always_run_the_five_boundary_proofs(self):
         budget, fixtures, defaults = units.configuration()

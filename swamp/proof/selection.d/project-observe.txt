@@ -1,0 +1,10 @@
+apps/gateway/app/Domain/Projects/ProjectMaintenanceIntent.php project:observe
+apps/gateway/app/Domain/Projects/ProjectMaintenanceProvision.php project:observe
+apps/gateway/app/Domain/Projects/ScheduledProjectMaintenance.php project:observe
+apps/gateway/app/Console/Commands/ProjectMaintenanceAdmitPendingCommand.php project:observe
+apps/gateway-rust/src/families/conn_tasks/project/observation.rs project:observe
+apps/gateway-rust/src/families/conn_tasks/project/settlement.rs project:observe
+apps/gateway-rust/src/families/conn_tasks/tasks_maintenance_finish.rs project:observe
+swamp/proof/project/observe.cases.yaml project:observe
+swamp/proof/runner/step_ops/project_observe.py project:observe
+tools/swamp-proof-guest/project-observe.php project:observe

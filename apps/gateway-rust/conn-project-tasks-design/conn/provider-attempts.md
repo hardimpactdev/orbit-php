@@ -18,6 +18,6 @@ Set `ORBIT_RUST_CONN_OPERATIONS_SOCKET` on an isolated Gateway to opt these thre
 
 The extension passes success and partial revocation receipts through the ordinary locked Conn projectors. For issued credentials and held sessions it decrypts the owner-bound receipt and verifies the Operation, pairing, environment, caller, origin and link before writing to the original encrypted pairing row. Retirement removes the snapshot and effect receipts after the projection commits. A retry after projection continues retirement.
 
-In the parent-owned `src/families/conn_tasks/mod.rs`, compile `mod conn` in the serving binary and call `conn::register(routing)` on the trusted Unix listener. The registration includes the existing private launch settlement route. Public Conn mutation routing remains gated on separate parity through the ordinary public address.
+In the parent-owned `src/families/conn_tasks/mod.rs`, compile `mod conn` in the serving binary and call `conn::register(routing)` on the trusted Unix listener. Public Conn mutation routing remains gated on separate parity through the ordinary public address.
 
 The paired contract workflow runs the stock PHP feature fixtures and Rust provider and attempt contracts. The candidate Gateway settlement workflow drives the three admitted Operations through a real Unix listener, an isolated SQLite store and a loopback provider, and checks retirement and provider call counts. Both use disposable fixtures.

@@ -40,7 +40,8 @@ pub use container::{
 };
 pub use image::image_ensure;
 pub use process::{
-    container_oneshot, container_owned_read, container_process_create, container_rename, container_sweep,
+    container_oneshot, container_owned_read, container_process_create, container_process_remove, container_process_replace,
+    container_rename, container_sweep,
 };
 pub use promtool::promtool_validate;
 pub use pull::image_pull;

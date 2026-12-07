@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    activity_http::{self, Answer, error, gateway_db},
+    activity_http::{Answer, error, gateway_db},
     engine, firewall,
     firewall_ingress::PhpIngress,
 };
@@ -167,40 +167,6 @@ pub(super) fn published_port(spec: &str) -> Option<u16> {
     port(binding.rsplit(':').next()?)
 }
 
-pub(super) async fn authorize(peer: SocketAddr) -> laravel::Result<Option<Answer>> {
-    match activity_http::active_peer(peer).await? {
-        Ok(caller) => activity_http::gateway_access(&caller).await,
-        Err(answer) => Ok(Some(answer)),
-    }
-}
-
-pub(super) fn parse<T: for<'de> Deserialize<'de>>(raw: &[u8]) -> Result<T, Answer> {
-    let raw = if raw.iter().all(u8::is_ascii_whitespace) {
-        b"{}"
-    } else {
-        raw
-    };
-    if raw.iter().copied().find(|c| !c.is_ascii_whitespace()) != Some(b'{') {
-        return Err(invalid(
-            "body",
-            "The request body must be a valid JSON object.",
-        ));
-    }
-    serde_json::from_slice(raw).map_err(|failure| {
-        let description = failure.to_string();
-        let message = if description.starts_with("duplicate field") {
-            "The request body contains duplicate top-level keys."
-        } else if description.starts_with("unknown field") {
-            "The request body contains unsupported top-level keys."
-        } else if failure.is_data() {
-            "The request body contains missing or invalid fields."
-        } else {
-            "The request body must be a valid JSON object."
-        };
-        invalid("body", message)
-    })
-}
-
 pub(super) fn reject(status: StatusCode, code: &'static str, message: &str) -> Answer {
     error(status, code, message, json!({}))
 }
@@ -220,38 +186,6 @@ pub(super) fn invalid_fields(details: Value) -> Answer {
 
 pub(super) fn missing() -> Answer {
     reject(StatusCode::NOT_FOUND, "http.404", "Resource not found.")
-}
-
-pub(super) fn outside_scope() -> Answer {
-    reject(
-        StatusCode::CONFLICT,
-        "database.candidate_scope_unavailable",
-        "This request is outside the database candidate scope.",
-    )
-}
-
-pub(super) async fn blocked(node: i64, actions: &[&str], contract: &str) -> Answer {
-    let report = tokio::time::timeout(Duration::from_secs(2), engine::node_report(node))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|row| serde_json::from_value::<NodeCapabilities>(row).ok());
-    let missing_actions: Vec<_> = actions
-        .iter()
-        .copied()
-        .filter(|action| {
-            !report.as_ref().is_some_and(|report| {
-                report.actions.iter().any(|entry| entry == action)
-                    && report.node_targets.iter().any(|entry| entry == action)
-            })
-        })
-        .collect();
-    error(
-        StatusCode::CONFLICT,
-        "database.executor_unavailable",
-        "The Node does not have a supported database execution contract.",
-        json!({"required_contract": contract, "unconfirmed_actions": missing_actions}),
-    )
 }
 
 pub(super) fn key<'a>(

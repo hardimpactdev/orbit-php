@@ -29,15 +29,10 @@ pub(super) fn register(routing: &mut laravel::routing::Routing) {
     });
 }
 
-pub(crate) const LOCAL_PLANS: &[&str] = &[
-    "project.detect",
-    "project.observe",
-    "project.pr_merge",
-    "project.routine",
-];
+pub(crate) const LOCAL_PLANS: &[&str] = &["project.detect", "project.pr_merge", "project.routine"];
 
 pub(super) const ENGINE_HANDLER: super::super::EngineHandler = super::super::EngineHandler {
-    supports: |kind| LOCAL_PLANS.contains(&kind),
+    supports: |kind| kind == "project.observe" || LOCAL_PLANS.contains(&kind),
     advance: |id, deadline| Box::pin(settlement::advance(id, deadline)),
     // These plans have no machine steps.
     on_receipt: |_, _| Box::pin(async { Ok(()) }),

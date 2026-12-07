@@ -53,7 +53,7 @@ final readonly class ScheduleInstanceOperation implements DirectOperationProject
     }
 
     /** @return array{instance_id:int,node_id:int,members:list<array{id:string,input:array<string,mixed>}>} */
-    public function capture(Instance $instance): array
+    public function capture(Instance $instance, bool $clone = false): array
     {
         if ($instance->placedOnAppProd()) {
             $instance = app(InstantiateProjectRuntimeDefinitionsAction::class)->captureForClone($instance);
@@ -66,7 +66,7 @@ final readonly class ScheduleInstanceOperation implements DirectOperationProject
         }
         $members = [];
         foreach ($records as $record) {
-            $input = $this->admission->inputFor($record, 'create');
+            $input = $this->admission->inputFor($record, 'create', clone: $clone);
             if ($input['node_id'] !== $instance->node_id) {
                 throw new ResourceOperationException('operation.execution_forbidden', 'The Schedule is placed on another Node.', 422);
             }

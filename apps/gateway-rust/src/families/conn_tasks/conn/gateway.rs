@@ -24,10 +24,6 @@ pub(in crate::families::conn_tasks) fn register(routing: &mut Routing) {
         router.post("/v1/private/conn/session-hold/link", hold_link);
         router.post("/v1/private/conn/session-hold/redeem", hold_redeem);
         router.post("/v1/private/conn/pairing-revoke", pairing_revoke);
-        router.post(
-            "/v1/private/conn/launch-settlement",
-            super::launch::settlement,
-        );
     });
 }
 

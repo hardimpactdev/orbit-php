@@ -240,9 +240,9 @@ Dependency maintenance is opt-in per Project and off by default. Enable it with 
 
 The Gateway's own [Rust plan](/reference/gateway-engine#projectdetect) inspects the default branch's lockfiles via the GitHub App. It skips unchanged blob SHAs and caches registry lookups daily. An hourly schedule runs these inspections, selects weekly routine update tasks, and observes open maintenance PRs to refresh the [dependency findings index](/reference/instance-dependency-contracts). You can also trigger runs directly with [`project:maintenance:inspect`](/cli/project/maintenance-inspect) or the `project-maintenance-inspect` and `project-maintenance-routine` MCP tools.
 
-Observation reads the current findings publication before reconciling its pull request state. The refresh writes a new revision when the evidence changes and the publication is still current. A superseded publication keeps the newer findings in place.
+An hourly observation reads the exact pull request URLs of the admitted repository. It accepts up to 128 distinct URLs. A foreign URL gives `422 project.pr_identity_mismatch`. A larger watch list gives `422 project.maintenance_too_large`. A Gateway that cannot run the plan gives `409 project.executor_unavailable` before recording an Operation, changing a group or requesting a GitHub App token. The tick logs a refused observation and continues with the other Projects.
 
-With `project.observe` and `tasks.maintenance_finish` enabled for the development worker, an ended watched pull request can complete a settling maintenance group and its finish Operation in the same transaction. The group must be workspace-free, with a matching published pull request and a passing linked check. [Project worker settings](/reference/gateway-environment#rust-development-sockets)
+Observe writes a PR number and state only while the Project settings, watched URL, watched state and group maintenance still match. A merged or closed PR can finish a workspace-free maintenance group with a matching publication, a passing linked check and completed subtasks. A newer findings publication stays current. Observe writes changed findings to the Gateway tables only while the revision it read still matches. [Rust observation plan](/reference/gateway-engine#projectobserve)
 
 Each weekly routine admits at most one maintenance task per Project. Orbit uses the Monday UTC date to identify the weekly slot. A completed group carrying that schedule key fulfills the slot, including groups with an older brief format. Manual routine requests require an idempotency key. Scheduled maintenance tasks write structured briefs matching the [Todo brief contract](/reference/tasks#todo-brief-contract), and the maintenance projection checks that contract when computing whether a `backlog` task is `ready`. If a maintenance task cannot leave `backlog`, Orbit records an assistance request explaining why; fix the task and rerun `project-maintenance-routine` in the same week to resume it.
 
@@ -256,11 +256,12 @@ The `project:maintenance:admit-pending` sweep starts the provision. It runs ever
 - `maintenance.admission_pending` is true;
 - no assistance request is open;
 - no execution hold is active;
-- no `capacity_wait_reason` is set.
+- no workspace is bound;
+- no capacity wait is set, or Observe requested an hourly retry.
 
-The sweep starts `tasks.provision` under the key `maintenance:<group>:provision`, as caller `project-maintenance`.
+Observe lists eligible groups in `resume_group_ids` and gives each a one-shot request. The sweep rechecks eligibility and consumes the request with the provision outcome. It starts `tasks.provision` under the key `maintenance:<group>:provision`, as caller `project-maintenance`.
 
-- **Started:** the group records the provision's `operation_id`. Its `admission_pending` turns false.
+- **Started:** the group records the provision's `operation_id`. It clears `admission_pending` and the capacity wait.
 - **No capacity:** `tasks.capacity_unavailable` or `tasks.node_full` keeps the group pending, with its reason. The sweep then skips it, and the hourly observe retries it.
 - **Other refusal:** the group asks for assistance.
 

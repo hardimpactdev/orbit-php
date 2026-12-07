@@ -303,8 +303,7 @@ final readonly class DevelopmentInstanceCreateProjection implements DirectOperat
         $ended = $operation->status->terminal();
         $operation = $this->direct->project($operation, $data, $result);
         // A reserved clone's completion follows its finalize, which gives it the name its database and Route take.
-        if ($handover && ! $ended && ! isset($operation->input['conn_launch_operation_id']) && ($operation->input['completion_deferred'] ?? false) !== true) {
-            // A Conn launch admits its own completion under the parent cancel fence.
+        if ($handover && ! $ended && ($operation->input['completion_deferred'] ?? false) !== true) {
             // The ordinary create ends and hands its hold to completion here.
             // The create row is terminal and has let go of the Instance lock; the completion takes it in this same transaction, so
             // nothing takes the Instance in between. Its vault copy and its Swamp start run after the commit.
