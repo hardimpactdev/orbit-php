@@ -38,7 +38,7 @@ final readonly class NativeNodeRoleAddInput
      * @param  list<array<string,mixed>>  $before
      * @return array{intent:array<string,mixed>,execution_secrets:array<string,mixed>,participant_node_ids:list<int>}
      */
-    public function capture(Node $node, NodeRole $assignment, array $snapshot, array $before, Operation $operation, bool $converge = false): array
+    public function capture(Node $node, NodeRole $assignment, array $snapshot, array $before, Operation $operation, bool $converge = false, bool $includePublications = true): array
     {
         if ($assignment->node_id !== $node->id || ! $assignment->exists) {
             throw new ResourceOperationException('operation.execution_forbidden', 'Role resources require their admitted assignment.', 422);
@@ -50,31 +50,35 @@ final readonly class NativeNodeRoleAddInput
         $leafIdentity = static fn (array $leaf): array => ['node_id' => ValidatedData::integer($leaf['node_id']), 'scope' => ValidatedData::string($leaf['scope'])];
         $prospective = ['leaves' => array_map($leafIdentity, RouteExecutionProof::objects($certificates['leaves'])),
             'withdrawals' => array_map($leafIdentity, RouteExecutionProof::objects($certificates['withdrawals']))];
-        $publications = app(RouteRenderContext::class)->renderRoleCertificates($prospective,
-            fn (): array => app(NativeNodeRoleRemovalInput::class)->publications($node, $role));
-        $previous = array_column($before, null, 'node_id');
-        $publications = array_map(static fn (array $publication): array => [
-            'node_id' => $publication['node_id'], 'connection' => $publication['connection'], 'host_keys' => $publication['host_keys'],
-            'before' => ['php' => $previous[ValidatedData::integer($publication['node_id'])]['php'] ?? null, 'dns' => $previous[ValidatedData::integer($publication['node_id'])]['dns'] ?? null],
-            'after' => ['caddy' => $publication['caddy'], 'php' => $publication['php'], 'dns' => $publication['dns']],
-        ], $publications);
+        $publications = [];
+        if ($includePublications) {
+            $publications = app(RouteRenderContext::class)->renderRoleCertificates($prospective,
+                fn (): array => app(NativeNodeRoleRemovalInput::class)->publications($node, $role));
+            $previous = array_column($before, null, 'node_id');
+            $publications = array_map(static fn (array $publication): array => [
+                'node_id' => $publication['node_id'], 'connection' => $publication['connection'], 'host_keys' => $publication['host_keys'],
+                'before' => ['php' => $previous[ValidatedData::integer($publication['node_id'])]['php'] ?? null, 'dns' => $previous[ValidatedData::integer($publication['node_id'])]['dns'] ?? null],
+                'after' => ['caddy' => $publication['caddy'], 'php' => $publication['php'], 'dns' => $publication['dns']],
+            ], $publications);
+        }
 
         $runtime = app(NativeNodeRoleRuntimeInput::class)->capture($node, $assignment, $snapshot, $operation, $converge);
-        $desired = clone $node;
-        $desired->setRelation('roles', $node->roles->map(static fn (NodeRole $member): NodeRole => $member->id === $assignment->id
-            ? (clone $member)->forceFill(['status' => LifecycleStatus::Active]) : $member));
+        $wantedArtifacts = array_values(array_filter([
+            $caddy ? 'caddy-package' : null,
+            $php !== [] ? 'php-runtime' : null,
+            $role === RoleName::AppDev ? 'tmpfiles' : null,
+        ]));
         $artifactDigests = [];
-        foreach (app(DesiredNodeFootprint::class)->expected($desired)->artifacts as $name => $digest) {
-            if (($name === 'caddy-package' && $caddy)
-                || ($name === 'php-runtime' && $php !== [])
-                || ($name === 'tmpfiles' && $role === RoleName::AppDev)) {
-                $artifactDigests[$name] = $digest;
-            }
+        if ($wantedArtifacts !== []) {
+            $desired = clone $node;
+            $desired->setRelation('roles', $node->roles->map(static fn (NodeRole $member): NodeRole => $member->id === $assignment->id
+                ? (clone $member)->forceFill(['status' => LifecycleStatus::Active]) : $member));
+            $artifactDigests = app(DesiredNodeFootprint::class)->expected($desired, $wantedArtifacts)->artifacts;
         }
         $publicationByNode = array_column($publications, null, 'node_id');
         $exporters = [];
         $prometheus = null;
-        if ($snapshot['metrics_fleet'] !== null) {
+        if ($includePublications && $snapshot['metrics_fleet'] !== null) {
             $fleet = ValidatedData::object($snapshot['metrics_fleet']);
             $metrics = Node::query()->findOrFail(ValidatedData::integer($fleet['metrics_node_id']));
             $metricsSsh = app(SwampSshExecutionInput::class)->forNode($metrics);

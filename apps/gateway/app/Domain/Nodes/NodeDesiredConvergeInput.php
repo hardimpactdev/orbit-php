@@ -8,6 +8,7 @@ use App\Data\Fleet\DesiredCliReleaseData;
 use App\Domain\Fleet\CliConvergePlan;
 use App\Domain\GatewayReleases\GatewayReleaseHost;
 use App\Domain\Instances\InstanceHostIntent;
+use App\Domain\Tools\ActiveToolPolicy;
 use App\Domain\Tools\ToolConvergeIntent;
 use App\Infrastructure\AgentCommands\AgentDelivery;
 use App\Infrastructure\MachineSoftware\MachineRecipe;
@@ -20,6 +21,7 @@ use App\Models\Node;
 use App\Models\Operation;
 use App\Support\ValidatedData;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 /** Immutable, recorded desired state. No live reads and no Instance publication payloads. */
 final readonly class NodeDesiredConvergeInput
@@ -30,7 +32,7 @@ final readonly class NodeDesiredConvergeInput
     /** @param list<string> $roles
      * @return array{intent:array<string,mixed>,execution_secrets:array<string,mixed>}
      */
-    public function capture(Node $node, array $roles, bool $all, Operation $operation, ?Node $hub, bool $release = false, ?DesiredCliReleaseData $cli = null): array
+    public function capture(Node $node, array $roles, bool $all, Operation $operation, ?Node $hub, bool $release = false, ?DesiredCliReleaseData $cli = null, ActiveToolPolicy|Throwable|null $toolPolicy = null): array
     {
         // The agent's configuration refuses an unsupported Node before any execution copy.
         $agent = $this->agent($node);
@@ -41,8 +43,8 @@ final readonly class NodeDesiredConvergeInput
         $plans = [];
         $playbook = null;
         foreach ($node->roles()->whereIn('role', $roles)->orderBy('id')->get() as $assignment) {
-            $snapshot = app(NodeRoleDirectInput::class)->capture($node, $assignment, false, includeCli: ! $release, cli: $cli);
-            $plan = app(NativeNodeRoleAddInput::class)->capture($node, $assignment, $snapshot, [], $operation, true);
+            $snapshot = app(NodeRoleDirectInput::class)->captureForConverge($node, $assignment);
+            $plan = app(NativeNodeRoleAddInput::class)->capture($node, $assignment, $snapshot, [], $operation, true, includePublications: false);
             $rolePlan = $plan['intent'];
             $runtime = ValidatedData::object($rolePlan['runtime']);
             $gatewayDns = $runtime['gateway_dns'];
@@ -60,7 +62,7 @@ final readonly class NodeDesiredConvergeInput
             $copies = [...$copies, ...$plan['execution_secrets']];
         }
 
-        return ['intent' => $this->intent($node, $agent, $roles, $all, $hub, $plans, $playbook, $release, $cli, $operation->id), 'execution_secrets' => $copies];
+        return ['intent' => $this->intent($node, $agent, $roles, $all, $hub, $plans, $playbook, $release, $cli, $operation->id, $toolPolicy), 'execution_secrets' => $copies];
     }
 
     /**
@@ -157,11 +159,11 @@ final readonly class NodeDesiredConvergeInput
      * @param  list<array<string,mixed>>  $plans
      * @return array<string,mixed>
      */
-    private function intent(Node $node, array $agent, array $roles, bool $all, ?Node $hub, array $plans, ?string $playbook, bool $release = false, ?DesiredCliReleaseData $cli = null, ?int $owner = null): array
+    private function intent(Node $node, array $agent, array $roles, bool $all, ?Node $hub, array $plans, ?string $playbook, bool $release = false, ?DesiredCliReleaseData $cli = null, ?int $owner = null, ActiveToolPolicy|Throwable|null $toolPolicy = null): array
     {
         $delivery = app(AgentDelivery::class);
         $recipe = new RecipeLoader()->source();
-        $tools = $all ? app(ToolConvergeIntent::class)->capture($node, $owner) : [];
+        $tools = $all ? app(ToolConvergeIntent::class)->capture($node, $owner, activePolicy: $toolPolicy) : [];
         $network = null;
         if (($all || in_array('vpn', $roles, true) || in_array('router', $roles, true)) && $hub !== null && $node->wireguard_ip !== null) {
             $network = app(NodeNetworkConvergeInput::class)->converge($node);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Tools;
 
 use App\Domain\Shared\ResourceOperationException;
+use App\Infrastructure\MachineSoftware\ConnServerRelease;
 use App\Infrastructure\MachineSoftware\ConnServerReleases;
 use App\Infrastructure\Tools\ReleaseToolManager;
 use App\Models\Tool;
@@ -13,7 +14,7 @@ final readonly class ToolDefinitionResolver
 {
     public function __construct(private ToolPolicy $policy, private VersionConstraint $constraints, private ConnServerReleases $conn) {}
 
-    public function resolve(string $verb, ToolManager $manager, string $package, ?Tool $tool, ?string $version, ?string $constraint, ?string $repository, ?ActiveToolPolicy $active = null): ToolDefinition
+    public function resolve(string $verb, ToolManager $manager, string $package, ?Tool $tool, ?string $version, ?string $constraint, ?string $repository, ?ActiveToolPolicy $active = null, ?ConnServerRelease $knownConnPin = null): ToolDefinition
     {
         if ($verb === 'remove') {
             return new ToolDefinition($tool?->desired_version, $tool?->version_constraint, $tool?->aptRepository?->name);
@@ -30,14 +31,14 @@ final readonly class ToolDefinitionResolver
                 throw new ResourceOperationException('tool.constraint_conflict', 'The Tool already has a different constraint.', 409);
             }
             $pin = $version ?? $tool->desired_version ?? match ($manager->name()) {
-                ToolManagerName::ConnServer => $this->conn->find(null)?->version,
+                ToolManagerName::ConnServer => ($knownConnPin ?? $this->conn->find(null))?->version,
                 ToolManagerName::Release => $manager instanceof ReleaseToolManager ? $manager->pin($package)?->version : null,
                 default => null,
             };
             $definition = new ToolDefinition($pin, $constraint ?? $tool?->version_constraint, $repository ?? $tool?->aptRepository?->name);
         }
         self::assertRepositoryIdentity($tool, $definition);
-        $this->validate($manager, $definition);
+        $this->validate($manager, $definition, $knownConnPin);
         if ($manager instanceof ReleaseToolManager && ($definition->version === null || $manager->pin($package)?->version !== $definition->version)) {
             throw new ResourceOperationException('tool.release_pin_unavailable', 'A release Tool installs only the version the recipe pins.', 409);
         }
@@ -79,7 +80,7 @@ final readonly class ToolDefinitionResolver
         return $packages;
     }
 
-    public function validate(ToolManager $manager, ToolDefinition $definition): void
+    public function validate(ToolManager $manager, ToolDefinition $definition, ?ConnServerRelease $knownConnPin = null): void
     {
         if (! $this->constraints->isValid($definition->constraint)) {
             throw new ResourceOperationException('tool.constraint_invalid', 'The Tool constraint is invalid.', 422);
@@ -105,7 +106,7 @@ final readonly class ToolDefinitionResolver
                 }
             }
         }
-        if ($manager->name() === ToolManagerName::ConnServer && ($version === null || $this->conn->find($version) === null)) {
+        if ($manager->name() === ToolManagerName::ConnServer && ($version === null || ($knownConnPin?->version !== $version && $this->conn->find($version) === null))) {
             throw new ResourceOperationException('conn_server.pin_unavailable', 'The requested Conn Server host release is not in the release catalog.', 409);
         }
         if ($definition->repository !== null && ($manager->name() !== ToolManagerName::Apt || preg_match('/\A[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z/D', $definition->repository) !== 1)) {

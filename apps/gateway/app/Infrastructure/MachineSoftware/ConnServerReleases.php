@@ -8,7 +8,8 @@ use InvalidArgumentException;
 use Symfony\Component\Yaml\Exception\ParseException;
 use Symfony\Component\Yaml\Yaml;
 
-final class ConnServerReleases
+/** Not final: a test decorates its reads to prove the fleet pass never runs them under the SQLite writer. */
+class ConnServerReleases
 {
     public function find(?string $version): ?ConnServerRelease
     {

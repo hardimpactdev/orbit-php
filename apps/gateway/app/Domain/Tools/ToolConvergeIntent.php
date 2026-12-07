@@ -15,6 +15,7 @@ use App\Support\ValidatedData;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Throwable;
 
 final readonly class ToolConvergeIntent
 {
@@ -50,9 +51,9 @@ final readonly class ToolConvergeIntent
      * @param  list<int>  $without  Tools that did not exist yet when the Operation the upgrade admits again was first admitted
      * @return list<array<string, mixed>>
      */
-    public function capture(Node $node, ?int $owner = null, ?array $ids = null, array $beside = [], array $without = []): array
+    public function capture(Node $node, ?int $owner = null, ?array $ids = null, array $beside = [], array $without = [], ActiveToolPolicy|Throwable|null $activePolicy = null): array
     {
-        $active = $this->policy->active();
+        $active = $activePolicy instanceof Throwable ? throw $activePolicy : ($activePolicy ?? $this->policy->active());
         $packages = [];
         $protectedPackages = [];
         $tools = Tool::query()->where('node_id', $node->id)->whereKeyNot($without)->with(['manager', 'aptRepository'])->orderBy('id')->get();
