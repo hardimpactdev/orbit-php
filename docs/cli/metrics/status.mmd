@@ -1,5 +1,5 @@
 sequenceDiagram
-  %% Target design: Nick 2026-11-06, agent strip (c): the status reads Prometheus on the Metrics role for which scrape targets are up. No agent. Decided by the orchestrator, for Nick's review: one `up` query shows Prometheus and Grafana healthy and each exporter active or inactive; the old `drift` actual is gone, because the Node configuration check ran in the agent.
+  %% Target design: Nick 2026-11-06, agent strip (c): the status reads Prometheus on the Metrics role for which scrape targets are up. No agent. Grafana health is read from Grafana's own `/api/health` endpoint rather than copied from the Prometheus query.
   %% status: draft
   %% command: metrics:status
   %% kind: metrics.status
@@ -9,7 +9,7 @@ sequenceDiagram
   %% lane M icon=server pill=target tone=amber
   participant CLI as CLI / MCP<br/>orbit · MCP tools
   participant GW as Gateway<br/>Laravel API
-  participant M as Metrics Node<br/>Prometheus
+  participant M as Metrics Node<br/>Grafana
   CLI->>GW: metrics:status
   %%> Command:
   %%> - `orbit metrics:status`
@@ -20,6 +20,10 @@ sequenceDiagram
   %%> What it does:
   %%> - reads the Metrics assignment, which Nodes have an exporter, and the stored degradation of each
   %%> - without a Metrics role, the answer is `enabled: false` and nothing else is read
+  GW->>M: Check Grafana health<br/>GET /api/health
+  %%> How:
+  %%> - unauthenticated `GET /api/health` on the Metrics Node's WireGuard address (port 3000), with a short timeout
+  %%> - `healthy` on HTTP 200 with `database: "ok"`, `unhealthy` on any other response, and `unknown` when Grafana cannot be reached
   GW->>M: Ask which targets are up<br/>one query through Grafana
   %%> How:
   %%> - one instant query, `up` for the jobs `orbit-node-exporter` and `orbit-cadvisor`
@@ -29,19 +33,19 @@ sequenceDiagram
     M-->>GW: up per target
     %%> Returns:
     %%> - one series per scrape target: the address and port, and 1 or 0
-    %%> Both:
-    %%> - Prometheus and Grafana are `healthy`: Grafana answered and relayed Prometheus's answer
+    %%> Result:
+    %%> - Prometheus is `healthy`
     %%> - an exporter is `active` when its Node's node-exporter and cAdvisor targets are both 1, and `inactive` when a target is 0 or missing
     %%> - an exporter with a stored degradation, for example a Node the last convergence skipped, is `unknown`, whatever the query says
   else it fails or times out
     M--xGW: no answer
     %%> When:
     %%> - up to 5 s per call, a wrong credential, or either service down
-    %%> Both:
-    %%> - Prometheus and Grafana are `unhealthy`, and every exporter is `unknown`
+    %%> Result:
+    %%> - Prometheus is `unhealthy`, and every exporter is `unknown`
   end
   GW-->>CLI: 200 status
   %%> Result:
   %%> - whether Metrics is enabled, the Grafana URL, the assignment, the health of both services, and one row per exporter with its desired and actual state
   %%> - a selected exporter that is not `active` makes `reconcile_status` degraded
-  %%> - a failed read is part of the answer, not an error
+  %%> - a failed health check or query is part of the answer, not an error

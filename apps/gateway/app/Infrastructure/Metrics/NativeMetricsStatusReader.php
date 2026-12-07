@@ -42,6 +42,7 @@ final readonly class NativeMetricsStatusReader implements MetricsStatusReader
         $items = [];
         $reconcileErrorCode = null;
         $exporterErrorCode = null;
+        $grafana = $this->prometheus->health();
         $up = $this->targetsUp();
         foreach ($this->projection->for($metrics) as $item) {
             $node = $item->node;
@@ -82,7 +83,7 @@ final readonly class NativeMetricsStatusReader implements MetricsStatusReader
             $url,
             MetricsAssignmentData::fromModel($assignment),
             $up === null ? 'unhealthy' : 'healthy',
-            $up === null ? 'unhealthy' : 'healthy',
+            $grafana,
             $items,
             $reconcileErrorCode,
             $reconcileErrorCode === null ? 'healthy' : 'degraded',
