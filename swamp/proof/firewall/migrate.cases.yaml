@@ -9,9 +9,10 @@ spread: [app-dev, app-prod, gateway]
 parallel: 4
 
 uncovered:
-  "code:firewall.migration_not_allowed": "Every nested proof Node lives on the phase 1 migration network (10.45.0.0/24). Refusing an out-of-list WireGuard address before any executor contact or record is proven by Rust unit tests (firewall_migrate_tests::migration_list_admits_only_the_nested_fleet_network and public_firewall_audit)."
+  "code:firewall.platform_unsupported": "Need a non-Linux recorded-target fixture to check the platform refusal before the migration-list check and executor read."
+  "code:firewall.executor_unavailable:no_report": "A fixture Node created by node_fixture lives at 10.254.0.<id>, so it fails the migration-list check before the executor report is read; proving reason no_report on an on-list Node needs a wait past the capability bucket's five-minute expiry after stopping a live Node's executor."
   "code:firewall.migration_fact_missing": "The nested fleet's agents report their ufw fact during base preparation. Proving 409 firewall.migration_fact_missing needs a Node on 10.45.0.0/24 whose agent has no stored ufw fact, which the runner's node_fixture does not create."
-  "code:firewall.migration_would_drop": "During the shadow soak on the nested fleet every active flow is covered by the adopted proof-network rule and catalog. Triggering a nonzero would-drop counter requires injecting unpermitted packets during the shadow window."
+  "code:firewall.migration_would_drop": "Need a non-waiting api act step paired with a probe during the shadow soak window to send an unpermitted packet while the shadow table is live and trigger a nonzero would-drop counter."
   "code:firewall.migration_ssh_unreachable": "The nested fleet's WireGuard SSH path stays reachable during enforce; blocking port 22 over WireGuard between the enforce apply and confirm steps needs a mid-run network fault step the runner does not have."
 
 batches:
@@ -88,6 +89,31 @@ cases:
             - {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
             - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
             - {event: activity.updated, where: [{path: data.data.command, equals: "firewall:migrate"}, {path: data.data.target_node_id, equals: "${app-dev.id}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: node-not-on-migration-list-refused
+    batch: fresh-fleet
+    covers: []
+    summary: A Linux Node outside the phase 1 migration network is refused with 409 firewall.migration_not_allowed over HTTP and MCP before any executor read or Operation.
+    setup:
+      - node_fixture: {kind: managed, as: bare, consumer: gateway}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${bare.id}/firewall/migrate"
+          body: {soak_seconds: 5}
+          expect: {status: 409, code: firewall.migration_not_allowed, request: none}
+      - mcp:
+          tool: firewall-migrate
+          arguments: {node: "${bare.id}", soak_seconds: 5}
+          is_error: true
+          expect:
+            code: firewall.migration_not_allowed
+            request: none
+            json:
+              - {path: status, equals: 409}
+              - {path: error.code, equals: firewall.migration_not_allowed}
+    expect:
+      - unchanged: {since: act, what: [operations]}
 
   - id: unsupported-interface-deny-refused
     batch: fresh-fleet
