@@ -85,6 +85,21 @@ try {
     $catalog = $driver === 'pgsql' ? 'postgres' : 'mysql';
     $database = in_array($mode, ['arm-login-fault', 'arm-login-delay', 'check-login-fault', 'clear-rotation-fault', 'check-login-delay'], true) ? $record->database : $catalog;
     $pdo = connectTo($server, $database, $admin, (string) $server->root_password);
+    $accountHost = $input['account_host'] ?? '%';
+    if (!in_array($accountHost, ['%', 'localhost'], true)) {
+        failFixture('invalid disposable MySQL account host');
+    }
+    $account = $pdo->quote($username).'@'.$pdo->quote($accountHost);
+    if (in_array($mode, ['arm-mysql-login-fault', 'clear-mysql-login-fault'], true)) {
+        if ($driver !== 'mysql' || $username !== 'proof_mysql_rollback') {
+            failFixture('MySQL login fault requires the dedicated proof account');
+        }
+        // Labelled fault: the SQL executor does not present a client certificate.
+        $requirement = $mode === 'arm-mysql-login-fault' ? 'X509' : 'NONE';
+        $pdo->exec("ALTER USER {$account} REQUIRE {$requirement}");
+        echo '{"ok":true}';
+        exit;
+    }
     if (in_array($mode, ['arm-login-fault', 'arm-login-delay'], true)) {
         $role = $pdo->quote($username);
         $action = $mode === 'arm-login-delay'
@@ -127,9 +142,17 @@ try {
     }
 
     if ($mode === 'plant-foreign') {
-        plantLogin($pdo, $username, $input['password']);
-        $pdo->exec("COMMENT ON ROLE {$username} IS 'labelled foreign test role'");
-        $pdo->exec("GRANT CONNECT ON DATABASE ".$record->database." TO ".$username);
+        if ($driver === 'pgsql') {
+            plantLogin($pdo, $username, $input['password']);
+            $pdo->exec("COMMENT ON ROLE {$username} IS 'labelled foreign test role'");
+            $pdo->exec("GRANT CONNECT ON DATABASE ".$record->database." TO ".$username);
+        } else {
+            $pdo->exec('SET SESSION sql_log_off = 1; SET SESSION long_query_time = 31536000');
+            $pdo->exec("CREATE USER {$account} IDENTIFIED BY ".$pdo->quote($input['password'])
+                ." ATTRIBUTE '{\"proof\":\"labelled foreign account\"}'");
+            $database = str_replace('_', '\\_', $record->database);
+            $pdo->exec("GRANT SELECT ON `{$database}`.* TO {$account}");
+        }
         echo '{"ok":true}';
         exit;
     }
@@ -154,14 +177,30 @@ try {
         }
     }
     if ($mode === 'verify-foreign') {
-        $tag = $pdo->prepare("SELECT shobj_description(oid, 'pg_authid') FROM pg_roles WHERE rolname = ?");
-        $tag->execute([$username]);
-        $answer['foreign'] = $tag->fetchColumn() === 'labelled foreign test role'
-            && login($server, $record, $username, $input['password']);
+        if ($driver === 'pgsql') {
+            $tag = $pdo->prepare("SELECT shobj_description(oid, 'pg_authid') FROM pg_roles WHERE rolname = ?");
+            $tag->execute([$username]);
+            $answer['foreign'] = $tag->fetchColumn() === 'labelled foreign test role'
+                && login($server, $record, $username, $input['password']);
+        } else {
+            $tag = $pdo->prepare("SELECT JSON_UNQUOTE(JSON_EXTRACT(ATTRIBUTE, '$.proof'))
+                FROM information_schema.USER_ATTRIBUTES WHERE USER = ? AND HOST = ?");
+            $tag->execute([$username, $accountHost]);
+            $grants = $pdo->query("SHOW GRANTS FOR {$account}")->fetchAll(PDO::FETCH_COLUMN);
+            $answer['foreign'] = $tag->fetchColumn() === 'labelled foreign account'
+                && count($grants) === 2
+                && str_starts_with($grants[1], 'GRANT SELECT ON ')
+                && ($accountHost !== '%' || login($server, $record, $username, $input['password']));
+        }
     }
     if (in_array($mode, ['check-login-fault', 'clear-rotation-fault', 'check-login-delay'], true)) {
         $answer['seen'] = (bool) $pdo->query('SELECT is_called FROM proof_login_fault.once')->fetchColumn();
         $pdo->exec('DROP EVENT TRIGGER proof_reject_login');
+        if ($mode === 'check-login-fault') {
+            $role = $pdo->prepare('SELECT rolreplication FROM pg_roles WHERE rolname = ?');
+            $role->execute([$username]);
+            $answer['replication'] = (bool) $role->fetchColumn();
+        }
     }
     if ($mode === 'verify-login' && $user) {
         $answer['login'] = login($server, $record, $username, $input['password']);
@@ -273,11 +312,11 @@ def user_api(run, args):
 
 @registry.step("database_user_case_facts", ("setup", "act", "expect"), {"mode"},
                {"connection", "server", "username", "roles", "wal", "user", "kind", "credential", "old",
-                "operation", "tag", "save_attempt", "same_attempt", "save_user", "same_user", "read_only", "replication"}, lock="global",
+                "operation", "tag", "save_attempt", "same_attempt", "save_user", "same_user", "read_only", "replication", "account_host"}, lock="global",
                binds=lambda args: [args[key] for key in ("save_attempt", "save_user") if key in args])
 def user_facts(run, args):
     mode = args["mode"]
-    request = {key: value for key, value in args.items() if key in {"mode", "connection", "server", "username", "kind", "operation", "read_only"}}
+    request = {key: value for key, value in args.items() if key in {"mode", "connection", "server", "username", "kind", "operation", "read_only", "account_host"}}
     if mode in {"verify-login", "plant-foreign", "verify-foreign"}:
         passwords = candidate_passwords(run)
         request["password"] = passwords.setdefault(args.get("credential", "current"), secrets.token_urlsafe(27))

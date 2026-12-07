@@ -216,7 +216,9 @@ An existing plain login must have a user row for this connection or carry the ex
 
 ### Rotate a user
 
-Submit the same username with a new password and the desired grants. Orbit swaps the credential and verifies a fresh TCP login as that user. PostgreSQL holds one verifier per role, so the old password can briefly stop working before verification. If the new login or grant check fails, the executor restores the previous verifier and the Operation fails with `database.user_login_failed`. MySQL restores the previous credential through its authentication plugin. On success Orbit updates the same user row and stores the password encrypted for [Vaultwarden](/reference/vaultwarden#database-user-passwords). The previous verifier stays in executor memory.
+Submit the same username with a new password and the desired grants. Orbit swaps the credential and verifies a fresh TCP login as that user. PostgreSQL holds one verifier per role, so the old password can briefly stop working before verification. If the new login or grant check fails, the executor restores the previous verifier and recorded grants, and the Operation fails with `database.user_login_failed`. PostgreSQL restores the verifier, grants, and replication attribute in one transaction. MySQL restores the verifier through its authentication plugin and restores grants on the same admin session. MySQL commits these statements separately.
+
+On success Orbit updates the same user row and stores the password encrypted for [Vaultwarden](/reference/vaultwarden#database-user-passwords). The previous verifier stays in executor memory.
 
 A new login created before a failed check stays tagged. A retry can resume it with a new Operation, and the user row is stored only after the login and grants pass.
 

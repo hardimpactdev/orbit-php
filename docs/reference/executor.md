@@ -1349,14 +1349,14 @@ The login read first offers a wrong password and requires the server to refuse i
 
 ##### Managed database users
 
-`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt` and a `grants` object with `read_only`, `replication` and `recorded_replication`. The Gateway sets `adopt` only for a user recorded on that connection. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
+`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt` and a `grants` object with `read_only`, `replication`, `recorded_replication` and `recorded_read_only`. The Gateway sets `adopt` only for a user recorded on that connection and supplies that user’s recorded grant mode for restoration. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
 
 | Action | Additional input | Box's `secret` | JSON receipt output |
 | --- | --- | --- | --- |
 | `database.role.read` | The scoped role request | Administrative `password` | The server identity and role state (`absent` or `own`). A foreign role returns `database.name_conflict`. |
 | `database.role.ensure` | The `server` identity from the read and a `private_secret` content reference | Administrative `password`, user `credential` and PostgreSQL SCRAM `verifier` | The server identity, username, attempt and successful TCP login and grant checks. |
 
-`database.role.ensure_attempt` advertises the attempt-tagged write. The content reference points to a credential box sealed to the Node and signed order. The executor fetches it into memory. For rotation it keeps the previous verifier in memory until the new credential passes or the old verifier is restored.
+`database.role.ensure_attempt` advertises the attempt-tagged write. `database.role.ensure_restore_grants` advertises restoration of recorded grants on a failed rotation. The content reference points to a credential box sealed to the Node and signed order. The executor fetches it into memory. For rotation it keeps the previous verifier in memory until the new credential passes or the old verifier is restored.
 
 ##### Managed database removal
 

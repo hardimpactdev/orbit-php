@@ -1111,7 +1111,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "postgres.database.create", &["postgres.database.create_attempt"]),
     // database.create (sqlx): the owner and its databases are tagged with the create attempt, so a repeat answers its own.
     (5, "database.owner.create", &["database.owner.create_attempt"]),
-    (5, "database.role.ensure", &["database.role.ensure_attempt"]),
+    (5, "database.role.ensure", &["database.role.ensure_attempt", "database.role.ensure_restore_grants"]),
     (5, "database.schema.create", &["database.schema.create_attempt"]),
     (5, "postgres.database.guard", &["postgres.database.guard_create_binding"]),
     (5, "postgres.role.drop", &["postgres.role.drop_create_binding"]),
