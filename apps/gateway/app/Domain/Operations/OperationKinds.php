@@ -34,6 +34,7 @@ final readonly class OperationKinds
         'tasks.maintenance_finish' => ['executor' => 'gateway'],
         'database.read' => ['executor' => 'gateway'],
         'database.write' => ['executor' => 'gateway'],
+        'database_server.close' => ['executor' => 'gateway'],
         'database_user.create' => ['executor' => 'gateway'],
     ];
 

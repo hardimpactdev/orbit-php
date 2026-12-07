@@ -174,33 +174,6 @@ pub(super) async fn authorize(peer: SocketAddr) -> laravel::Result<Option<Answer
     }
 }
 
-pub(super) fn parse<T: for<'de> Deserialize<'de>>(raw: &[u8]) -> Result<T, Answer> {
-    let raw = if raw.iter().all(u8::is_ascii_whitespace) {
-        b"{}"
-    } else {
-        raw
-    };
-    if raw.iter().copied().find(|c| !c.is_ascii_whitespace()) != Some(b'{') {
-        return Err(invalid(
-            "body",
-            "The request body must be a valid JSON object.",
-        ));
-    }
-    serde_json::from_slice(raw).map_err(|failure| {
-        let description = failure.to_string();
-        let message = if description.starts_with("duplicate field") {
-            "The request body contains duplicate top-level keys."
-        } else if description.starts_with("unknown field") {
-            "The request body contains unsupported top-level keys."
-        } else if failure.is_data() {
-            "The request body contains missing or invalid fields."
-        } else {
-            "The request body must be a valid JSON object."
-        };
-        invalid("body", message)
-    })
-}
-
 pub(super) fn reject(status: StatusCode, code: &'static str, message: &str) -> Answer {
     error(status, code, message, json!({}))
 }
@@ -220,14 +193,6 @@ pub(super) fn invalid_fields(details: Value) -> Answer {
 
 pub(super) fn missing() -> Answer {
     reject(StatusCode::NOT_FOUND, "http.404", "Resource not found.")
-}
-
-pub(super) fn outside_scope() -> Answer {
-    reject(
-        StatusCode::CONFLICT,
-        "database.candidate_scope_unavailable",
-        "This request is outside the database candidate scope.",
-    )
 }
 
 pub(super) async fn blocked(node: i64, actions: &[&str], contract: &str) -> Answer {

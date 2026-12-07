@@ -1,9 +1,9 @@
 {
   "database-steps": [
-    [7, "| `server_create_case_input` | `setup` | Case input marks a proof server as an interrupted removal. |"],
-    [8, "| `server_create_counts` | `setup`, `expect` | Check that a refusal or replay creates no Server, Process, Operation or create Activity. |"],
-    [9, "| `server_create_facts` | `setup`, `act`, `expect` | Read secret-free Server, Process, Operation and Docker facts, and verify SQL admin login from the nested Gateway. |"],
-    [10, "| `server_create_start_fault` | `setup` | Case input briefly holds the requested port with an outside listener while the first create attempts to start. |"],
-    [11, "| `server_create_valkey` | `setup`, `act`, `expect` | Check Valkey login, or plant outside ACL drift and track a client through live reconciliation. |"]
+    [11, "| `server_create_case_input` | `setup` | Case input marks a proof server as an interrupted removal. |"],
+    [12, "| `server_create_counts` | `setup`, `expect` | Check that a refusal or replay creates no Server, Process, Operation or create Activity. |"],
+    [13, "| `server_create_facts` | `setup`, `act`, `expect` | Read secret-free Server, Process, Operation and Docker facts, and verify SQL admin login from the nested Gateway. |"],
+    [14, "| `server_create_start_fault` | `setup` | Case input briefly holds the requested port with an outside listener while the first create attempts to start. |"],
+    [15, "| `server_create_valkey` | `setup`, `act`, `expect` | Check Valkey login, or plant outside ACL drift and track a client through live reconciliation. |"]
   ]
 }

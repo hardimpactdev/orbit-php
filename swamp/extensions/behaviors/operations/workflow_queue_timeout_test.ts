@@ -35,7 +35,6 @@ Deno.test("workflow targets resolve only anchored double-quoted CEL constants", 
 const roots = [
     "operation-database-write",
     "operation-database-import",
-    "operation-database-server-close",
     "operation-database-connection-update",
     "operation-database-create",
     "operation-database-server-create",

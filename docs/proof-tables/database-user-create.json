@@ -1,7 +1,7 @@
 {
   "database-steps": [
-    [2, "| `database_user_case_api` | `setup`, `act` | Submit user creation through HTTP or MCP, optionally follow its Operation, and record only the reply status and public identifiers. |"],
-    [3, "| `database_user_case_facts` | `setup`, `act`, `expect` | Read live user login, grants, ownership, WAL and Operation facts. Set up labelled test inputs for a foreign role, an unfinished Operation or a one-shot login fault. |"],
-    [4, "| `database_user_external_fixture` | `setup` | Register a disposable outside PostgreSQL database through the API. |"]
+    [6, "| `database_user_case_api` | `setup`, `act` | Submit user creation through HTTP or MCP, optionally follow its Operation, and record only the reply status and public identifiers. |"],
+    [7, "| `database_user_case_facts` | `setup`, `act`, `expect` | Read live user login, grants, ownership, WAL and Operation facts. Set up labelled test inputs for a foreign role, an unfinished Operation or a one-shot login fault. |"],
+    [8, "| `database_user_external_fixture` | `setup` | Register a disposable outside PostgreSQL database through the API. |"]
   ]
 }

@@ -1,6 +1,6 @@
 {
   "database-steps": [
-    [5, "| `database_enroll` | `setup` | Enroll the executor of the Node `on` as a database recipient the supported way: a base converge of the Node, as the database fixture does for app-dev. It does nothing when the Gateway already records a recipient. |"],
-    [6, "| `database_recipient_clear` | `setup` | Case input: the nested Gateway forgets the executor database recipient it records on the Node `on`, as on a Node no converge enrolled ([the database recipient key](/reference/executor#the-database-recipient-key)). The key on the Node stays; the case's cleanup puts the record back. Runs alone. |"]
+    [9, "| `database_enroll` | `setup` | Enroll the executor of the Node `on` as a database recipient the supported way: a base converge of the Node, as the database fixture does for app-dev. It does nothing when the Gateway already records a recipient. |"],
+    [10, "| `database_recipient_clear` | `setup` | Case input: the nested Gateway forgets the executor database recipient it records on the Node `on`, as on a Node no converge enrolled ([the database recipient key](/reference/executor#the-database-recipient-key)). The key on the Node stays; the case's cleanup puts the record back. Runs alone. |"]
   ]
 }

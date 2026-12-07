@@ -1,0 +1,8 @@
+{
+  "database-steps": [
+    [1, "| `server_close_fixture` | `setup`, `expect` | Plant labelled Valkey case inputs, including an ACL that allows passwordless access, a missing connection password, an unreadable admin credential or a denied live ACL command. Check passwordless and admin PINGs on the published endpoint. |"],
+    [2, "| `server_close_hold_default`, `server_close_default_survives` | `setup`, `expect` | Keep one default client connected through the close and compare its connection ID and PING reply. |"],
+    [3, "| `server_close_runtime` | `setup`, `expect` | Compare the owned container run, volume and saved ACL. The drift input changes the saved default ACL on a product-created server. Evidence keeps the ACL state and file identity without its contents. |"],
+    [4, "| `server_close_worker_unavailable` | `setup` | Case input denies the public listener access to its credential worker socket. Cleanup restores the socket ACL. |"]
+  ]
+}
