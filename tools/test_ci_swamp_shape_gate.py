@@ -39,6 +39,14 @@ class WorkflowCallsTheScriptTest(unittest.TestCase):
         for report in ('workflow-validation.json', 'grant-validation.json'):
             self.assertIn('${{ runner.temp }}/' + report, WORKFLOW)
 
+    def test_validation_skips_only_for_dependabot(self):
+        # Dependabot runs never get the Swamp credential; every other actor keeps the selection condition unchanged.
+        validate = WORKFLOW.split('\n  validate:', 1)[1].split('\n    runs-on:', 1)[0]
+        self.assertIn("if: ${{ (!inputs.changed-only || inputs.validate) && github.actor != 'dependabot[bot]' }}", validate)
+        for job in ('lint', 'shape', 'tests'):
+            block = WORKFLOW.split(f'\n  {job}:', 1)[1].split('\n    runs-on:', 1)[0]
+            self.assertNotIn('dependabot', block)
+
     def test_no_after_merge_stage_runs_fixtures(self):
         # ADR 0262: fixtures run only on the pull request; no workflow runs them after a merge.
         self.assertNotIn('  fixtures:', WORKFLOW)
