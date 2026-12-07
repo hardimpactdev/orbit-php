@@ -519,7 +519,9 @@ final readonly class DirectOperation
         $operation->refresh();
         if (! self::owns($operation) && ! FirewallEngineFlow::owns($operation)
             && ! (isset($this->receipts[$operation->kind])
-                && (RustReceiptPlan::owns($operation) || NativeInstanceEnvironmentImportProjection::owns($operation)))) {
+                && (RustReceiptPlan::owns($operation) || NativeInstanceEnvironmentImportProjection::owns($operation)
+                    || ($operation->kind === 'instance.unregister' && data_get($operation->state, 'engine.owner') === 'rust'
+                        && data_get($operation->state, 'engine.plan') === 'instance.unregister.host')))) {
             throw new ResourceOperationException('operation.direct_invalid', 'A declared direct Swamp intent is required.', 422);
         }
         $this->assertRun($operation, ValidatedData::string($data['run_id']));

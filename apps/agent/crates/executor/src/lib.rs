@@ -108,7 +108,7 @@ impl Run for Families {
             Action::DirectoryRead => host(order, orbit_executor_host::directory_read, json),
             Action::DirectoryRetire => host(order, orbit_executor_host::directory_retire, applied),
             Action::Discard => self.discard(order),
-            Action::DnsPrivateQuery => host(order, orbit_executor_host::private_dns_query, json),
+            Action::DnsPrivateQuery => host(order, |_, input| orbit_executor_host::private_dns_query(input), json),
             Action::DockerContainerConfiguredCreate => docker_sealed(order, orbit_executor_docker::container_configured_create),
             Action::DockerContainerConfiguredHealth => orbit_executor_docker::container_configured_health(order.input()).map_or_else(|failure| docker_failed(order, &failure), json),
             Action::DockerContainerEnsure => docker_ensure(order),

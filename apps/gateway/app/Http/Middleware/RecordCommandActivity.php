@@ -67,7 +67,7 @@ final readonly class RecordCommandActivity
 {
     public const int READ_SAMPLE_SECONDS = 60;
 
-    private const array DeferredInstanceAdmission = ['instance:sleep', 'instance:clone'];
+    private const array DeferredInstanceAdmission = ['instance:sleep', 'instance:clone', 'instance:unregister'];
 
     /** @param iterable<ActivityInputRedaction> $redactions */
     public function __construct(
@@ -194,9 +194,8 @@ final readonly class RecordCommandActivity
 
             return $response;
         } catch (Throwable $exception) {
-            if (! in_array($activity->command, self::DeferredInstanceAdmission, true)
-                || ! $exception instanceof ResourceOperationException
-                || $exception->errorCode !== 'instance.executor_unavailable') {
+            if (! $exception instanceof ResourceOperationException
+                || ! self::unrecordedAdmission($activity->command, $exception->status, $exception->errorCode)) {
                 $this->fail($activity, $request, $this->activationFailure($request, $exception), $startedAt);
             }
             $shutdown?->disarm();
@@ -403,6 +402,20 @@ final readonly class RecordCommandActivity
         }
     }
 
+    private static function unrecordedAdmission(?string $command, int $status, mixed $code): bool
+    {
+        if ($status !== 409) {
+            return false;
+        }
+
+        return match ($command) {
+            'instance:sleep', 'instance:clone' => $code === 'instance.executor_unavailable',
+            'instance:unregister' => in_array($code, ['instance.executor_unavailable', 'instance.remove_refused',
+                'route.publication_held', 'owned_revision_conflict'], true),
+            default => false,
+        };
+    }
+
     private function complete(
         Activity $activity,
         Request $request,
@@ -411,8 +424,7 @@ final readonly class RecordCommandActivity
     ): void {
         $statusCode = $response->getStatusCode();
         $requestErrorCode = $request->attributes->get('orbit.error_code');
-        if (in_array($activity->command, self::DeferredInstanceAdmission, true) && $statusCode === 409
-            && $requestErrorCode === 'instance.executor_unavailable') {
+        if (self::unrecordedAdmission($activity->command, $statusCode, $requestErrorCode)) {
             return;
         }
         $commandResult = $request->attributes->get('orbit.command_result');

@@ -9,7 +9,7 @@ covers:
   - apps/gateway/database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2027_03_01_000000_add_kind_to_instance_removals,2027_03_02_000000_allow_ci_only_proof_copy_removals,2027_03_04_000000_add_reaper_retries_to_instance_removals,2027_03_05_000000_add_start_refusal_to_instance_removals,2027_04_08_000000_allow_verified_commitless_instance_unregister}.php
   - apps/gateway-rust/swamp/instance/restore/fixture.php
   - apps/cli/app/Commands/Instances/{DestroyInstanceCommand,UnregisterInstanceCommand}.php
-  - swamp/{workflows/workflow-operation-instance-destroy.yaml,workflows/workflow-operation-instance-unregister.yaml,ansible/instance-container-destroy.yml}
+  - swamp/{workflows/workflow-operation-instance-destroy.yaml,ansible/instance-container-destroy.yml}
 ---
 
 # Instance removal
@@ -100,9 +100,7 @@ orbit instance:unregister [<instance>] [--yes] [--idempotency-key=KEY] [--json]
 
 Orbit refuses with HTTP 409 for container Instances (`instance.unregister_container`) and Instances owning a Database server database (`instance.unregister_owned_database`), and with `operation.kind_unavailable` for production Instances. A failed removal locks its kind (`destroy` vs `unregister`); switching kinds returns `instance.removal_conflict`.
 
-With the Instance Rust worker enabled, a checkout without a Route uses signed orders. PHP reserves the database writer and checks the full removal inventory and every required executor action before recording the removal. Missing support returns HTTP 409 `instance.executor_unavailable`. Foreign artifacts or an unverifiable saved removal return HTTP 409 `instance.removal_conflict`. Both leave the Instance and its dependents untouched.
-
-An active legacy checkout can omit its starting commit. Route-free admission uses the locked source record and signed checks of the canonical checkout directory and its Git metadata. The cleanup still checks each runtime artifact's ownership. A missing witness or a routed checkout without a starting commit returns `instance.removal_conflict` with `details.reason` set to `checkout_ownership_unverified`.
+PHP reserves the database writer and checks the full removal inventory and every required executor action before recording the removal. Missing support returns HTTP 409 `instance.executor_unavailable`. Foreign runtime artifacts or an unverifiable saved removal return HTTP 409 `instance.removal_conflict`. An active legacy checkout can omit its starting commit when signed reads confirm its canonical directory and Git metadata.
 
 Instance cron Schedules release their trigger, workflow and command reference in admission. The Rust worker withdraws each Node timer on its recorded host, then removes the checkout's owned Processes and hibernation files. Timer units and their legacy script and callback must carry the Schedule UUID. Only the matching boot link and observed files can go. Orbit refuses cleanup when a unit has its own drop-ins. Type-wide defaults such as LXC's `service.d/` are allowed. The worker lets a running timer service finish. Docker removal checks the Process labels and uses the exact observed container ID. See [Schedules](/reference/schedules#remove) and [Executor](/reference/executor).
 
@@ -110,7 +108,15 @@ Process environment files must match the keyed or legacy SHA-256 name for their 
 
 The Gateway deletes admitted records after all cleanup is confirmed. The checkout, account, sibling Instances and fire history stay. If a cleanup step fails, the Instance stays `removing`, and the saved removal keeps its original ID and immutable inventory. A separate progress field records completed groups and cron removals. Retry with a new idempotency key. The Gateway reads uncertain artifacts again and skips confirmed cleanup. Reusing an earlier key returns that key's Operation, including after deletion.
 
-A checkout with any admitted Route, including a pending or failed Route, still uses the Swamp withdrawal workflow. A removal saved by Swamp retries on Swamp after the Instance Rust worker is enabled.
+### Withdraw Routes
+
+The removal admits exact primary, secondary, pending, failed and replacement Route IDs. It includes the workload, current and transition placements, Routers, Ingress and private DNS Nodes recorded for those Routes. A shared target or open publication refuses before a change.
+
+The signed graph applies and reads back guarded Caddy, DNS and PHP-FPM revisions. It removes only leaf scopes no site uses. Explicit private DNS entries withdraw with their Routes. Names covered by a Node or Cluster TLD keep the inherited answer. Caddy reloads before PHP-FPM releases a departing pool socket. The executor withdraws the Route publisher’s exact UFW rules after the sites go. It keeps shared LAN and Ingress openings while a Route still uses them. A Node that cannot run the required UFW actions refuses before admission.
+
+A new-key retry takes the same publication fences for unconfirmed Nodes. It renders from current records with the admitted Route IDs removed and checks the live before or after state before any write. The guarded write compares the observed digest under the Node lock. Verified Nodes stay complete. A sibling published between attempts remains in the current render.
+
+Drain queued, running and unconfirmed Swamp unregisters before deploying the worker with Rust-only unregister. An already failed legacy removal can resume through Rust when its saved member, exact attached Routes and live revisions still match. The retry keeps the original removal UUID.
 
 ## Removal states and retained history
 

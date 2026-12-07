@@ -233,15 +233,11 @@ it('never binds the host unregister plan to a production Instance, though app-pr
     $instance = Instance::query()->create(['project_id' => containerDefaultProject()->id, 'node_id' => $node->id, 'name' => 'prod',
         'checkout_path' => '/home/orbit-app-1', 'root' => '.', 'status' => 'active', 'provisioning_step' => 'active',
         'source_is_laravel' => false, 'first_setup_pending' => false]);
-    request()->attributes->set('orbit.instance_rust_admission', 'instance:unregister');
-    $input = ['members' => [['route_id' => null, 'run_teardown' => false]], 'additional_route_ids' => [], 'after_operation_id' => null,
-        'direct_destroy' => ['teardown' => [['steps' => []]], 'runtime' => ['processes' => [], 'schedules' => []], 'routes' => [],
-            'database' => ['connection_ids' => [], 'servers' => [], 'sqlite' => []]],
-        'native_destroy' => ['native_runtime' => ['processes' => [], 'schedules' => []]]];
+    expect($instance->refresh()->placedOnAppDev())->toBeFalse();
+    expect(fn () => app(RustInstanceUnregister::class)->admit($instance, 'operator', null))
+        ->toThrow(ResourceOperationException::class, 'Only a host checkout development Instance can be unregistered.');
+    expect(Operation::query()->count())->toBe(0);
 
-    expect($instance->refresh()->placedOnAppDev())->toBeFalse()
-        ->and(app(RustInstanceUnregister::class)->admit($instance, $input, 'operator', null))->toBeNull()
-        ->and(Operation::query()->count())->toBe(0);
 });
 
 it('plans no host PHP runtime for a production Instance that records none, and validates one that records it', function (): void {

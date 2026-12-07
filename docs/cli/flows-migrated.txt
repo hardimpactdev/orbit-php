@@ -16,7 +16,6 @@ instance.restore
 instance.rollback
 instance.run_steps
 instance.transfer
-instance.unregister
 metrics.disable
 metrics.enable
 node.add

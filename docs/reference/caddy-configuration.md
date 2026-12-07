@@ -34,6 +34,9 @@ Native publication writes a temporary candidate file (`.orbit-candidate-*`) in `
 
 - If validation fails, the candidate is removed, `/etc/caddy/Caddyfile` stays byte-identical, and reload is skipped.
 - If reload fails, the validated file remains on disk and retrying completes activation.
+- Instance unregister compares live site groups with the current render, then checks the file digest again under the Node publication lock.
+- Caddy and PHP-FPM validate the proposed files before reloading. Caddy reloads first, then PHP-FPM reloads and closes unused sockets. A failed validation or reload restores the prior files.
+
 - Route withdrawal and container clone publication hold a per-Node lock, verify the composed-from checksum, and update only the Route's own site groups ([coordinate publication](/reference/routes#coordinate-publication)).
 - Replacement manages Unix owner, group, and mode only; operator-added ACLs or extended attributes are not preserved.
 
