@@ -1,5 +1,5 @@
 {
-  "version": "0.7.1",
+  "version": "0.7.2",
   "launch_version": "0.1.10",
-  "version_output": "conn-server 0.7.1 (T3 server 0.1.10 contract, contract digest 605d779526b3)"
+  "version_output": "conn-server 0.7.2 (T3 server 0.1.10 contract, contract digest 605d779526b3)"
 }
