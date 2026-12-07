@@ -148,6 +148,14 @@ final readonly class PrometheusProcessRuntimeStatusIndex implements ProcessRunti
         Cache::put(self::OBSERVED_KEY.$process->id, $status, self::ObservedSeconds);
     }
 
+    #[\Override]
+    public function remembered(Process $process): ?string
+    {
+        $status = Cache::get(self::OBSERVED_KEY.$process->id);
+
+        return is_string($status) ? $status : null;
+    }
+
     /**
      * Current state keyed by unit or container name, or null when Prometheus could not answer at
      * all: a fleet with no Metrics role, or one whose Grafana is unreachable, still lists its

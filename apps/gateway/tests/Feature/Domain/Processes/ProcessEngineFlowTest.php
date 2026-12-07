@@ -29,6 +29,7 @@ use App\Domain\Processes\ProcessControlEngineFlow;
 use App\Domain\Processes\ProcessControlProjection;
 use App\Domain\Processes\ProcessOperationAdmission;
 use App\Domain\Processes\ProcessOperationCompletion;
+use App\Domain\Processes\ProcessRuntimeStatusIndex;
 use App\Domain\Processes\ProcessTarget;
 use App\Domain\Processes\ProcessUpgradeProjection;
 use App\Domain\Processes\RustProcessLifecycle;
@@ -627,6 +628,21 @@ it('records the public failure a base run records for each failed phase', functi
     'container image assert' => ['docker', 'process.start', 'docker.image_mismatch', 'Verify the state', 'process.ensure_state process.state_mismatch'],
     'container expired order' => ['docker', 'process.stop', 'engine.receipt_invalid', 'Stop the container', 'process.ensure_state engine.receipt_invalid'],
 ]);
+
+it('broadcasts the remembered runtime state when stopping a running Process fails', function (): void {
+    Event::fake([RecordBroadcast::class]);
+    $process = ($this->process)(runtime: 'docker');
+    $process->update(['desired_state' => 'running']);
+    app(ProcessRuntimeStatusIndex::class)->remember($process, 'running');
+    $operation = ($this->operation)($process, 'process.stop');
+    app(StartSwampRun::class)->start($operation);
+    app(Engine::class)->onEvent('orbit.engine.start', ['operation' => $operation->id]);
+    ($this->receipt)($operation, 'converge', ['status' => 'failed', 'code' => 'docker.api_failed']);
+
+    expect($operation->refresh()->status)->toBe(OperationStatus::Failed);
+    Event::assertDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessStatus
+        && $event->id === $process->id && $event->data['status'] === 'failed' && $event->data['runtime_status'] === 'running');
+});
 
 it('fails a start or stop bound to the deleted process.ensure_state with main\'s public failure, sending no order (Engine::retire)', function (string $runtime, string $kind, string $step): void {
     $process = ($this->process)(runtime: $runtime);
