@@ -1,0 +1,1628 @@
+# Product setup and labelled inputs from the approved process.destroy fixtures.
+command: process:destroy
+chart: process/destroy
+target: app-dev
+sources: [gateway]
+baseline: [operations]
+parallel: 1
+batches: {analytics-owned: {summary: Restore a fresh nested fleet for analytics-owned., budget_seconds: 3600}, wrong-caller: {
+    summary: Restore a fresh nested fleet for wrong-caller., budget_seconds: 3600}, busy: {summary: Restore a fresh nested
+      fleet for busy., budget_seconds: 3600}, missing-executor: {summary: Restore a fresh nested fleet for missing-executor.,
+    budget_seconds: 3600}, cancel-held: {summary: Restore a fresh nested fleet for cancel-held., budget_seconds: 3600}}
+fixtures:
+  attached-process:
+    params: {}
+    steps:
+    - {env_host_fixture: {name: procattachment, save: instance}}
+    - api:
+        method: POST
+        path: processes
+        body:
+          target_type: node
+          target_id: ${app-dev.id}
+          name: proof-attached
+          runtime: docker
+          start: true
+          command: [httpd, -f, -p, '8080']
+          image: busybox:1.36
+          restart_policy: unless-stopped
+          ports: ['0.0.0.0:18483:8080/tcp']
+        key: prep-attach-1
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+        save: {data.target_id: pid}
+    - api: {method: POST, path: 'instances/${instance}/node-service-targets', body: {process_id: '${pid}', port: 18483,
+          host_env_key: FIXTURE_HOST, port_env_key: FIXTURE_PORT}, expect: {status: 200}, save: {data.id: target}}
+cases:
+- id: systemd-running
+  batch: fresh-fleet
+  covers: [admitted, systemd-running]
+  summary: Provision and observe the running host unit.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-unit-running, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-systemd-running-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-unit-running.service',
+      expect: [{path: state, equals: active}]}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-systemd-running
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-unit-running.service
+      expect:
+      - {path: load_state, equals: not-found}
+      - {path: state, equals: inactive}
+      - {path: sub_state, equals: dead}
+      - {path: boot_policy, equals: ''}
+      - {path: main_pid, equals: 0}
+      - {path: control_pid, equals: 0}
+      - {path: cgroup, equals: ''}
+      - {path: job, equals: ''}
+      - {path: boot_link, equals: false}
+  - unit_facts: {'on': app-dev, unit: 'orbit-process-${pid}-proof-unit-running.service', expect: [{path: file, equals: absent}]}
+- id: systemd-stopped
+  batch: fresh-fleet
+  covers: [admitted, systemd-stopped]
+  summary: Provision and observe the stopped host unit.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-unit-stopped, runtime: systemd, start: false,
+        command: [/bin/sleep, infinity]}
+      key: prep-systemd-stopped-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-unit-stopped.service',
+      expect: [{path: state, equals: inactive}]}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-systemd-stopped
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-unit-stopped.service
+      expect:
+      - {path: load_state, equals: not-found}
+      - {path: state, equals: inactive}
+      - {path: sub_state, equals: dead}
+      - {path: boot_policy, equals: ''}
+      - {path: main_pid, equals: 0}
+      - {path: control_pid, equals: 0}
+      - {path: cgroup, equals: ''}
+      - {path: job, equals: ''}
+      - {path: boot_link, equals: false}
+  - unit_facts: {'on': app-dev, unit: 'orbit-process-${pid}-proof-unit-stopped.service', expect: [{path: file, equals: absent}]}
+- id: systemd-failed
+  batch: fresh-fleet
+  covers: [admitted, systemd-failed]
+  summary: Provision and observe the failed host unit.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-unit-failed, runtime: systemd, start: false,
+        command: [/bin/sleep, infinity]}
+      key: prep-systemd-failed-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {process_unit_start_fault: {'on': app-dev, process: '${pid}', name: proof-unit-failed, action: install}}
+  - api:
+      method: POST
+      path: processes/${pid}/start
+      body: {}
+      key: prep-systemd-failed-2
+      expect: {status: 202, operation: [{path: status, equals: failed}]}
+  - {process_unit_start_fault: {'on': app-dev, process: '${pid}', name: proof-unit-failed, action: clear}}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-unit-failed.service',
+      expect: [{path: state, equals: failed}]}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-systemd-failed
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-unit-failed.service
+      expect:
+      - {path: load_state, equals: not-found}
+      - {path: state, equals: inactive}
+      - {path: sub_state, equals: dead}
+      - {path: boot_policy, equals: ''}
+      - {path: main_pid, equals: 0}
+      - {path: control_pid, equals: 0}
+      - {path: cgroup, equals: ''}
+      - {path: job, equals: ''}
+      - {path: boot_link, equals: false}
+  - unit_facts: {'on': app-dev, unit: 'orbit-process-${pid}-proof-unit-failed.service', expect: [{path: file, equals: absent}]}
+- id: docker-running
+  batch: fresh-fleet
+  covers: [admitted, docker-running]
+  summary: Provision a live or retained Docker container with a named volume.
+  timeout: 1800
+  setup:
+  - process_image_fixture_facts: {'on': app-dev, images: ['busybox:1.36']}
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-box-running
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        volumes:
+        - {source: proof-process-data, target: /data}
+      key: prep-docker-running-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-box-running
+      expect:
+      - {path: volumes, equals: [proof-process-data]}
+      save: {id: original}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-docker-running
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-box-running', expect: [
+        {path: present, equals: false}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: '${original}', expect: [{path: present, equals: false}]}
+  - {process_volume_present: {'on': app-dev, name: proof-process-data}}
+- id: docker-stopped
+  batch: fresh-fleet
+  covers: [admitted, docker-stopped]
+  summary: Provision a live or retained Docker container with a named volume.
+  timeout: 1800
+  setup:
+  - process_image_fixture_facts: {'on': app-dev, images: ['busybox:1.36']}
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-box-stopped
+        runtime: docker
+        start: false
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        volumes:
+        - {source: proof-process-data, target: /data}
+      key: prep-docker-stopped-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-box-stopped
+      expect:
+      - {path: volumes, equals: [proof-process-data]}
+      save: {id: original}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - mcp:
+      tool: process-destroy
+      arguments: {process: '${pid}', Idempotency-Key: proof-destroy-docker-stopped}
+      is_error: false
+      expect:
+        json:
+        - {path: operation.kind, equals: process.destroy}
+        - {path: operation.target_id, equals: '${pid}'}
+        - {path: operation.id, present: true}
+        - {path: operation.status, present: true}
+        - {path: operation.poll_after_seconds, present: true}
+        - {path: poll.tool, equals: operation-show}
+        - {path: poll.after_seconds, present: true}
+      save: {operation.id: op}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-box-stopped', expect: [
+        {path: present, equals: false}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: '${original}', expect: [{path: present, equals: false}]}
+  - {process_volume_present: {'on': app-dev, name: proof-process-data}}
+- id: systemd-stale-env
+  batch: fresh-fleet
+  covers: [admitted, systemd-stale-env]
+  summary: Remove one HMAC env name and one legacy SHA-256 name for the same Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-systemd-stale-env, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-systemd-stale-env-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-systemd-stale-env, kind: historic-digests}}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 2},
+        {path: other, equals: 0}]}
+  - {process_external_env_fixture: {'on': app-dev, process: '${pid}', name: proof-systemd-stale-env}}
+  - path_facts: {'on': app-dev, path: /etc/hostname, save: {fingerprint: outside_env}}
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-destroy-sibling, runtime: systemd, command: [
+          /bin/sleep, infinity], start: true}
+      key: proof-destroy-other-process
+      save: {data.target_id: sibling}
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-systemd-stale-env
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-systemd-stale-env.service
+      expect:
+      - {path: load_state, equals: not-found}
+      - {path: state, equals: inactive}
+      - {path: sub_state, equals: dead}
+      - {path: boot_policy, equals: ''}
+      - {path: main_pid, equals: 0}
+      - {path: control_pid, equals: 0}
+      - {path: cgroup, equals: ''}
+      - {path: job, equals: ''}
+      - {path: boot_link, equals: false}
+  - unit_facts: {'on': app-dev, unit: 'orbit-process-${pid}-proof-systemd-stale-env.service', expect: [{path: file, equals: absent}]}
+  - path_facts: {'on': app-dev, path: /etc/hostname, expect: [{path: fingerprint, equals: '${outside_env}'}]}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${sibling}-proof-destroy-sibling.service',
+      expect: [{path: state, equals: active}]}
+- id: docker-historical-env
+  batch: fresh-fleet
+  covers: [admitted, docker-historical-env]
+  summary: Labelled historical digest or foreign env entry alongside the product Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-docker-historical-env
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        volumes:
+        - {source: proof-process-data, target: /data}
+      key: prep-docker-historical-env-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-docker-historical-env, kind: historic-digest}}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 1},
+        {path: other, equals: 0}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-docker-historical-env',
+      save: {id: original}}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-docker-historical-env
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-docker-historical-env',
+      expect: [{path: present, equals: false}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: '${original}', expect: [{path: present, equals: false}]}
+  - {process_volume_present: {'on': app-dev, name: proof-process-data}}
+- id: env-digest-link
+  batch: fresh-fleet
+  covers: [admitted, env-digest-link]
+  summary: Labelled historical digest or foreign env entry alongside the product Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-env-digest-link, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-env-digest-link-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-digest-link, kind: digest-link}}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 0},
+        {path: other, equals: 1}]}
+  - path_facts: {'on': app-dev, path: /etc/hostname, save: {fingerprint: outside_env}}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-env-digest-link
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: failed}
+        - {path: error_code, equals: process.env_entry_invalid}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: failed}]}
+      - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+          {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.env_entry_invalid}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      none:
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: removing}
+      - {path: process_error, equals: process.env_entry_invalid}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 0}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 0},
+        {path: other, equals: 1}]}
+  - path_facts: {'on': app-dev, path: /etc/hostname, expect: [{path: fingerprint, equals: '${outside_env}'}]}
+- id: env-digest-directory
+  batch: fresh-fleet
+  covers: [admitted, env-digest-directory]
+  summary: Labelled historical digest or foreign env entry alongside the product Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-env-digest-directory
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+      key: prep-env-digest-directory-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-digest-directory, kind: digest-directory}}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 0},
+        {path: other, equals: 1}]}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-env-digest-directory
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: failed}
+        - {path: error_code, equals: process.env_entry_invalid}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: failed}]}
+      - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+          {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.env_entry_invalid}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      none:
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: removing}
+      - {path: process_error, equals: process.env_entry_invalid}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 0}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 0},
+        {path: other, equals: 1}]}
+- id: env-unexpected-name
+  batch: fresh-fleet
+  covers: [admitted, env-unexpected-name]
+  summary: Labelled historical digest or foreign env entry alongside the product Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-env-unexpected-name, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-env-unexpected-name-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-unexpected-name, kind: unexpected-file}}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 0},
+        {path: other, equals: 1}]}
+  - {events_listen: {operation_kind: process.destroy}}
+  stages:
+  - act:
+    - api:
+        method: DELETE
+        path: processes/${pid}
+        key: proof-destroy-env-unexpected-name
+        save: {data.id: op}
+        expect:
+          status: 202
+          json:
+          - {path: data.kind, equals: process.destroy}
+          - {path: data.target_id, equals: '${pid}'}
+          - {path: data.id, present: true}
+          - {path: data.status, present: true}
+          - {path: data.poll_after_seconds, present: true}
+          - {path: meta.request_id, present: true}
+          operation:
+          - {path: kind, equals: process.destroy}
+          - {path: target_id, equals: '${pid}'}
+          - {path: status, equals: failed}
+          - {path: error_code, equals: process.env_entry_invalid}
+    expect:
+    - events:
+        has:
+        - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+        - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+            {path: data.data.status, equals: failed}]}
+        - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+            {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.env_entry_invalid}]}
+        - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+        none:
+        - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+    - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+          {path: swamp_run, equals: false}]}
+    - process_destroy_facts:
+        process: ${pid}
+        expect:
+        - {path: process_status, equals: removing}
+        - {path: process_error, equals: process.env_entry_invalid}
+        - {path: operations, equals: 1}
+        - {path: created_events, equals: 1}
+        - {path: deleted_events, equals: 0}
+    - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 0},
+          {path: other, equals: 1}]}
+  - act:
+    - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-unexpected-name, kind: clear-unexpected-file}}
+    - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+    - api:
+        method: DELETE
+        path: processes/${pid}
+        key: proof-destroy-env-unexpected-name-retry
+        save: {data.id: op}
+        expect:
+          status: 202
+          json:
+          - {path: data.kind, equals: process.destroy}
+          - {path: data.target_id, equals: '${pid}'}
+          - {path: data.id, present: true}
+          - {path: data.status, present: true}
+          - {path: data.poll_after_seconds, present: true}
+          - {path: meta.request_id, present: true}
+    - process_operation_subscription: {operation: '${op}'}
+    - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+    - api:
+        method: GET
+        path: operations/${op}
+        expect:
+          status: 200
+          operation:
+          - {path: kind, equals: process.destroy}
+          - {path: target_id, equals: '${pid}'}
+          - {path: status, equals: succeeded}
+          - {path: error_code, equals: null}
+          - {path: result.ready, equals: true}
+    expect:
+    - events:
+        has:
+        - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+        - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+            {path: data.data.status, equals: succeeded}]}
+        - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+            {path: data.data.status, equals: succeeded}]}
+        - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+        - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+    - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+          {path: swamp_run, equals: false}]}
+    - process_destroy_facts:
+        process: ${pid}
+        expect:
+        - {path: operations, equals: 2}
+        - {path: created_events, equals: 2}
+        - {path: deleted_events, equals: 1}
+        - {path: process_status, equals: null}
+    - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests,
+            equals: 0}, {path: other, equals: 0}]}
+- id: retired-runtime
+  batch: fresh-fleet
+  covers: [admitted, retired-runtime]
+  summary: Restore the product-created unit as labelled historical retired state after a real switch.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-retired, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-retired-runtime-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {process_retired_fixture: {'on': app-dev, process: '${pid}', name: proof-retired, action: capture}}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: {runtime: docker, image: 'busybox:1.36', command: [sleep, infinity]}
+      key: prep-retired-runtime-2
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - {process_retired_fixture: {'on': app-dev, process: '${pid}', name: proof-retired, action: restore}}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-retired.service', expect: [
+        {path: state, equals: active}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-retired', expect: [{path: state,
+          equals: running}]}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-retired-runtime
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-retired.service
+      expect:
+      - {path: load_state, equals: not-found}
+      - {path: state, equals: inactive}
+      - {path: sub_state, equals: dead}
+      - {path: boot_policy, equals: ''}
+      - {path: main_pid, equals: 0}
+      - {path: control_pid, equals: 0}
+      - {path: cgroup, equals: ''}
+      - {path: job, equals: ''}
+      - {path: boot_link, equals: false}
+  - unit_facts: {'on': app-dev, unit: 'orbit-process-${pid}-proof-retired.service', expect: [{path: file, equals: absent}]}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-retired', expect: [{path: present,
+          equals: false}]}
+- id: attached-service
+  batch: fresh-fleet
+  covers: [refused, attached-service]
+  summary: Create the Node Process and attach it through the API.
+  timeout: 1800
+  setup:
+  - {use: attached-process}
+  - {events_listen: {}}
+  act:
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-attached-service, expect: {status: 409, code: process.required_by_instance_node_service,
+        request: none, request_id: true}}
+  expect:
+  - events:
+      has: []
+      none:
+      - {event: operation.created, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: operation.updated, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: active}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 0}
+      - {path: created_events, equals: 0}
+      - {path: deleted_events, equals: 0}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-attached', expect: [{path: present,
+          equals: true}, {path: state, equals: running}]}
+- id: custom-route
+  batch: fresh-fleet
+  covers: [refused, custom-route]
+  summary: Publish an independent custom proxy for the Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-routed
+        runtime: docker
+        start: true
+        command: [httpd, -f, -p, '8080']
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        ports: ['0.0.0.0:18482:8080/tcp']
+      key: prep-custom-route-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - api:
+      method: POST
+      path: routes
+      body: {domain: prep-process-route.orbit, node_id: '${app-dev.id}', process_id: '${pid}'}
+      key: prep-custom-route-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: route}
+  - {events_listen: {}}
+  act:
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-custom-route, expect: {status: 409, code: process.has_routes,
+        request: none, request_id: true}}
+  expect:
+  - events:
+      has: []
+      none:
+      - {event: operation.created, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: operation.updated, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: active}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 0}
+      - {path: created_events, equals: 0}
+      - {path: deleted_events, equals: 0}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-routed', expect: [{path: present,
+          equals: true}, {path: state, equals: running}]}
+- id: database-owned
+  batch: fresh-fleet
+  covers: [refused, database-owned]
+  summary: Provision a live Valkey Database-server Process.
+  timeout: 1800
+  setup:
+  - process_image_fixture_facts: {'on': app-dev, images: ['valkey/valkey:8.1', 'valkey/valkey:8.0']}
+  - api:
+      method: POST
+      path: database-servers
+      body: {slug: proof-valkey, driver: redis, node_id: '${app-dev.id}', tag: '8.1', port: 16379}
+      key: prep-database-owned-1
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  - api:
+      method: GET
+      path: database-servers/proof-valkey
+      expect: {status: 200, json: [{path: data.status, equals: active}]}
+      save: {data.process_id: pid}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-valkey', expect: [{path: healthcheck,
+          equals: true}, {path: health, equals: healthy}], save: {id: container, image_id: image}}
+  - {events_listen: {}}
+  act:
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-database-owned, expect: {status: 409, code: process.required_by_database_server,
+        request: none, request_id: true}}
+  expect:
+  - events:
+      has: []
+      none:
+      - {event: operation.created, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: operation.updated, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: active}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 0}
+      - {path: created_events, equals: 0}
+      - {path: deleted_events, equals: 0}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-valkey', expect: [{path: present,
+          equals: true}, {path: state, equals: running}]}
+- id: analytics-owned
+  batch: analytics-owned
+  covers: [refused, analytics-owned]
+  summary: Provision the existing Analytics role fixture and find its managed Process.
+  timeout: 1800
+  setup:
+  - {analytics_fixture: {'on': app-dev}}
+  - api: {method: GET, path: 'processes?target_type=node&target_id=${app-dev.id}', expect: {status: 200}, save: {'data[name=plausible].id': pid}}
+  - {events_listen: {}}
+  act:
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-analytics-owned, expect: {status: 409, code: process.required_by_analytics,
+        request: none, request_id: true}}
+  expect:
+  - events:
+      has: []
+      none:
+      - {event: operation.created, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: operation.updated, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: active}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 0}
+      - {path: created_events, equals: 0}
+      - {path: deleted_events, equals: 0}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-plausible', expect: [{path: present,
+          equals: true}, {path: state, equals: running}]}
+- id: wrong-caller
+  batch: wrong-caller
+  covers: [refused, wrong-caller]
+  summary: Provision the Process and remove the competing fixture caller grant.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-caller, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-wrong-caller-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - api: {method: DELETE, path: 'nodes/${app-dev.id}/access/${app-prod.id}', expect: {status: 200}}
+  - {events_listen: {}}
+  act:
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-wrong-caller, as: app-prod, expect: {status: 403,
+        code: node_access.required, request: none, request_id: true}}
+  expect:
+  - events:
+      has: []
+      none:
+      - {event: operation.created, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: operation.updated, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: active}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 0}
+      - {path: created_events, equals: 0}
+      - {path: deleted_events, equals: 0}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-caller.service', expect: [
+        {path: state, equals: active}]}
+- id: busy
+  batch: busy
+  covers: [refused, busy]
+  summary: Hold a product restart behind a paused executor.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-busy, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-busy-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {service: {'on': app-dev, name: orbit-executor, state: pause}}
+  - api: {method: POST, path: 'processes/${pid}/restart', body: {}, key: prep-busy-2, expect: {status: 202}, save: {
+        data.id: held}}
+  - {events_listen: {}}
+  act:
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-busy, expect: {status: 409, code: operation.target_busy,
+        request: none, request_id: true}}
+  - {service: {'on': app-dev, name: orbit-executor, state: resume}}
+  - api:
+      method: GET
+      path: operations/${held}
+      expect: {status: 200, operation: [{path: status, equals: succeeded}]}
+  expect:
+  - events:
+      has: []
+      none:
+      - {event: operation.created, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: operation.updated, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: active}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 0}
+      - {path: created_events, equals: 0}
+      - {path: deleted_events, equals: 0}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-busy.service', expect: [
+        {path: state, equals: active}]}
+- id: missing-executor
+  batch: missing-executor
+  covers: [refused, missing-executor]
+  summary: Provision a Process before removing the needed capability.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-thin, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-missing-executor-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - executor_families: {'on': app-dev, without: [host]}
+  - {events_listen: {}}
+  act:
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-missing-executor, expect: {status: 409, code: process.executor_unavailable,
+        request: none, request_id: true}}
+  - mcp: {tool: process-destroy, arguments: {process: '${pid}', Idempotency-Key: proof-destroy-missing-executor-mcp},
+      is_error: true, expect: {code: process.executor_unavailable, request: none}}
+  expect:
+  - events:
+      has: []
+      none:
+      - {event: operation.created, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: operation.updated, where: [{path: data.data.kind, equals: process.destroy}, {path: data.data.target_id,
+            equals: '${pid}'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: active}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 0}
+      - {path: created_events, equals: 0}
+      - {path: deleted_events, equals: 0}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-thin.service', expect: [
+        {path: state, equals: active}]}
+- id: foreign-unit
+  batch: fresh-fleet
+  covers: [admitted, foreign-unit]
+  summary: Labelled outside owner removes the product unit marker.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-foreign, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-foreign-unit-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {unit_plant: {'on': app-dev, unit: 'orbit-process-${pid}-proof-foreign.service', kind: strip_marker}}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-foreign-unit
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: failed}
+        - {path: error_code, equals: process.unit_foreign}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: failed}]}
+      - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+          {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.unit_foreign}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      none:
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: removing}
+      - {path: process_error, equals: process.unit_foreign}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 0}
+  - process_runtime_facts: {'on': app-dev, runtime: systemd, name: 'orbit-process-${pid}-proof-foreign.service', expect: [
+        {path: state, equals: active}, {path: load_state, equals: loaded}]}
+  - unit_facts: {'on': app-dev, unit: 'orbit-process-${pid}-proof-foreign.service', marker: 'X-Orbit-Process-ID=${pid}',
+      expect: [{path: file, equals: present}, {path: marker, equals: false}]}
+- id: foreign-container
+  batch: fresh-fleet
+  covers: [admitted, foreign-container]
+  summary: Labelled outside replacement uses the product container name.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-replaced
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+      key: prep-foreign-container-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {container_plant: {'on': app-dev, name: 'orbit-process-${pid}-proof-replaced', kind: foreign}}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-replaced', save: {id: outside_id}}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-foreign-container
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: failed}
+        - {path: error_code, equals: process.container_foreign}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: failed}]}
+      - {event: process.status, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${pid}'},
+          {path: data.data.status, equals: removing}, {path: data.data.error_code, equals: process.container_foreign}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      none:
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: removing}
+      - {path: process_error, equals: process.container_foreign}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 0}
+  - process_runtime_facts: {'on': app-dev, runtime: docker, name: 'orbit-process-${pid}-proof-replaced', expect: [{path: present,
+          equals: true}, {path: id, equals: '${outside_id}'}]}
+- id: partial-cleanup
+  batch: fresh-fleet
+  covers: [admitted, partial-cleanup]
+  summary: Labelled interruption leaves a stopped owned unit and a historical leftover digest.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-partial, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-partial-cleanup-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-partial, kind: historic-digests}}
+  - {service: {'on': app-dev, name: 'orbit-process-${pid}-proof-partial.service', state: stop}}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 2},
+        {path: other, equals: 0}]}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-partial-cleanup
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-partial.service
+      expect:
+      - {path: load_state, equals: not-found}
+      - {path: state, equals: inactive}
+      - {path: sub_state, equals: dead}
+      - {path: boot_policy, equals: ''}
+      - {path: main_pid, equals: 0}
+      - {path: control_pid, equals: 0}
+      - {path: cgroup, equals: ''}
+      - {path: job, equals: ''}
+      - {path: boot_link, equals: false}
+  - unit_facts: {'on': app-dev, unit: 'orbit-process-${pid}-proof-partial.service', expect: [{path: file, equals: absent}]}
+- id: cancel-held
+  batch: cancel-held
+  covers: [admitted, cancel-held]
+  summary: Open a fenced product request under a deterministic hold and inspect the Operation.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-cancel, runtime: systemd, start: true, command: [
+          /bin/sleep, infinity]}
+      key: prep-cancel-held-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {process_env_plant: {'on': app-dev, process: '${pid}', name: proof-cancel, kind: historic-digest}}
+  - {process_stop_hold: {'on': app-dev, process: '${pid}', name: proof-cancel, action: install}}
+  - {events_listen: {operation_kind: process.destroy}}
+  act:
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: proof-destroy-cancel-held
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+  - {process_stop_hold: {'on': app-dev, process: '${pid}', name: proof-cancel, action: wait}}
+  - process_operation_subscription: {operation: '${op}'}
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-cancel-held-blocked, expect: {status: 409, code: operation.target_busy,
+        request: none, request_id: true}}
+  - api: {method: POST, path: 'operations/${op}/cancel', body: {}, expect: {status: 200}}
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-cancel-held-still-held, expect: {status: 409,
+        code: operation.target_busy, request: none, request_id: true}}
+  - {process_stop_hold: {'on': app-dev, process: '${pid}', name: proof-cancel, action: release}}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect: {status: 200, operation: [{path: status, equals: cancelled}]}
+  - {process_stop_hold: {'on': app-dev, process: '${pid}', name: proof-cancel, action: clear}}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: cancelled}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: cancelled}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      none:
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: removing}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 0}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: true}, {path: digests, equals: 1},
+        {path: other, equals: 0}]}
+- id: destroy-replay
+  batch: fresh-fleet
+  covers: [admitted, destroy-replay]
+  summary: Submit one DELETE, discard its reply and replay the key against the public route.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body: {target_type: node, target_id: '${app-dev.id}', name: proof-destroy-replay, runtime: systemd, start: true,
+        command: [/bin/sleep, infinity]}
+      key: prep-destroy-replay-0
+      expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      save: {data.target_id: pid}
+  - {events_listen: {operation_kind: process.destroy}}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - {process_unread_reply: {'on': app-dev, process: '${pid}', name: proof-destroy-replay, method: DELETE, key: prep-drop-destroy}}
+  - process_destroy_facts: {process: '${pid}', expect: [{path: operations, equals: 1}], save: {operation_id: original_operation}}
+  act:
+  - process_operation_subscription: {operation: '${original_operation}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: DELETE
+      path: processes/${pid}
+      key: prep-drop-destroy
+      save: {data.id: op}
+      expect:
+        status: 202
+        json:
+        - {path: data.kind, equals: process.destroy}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.id, present: true}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: meta.request_id, present: true}
+        - {path: data.id, equals: '${original_operation}'}
+        operation:
+        - {path: kind, equals: process.destroy}
+        - {path: target_id, equals: '${pid}'}
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+  - api: {method: DELETE, path: 'processes/${pid}', key: proof-destroy-destroy-replay-fresh, expect: {status: 404, code: http.404,
+        request: none, request_id: true}}
+  expect:
+  - events:
+      has:
+      - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+      - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'},
+          {path: data.data.status, equals: succeeded}]}
+      - {event: activity.created, where: [{path: data.data.command, equals: 'process:destroy'}]}
+      - {event: process.deleted, where: [{path: data.id, equals: '${pid}'}]}
+  - database_facts: {operation: '${op}', expect: [{path: kind, equals: process.destroy}, {path: engine_owner, equals: rust},
+        {path: swamp_run, equals: false}]}
+  - process_destroy_facts:
+      process: ${pid}
+      expect:
+      - {path: process_status, equals: null}
+      - {path: process_error, equals: null}
+      - {path: operations, equals: 1}
+      - {path: created_events, equals: 1}
+      - {path: deleted_events, equals: 1}
+  - process_env_facts: {'on': app-dev, process: '${pid}', expect: [{path: present, equals: false}, {path: digests, equals: 0},
+        {path: other, equals: 0}]}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-destroy-replay.service
+      expect:
+      - {path: load_state, equals: not-found}
+      - {path: state, equals: inactive}
+      - {path: sub_state, equals: dead}
+      - {path: boot_policy, equals: ''}
+      - {path: main_pid, equals: 0}
+      - {path: control_pid, equals: 0}
+      - {path: cgroup, equals: ''}
+      - {path: job, equals: ''}
+      - {path: boot_link, equals: false}
+  - unit_facts: {'on': app-dev, unit: 'orbit-process-${pid}-proof-destroy-replay.service', expect: [{path: file, equals: absent}]}
+uncovered: {later-slices: 'Instance, guest, Vite, serving Gateway releases and host Horizon keep their current paths.'}

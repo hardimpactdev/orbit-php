@@ -1,72 +1,218 @@
+# Standalone outcomes for a Node's own plain systemd unit or Docker container.
+# Every Process is made through the public create path. Each job restores the fleet base.
 command: process:start
 chart: process/engine/start
 target: app-dev
 sources: [gateway]
-baseline: [operations]
-cases:
-  - id: signed-and-swamp-process-control
-    batch: fresh-fleet
-    covers: ["path:engine", "path:receipt-lost", "path:step-failed", "path:swamp", "path:refused"]
-    summary: Stop and start a host systemd, a host Docker and an on-demand host-Instance Process, and enable two retained Node timers, through the signed executor; replay a dropped stop receipt (also with the parent Instance's destroy fenced), a container's dropped stop and start receipts, and a dropped enable receipt; start a container of another image (public `Verify the state`, as Swamp records it); retry a start that failed half-applied (boot policy enabled, start refused); run the same shapes on Swamp with the family absent; keep a Horizon-shaped stop on Swamp, and a native cron enable on Swamp that sets its serve trigger; a sibling Process keeps its main PID and activation time after every verb, and a distinct sibling host Instance keeps its row, its running Process's run and its disabled timer through every engine start, stop and enable.
-    exclusive: true
-    fails_on_base: true
-    timeout: 1800
-    setup:
-      - process_fixture: {}
-    act:
-      - host_instance: {name: host}
-      - host_instance: {name: peer}
-      - process_create: {name: peerunit, start: true, instance: peer}
-      - process_create: {name: sibling, start: true}
-      - process_create: {name: unit, start: true}
-      - process_create: {name: box, runtime: docker, start: true}
-      - process_create: {name: hosted, start: true, instance: host}
-      - process_create: {name: legacy, start: true}
-      - process_create: {name: horizon}
-      - schedule_create: {name: timer, calendar: "*-*-* 03:00:00", retained: true, instance: host}
-      - schedule_create: {name: dropped, calendar: "*-*-* 05:00:00", retained: true, instance: host}
-      - schedule_create: {name: legacytimer, calendar: "*-*-* 04:00:00", retained: true, instance: host}
-      - schedule_create: {name: cron, calendar: "0 3 * * *"}
-      - schedule_create: {name: peertimer, calendar: "*-*-* 02:00:00", retained: true, instance: peer}
-      - process_control: {name: unit, via: engine, sibling: sibling, peer: peer}
-      - process_control: {name: box, via: engine, sibling: sibling, peer: peer}
-      - process_control: {name: hosted, via: engine, sibling: sibling, on_demand: true, peer: peer}
-      - schedule_enable: {name: timer, via: engine, peer: peer}
-      - schedule_enable: {name: dropped, via: engine, fault: receipt, peer: peer}
-      - process_replay: {name: unit}
-      - process_replay: {name: hosted, parent: host}
-      - process_replay: {name: box}
-      - process_replay: {name: box, verb: start}
-      - process_mismatch: {name: box}
-      - process_retry: {name: unit}
-      - process_control: {name: legacy, via: swamp, sibling: sibling}
-      - schedule_enable: {name: legacytimer, via: swamp}
-      - process_refused: {name: horizon, kind: process.stop}
-      - process_refused: {name: cron, kind: schedule.enable}
-    expect:
-      - process_compare: {}
-      - process_cleanup: {}
-  - id: production-process-stays-on-swamp
-    batch: fresh-fleet
-    covers: ["path:engine", "path:refused"]
-    summary: With the executor on app-dev and on app-prod, both reporting every process action, stop and start a Node Process on app-dev through the signed executor (one converge step each), and stop, start and restart a Node Process on app-prod through the public CLI; each app-prod Operation runs wholly on Swamp with no engine step, because the Gateway's roles place app-prod in production.
-    exclusive: true
-    fails_on_base: true
-    timeout: 1500
-    setup:
-      - production_fixture: {}
-    act:
-      - prod_executor: {}
-      - process_create: {name: dev, start: true}
-      - process_create: {name: prod, start: true, node: app-prod}
-      - process_control: {name: dev, via: engine}
-      - prod_refused: {name: prod}
-    expect:
-      - process_compare: {}
-      - process_cleanup: {}
+parallel: 1
+
 uncovered:
-  "path:engine": "Host systemd, host Docker and an on-demand host-Instance Process (boot policy disabled while running) on app-dev, and a retained Node timer of a host Instance. Fixture only: Orbit makes no new host (non-container) Instance, so its row comes from the guest helper, with its own Project from the API and its own Git checkout; the public schedule:create makes a native cron Schedule, so the lane sets trigger=node on its own new row and writes the disabled timer pair on the Node."
-  "path:refused": "A Horizon-shaped Node Process (`/usr/bin/php artisan horizon`, the shape GatewayHorizon::runs recognises, not a real Horizon) and a native cron Schedule stay on Swamp here. An Instance-container (Incus) Process has no fleet case: its Processes come only from Project definitions and a deploy (direct process:create is operation.kind_unavailable), and the nested default has no running container. A Gateway release container and a production_control timer need a production release layout the nested fleet does not have. Gateway tests cover those refusals. The non-production limit has its own case: a Node Process on app-prod stays on Swamp for stop, start and restart while app-prod reports every process action. A production-placed Instance Process and a production_control Process have no fleet case: Orbit makes no host Instance on the nested app-prod, and the nested fleet has no production release; Gateway tests cover both (ProcessEngineFlowTest)."
-  "path:parent-fence": "instance:destroy of the host Instance is refused with operation.target_busy while its Process's engine stop is outstanding, and is no longer fenced after the terminal receipt. The destroy itself does not run: the removal contract rejects the fixture host row (HTTP 500 gateway.unhandled from its member trigger), so the proof records that answer, not a removal."
-  "path:receipt-lost": "The fault drops a unit's stop receipt, a container's stop and start receipts, and an enable receipt; a unit's lost start receipt is covered by Gateway and executor tests."
-  "path:step-failed": "The failure is a start that applies the boot policy (enable) and then fails to start on a fixture drop-in whose ExecStartPre exits 1 (unit.apply_failed, the strict systemd.unit.ensure). A container of another image fails its parity read-back (docker.image_mismatch) with the public answer Swamp records for the same container. Other read-back failures are covered by executor tests."
+  instance: "Instance-owned Processes, dev servers, production release targets and Horizon drain stay in separate slices."
+  lost-receipt: "The signed run fence and receipt replay have focused Gateway and executor tests."
+
+batches:
+  process-start:
+    summary: Restore the healthy nested fleet for the start cases.
+    budget_seconds: 4200
+
+cases:
+  - id: start-systemd
+    batch: process-start
+    covers: [systemd, admitted]
+    summary: Start a Node unit through the public HTTP API and check its systemd state and boot policy.
+    setup:
+      - api:
+          method: POST
+          path: processes
+          key: proof-start-unit-create
+          body: {target_type: node, target_id: "${app-dev.id}", name: proof-start-unit, runtime: systemd, command: [/bin/sleep, infinity], start: false}
+          save: {data.target_id: pid}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "processes/${pid}/start"
+          key: proof-start-unit-control
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: process.start}
+              - {path: data.target_id, equals: "${pid}"}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: error_code, equals: null}
+              - {path: result.ready, equals: true}
+              - {path: result.state, equals: active}
+    expect:
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: kind, equals: process.start}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: "actions[0]", equals: systemd.unit.ensure}
+      - unit_facts:
+          on: app-dev
+          unit: "orbit-process-${pid}-proof-start-unit.service"
+          marker: "X-Orbit-Process-ID=${pid}"
+          expect:
+            - {path: load_state, equals: loaded}
+            - {path: active_state, equals: active}
+            - {path: unit_file_state, equals: enabled}
+            - {path: marker, equals: true}
+      - api:
+          method: GET
+          path: "processes?target_type=node&target_id=${app-dev.id}"
+          expect:
+            status: 200
+            json:
+              - {path: "data[id=${pid}].status", equals: active}
+              - {path: "data[id=${pid}].desired_state", equals: running}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: process.status, where: [{path: data.id, equals: "${pid}"}, {path: data.data.status, equals: active},
+                                              {path: data.data.desired_state, equals: running}]}
+
+  - id: start-docker
+    batch: process-start
+    covers: [docker, admitted, mcp]
+    summary: Start a Node container through MCP and check the same managed container's state and image.
+    setup:
+      - api:
+          method: POST
+          path: processes
+          key: proof-start-box-create
+          body: {target_type: node, target_id: "${app-dev.id}", name: proof-start-box, runtime: docker, image: "busybox:1.36",
+                 command: [sleep, infinity], start: false}
+          save: {data.target_id: pid}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - events_listen: {}
+    act:
+      - mcp:
+          tool: process-start
+          arguments: {process: "${pid}", Idempotency-Key: proof-start-box-control}
+          is_error: false
+          save: {operation.id: op}
+          expect:
+            json:
+              - {path: operation.kind, equals: process.start}
+              - {path: operation.target_id, equals: "${pid}"}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: error_code, equals: null}
+              - {path: result.ready, equals: true}
+              - {path: result.state, equals: running}
+    expect:
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: kind, equals: process.start}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: "actions[0]", equals: docker.container.read}
+            - {path: "actions[1]", equals: docker.container.ensure}
+      - container_facts:
+          on: app-dev
+          name: "orbit-process-${pid}-proof-start-box"
+          expect:
+            - {path: status, equals: running}
+            - {path: pinned, equals: true}
+            - {path: labels.process_id, equals: "${pid}"}
+      - api:
+          method: GET
+          path: "processes?target_type=node&target_id=${app-dev.id}"
+          expect:
+            status: 200
+            json:
+              - {path: "data[id=${pid}].status", equals: active}
+              - {path: "data[id=${pid}].desired_state", equals: running}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: process.status, where: [{path: data.id, equals: "${pid}"}, {path: data.data.status, equals: active},
+                                              {path: data.data.desired_state, equals: running}]}
+
+  - id: start-unit-missing
+    batch: process-start
+    covers: [failed]
+    summary: A missing host unit fails its signed start and keeps the public Process failure detail.
+    setup:
+      - api:
+          method: POST
+          path: processes
+          key: proof-start-missing-create
+          body: {target_type: node, target_id: "${app-dev.id}", name: proof-start-missing, runtime: systemd, command: [/bin/sleep, infinity], start: false}
+          save: {data.target_id: pid}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      # Case input. The unit file disappeared outside Orbit after create.
+      - unit_plant: {on: app-dev, unit: "orbit-process-${pid}-proof-start-missing.service", kind: remove}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "processes/${pid}/start"
+          key: proof-start-missing-control
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: failed}
+              - {path: error_code, equals: operation.native_failed}
+              - {path: failed_step, equals: Start the Process}
+    expect:
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: kind, equals: process.start}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: "actions[0]", equals: systemd.unit.ensure}
+      - unit_facts:
+          on: app-dev
+          unit: "orbit-process-${pid}-proof-start-missing.service"
+          expect: [{path: file, equals: absent}]
+      - api:
+          method: GET
+          path: "processes?target_type=node&target_id=${app-dev.id}"
+          expect: {status: 200, json: [{path: "data[id=${pid}].status", equals: failed}]}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            - {event: process.status, where: [{path: data.id, equals: "${pid}"}, {path: data.data.status, equals: failed},
+                {path: data.data.error_code, equals: operation.native_failed}]}
+
+  - id: start-executor-unavailable
+    batch: process-start
+    covers: [refused]
+    summary: A Node without the host executor family refuses the unit control before recording an Operation.
+    setup:
+      - api:
+          method: POST
+          path: processes
+          key: proof-start-no-executor-create
+          body: {target_type: node, target_id: "${app-dev.id}", name: proof-start-no-executor, runtime: systemd, command: [/bin/sleep, infinity], start: false}
+          save: {data.target_id: pid}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - executor_families: {on: app-dev, without: [host]}
+    act:
+      - api:
+          method: POST
+          path: "processes/${pid}/start"
+          key: proof-start-no-executor-control
+          expect: {status: 409, code: process.executor_unavailable, request: none}
+    expect:
+      - api:
+          method: GET
+          path: "processes?target_type=node&target_id=${app-dev.id}"
+          expect:
+            status: 200
+            json:
+              - {path: "data[id=${pid}].status", equals: active}
+              - {path: "data[id=${pid}].desired_state", equals: stopped}
+      - unit_facts:
+          on: app-dev
+          unit: "orbit-process-${pid}-proof-start-no-executor.service"
+          expect: [{path: active_state, equals: inactive}, {path: unit_file_state, equals: disabled}]

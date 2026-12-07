@@ -1,7 +1,7 @@
 //! Runs signed single-resource steps under the PHP-admitted Operation fence.
+use orbit_executor_core::action::Action;
 use serde_json::{Value, json};
 
-use super::conn_tasks::environment_restart as restart;
 use super::core_ops::analytics_enable;
 use super::core_ops::analytics_update;
 use super::core_ops::schedule_run;
@@ -10,6 +10,7 @@ use super::gateway::release;
 use super::instance::seed_copy;
 use super::instance::transfer;
 use super::instance::{clone, create, migrate, restore};
+use super::instance_fleet::power as instance_power;
 
 use crate::{
     activity_http::gateway_db,
@@ -79,7 +80,12 @@ fn bound_step(plan: &Value, step: &StepRow, local: bool) -> bool {
                     .split_once(':')
                     .is_some_and(|(owner, _)| owner == node)));
     }
-    plan["participants"].is_null() && step.target == node
+    plan["participants"].is_null()
+        && (step.target == node
+            || (plan["kind"] == "instance.sleep"
+                && instance_power::is_sleep_step(step)
+                && plan["fence"] == format!("instance:{}", step.target)
+                && spec["target"] == step.target))
 }
 
 fn evidence(spec: &Value, stdout: &str) -> bool {
@@ -106,6 +112,9 @@ fn evidence(spec: &Value, stdout: &str) -> bool {
                 || spec["counter_required"].is_object()
                 || spec["counter_floor"].is_object()));
     exact
+        && spec["guest_uuid"]
+            .as_str()
+            .is_none_or(|uuid| value["config"]["volatile.uuid"] == uuid)
         && spec["counter_required"]
             .as_object()
             .is_none_or(|required| counter(&value, &required["chain"], &required["rule"]).is_some())
@@ -127,6 +136,76 @@ fn evidence(spec: &Value, stdout: &str) -> bool {
         })
 }
 
+fn process_operation(kind: &str) -> bool {
+    matches!(
+        kind,
+        "process.create"
+            | "process.update"
+            | "process.start"
+            | "process.stop"
+            | "process.restart"
+            | "process.upgrade"
+            | "process.destroy"
+    )
+}
+
+fn runtime_state(action: &str, data: &Value) -> Option<&'static str> {
+    let (field, allowed): (_, &[_]) = match action {
+        "systemd.unit.read"
+        | "systemd.unit.ensure"
+        | "systemd.unit.restart"
+        | "systemd.unit.file.converge" => (
+            "active_state",
+            &[
+                "active",
+                "inactive",
+                "failed",
+                "activating",
+                "deactivating",
+                "reloading",
+                "maintenance",
+                "refreshing",
+                "unknown",
+            ],
+        ),
+        "docker.container.read"
+        | "docker.container.ensure"
+        | "docker.container.restart"
+        | "docker.container.process.create"
+        | "docker.container.process.replace" => (
+            "status",
+            &[
+                "created",
+                "running",
+                "paused",
+                "restarting",
+                "removing",
+                "exited",
+                "dead",
+                "absent",
+                "unknown",
+            ],
+        ),
+        _ => return None,
+    };
+    let state = data["runtime_state"]
+        .as_str()
+        .or_else(|| data[field].as_str())?;
+    allowed.iter().copied().find(|value| *value == state)
+}
+
+fn last_process_state(steps: &[StepRow]) -> &'static str {
+    steps
+        .iter()
+        .rev()
+        .filter(|step| !step.name.starts_with("retire-"))
+        .find_map(|step| {
+            let data = serde_json::from_str(step.output.as_deref()?).ok()?;
+            runtime_state(&step.action, &data)
+        })
+        .unwrap_or("unknown")
+}
+
 fn counter(value: &Value, chain: &Value, rule: &Value) -> Option<u64> {
     let chain = chain.as_str()?;
     let rule = rule.as_u64()?;
@@ -146,49 +225,62 @@ fn previous<'a>(steps: &'a [StepRow], step: &StepRow, name: &Value) -> laravel::
         .ok_or_else(|| engine::fail("engine.evidence_missing"))
 }
 
+fn input_references(input_from: &Value) -> &[Value] {
+    match input_from {
+        Value::Null => &[],
+        Value::Array(sources) => sources,
+        source => std::slice::from_ref(source),
+    }
+}
+
 /// Why a step's `input_from` or `expect_from` can never resolve, or `None` while it still can.
 ///
 /// `prepare` fails both when the referenced step has not finished yet and when it finished without the value. The first
 /// must wait for a later advance. The second never changes, so the advance loop fails the step with this code instead
 /// of returning the error to the bus, which redelivers the same advance until the run budget.
 fn unresolved_reference(spec: &Value, step: &StepRow, steps: &[StepRow]) -> Option<&'static str> {
-    for (key, text) in [("input_from", true), ("expect_from", false)] {
-        let source = &spec[key];
-        if source.is_null() {
-            continue;
-        }
-        let Some(field) = source["field"].as_str() else {
-            return Some("engine.order_invalid");
-        };
-        let matching: Vec<&StepRow> = steps
-            .iter()
-            .filter(|other| other.id < step.id && source["step"] == other.name)
-            .collect();
-        let Some(done) = matching.iter().find(|other| other.status == "done") else {
-            let ended = |other: &&StepRow| matches!(other.status.as_str(), "failed" | "skipped");
-            if !matching.is_empty() && matching.iter().all(ended) {
-                return Some("engine.evidence_missing");
-            }
-            continue;
-        };
-        let Some(output) = done.output.as_deref() else {
+    let input = input_references(&spec["input_from"]);
+    let expect = &spec["expect_from"];
+    input
+        .iter()
+        .map(|source| (source, true))
+        .chain((!expect.is_null()).then_some((expect, false)))
+        .find_map(|(source, text)| reference_error(source, text, step, steps))
+}
+
+fn reference_error(
+    source: &Value,
+    text: bool,
+    step: &StepRow,
+    steps: &[StepRow],
+) -> Option<&'static str> {
+    let Some(field) = source["field"].as_str() else {
+        return Some("engine.order_invalid");
+    };
+    let matching: Vec<&StepRow> = steps
+        .iter()
+        .filter(|other| other.id < step.id && source["step"] == other.name)
+        .collect();
+    let Some(done) = matching.iter().find(|other| other.status == "done") else {
+        let ended = |other: &&StepRow| matches!(other.status.as_str(), "failed" | "skipped");
+        if !matching.is_empty() && matching.iter().all(ended) {
             return Some("engine.evidence_missing");
-        };
-        let value = serde_json::from_str::<Value>(output)
-            .ok()
-            .and_then(|data| data.get(field).cloned())
-            .filter(|value| {
-                if text {
-                    value.is_string()
-                } else {
-                    !value.is_null()
-                }
-            });
-        if value.is_none() {
-            return Some("engine.evidence_invalid");
         }
-    }
-    None
+        return None;
+    };
+    let Some(output) = done.output.as_deref() else {
+        return Some("engine.evidence_missing");
+    };
+    let valid = serde_json::from_str::<Value>(output).is_ok_and(|data| {
+        data.get(field).is_some_and(|value| {
+            if text {
+                value.is_string()
+            } else {
+                !value.is_null()
+            }
+        })
+    });
+    (!valid).then_some("engine.evidence_invalid")
 }
 
 fn local_resource(
@@ -395,23 +487,7 @@ fn prepare(spec: &Value, step: &StepRow, steps: &[StepRow]) -> laravel::Result<O
             return Ok(None);
         }
     }
-    let source = &spec["input_from"];
-    if !source.is_null() {
-        let output = previous(steps, step, &source["step"])?;
-        let data = serde_json::from_str::<Value>(output)
-            .map_err(|_| engine::fail("engine.evidence_invalid"))?;
-        let key = source["field"]
-            .as_str()
-            .ok_or_else(|| engine::fail("engine.order_invalid"))?;
-        let target = source["target"]
-            .as_str()
-            .ok_or_else(|| engine::fail("engine.order_invalid"))?
-            .to_owned();
-        let value = data[key]
-            .as_str()
-            .ok_or_else(|| engine::fail("engine.evidence_invalid"))?;
-        spec["input"][target] = json!(value);
-    }
+    apply_input_from(&mut spec, step, steps)?;
     let source = &spec["expect_from"];
     if !source.is_null() {
         let output = previous(steps, step, &source["step"])?;
@@ -429,6 +505,36 @@ fn prepare(spec: &Value, step: &StepRow, steps: &[StepRow]) -> laravel::Result<O
     }
     bind_network_resources(&mut spec, step, steps)?;
     Ok(Some(spec))
+}
+
+/// `input_from`: one `{step, field, target}`, or a list of them, each copying a string field of an earlier step's output into
+/// the order's input. A `target` with a dot (`expect.id`) names a field of an object in the input.
+fn apply_input_from(spec: &mut Value, step: &StepRow, steps: &[StepRow]) -> laravel::Result<()> {
+    let sources = input_references(&spec["input_from"]).to_vec();
+    for source in sources {
+        let output = previous(steps, step, &source["step"])?;
+        let data = serde_json::from_str::<Value>(output)
+            .map_err(|_| engine::fail("engine.evidence_invalid"))?;
+        let key = source["field"]
+            .as_str()
+            .ok_or_else(|| engine::fail("engine.order_invalid"))?;
+        let target = source["target"]
+            .as_str()
+            .filter(|target| !target.is_empty() && target.split('.').all(|part| !part.is_empty()))
+            .ok_or_else(|| engine::fail("engine.order_invalid"))?;
+        let value = data[key]
+            .as_str()
+            .ok_or_else(|| engine::fail("engine.evidence_invalid"))?;
+        let mut slot = &mut spec["input"];
+        for part in target.split('.') {
+            if !slot.is_object() {
+                *slot = json!({});
+            }
+            slot = &mut slot[part];
+        }
+        *slot = json!(value);
+    }
+    Ok(())
 }
 
 fn delay_due(spec: &Value, step: &StepRow, steps: &[StepRow]) -> laravel::Result<Option<i64>> {
@@ -459,6 +565,37 @@ fn skip_failed_conn_server_node(step: &StepRow, steps: &[StepRow], cleanup: bool
             .any(|other| other.node_id == step.node_id && other.status == "failed")
 }
 
+fn reads_outside_journal(action: &str, spec: &Value) -> bool {
+    action
+        .parse::<Action>()
+        .is_ok_and(|action| action.outside_journal(&spec["input"]))
+}
+
+fn journaled_publication(step: &StepRow, spec: &Value) -> bool {
+    step.first_order_expires_ms.is_some() && !reads_outside_journal(&step.action, spec)
+}
+
+fn read_deadline(step: &StepRow, spec: &Value, operation_deadline: Option<i64>) -> Option<i64> {
+    if step.node_id <= 0 || !reads_outside_journal(&step.action, spec) {
+        return None;
+    }
+    let budget = step.first_sent_ms?.saturating_add(step.budget_ms);
+    Some(budget.min(operation_deadline.unwrap_or(budget)))
+}
+
+fn read_timeout(spec: &Value) -> receipt_bound::Receipt {
+    let code = if !spec["poll_while"].is_null() {
+        "engine.poll_timed_out"
+    } else if spec["migrate"] == "boot-systemd" {
+        "instance.migrate_guest_boot_timeout"
+    } else if spec["seed"].is_object() {
+        "instance.seed_read_timed_out"
+    } else {
+        "engine.step_budget_exceeded"
+    };
+    receipt_bound::Receipt::Failed { code: code.into() }
+}
+
 pub(super) async fn advance(id: i64, deadline: bool) -> laravel::Result<()> {
     advance_plan(id, deadline, None).await
 }
@@ -467,6 +604,16 @@ pub(super) async fn advance_plan(
     id: i64,
     deadline: bool,
     planner: Option<Planner>,
+) -> laravel::Result<()> {
+    advance_with_transport(id, deadline, planner, read, engine::schedule_deadline).await
+}
+
+async fn advance_with_transport(
+    id: i64,
+    deadline: bool,
+    planner: Option<Planner>,
+    mut read: impl AsyncFnMut(i64, &StepRow, &Value, ReadContext) -> laravel::Result<bool>,
+    mut schedule_deadline: impl AsyncFnMut(i64, &str, i64, i64) -> laravel::Result<()>,
 ) -> laravel::Result<()> {
     loop {
         let work = {
@@ -486,6 +633,9 @@ pub(super) async fn advance_plan(
             if (plan["dynamic"] == true) != planner.is_some() {
                 return Err(engine::fail("engine.plan_mismatch"));
             }
+            let sleep_graph = row.kind == "instance.sleep"
+                && serde_json::from_str::<Value>(&row.input)
+                    .is_ok_and(|input| input["sleep_plan"].is_object());
             let analytics = row.kind == analytics_enable::KIND;
             if analytics {
                 analytics_enable::assert_hold(&mut tx, &row).await?;
@@ -511,9 +661,8 @@ pub(super) async fn advance_plan(
             if steps.is_empty() && planner.is_none() {
                 return Err(engine::fail("engine.steps_missing"));
             }
-            let timed_out = state["engine"]["deadline_ms"]
-                .as_i64()
-                .is_some_and(|at| now >= at);
+            let operation_deadline = state["engine"]["deadline_ms"].as_i64();
+            let timed_out = operation_deadline.is_some_and(|at| now >= at);
             let conn_rollout = row.kind == conn_server_rollout::KIND;
             let stop = timed_out
                 || row.cancel_requested_at.is_some()
@@ -521,7 +670,6 @@ pub(super) async fn advance_plan(
                     && steps
                         .iter()
                         .any(|step| step.status == "failed" && step.optional == 0));
-            let conn_restart = row.kind == restart::KIND;
             let seed = row.kind == seed_copy::KIND;
             let transferring = row.kind == transfer::KIND;
             let migrating = row.kind == migrate::KIND;
@@ -548,17 +696,16 @@ pub(super) async fn advance_plan(
                 .await?;
                 steps[index].status = "skipped".into();
             }
-            let settled = if instance_finalize {
-                finalize::result(&steps)
-            } else {
-                conn_restart.then(|| restart::settled(&steps)).flatten()
-            };
+            let settled = instance_finalize
+                .then(|| finalize::result(&steps))
+                .flatten();
             let fleet_rollout = row.kind == rollout::KIND;
             let fleet_cli = row.kind == cli_converge::KIND;
             let spec = |step: &StepRow| &plan["steps"][&step.name];
             // A handoff check's planner also cleans up when the run stops: it stops a unit that may still run and clears the scratch.
             let rollback = (row.kind == "instance.rollback" && !plan["intent"].is_null())
-                || (row.kind == "tasks.check" && plan["dynamic"] == true);
+                || (matches!(row.kind.as_str(), "tasks.check" | "instance.mail_update")
+                    && plan["dynamic"] == true);
             let cleanup = |step: &StepRow| {
                 if rollback && spec(step)["rollback_recovery"] == true {
                     return true;
@@ -573,6 +720,16 @@ pub(super) async fn advance_plan(
                                 .iter()
                                 .any(|other| other.name == verified && other.status != "done")
                         });
+                }
+                if sleep_graph
+                    && steps.iter().any(|other| {
+                        instance_power::is_sleep_step(other)
+                            && (other.status == "done"
+                                || other.error_code.as_deref()
+                                    == Some("instance.container_sleep_incomplete"))
+                    })
+                {
+                    return false;
                 }
                 (published_resource(&plan, spec(step), step, &steps)
                     || spec(step)["cleanup_after"].as_str().is_some_and(|parent| {
@@ -602,10 +759,54 @@ pub(super) async fn advance_plan(
                         || transferring && transfer::route_restored(&steps)
                         || migrating && migrate::route_restored(&steps))
             };
+            // Cleanup may start after the Operation deadline and still has its own budget.
+            let read_due = |step: &StepRow| {
+                read_deadline(
+                    step,
+                    spec(step),
+                    operation_deadline.filter(|_| !cleanup(step)),
+                )
+            };
+            if let Some(step) = steps
+                .iter()
+                .find(|step| step.status == "sent" && read_due(step).is_some_and(|due| now >= due))
+            {
+                receipt_bound::record(&mut tx, step, read_timeout(spec(step))).await?;
+                tx.commit().await?;
+                continue;
+            }
+            // A cleanup step outlives the Operation deadline and a journaled write has no read deadline, so its own budget is
+            // the one bound left: past it the step fails, typed, and the run ends. Before, a cleanup order that was never
+            // published (or never answered) resent forever and the Operation never ended.
+            if let Some(step) = steps.iter().find(|step| {
+                step.status == "sent"
+                    && step.node_id > 0
+                    && cleanup(step)
+                    && !reads_outside_journal(&step.action, spec(step))
+                    && !seed
+                    && !(transferring && transfer::is_local(step))
+                    && step
+                        .first_sent_ms
+                        .is_some_and(|first| now >= first.saturating_add(step.budget_ms))
+            }) {
+                let code = if step.first_order_expires_ms.is_none() {
+                    "engine.order_unpublished"
+                } else {
+                    "engine.step_budget_exceeded"
+                };
+                receipt_bound::record(
+                    &mut tx,
+                    step,
+                    receipt_bound::Receipt::Failed { code: code.into() },
+                )
+                .await?;
+                tx.commit().await?;
+                continue;
+            }
             let waiting = steps.iter().find(|step| {
                 step.status == "sent"
                     && (!stop
-                        || step.first_order_expires_ms.is_some()
+                        || journaled_publication(step, spec(step))
                         || cleanup(step)
                         || transferring && transfer::is_local(step)
                         || project_script(&row.kind, step))
@@ -629,12 +830,32 @@ pub(super) async fn advance_plan(
                 if transfer::relay_active(id) {
                     tx.commit().await?;
                     drop(_writer);
-                    engine::schedule_deadline(id, &step.name, step.sends, now + 10_000).await?;
+                    schedule_deadline(id, &step.name, step.sends, now + 10_000).await?;
                     return Ok(());
                 }
             }
             if let Some(step) = waiting.filter(|step| {
-                seed && step.first_order_expires_ms.is_some()
+                sleep_graph
+                    && deadline
+                    && journaled_publication(step, spec(step))
+                    && (stop || step.resend_at_ms.is_some_and(|at| now >= at))
+            }) {
+                // A sleep graph never repeats a published write. The next deadline reads the same
+                // order, while a late receipt can still settle it immediately.
+                let due = now + 10_000;
+                engine::step_update(&mut tx, step.id, "resend_at_ms=?", vec![json!(due)]).await?;
+                tx.commit().await?;
+                drop(_writer);
+                return engine::schedule_deadline(
+                    id,
+                    &format!("reconcile-{}", step.name),
+                    now / 1000,
+                    due,
+                )
+                .await;
+            }
+            if let Some(step) = waiting.filter(|step| {
+                seed && journaled_publication(step, spec(step))
                     && (stop
                         || step
                             .first_sent_ms
@@ -644,7 +865,7 @@ pub(super) async fn advance_plan(
                 // consult the actual Node's journal again without issuing another order.
                 tx.commit().await?;
                 drop(_writer);
-                engine::schedule_deadline(
+                schedule_deadline(
                     id,
                     &format!("reconcile-{}", step.name),
                     step.sends,
@@ -706,6 +927,20 @@ pub(super) async fn advance_plan(
                     tx.commit().await?;
                     continue;
                 }
+                if sleep_graph
+                    && step.first_order_expires_ms.is_none()
+                    && !instance_power::runtime_matches(&mut tx, &row).await?
+                {
+                    engine::step_update(
+                        &mut tx,
+                        step.id,
+                        "status='failed', done_ms=?, error_code='instance.sleep_target_changed'",
+                        vec![json!(now)],
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    continue;
+                }
                 let spec = spec(step);
                 let power =
                     super::core_ops::container_schedule_power_plan(&row.kind, &row.input, &state)
@@ -729,7 +964,7 @@ pub(super) async fn advance_plan(
                     let at = at.min(state["engine"]["deadline_ms"].as_i64().unwrap_or(at));
                     tx.commit().await?;
                     drop(_writer);
-                    return engine::schedule_deadline(id, &step.name, 0, at).await;
+                    return schedule_deadline(id, &step.name, 0, at).await;
                 }
                 if !(bound_step(&plan, step, gateway)
                     || (planner.is_some()
@@ -859,7 +1094,7 @@ pub(super) async fn advance_plan(
                 if let Some(due) = delay_due(&spec, step, &steps)?.filter(|due| now < *due) {
                     tx.commit().await?;
                     drop(_writer);
-                    return engine::schedule_deadline(id, &step.name, 0, due).await;
+                    return schedule_deadline(id, &step.name, 0, due).await;
                 }
                 if spec["rollback_from"].is_string() {
                     // A normal read can still answer after cancellation. Once restoration starts, that
@@ -927,27 +1162,24 @@ pub(super) async fn advance_plan(
                         }
                     }
                 }
-                if conn_restart && step.name == "restart" {
-                    let guard = restart::guard(&steps)
-                        .map_err(|_| engine::fail("conn.restart_guard_missing"))?;
-                    if let Some(fields) = guard.as_object() {
-                        for (field, value) in fields {
-                            spec["input"][field] = value.clone();
-                        }
-                    }
-                }
-                if !receipt_bound::within_replay_window(
-                    step.first_order_expires_ms,
-                    now + engine::EXPIRES_AFTER_MS as i64,
-                ) {
+                if journaled_publication(step, &spec)
+                    && !receipt_bound::within_replay_window(
+                        step.first_order_expires_ms,
+                        now + engine::EXPIRES_AFTER_MS as i64,
+                    )
+                {
                     engine::step_update(&mut tx, step.id, "resend_at_ms=null", vec![]).await?;
                     None
                 } else {
+                    let cleanup = cleanup(step);
                     let mut step = step.clone();
                     step.sends += 1;
                     step.status = "sent".into();
                     step.first_sent_ms.get_or_insert(now);
-                    step.resend_at_ms = Some(now + step.resend_ms);
+                    let budget =
+                        read_deadline(&step, &spec, operation_deadline.filter(|_| !cleanup));
+                    let resend_at = now + step.resend_ms;
+                    step.resend_at_ms = Some(resend_at.min(budget.unwrap_or(resend_at)));
                     engine::step_update(&mut tx, step.id,
                         "status='sent', sends=?, first_sent_ms=coalesce(first_sent_ms,?), resend_at_ms=?",
                         vec![json!(step.sends), json!(now), json!(step.resend_at_ms)]).await?;
@@ -971,6 +1203,8 @@ pub(super) async fn advance_plan(
                         .then(|| finalize::probe_deadline(&steps, &step))
                         .flatten();
                     let external = project_script(&row.kind, &step);
+                    let process_runtime =
+                        process_operation(&row.kind) && !step.name.starts_with("retire-");
                     let context = (restore
                         || cloning
                         || creating
@@ -984,11 +1218,14 @@ pub(super) async fn advance_plan(
                     Some((
                         step,
                         spec,
-                        conn_restart,
-                        schedule_probe,
-                        row.kind == release::KIND,
-                        finalize_probe,
-                        external,
+                        ReadContext {
+                            budget,
+                            schedule_probe,
+                            retained_release: row.kind == release::KIND,
+                            finalize_probe,
+                            project_script: external,
+                            process_runtime,
+                        },
                         plan["fence"].as_str().map(str::to_owned),
                         local.then_some((row, steps)),
                         cloning,
@@ -1076,10 +1313,16 @@ pub(super) async fn advance_plan(
                         "retained_refusal": retained_refusal,
                         "timed_out": timed_out,
                         "failed_step": failed.map(|step| step.name.as_str()),
-                        "published": steps.iter().any(|step| step.first_order_expires_ms.is_some()),
+                        "published": steps.iter().any(|step| journaled_publication(step, spec(step))),
                     });
                     if let Some(code) = planner_error {
                         state["engine"]["receipt_outcome"]["error_code"] = json!(code);
+                    }
+                    if process_operation(&row.kind)
+                        && state["engine"]["receipt_outcome"]["status"] != "succeeded"
+                    {
+                        state["engine"]["receipt_outcome"]["state"] =
+                            json!(last_process_state(&steps));
                     }
                     if cloning && state["engine"]["receipt_outcome"]["status"] == "succeeded" {
                         let input: Value =
@@ -1107,6 +1350,18 @@ pub(super) async fn advance_plan(
                         state["engine"]["receipt_outcome"]["targets"] =
                             json!(seed_copy::reports(&row, &steps)?);
                     }
+                    // A failed serving-release env:sync rolls nothing back: the result names the files it wrote and those it did not.
+                    if row.kind == "instance.sync_environment"
+                        && planner.is_some()
+                        && state["engine"]["receipt_outcome"]["status"] == "failed"
+                    {
+                        let input: Value =
+                            serde_json::from_str(&row.input).map_err(engine::fail)?;
+                        state["engine"]["receipt_result"] =
+                            super::instance_fleet::instance_sync_environment::written(
+                                &input, &steps,
+                            );
+                    }
                     let projected = (row.kind == analytics_update::KIND).then(|| state.clone());
                     engine::change(
                         &mut tx,
@@ -1126,20 +1381,7 @@ pub(super) async fn advance_plan(
             tx.commit().await?;
             work
         };
-        let Some((
-            step,
-            spec,
-            conn_restart,
-            schedule_probe,
-            retained_release,
-            finalize_probe,
-            project_script,
-            fence,
-            local,
-            cloning,
-            creating,
-            context,
-        )) = work
+        let Some((step, spec, read_context, fence, local, cloning, creating, context)) = work
         else {
             return Ok(());
         };
@@ -1209,10 +1451,26 @@ pub(super) async fn advance_plan(
             if spec["action"] == "file.sealed.ensure" && step.name == agent_rekey::WRITE_STEP {
                 input["sealed"] = json!(agent_rekey::sealed_transfer(id).await?);
             }
-            if step.name == "power-transition" && matches!(step.action.as_str(), "sleep" | "wake") {
+            if (step.name == "power-transition" && matches!(step.action.as_str(), "sleep" | "wake"))
+                || instance_power::is_sleep_step(&step)
+            {
                 input = json!({"power_check": spec["power_check"], "input": input});
             }
-            if spec["seal_environment"] == true {
+            if step.action == Action::ConnAccessRevoke.name() {
+                let signed = super::conn_tasks::access_revoke::sign(
+                    id,
+                    &step,
+                    input,
+                    &spec["conn_recipient"],
+                )
+                .await;
+                let fence = fence
+                    .as_deref()
+                    .ok_or_else(|| engine::fail("engine.fence_missing"))?;
+                if !receipt_bound::publish_signed_step(id, &step, signed, fence, i64::MAX).await? {
+                    return Ok(());
+                }
+            } else if spec["seal_environment"] == true {
                 // analytics.update and process.create: the Process environment travels only in the order's sealed box.
                 let signed = analytics_update::sign_sealed(id, &step, input).await;
                 let fence = fence
@@ -1227,21 +1485,8 @@ pub(super) async fn advance_plan(
                     return Ok(());
                 }
             }
-        } else {
-            if !read(
-                id,
-                &step,
-                &spec,
-                conn_restart,
-                schedule_probe,
-                retained_release,
-                finalize_probe,
-                project_script,
-            )
-            .await?
-            {
-                return Ok(());
-            }
+        } else if !read(id, &step, &spec, read_context).await? {
+            return Ok(());
         }
     }
 }
@@ -1322,23 +1567,32 @@ fn project_script(kind: &str, step: &StepRow) -> bool {
         && step.action == "instance.deploy.project_script"
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Keep the signed order and target bindings explicit"
-)]
-async fn read(
-    id: i64,
-    step: &StepRow,
-    spec: &Value,
-    conn_restart: bool,
+struct ReadContext {
+    budget: Option<i64>,
     schedule_probe: Option<(bool, bool)>,
     retained_release: bool,
     finalize_probe: Option<i64>,
     project_script: bool,
+    process_runtime: bool,
+}
+
+async fn read(
+    id: i64,
+    step: &StepRow,
+    spec: &Value,
+    context: ReadContext,
 ) -> laravel::Result<bool> {
+    let ReadContext {
+        budget,
+        schedule_probe,
+        retained_release,
+        finalize_probe,
+        project_script,
+        process_runtime,
+    } = context;
     // A `poll_while` read observes again until its answer no longer matches, within the step's budget.
     let polling = !spec["poll_while"].is_null();
-    let repeated = conn_restart && step.name == "label" || finalize_probe.is_some() || polling;
+    let repeated = finalize_probe.is_some() || polling;
     let watchdog;
     let schedule = if repeated {
         watchdog = format!("{}-watchdog", step.name);
@@ -1353,14 +1607,14 @@ async fn read(
         step.resend_at_ms.unwrap_or_default(),
     )
     .await?;
-    let result = if !seed_copy::qualify(spec).await? {
+    let result = if budget.is_some_and(|due| engine::now_ms() >= due) {
+        Some(read_timeout(spec))
+    } else if !seed_copy::qualify(spec).await? {
         Some(receipt_bound::Receipt::Failed {
             code: "instance.seed_cohort_unsupported".into(),
         })
     } else if project_script {
         None
-    } else if conn_restart {
-        restart::read(id, step, spec).await
     } else if let Some(deadline) = finalize_probe {
         finalize::read(id, step, spec, deadline).await
     } else {
@@ -1536,6 +1790,15 @@ async fn read(
                 })
             }
             Ok(Some(line))
+                if process_runtime
+                    && matches!(
+                        step.action.as_str(),
+                        "systemd.unit.read" | "docker.container.read"
+                    ) =>
+            {
+                Some(process_read_result(&step.action, spec, &line))
+            }
+            Ok(Some(line))
                 if line["status"] == "output"
                     && line["stdout"].as_str().is_some_and(|s| {
                         if retained_release && spec["expect"].as_array().is_some_and(Vec::is_empty)
@@ -1571,9 +1834,16 @@ async fn read(
             _ => None,
         }
     };
+    let now = engine::now_ms();
+    let result = if budget.is_some_and(|due| now >= due) {
+        Some(read_timeout(spec))
+    } else {
+        result
+    };
     let poll = repeated && result.is_none();
     // A `poll_while` step waits on work that runs for minutes: one observation every 3 s, each one guest call.
-    let poll_at = engine::now_ms() + if polling { 3_000 } else { 1_000 };
+    let poll_at = now + if polling { 3_000 } else { 1_000 };
+    let poll_at = poll_at.min(budget.unwrap_or(poll_at));
     let result_recorded =
         record_read(id, step, result, poll.then_some(poll_at), project_script).await?;
     if poll {
@@ -1666,6 +1936,28 @@ fn read_result(spec: &Value, line: &Value) -> receipt_bound::Receipt {
     }
 }
 
+fn process_read_result(action: &str, spec: &Value, line: &Value) -> receipt_bound::Receipt {
+    let stdout = line["stdout"]
+        .as_str()
+        .filter(|_| line["status"] == "output");
+    let observed = stdout
+        .and_then(|stdout| serde_json::from_str(stdout).ok())
+        .and_then(|data| runtime_state(action, &data))
+        .map(|state| json!({"runtime_state": state}).to_string());
+    if let Some(stdout) = stdout.filter(|stdout| evidence(spec, stdout)) {
+        return receipt_bound::Receipt::Done(if spec["capture"] == true {
+            stdout.to_owned()
+        } else {
+            observed.unwrap_or_default()
+        });
+    }
+    let code = "engine.evidence_mismatch".into();
+    match observed {
+        Some(output) => receipt_bound::Receipt::FailedObserved { code, output },
+        None => receipt_bound::Receipt::Failed { code },
+    }
+}
+
 pub(super) async fn on_receipt(node: i64, line: Value) -> laravel::Result<()> {
     on_receipt_plan(node, line, None).await
 }
@@ -1675,6 +1967,14 @@ pub(super) async fn on_receipt_plan(
     line: Value,
     planner: Option<Planner>,
 ) -> laravel::Result<()> {
+    let (line, message_id) = if line["line"].is_object() {
+        (
+            line["line"].clone(),
+            line["message_id"].as_str().map(str::to_owned),
+        )
+    } else {
+        (line, None)
+    };
     let Some((id, name)) = engine::receipt_step(&line)? else {
         return Ok(());
     };
@@ -1717,10 +2017,33 @@ pub(super) async fn on_receipt_plan(
         {
             return Ok(());
         }
-        let Some(result) = mutation_result(step, &line, &format!("{id}:{name}"), spec, &steps)
+        let sleep_graph =
+            row.kind == "instance.sleep" && plan["steps"]["sleep"]["action"] == "sleep";
+        if sleep_graph {
+            let publication = &state["engine"]["receipt_publication"];
+            let attempt = message_id.as_deref().and_then(|message| {
+                if line["status"] == "refused" {
+                    message.strip_prefix("refused-")
+                } else {
+                    Some(message)
+                }
+            });
+            if publication["step"] != name
+                || publication["nonce"].as_str() != attempt
+                || attempt.is_none()
+            {
+                return Ok(());
+            }
+        }
+        let Some(mut result) = mutation_result(step, &line, &format!("{id}:{name}"), spec, &steps)
         else {
             return Ok(());
         };
+        if read_deadline(step, spec, None).is_some_and(|due| engine::now_ms() >= due) {
+            result = read_timeout(spec);
+        } else if sleep_graph && instance_power::is_sleep_step(step) {
+            instance_power::record_sleep_receipt(&mut tx, id, &line, "nats").await?;
+        }
         receipt_bound::record(&mut tx, step, result).await?;
         tx.commit().await?;
     }
@@ -1763,7 +2086,9 @@ fn mutation_result(
             restore::output_evidence(&step.action, stdout)
         });
     }
-    if step.name == "power-transition" && matches!(step.action.as_str(), "sleep" | "wake") {
+    if (step.name == "power-transition" && matches!(step.action.as_str(), "sleep" | "wake"))
+        || instance_power::is_sleep_step(step)
+    {
         return receipt_bound::result(step, line, identity, "schedule-power", |_| false);
     }
     let result = receipt_bound::result(step, line, identity, mutation_success(spec), |stdout| {
@@ -1773,9 +2098,6 @@ fn mutation_result(
             (step.action == "systemd.unit.restart"
                 || evidence(&json!({"expect": spec["receipt_expect"]}), stdout))
                 && rollout::mutation_evidence(step, steps, stdout)
-        } else if spec["receipt_expect"]["restart_receipt"] == true {
-            restart::guard(steps)
-                .is_ok_and(|guard| restart::restart_evidence(stdout, &guard["expect_invocation"]))
         } else if step.action == "systemd.transient.exec.start" {
             schedule_run::start_evidence(stdout, &spec["input"])
         } else if step.action == "systemd.transient.exec.stop" {
@@ -1809,6 +2131,11 @@ fn mutation_result(
         {
             None
         }
+        ("systemd.unit.ensure", Some(receipt_bound::Receipt::Failed { code }))
+            if code == "unit.stop_unconfirmed" =>
+        {
+            None
+        }
         (_, result) => result,
     }
 }
@@ -1836,7 +2163,9 @@ async fn apply_journal(
         return Ok(());
     }
     let Some(index) = steps.iter().position(|step| {
-        last["step"] == step.name && step.status == "sent" && step.first_order_expires_ms.is_some()
+        last["step"] == step.name
+            && step.status == "sent"
+            && journaled_publication(step, &plan["steps"][&step.name])
     }) else {
         return Ok(());
     };
@@ -1848,8 +2177,19 @@ async fn apply_journal(
         return Ok(());
     }
     let spec = &plan["steps"][&step.name];
+    let known_expired = plan["kind"] == "instance.sleep"
+        && journal["result"]["status"] == "failed"
+        && journal["result"]["code"] == "executor.order_expired";
     let receipt = match journal["result"].as_str() {
-        Some("absent") => {
+        Some("process_stop_settled")
+            if plan["kind"] == "process.destroy"
+                && step.name == "stop-unit"
+                && step.action == "systemd.unit.ensure"
+                && spec["input"]["guarded_stop"].is_object() =>
+        {
+            Some(receipt_bound::Receipt::Done(String::new()))
+        }
+        Some("absent") | None if journal["result"] == "absent" || known_expired => {
             engine::step_update(tx, step.id, "first_order_expires_ms=null", vec![]).await?;
             step.first_order_expires_ms = None;
             Some(receipt_bound::Receipt::Failed {
@@ -1865,6 +2205,9 @@ async fn apply_journal(
         ),
     };
     if let Some(receipt) = receipt {
+        if instance_power::is_sleep_step(&step) && step.first_order_expires_ms.is_some() {
+            instance_power::record_sleep_receipt(tx, id, &journal["result"], "journal").await?;
+        }
         steps[index].status = match &receipt {
             receipt_bound::Receipt::Done(output) => {
                 steps[index].output = Some(output.clone());
@@ -1872,6 +2215,11 @@ async fn apply_journal(
             }
             receipt_bound::Receipt::Failed { code } => {
                 steps[index].error_code = Some(code.clone());
+                "failed"
+            }
+            receipt_bound::Receipt::FailedObserved { code, output } => {
+                steps[index].error_code = Some(code.clone());
+                steps[index].output = Some(output.clone());
                 "failed"
             }
         }
@@ -1884,6 +2232,388 @@ async fn apply_journal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_app(file: &tempfile::NamedTempFile) -> laravel::Application {
+        let uri = format!("sqlite://{}", file.path().display());
+        laravel::Application::configure()
+            .with_config(move |config, _| {
+                config.database.add_connection(
+                    "gateway",
+                    laravel::config::database::ConnectionConfig::new(uri),
+                );
+            })
+            .try_create()
+            .unwrap()
+    }
+
+    async fn admit_test_plan(kind: &str, mut spec: Value) -> laravel::Result<()> {
+        let db = gateway_db()?;
+        db.query("create table operations (id integer primary key, kind text, input text, state text, status text,
+            current_step text, cancel_requested_at text, lock_key text, sequence integer default 0,
+            started_at text, dispatched_at text, updated_at text)").statement().await?;
+        db.query("create table operation_engine_steps (id integer primary key, operation_id integer,
+            name text, node_id integer, action text, target text, after text, status text, sends integer,
+            budget_ms integer, resend_ms integer, first_sent_ms integer, resend_at_ms integer, done_ms integer,
+            output text, error_code text, first_order_expires_ms integer, optional integer default 0,
+            on_failure integer default 0, success text, updated_at text)").statement().await?;
+        spec["node"] = json!(1);
+        let action = spec["action"].as_str().unwrap();
+        let state = json!({"swamp_run_id":"engine-1","engine":{
+            "owner":"rust", "deadline_ms":engine::now_ms() + 120_000,
+            "receipt_plan":{"kind":kind,"fence":"instance:1","steps":{"check":spec}}
+        }});
+        db.query(
+            "insert into operations (id,kind,input,state,status,lock_key)
+            values (1,?,'{\"targets\":[]}',?,'queued','instance:1')",
+        )
+        .bind(kind)
+        .bind(state.to_string())
+        .statement()
+        .await?;
+        db.query("insert into operation_engine_steps (id,operation_id,name,node_id,action,target,after,status,
+            sends,budget_ms,resend_ms) values (1,1,'check',1,?,'1','[]','pending',0,20000,10000)")
+            .bind(action).statement().await?;
+        Ok(())
+    }
+
+    async fn current_plan() -> laravel::Result<(StepRow, Value)> {
+        let mut tx = gateway_db()?.begin().await?;
+        let row = engine::operation(&mut tx, 1).await?.unwrap();
+        let step = engine::steps(&mut tx, 1).await?.remove(0);
+        Ok((step, engine::state_of(&row)))
+    }
+
+    async fn unexpected_schedule(_: i64, _: &str, _: i64, _: i64) -> laravel::Result<()> {
+        panic!("unexpected deadline")
+    }
+
+    #[tokio::test]
+    async fn failed_process_activation_settles_with_its_readback_or_unknown() -> laravel::Result<()>
+    {
+        for observed in [Some("failed"), None] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            test_app(&file).scope(async || {
+                let action = "systemd.unit.file.converge";
+                admit_test_plan("process.update", json!({"action":action,"input":{},"receipt_expect":{}})).await?;
+                let db = gateway_db()?;
+                db.query("update operations set status='running'").statement().await?;
+                db.query("update operation_engine_steps set status='sent',sends=1,first_order_expires_ms=?")
+                    .bind(engine::now_ms() + 60_000).statement().await?;
+                let mut receipt = json!({"operation":"1:check","action":action,"target":"1",
+                    "status":"failed","code":"unit.apply_failed"});
+                if let Some(observed) = observed {
+                    receipt["runtime_state"] = json!(observed);
+                }
+                on_receipt(1, receipt).await?;
+                let (step, state) = current_plan().await?;
+                assert_eq!(step.error_code.as_deref(), Some("unit.apply_failed"));
+                assert_eq!(state["engine"]["receipt_outcome"]["status"], "failed");
+                assert_eq!(state["engine"]["receipt_outcome"]["state"], observed.unwrap_or("unknown"));
+                Ok::<_, laravel::Error>(())
+            }).await?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_process_readback_keeps_its_state_without_accepting_the_evidence() {
+        let action = "systemd.unit.read";
+        let spec = json!({"expect":{"active_state":"active"}});
+        let reply = json!({"status":"output","stdout":r#"{"active_state":"inactive"}"#});
+        let receipt_bound::Receipt::FailedObserved { code, output } =
+            process_read_result(action, &spec, &reply)
+        else {
+            panic!("the state check must fail with its observed state");
+        };
+        assert_eq!(code, "engine.evidence_mismatch");
+        let mut read = step(2, "verify-unit", Some(&output));
+        read.action = action.into();
+        read.status = "failed".into();
+        let mut previous = step(1, "apply-unit", Some(r#"{"active_state":"active"}"#));
+        previous.action = "systemd.unit.file.converge".into();
+        assert_eq!(last_process_state(&[previous, read]), "inactive");
+    }
+
+    /// A dynamic `tasks.check` run that stopped after `stage` failed: its planner appended the recovery `recover`, which is
+    /// sent, first sent at `first_sent_ms`, with its order published (`published`) or not.
+    async fn stopped_with_recovery(first_sent_ms: i64, published: bool) -> laravel::Result<()> {
+        admit_test_plan(
+            "tasks.check",
+            json!({"action":"guest.dir.stage", "input":{}}),
+        )
+        .await?;
+        let db = gateway_db()?;
+        let state = json!({"swamp_run_id":"engine-1","engine":{
+            "owner":"rust", "deadline_ms":engine::now_ms() + 120_000,
+            "receipt_plan":{"kind":"tasks.check","fence":"instance:1","dynamic":true,"steps":{
+                "check":{"action":"guest.dir.stage","input":{},"node":1},
+                "recover":{"action":"guest.path.clear","input":{"path":"/tmp/s"},"receipt_expect":{},"rollback_recovery":true,"node":1}
+            }}
+        }});
+        db.query("update operations set status='running', state=? where id=1")
+            .bind(state.to_string())
+            .statement()
+            .await?;
+        db.query("update operation_engine_steps set status='failed', error_code='guest.stage_failed', sends=1 where id=1")
+            .statement().await?;
+        db.query("insert into operation_engine_steps (id,operation_id,name,node_id,action,target,after,status,sends,
+            budget_ms,resend_ms,first_sent_ms,resend_at_ms,first_order_expires_ms) values (2,1,'recover',1,'guest.path.clear','1','[]',
+            'sent',1,180000,10000,?,?,?)")
+            .bind(first_sent_ms).bind(first_sent_ms + 10_000).bind(published.then_some(first_sent_ms + 600_000))
+            .statement().await?;
+        Ok(())
+    }
+
+    fn stopping_planner(_: &Value, _: &[StepRow]) -> laravel::Result<Next> {
+        Ok(Next::Fail("tasks.repository_execution_unknown"))
+    }
+
+    #[tokio::test]
+    async fn a_recovery_order_after_a_failed_step_is_published() -> laravel::Result<()> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        test_app(&file)
+            .scope(async || {
+                stopped_with_recovery(engine::now_ms(), false).await?;
+                let mut tx = gateway_db()?.begin().await?;
+                let steps = engine::steps(&mut tx, 1).await?;
+                let recover = steps.iter().find(|step| step.name == "recover").unwrap();
+                let expiry = engine::now_ms() + 600_000;
+                // The recovery step may be sent although a step failed: before, the guard refused it, so the order never left.
+                assert_eq!(receipt_bound::stamp_publication(&mut tx, 1, recover, Some("instance:1"), expiry).await?, 1);
+                // A plain step after a failed step still may not start.
+                let mut plain = recover.clone();
+                tx.query("update operations set state=json_remove(state, '$.engine.receipt_plan.steps.recover.rollback_recovery') where id=1")
+                    .statement().await?;
+                tx.query("update operation_engine_steps set first_order_expires_ms=null where id=2").statement().await?;
+                plain.first_order_expires_ms = None;
+                assert_eq!(receipt_bound::stamp_publication(&mut tx, 1, &plain, Some("instance:1"), expiry).await?, 0);
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_recovery_step_past_its_budget_fails_typed_and_the_run_ends() -> laravel::Result<()> {
+        for (published, code) in [
+            (false, "engine.order_unpublished"),
+            (true, "engine.step_budget_exceeded"),
+        ] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            test_app(&file)
+                .scope(async || {
+                    stopped_with_recovery(engine::now_ms() - 181_000, published).await?;
+                    advance_with_transport(
+                        1,
+                        true,
+                        Some(stopping_planner),
+                        async |_, _, _, _| panic!("no read"),
+                        async |_, _, _, _| Ok(()),
+                    )
+                    .await?;
+                    let mut tx = gateway_db()?.begin().await?;
+                    let steps = engine::steps(&mut tx, 1).await?;
+                    let recover = steps.iter().find(|step| step.name == "recover").unwrap();
+                    assert_eq!(
+                        (recover.status.as_str(), recover.error_code.as_deref()),
+                        ("failed", Some(code))
+                    );
+                    let row = engine::operation(&mut tx, 1).await?.unwrap();
+                    assert!(
+                        engine::state_of(&row)["engine"]["finished_ms"].is_i64(),
+                        "the run ended ({code})"
+                    );
+                    Ok::<_, laravel::Error>(())
+                })
+                .await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_lost_read_receipt_gets_a_fresh_nonce_and_the_plan_completes() -> laravel::Result<()>
+    {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        test_app(&file)
+            .scope(async || {
+                let spec = json!({
+                    "action":"file.read", "input":{"path":"/tmp/test"}, "observe":true
+                });
+                admit_test_plan("instance.test", spec).await?;
+                let mut orders = Vec::new();
+                for sends in [1, 2] {
+                    advance_with_transport(
+                        1,
+                        sends > 1,
+                        None,
+                        async |id, step, spec, context| {
+                            assert_eq!(step.sends, sends);
+                            assert_eq!(
+                                context.budget,
+                                step.first_sent_ms.map(|at| at + step.budget_ms)
+                            );
+                            orders.push(engine::order_payload(
+                                id,
+                                &step.name,
+                                step.node_id,
+                                &step.action,
+                                &step.target,
+                                spec["input"].clone(),
+                            )?);
+                            let reply = (sends == 2).then(|| {
+                                read_result(spec, &json!({"status":"output","stdout":"{}"}))
+                            });
+                            record_read(id, step, reply, None, false).await
+                        },
+                        unexpected_schedule,
+                    )
+                    .await?;
+                    if sends == 1 {
+                        let (step, state) = current_plan().await?;
+                        assert_eq!(step.status, "sent");
+                        assert_eq!(state["engine"]["finished_ms"], Value::Null);
+                        let db = gateway_db()?;
+                        let publication = json!({"step":"check","expires_ms":1,"sends":1});
+                        db.query(
+                            "update operation_engine_steps set resend_at_ms=0,first_order_expires_ms=1",
+                        )
+                        .statement()
+                        .await?;
+                        db.query(
+                            "update operations set state=json_set(state,
+                            '$.engine.receipt_publication',json(?),'$.engine.receipt_journal',json(?))",
+                        )
+                        .bind(publication.to_string())
+                        .bind(json!({"publication":publication,"result":"absent"}).to_string())
+                        .statement()
+                        .await?;
+                    }
+                }
+                let (step, state) = current_plan().await?;
+                assert_eq!(step.status, "done");
+                assert_eq!(state["engine"]["receipt_outcome"]["status"], "succeeded");
+                assert_eq!(orders[0].operation, orders[1].operation);
+                assert_ne!(orders[0].nonce, orders[1].nonce);
+                Ok::<_, laravel::Error>(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_bare_http_probe_accepts_an_applied_receipt_after_eight_seconds()
+    -> laravel::Result<()> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        test_app(&file)
+            .scope(async || {
+                let spec = json!({
+                    "action":"http.probe",
+                    "input":{"url":"http://127.0.0.1/health","budget_ms":90_000}
+                });
+                admit_test_plan("instance.test", spec).await?;
+                let db = gateway_db()?;
+                let now = engine::now_ms();
+                db.query("update operations set status='running'")
+                    .statement()
+                    .await?;
+                db.query(
+                    "update operation_engine_steps set status='sent',sends=1,first_sent_ms=?,
+                     first_order_expires_ms=?,budget_ms=90000",
+                )
+                .bind(now - 30_000)
+                .bind(now - 22_000)
+                .statement()
+                .await?;
+
+                on_receipt(
+                    1,
+                    json!({
+                        "operation":"1:check","action":"http.probe","target":"1",
+                        "status":"applied","changes":0
+                    }),
+                )
+                .await?;
+
+                let (step, state) = current_plan().await?;
+                assert_eq!(step.status, "done");
+                assert_eq!(step.output.as_deref(), Some("0"));
+                assert_eq!(step.sends, 1);
+                assert_eq!(state["engine"]["receipt_outcome"]["status"], "succeeded");
+                Ok::<_, laravel::Error>(())
+            })
+            .await
+    }
+
+    async fn unexpected_read(
+        _: i64,
+        _: &StepRow,
+        _: &Value,
+        _: ReadContext,
+    ) -> laravel::Result<bool> {
+        panic!("unexpected read dispatch")
+    }
+
+    #[tokio::test]
+    async fn a_lost_read_receipt_fails_at_either_budget() -> laravel::Result<()> {
+        for step_expired in [true, false] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            test_app(&file).scope(async || {
+                admit_test_plan("instance.test", json!({"action":"file.read","input":{}})).await?;
+                let db = gateway_db()?;
+                let now = engine::now_ms();
+                db.query("update operation_engine_steps set status='sent',sends=1,first_sent_ms=?,resend_at_ms=0,
+                    first_order_expires_ms=?")
+                    .bind(now - if step_expired { 20_000 } else { 10_000 }).bind(now - 1).statement().await?;
+                if !step_expired {
+                    db.query("update operations set state=json_set(state,'$.engine.deadline_ms',?)")
+                        .bind(now).statement().await?;
+                }
+                advance_with_transport(1, true, None, unexpected_read, unexpected_schedule).await?;
+                let (step, state) = current_plan().await?;
+                assert_eq!(step.status, "failed");
+                assert_eq!(step.error_code.as_deref(), Some("engine.step_budget_exceeded"));
+                assert_eq!(step.sends, 1);
+                assert_eq!(state["engine"]["receipt_outcome"]["status"], "failed");
+                assert_eq!(state["engine"]["receipt_outcome"]["published"], false);
+                Ok::<_, laravel::Error>(())
+            }).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_published_seed_write_at_its_budget_waits_for_the_journal_without_resending()
+    -> laravel::Result<()> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        test_app(&file).scope(async || {
+            admit_test_plan(seed_copy::KIND, json!({"action":"file.ensure","input":{}})).await?;
+            let db = gateway_db()?;
+            let now = engine::now_ms();
+            db.query("update operation_engine_steps set status='sent',sends=1,first_sent_ms=?,resend_at_ms=0,
+                first_order_expires_ms=?").bind(now - 20_000).bind(now - 12_000).statement().await?;
+            let mut scheduled = false;
+            advance_with_transport(1, true, None, unexpected_read, async |id, step, sends, _| {
+                assert_eq!((id, step, sends), (1, "reconcile-check", 1));
+                scheduled = true;
+                Ok(())
+            }).await?;
+            assert!(scheduled);
+            let (step, state) = current_plan().await?;
+            assert_eq!(step.status, "sent");
+            assert_eq!(step.sends, 1);
+            assert_eq!(state["engine"]["finished_ms"], Value::Null);
+            Ok::<_, laravel::Error>(())
+        }).await
+    }
+
+    #[test]
+    fn a_read_that_journals_its_first_answer_keeps_the_publication_guard() {
+        let mut step = step(1, "read", None);
+        step.action = "systemd.unit.read".into();
+        step.first_order_expires_ms = Some(8_000);
+        let spec = json!({"action":step.action,"input":{"replay":"first"}});
+        assert!(journaled_publication(&step, &spec));
+        assert!(!is_read(&spec));
+        assert_eq!(read_deadline(&step, &spec, Some(10_000)), None);
+    }
 
     fn step(id: i64, name: &str, output: Option<&str>) -> StepRow {
         StepRow {
@@ -2250,6 +2980,40 @@ mod tests {
             .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn a_list_of_sources_fills_nested_fields_from_the_pinned_read() {
+        let restart = step(3, "restart", None);
+        let spec = json!({"input": {"parity": true, "name": "box"}, "input_from": [
+            {"step": "read", "field": "id", "target": "expect.id"},
+            {"step": "read", "field": "started_at", "target": "expect.started_at"},
+        ]});
+        for status in ["pending", "sent"] {
+            let mut waiting = step(1, "read", None);
+            waiting.status = status.into();
+            let waiting = [waiting];
+            assert!(prepare(&spec, &restart, &waiting).is_err());
+            assert_eq!(unresolved_reference(&spec, &restart, &waiting), None);
+        }
+        let incomplete = [step(1, "read", Some(r#"{"id":"abc"}"#))];
+        assert_eq!(
+            unresolved_reference(&spec, &restart, &incomplete),
+            Some("engine.evidence_invalid")
+        );
+        let read = [step(
+            1,
+            "read",
+            Some(r#"{"id":"abc","started_at":"t1","status":"running"}"#),
+        )];
+        assert_eq!(unresolved_reference(&spec, &restart, &read), None);
+        let prepared = prepare(&spec, &restart, &read).unwrap().unwrap();
+        assert_eq!(
+            prepared["input"],
+            json!({"parity": true, "name": "box", "expect": {"id": "abc", "started_at": "t1"}})
+        );
+        let bad = json!({"input": {}, "input_from": [{"step": "read", "field": "id", "target": "expect..id"}]});
+        assert!(prepare(&bad, &restart, &read).is_err());
     }
 
     #[test]

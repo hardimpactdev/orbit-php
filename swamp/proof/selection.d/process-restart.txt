@@ -1,3 +1,5 @@
-# process:restart's cases prove the signed restart and its Swamp fallback.
+# process:restart proves the signed restart, including attached services and custom routes.
 swamp/proof/process/restart.cases.yaml                   process:restart
 swamp/workflows/workflow-operation-process-control.yaml  process:restart
+swamp/proof/runner/step_ops/process_restart.py           process:restart
+apps/gateway-rust/src/families/core_ops/process_restart.rs process:restart

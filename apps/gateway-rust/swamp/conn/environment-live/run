@@ -8,16 +8,10 @@ worker=$(realpath "${2:?Pass the Rust Gateway worker binary}")
 executor=$(realpath "${3:?Pass the orbit-executor binary}")
 release=$(realpath "${4:?Pass the verified Conn Server 0.7.0 executable}")
 nats=$(realpath "${5:?Pass the pinned NATS executable}")
-proof=${6:-both}
-launch_case=${7:-accepted}
-[[ $proof == renew || $proof == restart || $proof == both || $proof == launch ]]
-[[ $launch_case == accepted || ($proof == launch && ($launch_case == lost-reply || $launch_case == missing-project)) ]]
+proof=${6:-renew}
+[[ $proof == renew ]]
 workflow=conn-environment-live-pair
 source_workflow="$here/live-pair.yaml"
-if [[ $proof == launch ]]; then
-    workflow=conn-launch-live-pair
-    source_workflow="$here/../launch/live-pair.yaml"
-fi
 [[ $("$release" --version) == 'conn-server 0.7.0 ('* ]]
 [[ $("$nats" --version) == 'nats-server: v2.15.2' ]]
 for volume in / /srv/inner-pool; do
@@ -92,14 +86,13 @@ stage() {
 stage_node() {
     node sh -ec 'umask 077; cat >"$1/$2"; chmod "$3" "$1/$2"' _ "$remote" "$2" "$3" <"$1"
 }
-printf 'tag=%s\nstock_id=%s\nrust_id=%s\ngateway_ip=%s\nnode_ip=%s\nproof=%s\nworkflow=%s\nlaunch_case=%s\n' \
-    "$tag" "$stock_id" "$rust_id" "$gateway_ip" "$node_ip" "$proof" "$workflow" "$launch_case" >"$scratch/fixture"
+printf 'tag=%s\nstock_id=%s\nrust_id=%s\ngateway_ip=%s\nnode_ip=%s\nproof=%s\nworkflow=%s\n' \
+    "$tag" "$stock_id" "$rust_id" "$gateway_ip" "$node_ip" "$proof" "$workflow" >"$scratch/fixture"
 node mkdir -m 711 "$remote"
 node_created=true
 for file in node node-runtime; do stage_node "$here/$file" "$file" 700; done
 stage_node "$scratch/fixture" fixture 600
 stage_node "$release" conn-server 700
-if [[ $launch_case == lost-reply ]]; then stage_node "$here/../launch/drop-reply.mjs" drop-reply.mjs 600; fi
 strip --strip-debug -o "$scratch/executor" "$executor"
 strip --strip-debug -o "$scratch/worker" "$worker"
 stage_node "$scratch/executor" executor 755
@@ -108,7 +101,6 @@ stage "$nats" nats 700
 stage "$scratch/fixture" fixture 600
 stage "$here/scenario.php" scenario.php 600
 stage "$here/gateway-runtime" gateway-runtime 700
-if [[ $proof == launch ]]; then stage "$here/../launch/scenario.php" launch.php 600; fi
 git -C "$repo" archive "$source_commit" apps/gateway packages/php-sdk swamp |
     managed tar -xf - -C "$bundle"
 managed bash -ec '
@@ -121,17 +113,11 @@ managed bash -ec '
     php "$1/scenario.php" keys "$1"
 ' _ "$bundle"
 managed cat "$bundle/gateway.pub" | node sh -ec 'umask 077; cat >"$1/gateway.pub"' _ "$remote"
-if [[ $proof == launch ]]; then
-    managed cat "$bundle/conn.key" | node sh -ec 'umask 077; cat >"$1/conn.key"' _ "$remote"
-fi
 managed ssh-keygen -q -t ed25519 -N '' -f "$bundle/ssh-client"
 node ssh-keygen -q -t ed25519 -N '' -f "$remote/ssh-host"
 managed cat "$bundle/ssh-client.pub" | node sh -ec 'cat >"$1/authorized_keys"; chmod 644 "$1/authorized_keys"' _ "$remote"
 node cat "$remote/ssh-host.pub" | managed sh -ec 'cat >"$1/ssh-host.pub"' _ "$bundle"
 managed sh -ec '{ printf "%s " "$2"; cat "$1/ssh-host.pub"; } >"$1/known_hosts"' _ "$bundle" "$node_ip"
-if [[ $proof == launch ]]; then
-    managed ssh-keygen -q -t ed25519 -N '' -f "$bundle/staging-host"
-fi
 
 managed timeout -k 5 35 bash -Eec '
     umask 077
@@ -150,10 +136,9 @@ managed timeout -k 5 35 bash -Eec '
     mkdir -p serve/.swamp/pulled-extensions
     cp -a /home/orbit/orbit/swamp/.swamp/pulled-extensions/@swamp serve/.swamp/pulled-extensions/
     cp /home/orbit/orbit/swamp/extensions/models/upstream_extensions.json serve/extensions/models/
-    for workflow in environment-renew environment-restart direct pairing-revoke; do
+    for workflow in direct pairing-revoke; do
         cp "swamp/workflows/workflow-operation-conn-$workflow.yaml" serve/workflows/
     done
-    if test -f launch.php; then cp swamp/workflows/workflow-operation-conn-launch.yaml serve/workflows/; fi
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
         -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
         -subj /CN=conn-environment-proof -keyout ca.key -out ca.pem
@@ -203,11 +188,6 @@ if ! gw timeout -k 5 400 bash -euc '
         install -o orbit -g orbit -m 600 "$bundle/ssh-client" "$bundle/worker-identity/ssh-identity"
         mount --bind "$bundle/worker-identity" /etc/orbit/swamp-role-worker
         timeout 10 bash -c '"'"'"'"'"'"'"'"'until test -f "$1/network-ready"; do sleep .1; done'"'"'"'"'"'"'"'"' _ "$bundle"
-        if [[ $proof == launch ]]; then
-            /usr/sbin/sshd -f /dev/null -h "$bundle/staging-host" -o ListenAddress=127.0.0.1 -o PidFile="$bundle/staging-sshd.pid" \
-                -o AuthorizedKeysFile="$bundle/ssh-client.pub" -o AllowUsers=orbit -o PasswordAuthentication=no \
-                -o KbdInteractiveAuthentication=no -o PermitRootLogin=no -o UsePAM=yes -E "$bundle/staging-sshd.log"
-        fi
         cd /home/orbit
         setpriv --reuid=orbit --regid=orbit --init-groups --inh-caps=+net_bind_service --ambient-caps=+net_bind_service \
             env HOME=/home/orbit USER=orbit LOGNAME=orbit SWAMP_API_KEY_FILE=/home/orbit/.config/swamp/api-key SWAMP_NO_TELEMETRY=1 SWAMP_NO_UPDATE_CHECK=1 \
@@ -234,9 +214,6 @@ if ! gw timeout -k 5 400 bash -euc '
     wait "$outside"
 ' _ "$bundle" "$link" "$gateway_ip" "$node_ip" >"$scratch/results" 2>"$scratch/workflow-errors"; then
     jq '{id,status,jobs:[.jobs[]?|{name,status,steps:[.steps[]|{name,status}]}]}' "$scratch/results" >&2 || true
-    if [[ $proof == launch ]] && managed test -s "$bundle/stock.json"; then
-        managed cat "$bundle/stock.json" | jq -c '.launch' >&2
-    fi
     managed bash -ec '
         base=$1
         shopt -s nullglob
@@ -255,21 +232,13 @@ for owner in stock rust; do
     before=$(node cat "$remote/$owner.invocation")
     after=$(node "$remote/node" invocation "$owner")
     [[ $before =~ ^[0-9a-f]{32}$ && $after =~ ^[0-9a-f]{32}$ ]]
-    if [[ $proof == renew || $proof == launch ]]; then [[ $before == "$after" ]]; else [[ $before != "$after" ]]; fi
-    if [[ $launch_case == lost-reply ]]; then
-        expected=$'send\ndrop'
-        if [[ $owner == rust ]]; then expected+=$'\nhistory'; fi
-        [[ $(node "$remote/node" dropped "$owner") == "$expected" ]]
-    fi
+    [[ $before == "$after" ]]
     managed cat "$bundle/$owner.json"
 done >"$scratch/observed"
 jq --arg source "$source_commit" --arg proof "$proof" --slurpfile observations "$scratch/observed" \
-    --arg launch_case "$launch_case" \
     --arg worker "$(sha256sum "$scratch/worker" | cut -d ' ' -f1)" --arg executor "$(sha256sum "$scratch/executor" | cut -d ' ' -f1)" \
     --arg conn "$(sha256sum "$release" | cut -d ' ' -f1)" --arg nats "$(sha256sum "$nats" | cut -d ' ' -f1)" '
     {scenario_id:.workflowName,source_commit:$source,run_id:(.id // .runId),status,verified_at:.completedAt,duration_ms:.duration,
      conn_version:"0.7.0", jobs:[.jobs[]?|{name,status,steps:[.steps[]|{name,status,duration}]}],
      binaries_sha256:{worker:$worker,executor:$executor,conn:$conn,nats:$nats},
-     proof:$proof, observed:$observations, invocation_changed:($proof == "restart" or $proof == "both")}
-     + (if $proof == "launch" then {launch_case:$launch_case,dropped_reply_verified:($launch_case == "lost-reply"),
-          rust_history_read_verified:($launch_case == "lost-reply")} else {} end)' "$scratch/results" >"$scratch/evidence"
+     proof:$proof, observed:$observations, invocation_changed:false}' "$scratch/results" >"$scratch/evidence"

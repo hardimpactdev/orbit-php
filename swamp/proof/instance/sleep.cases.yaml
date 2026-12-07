@@ -3,15 +3,26 @@ chart: instance/sleep
 target: app-dev
 sources: [gateway]
 baseline: [operations]
+rust_families: [instance]
+parallel: 1
+
+batches:
+  sleep-guests:
+    summary: Disposable product Instances for routed, unrouted and nested sleep.
+    budget_seconds: 4200
+  sleep-faults:
+    summary: Receipt delivery, swap pressure, and freeze-boundary case inputs on disposable guests.
+    budget_seconds: 5600
+  sleep-sweep:
+    summary: An idle sweep scoped to a disposable development clone.
+    budget_seconds: 3800
+
 uncovered:
-  signed-sleep: "The signed route needs a disposable swap-backed clone with T3 and Vite. Compare the matching CLI Operation, journal action count, Incus state, swap limits and marker; repeat with the observer disconnected. Retain raw receipts in the coordinated fixture window."
-  main: "The proof fleet lacks Instance containers. Pest covers admission, the projection of power_state, prepared_restore and the Caddy rule; real-Ansible fixtures cover the one sleep phase with the power helper fixture; the helper's own tests cover its engine; the live proof runs on a fixture clone."
-  "executor:swap-backed-proof": "Subtask 5768 run 2 ran 30 signed Rust sleeps and 30 current Python helper sleeps of real clone 4 with T3/Vite. Rust p50/p95/max ms: 452.304/543.592/551.332, reclaim 398.938/492.065/494.284; Python: 509.563/5644.503/5822.532, reclaim 293/500/511. Every sleep used swap, opened 0 -> max and woke back to 0. All 30 Python captures skipped/placement_unproven: timings do not cover the same work and are not like for like. Evidence: .orbit-artifacts/5753/live-proof-5768/run-2/samples.csv and summary.json. The signed executor.power_proof path remains separate from this production command; CI lacks the clone fixture and the fleet-reset runner was not rerun."
-  # Every Rust plan included all 15 subtree processes, excluding unreadable mappings and bit 58 guard markers.
-  # Per-sleep RAM/swap bytes: samples.csv; Rust RAM 14544896..16154624, swap 378744832..379793408.
-  # Python RAM 14553088..14766080, swap 380137472..381841408; capture skipped on this nested host.
-  # Node totals include publication and the respective counter policy, excluding Ansible startup and transport.
-  failed: "A failed sleep keeps power_state; Pest covers the projection of a failed run."
+  placement: "Pest covers checkout and production refusals."
+
+waits:
+  base-idmaps: "no migration clone can host a third nesting level: the clone UID map has 1,000,000 IDs and a nested default needs ≥1,165,536; moves into a case once the base idmaps grow. Evidence: ~/migration-proofs/orbit-instance-sleep-nested-beast-failure.json"
+
 cases:
   - id: invalid-id
     batch: fresh-fleet
@@ -24,3 +35,329 @@ cases:
           expect: {exit: 1, code: instance.id_invalid, request: none}
     expect:
       - unchanged: {since: act, what: [operations]}
+
+  - id: unrouted-mcp-and-replay
+    batch: sleep-guests
+    covers: [main, admitted, frozen]
+    summary: Freeze a product clone with no published Route through MCP and replay the same Operation.
+    timeout: 1300
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main, save: {instance: instance}}
+      - sleep_facts: {save: {uuid: uuid, pid: pid, runtime_id: runtime_id}}
+      - events_listen: {}
+    act:
+      - mcp:
+          tool: instance-sleep
+          arguments: {instance: "${instance}", Idempotency-Key: sleep-no-web}
+          is_error: false
+          save: {operation.id: op}
+          expect:
+            json: [{path: operation.kind, equals: instance.sleep}]
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.sleep, equals: frozen}
+              - {path: result.t3_turn, equals: not_checked}
+      - mcp:
+          tool: instance-sleep
+          arguments: {instance: "${instance}", Idempotency-Key: sleep-no-web}
+          is_error: false
+          expect:
+            json: [{path: operation.id, equals: "${op}"}]
+    expect:
+      - sleep_facts:
+          operation: "${op}"
+          expect:
+            - {path: operation.owner, equals: rust}
+            - {path: operation.signed_uuid, equals: "${uuid}"}
+            - {path: runtime_id, equals: "${runtime_id}"}
+            - {path: uuid, equals: "${uuid}"}
+            - {path: pid, equals: "${pid}"}
+            - {path: freeze, equals: "1"}
+            - {path: swap_max, equals: max}
+            - {path: marker, equals: true}
+            - {path: power_state, equals: stopped}
+            - {path: operation.residual_anon_bytes, present: true}
+            - {path: operation.reclaim_us, present: true}
+            - {path: open_count, equals: 1}
+            - {path: done_count, equals: 1}
+      - events:
+          has:
+            - &sleep-created {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
+            - &sleep-succeeded {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - &sleep-activity {event: activity.created, where: [{path: data.data.command, equals: "instance:sleep"}]}
+
+  - id: routed-with-timer
+    batch: sleep-guests
+    covers: [route, frozen, timers]
+    summary: A routed Instance refuses a missing loaded marker rule, then freezes with its own timer disabled.
+    timeout: 1400
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/react-starter-kit.git", branch: main, web: true, save: {instance: instance}}
+      - sleep_route: {}
+      - sleep_timer: {save: {timer: timer}}
+      - sleep_facts: {timer: "${timer}", save: {pid: pid}, expect: [{path: timer_enabled, equals: true}]}
+      - events_listen: {}
+    stages:
+      - act:
+          - sleep_missing_route_rule: {save: {operation: refused}}
+        expect:
+          - sleep_facts:
+              operation: "${refused}"
+              timer: "${timer}"
+              expect:
+                - {path: operation.owner, equals: rust}
+                - {path: operation.error_code, equals: instance.sleep_route_unready}
+                - {path: power_state, equals: running}
+                - {path: marker, equals: false}
+                - {path: timer_enabled, equals: true}
+          - events:
+              has:
+                - {event: operation.created, where: [{path: data.id, equals: "${refused}"}]}
+                - {event: operation.updated, where: [{path: data.id, equals: "${refused}"}, {path: data.data.status, equals: failed}]}
+      - act:
+          - api:
+              method: POST
+              path: "instances/${instance}/sleep"
+              key: routed-sleep
+              save: {data.id: op}
+              expect:
+                status: 202
+                json: [{path: data.kind, equals: instance.sleep}]
+                operation:
+                  - {path: status, equals: succeeded}
+                  - {path: result.sleep, equals: frozen}
+        expect:
+          - sleep_facts:
+              operation: "${op}"
+              timer: "${timer}"
+              expect:
+                - {path: operation.owner, equals: rust}
+                - {path: pid, equals: "${pid}"}
+                - {path: freeze, equals: "1"}
+                - {path: marker, equals: true}
+                - {path: timer_enabled, equals: false}
+                - {path: power_state, equals: stopped}
+          - events:
+              has: [*sleep-created, *sleep-succeeded, *sleep-activity]
+
+  - id: nested-freeze
+    batch: sleep-guests
+    covers: [nested, frozen]
+    summary: Freeze a nested clone and retain the guest init and fleet ownership.
+    waits: base-idmaps
+    timeout: 1450
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/serializable-closure.git", branch: 2.x, nested: true, save: {instance: instance}}
+      - sleep_facts: {save: {uuid: uuid, pid: pid, fleet_start_pending: fleet_owed}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "instances/${instance}/sleep"
+          key: nested-sleep
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation: [{path: result.sleep, equals: frozen}]
+    expect:
+      - sleep_facts:
+          operation: "${op}"
+          expect:
+            - {path: operation.owner, equals: rust}
+            - {path: operation.signed_uuid, equals: "${uuid}"}
+            - {path: pid, equals: "${pid}"}
+            - {path: freeze, equals: "1"}
+            - {path: marker, equals: true}
+            - {path: fleet_start_pending, equals: "${fleet_owed}"}
+            - {path: power_state, equals: stopped}
+      - events: {has: [*sleep-created, *sleep-succeeded, *sleep-activity]}
+
+  - id: no-executor-power
+    batch: sleep-faults
+    covers: [refused]
+    summary: A Node without the power family refuses with no Operation, Activity or guest change.
+    timeout: 900
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/pint.git", branch: main, save: {instance: instance}}
+      # Case input: temporarily disable power on this proof Node.
+      - executor_families: {on: app-dev, without: [power]}
+      - sleep_facts: {save: {pid: pid}}
+      - events_listen: {}
+    act:
+      - sleep_refusal: {code: instance.executor_unavailable, no_activity: true}
+    expect:
+      - sleep_facts:
+          expect:
+            - {path: pid, equals: "${pid}"}
+            - {path: power_state, equals: running}
+            - {path: marker, equals: false}
+      - events:
+          has: []
+          none:
+            - &unexpected-sleep
+              event: operation.created
+              where:
+                - {path: data.data.kind, equals: instance.sleep}
+                - {path: data.data.target_id, equals: "${instance}"}
+            - *sleep-activity
+
+  - id: lost-receipt
+    batch: sleep-faults
+    covers: [receipt, replay]
+    summary: Drop sleep's live receipt, keep the hold and settle one freeze through the signed journal read.
+    timeout: 1100
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main, save: {instance: instance}}
+      - sleep_facts: {save: {pid: pid}}
+      - events_listen: {}
+    act:
+      - sleep_receipt_fault: {fault: drop, save: {operation: op}}
+    expect:
+      - sleep_facts:
+          operation: "${op}"
+          expect:
+            - {path: operation.owner, equals: rust}
+            - {path: operation.delivery, equals: journal}
+            - {path: operation.lock_key, equals: null}
+            - {path: pid, equals: "${pid}"}
+            - {path: freeze, equals: "1"}
+            - {path: power_state, equals: stopped}
+            - {path: open_count, equals: 1}
+            - {path: done_count, equals: 1}
+      - events:
+          has: [*sleep-created, *sleep-succeeded, *sleep-activity]
+
+  - id: expired-order
+    batch: sleep-faults
+    covers: [receipt, expired]
+    summary: Keep the Instance hold while the executor cannot be read, then settle proven absence without freezing.
+    timeout: 1250
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/folio.git", branch: master, save: {instance: instance}}
+      - sleep_facts: {save: {pid: pid}}
+      - events_listen: {}
+    act:
+      - sleep_receipt_fault: {fault: expire, save: {operation: op}}
+    expect:
+      - sleep_facts:
+          operation: "${op}"
+          expect:
+            - {path: operation.owner, equals: rust}
+            - {path: operation.error_code, equals: engine.order_not_run}
+            - {path: operation.lock_key, equals: null}
+            - {path: pid, equals: "${pid}"}
+            - {path: marker, equals: false}
+            - {path: power_state, equals: running}
+            - {path: open_count, equals: 0}
+            - {path: done_count, equals: 0}
+      - events:
+          has:
+            - *sleep-created
+            - &sleep-failed {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            - *sleep-activity
+
+  - id: swap-pressure
+    batch: sleep-faults
+    covers: [stopped]
+    summary: Apply the 32 MiB cutoff to the executor’s measured anonymous memory on an ordinary guest.
+    timeout: 950
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/serializable-closure.git", branch: 2.x, save: {instance: instance}}
+      # Case input: try to keep guest anonymous RAM resident through reclaim. The Node measures what stays.
+      - sleep_held_anon: {}
+      - sleep_facts: {save: {pid: pid}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "instances/${instance}/sleep"
+          key: confirmed-stop
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+    expect:
+      - sleep_facts:
+          operation: "${op}"
+          measured_pid: "${pid}"
+          expect:
+            - {path: operation.owner, equals: rust}
+            - {path: marker, equals: true}
+            - {path: power_state, equals: stopped}
+      - events: {has: [*sleep-created, *sleep-succeeded, *sleep-activity]}
+
+  - id: incomplete-freeze
+    batch: sleep-faults
+    covers: [incomplete, timers]
+    summary: A reclaim failure after freeze preserves wake lineage and leaves owned timers quiesced.
+    timeout: 1000
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/tinker.git", branch: "2.x", save: {instance: instance}}
+      - sleep_timer: {save: {timer: timer}}
+      - sleep_facts: {save: {cgroup: cgroup, pid: pid}}
+      - events_listen: {}
+    act:
+      - sleep_reclaim_fault: {cgroup: "${cgroup}", save: {operation: op}}
+    expect:
+      - sleep_facts:
+          operation: "${op}"
+          timer: "${timer}"
+          expect:
+            - {path: operation.owner, equals: rust}
+            - {path: operation.sleep, equals: incomplete}
+            - {path: operation.error_code, equals: instance.container_sleep_incomplete}
+            - {path: pid, equals: "${pid}"}
+            - {path: freeze, equals: "1"}
+            - {path: marker, equals: true}
+            - {path: timer_enabled, equals: false}
+            - {path: power_state, equals: stopped}
+      - events: {has: [*sleep-created, *sleep-failed, *sleep-activity]}
+
+  - id: active-task
+    batch: sleep-sweep
+    covers: [refused, lifecycle]
+    summary: An ungranted caller and a stale active top-level task each block sleep before recording an Operation.
+    timeout: 850
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/pint.git", branch: main, save: {instance: instance}}
+      - node_access_remove: {consumer: app-prod, serving: gateway}
+      - sleep_facts: {save: {pid: pid}}
+      - events_listen: {}
+    act:
+      - sleep_refusal: {code: node_access.required, as: app-prod}
+      # Case input: a Task row stayed active after its worker stopped.
+      - sleep_caller_input: {state: active-task}
+      - sleep_refusal: {code: instance.lifecycle_busy}
+    expect:
+      - sleep_facts:
+          expect:
+            - {path: pid, equals: "${pid}"}
+            - {path: power_state, equals: running}
+            - {path: marker, equals: false}
+      - events:
+          has: []
+          none: [*unexpected-sleep]
+
+  - id: idle-sweep
+    batch: sleep-sweep
+    covers: [idle, frozen]
+    summary: The scoped idle sweep checks T3 and admits the same Rust sleep with sweep attribution.
+    timeout: 1400
+    setup:
+      - sleep_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main, save: {instance: instance}}
+      - sleep_facts: {save: {pid: pid}}
+      - events_listen: {}
+    act:
+      - sleep_idle_sweep: {save: {operation: op}}
+    expect:
+      - sleep_facts:
+          operation: "${op}"
+          expect:
+            - {path: operation.owner, equals: rust}
+            - {path: operation.triggered_by, equals: hibernation-sweep}
+            - {path: operation.t3_turn, equals: idle}
+            - {path: pid, equals: "${pid}"}
+            - {path: freeze, equals: "1"}
+            - {path: power_state, equals: stopped}
+      - events: {has: [*sleep-created, *sleep-succeeded]}

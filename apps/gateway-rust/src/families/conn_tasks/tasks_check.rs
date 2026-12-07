@@ -19,6 +19,8 @@ pub(crate) const HANDOFF_PLAN: &str = "tasks.check.r2";
 const UNKNOWN: &str = "tasks.repository_execution_unknown";
 /// How long the engine keeps observing one command beyond its own limit.
 const OBSERVE_SLACK_MS: u64 = 120_000;
+/// How long a `guest.dir.stage` may take: Swamp gave the staging of a base run 600 s.
+const STAGE_BUDGET_MS: u64 = 600_000;
 
 pub(super) const ENGINE_HANDLER: EngineHandler = EngineHandler {
     supports: |kind| kind == KIND,
@@ -86,6 +88,18 @@ struct Plan {
     pin_ref: String,
     handoff_gate: bool,
     merge: bool,
+    /// The longest a `fails_on_base` run on the start tree takes.
+    #[serde(default = "base_seconds")]
+    base_seconds: u64,
+}
+
+const fn base_seconds() -> u64 {
+    600
+}
+
+/// A command that fits one argument: at most 1,024 bytes and one line. Longer commands run from a script file.
+fn short(source: &str) -> bool {
+    source.len() <= 1024 && !source.contains(['\n', '\r', '\0'])
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,6 +121,12 @@ struct Deliverable {
     path: Option<String>,
     #[serde(default)]
     change: Option<String>,
+    /// The command must fail on the start tree too.
+    #[serde(default)]
+    fails_on_base: bool,
+    /// The paths copied over the start tree before that run.
+    #[serde(default)]
+    paths: Vec<String>,
 }
 
 pub(super) fn next(input: &Value, steps: &[StepRow]) -> laravel::Result<Next> {
@@ -135,6 +155,24 @@ fn answer(steps: &[StepRow], name: &str) -> Result<Value, &'static str> {
         .filter(|step| step.status == "done")
         .ok_or(UNKNOWN)?;
     serde_json::from_str(step.output.as_deref().unwrap_or("null")).map_err(|_| UNKNOWN)
+}
+
+/// A deliverable's `directory` as the executor takes it: the API stores it as entered, so `./web` and `web/` become `web`,
+/// and an empty or `.` folder becomes `.`. An absolute path stays as it is, so the head run refuses it.
+fn canonical(directory: Option<&str>) -> String {
+    let directory = directory.unwrap_or(".");
+    if directory.starts_with('/') {
+        return directory.to_owned();
+    }
+    let parts: Vec<&str> = directory
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    }
 }
 
 fn step(name: &str, spec: Value) -> Next {
@@ -185,20 +223,51 @@ fn command(
     unit: &str,
     source: &str,
     directory: &str,
+    seconds: u64,
 ) -> Result<Option<Next>, &'static str> {
+    let script = format!("script-{unit}");
     let launch = format!("launch-{unit}");
     let observe = format!("observe-{unit}");
     let stop = format!("stop-{unit}");
     let output = format!("output-{unit}");
     let service = plan.service(unit)?;
+    // A long or multi-line command runs from a file the account writes in the scratch.
+    let file = (!short(source)).then(|| format!("{unit}.sh"));
+    if let Some(name) = &file
+        && !done(steps, &script)
+    {
+        return Ok(Some(step(
+            &script,
+            json!({"action": "guest.file.write", "receipt_expect": {}, "input": {
+                "at": plan.at, "uid": plan.uid, "gid": plan.gid, "folder": plan.scratch, "name": name,
+                "content": {"blob": {"content": source}},
+            }}),
+        )));
+    }
     if !done(steps, &launch) {
-        // The agent's own shell opens the output file, never systemd as root; stdin is empty.
+        // The agent's own shell opens the output file, never systemd as root; stdin is empty. The output path and the
+        // command, or its file, are positional arguments: nothing is interpolated into the constant script.
+        let argv = match &file {
+            None => json!([
+                "/bin/bash",
+                "-c",
+                "exec >\"$0\" 2>&1 </dev/null; exec /bin/bash -lc \"$1\"",
+                plan.output(unit),
+                source
+            ]),
+            Some(name) => json!([
+                "/bin/bash",
+                "-c",
+                "exec >\"$0\" 2>&1 </dev/null; exec /bin/bash -l \"$1\"",
+                plan.output(unit),
+                format!("{}/{name}", plan.scratch)
+            ]),
+        };
         return Ok(Some(step(
             &launch,
             json!({"action": "systemd.guest_service.start", "receipt_expect": {}, "input": {
                 "service": service, "uid": plan.uid, "gid": plan.gid, "directory": directory,
-                "argv": ["/bin/bash", "-c", "exec >\"$0\" 2>&1 </dev/null; exec /bin/bash -lc \"$1\"", plan.output(unit), source],
-                "seconds": plan.seconds, "environment": plan.environment,
+                "argv": argv, "seconds": seconds, "environment": plan.environment,
             }}),
         )));
     }
@@ -212,7 +281,7 @@ fn command(
             json!({
                 "action": "systemd.guest_service.observe", "input": {"service": service, "invocation": invocation, "wait_seconds": 0},
                 "observe": true, "poll_while": {"expect": {}, "expect_one_of": {"state": ["running"]}},
-                "budget_ms": plan.seconds * 1000 + OBSERVE_SLACK_MS,
+                "budget_ms": seconds * 1000 + OBSERVE_SLACK_MS,
             }),
         )));
     }
@@ -320,7 +389,7 @@ fn planned(plan: &Plan, steps: &[StepRow]) -> Result<Next, &'static str> {
         return Ok(step("receipt-before", plan.clear(&plan.receipt, false)));
     }
     if let Some(source) = &plan.command
-        && let Some(next) = command(plan, steps, "project", source, &plan.root)?
+        && let Some(next) = command(plan, steps, "project", source, &plan.root, plan.seconds)?
     {
         return Ok(next);
     }
@@ -361,8 +430,8 @@ fn planned(plan: &Plan, steps: &[StepRow]) -> Result<Next, &'static str> {
             .filter(|(_, item)| item.kind == "command")
         {
             let unit = format!("d{index}");
-            let directory = match item.directory.as_deref().unwrap_or(".") {
-                "" | "." => plan.root.clone(),
+            let directory = match canonical(item.directory.as_deref()).as_str() {
+                "." => plan.root.clone(),
                 relative
                     if !relative.starts_with('/')
                         && !relative.split('/').any(|part| part == "..") =>
@@ -378,18 +447,31 @@ fn planned(plan: &Plan, steps: &[StepRow]) -> Result<Next, &'static str> {
                     );
                 }
             };
-            if let Some(next) = command(
-                plan,
-                steps,
-                &unit,
-                item.command.as_deref().ok_or(UNKNOWN)?,
-                &directory,
-            )? {
+            let source = item.command.as_deref().ok_or(UNKNOWN)?;
+            // `fails_on_base`: first the same command on the start tree, staged with the copy's installed dependencies and the
+            // deliverable's paths; then the head run.
+            let mut base = None;
+            if item.fails_on_base {
+                match base_run(plan, steps, index, item, source, start.as_deref())? {
+                    BaseRun::Next(next) => return Ok(next),
+                    BaseRun::Finish(code) => {
+                        return finish(plan, steps, json!({"error_code": code}), true);
+                    }
+                    BaseRun::Ended(code) => base = Some(code),
+                }
+            }
+            if let Some(next) = command(plan, steps, &unit, source, &directory, plan.seconds)? {
                 return Ok(next);
             }
             match exit(steps, &unit)? {
                 Some(code) => {
-                    commands.insert(item.id.clone(), json!({"exit_code": code, "unit": unit}))
+                    let mut run = json!({"exit_code": code, "unit": unit});
+                    if item.fails_on_base {
+                        run["base_started"] = json!(true);
+                        run["base_exit_code"] = json!(base);
+                        run["base_unit"] = json!(format!("b{index}"));
+                    }
+                    commands.insert(item.id.clone(), run)
                 }
                 None => {
                     return finish(
@@ -474,6 +556,75 @@ fn planned(plan: &Plan, steps: &[StepRow]) -> Result<Next, &'static str> {
         ));
     }
     finish(plan, steps, decision, false)
+}
+
+enum BaseRun {
+    Next(Next),
+    Finish(&'static str),
+    Ended(i64),
+}
+
+/// The `fails_on_base` run of deliverable `index`: the start tree exported once, a folder staged for this deliverable, the
+/// command run there in its own unit, and the folder removed. A missing start, an overlay that fails or a missing folder is
+/// `tasks.deliverable_invalid`; a dependency outside the copy, too many links, or a run without an exit code is
+/// `tasks.workspace_phase_failed`. Swamp failed a timeout the same way, but counted a signal as a reproduced failure.
+fn base_run(
+    plan: &Plan,
+    steps: &[StepRow],
+    index: usize,
+    item: &Deliverable,
+    source: &str,
+    start: Option<&str>,
+) -> Result<BaseRun, &'static str> {
+    let Some(start) = start.filter(|start| !start.is_empty()) else {
+        return Ok(BaseRun::Finish("tasks.deliverable_invalid"));
+    };
+    let base = format!("{}/base", plan.scratch);
+    if !done(steps, "export") {
+        return Ok(BaseRun::Next(step(
+            "export",
+            json!({"action": "git.tree.export", "receipt_expect": {}, "input": {
+                "worktree": plan.root, "at": plan.git_at, "tree": start, "archive": format!("{}/base.tar", plan.scratch), "target": base,
+            }}),
+        )));
+    }
+    let unit = format!("b{index}");
+    let target = format!("{}/base-{index}", plan.scratch);
+    let stage = format!("stage-{unit}");
+    let directory = canonical(item.directory.as_deref());
+    if !done(steps, &stage) {
+        // A large `node_modules` copies in full across filesystems, so the stage may take as long as Swamp allowed.
+        return Ok(BaseRun::Next(step(
+            &stage,
+            json!({"action": "guest.dir.stage", "receipt_expect": {}, "budget_ms": STAGE_BUDGET_MS, "input": {
+                "at": plan.at, "uid": plan.uid, "gid": plan.gid, "root": plan.root, "base": base, "target": target,
+                "directory": directory, "paths": item.paths,
+            }}),
+        )));
+    }
+    let staged = answer(steps, &stage)?;
+    if staged["refused"].is_string() {
+        return Ok(BaseRun::Finish("tasks.workspace_phase_failed"));
+    }
+    if staged["overlay"] != "ok" || staged["directory"] != true {
+        return Ok(BaseRun::Finish("tasks.deliverable_invalid"));
+    }
+    let folder = if directory == "." {
+        target.clone()
+    } else {
+        format!("{target}/{directory}")
+    };
+    if let Some(next) = command(plan, steps, &unit, source, &folder, plan.base_seconds)? {
+        return Ok(BaseRun::Next(next));
+    }
+    let Some(code) = exit(steps, &unit)? else {
+        return Ok(BaseRun::Finish("tasks.workspace_phase_failed"));
+    };
+    let clear = format!("clear-{unit}");
+    if !done(steps, &clear) {
+        return Ok(BaseRun::Next(step(&clear, plan.clear(&target, false))));
+    }
+    Ok(BaseRun::Ended(code))
 }
 
 /// The scratch goes, then the decision is the run's result: an `error_code` fails the run, anything else succeeds.
@@ -561,6 +712,13 @@ fn deliverables(
                 };
                 if run["exit_code"] != 0 {
                     failures.push(format!("{}: the required command did not pass.", item.id));
+                }
+                // Swamp's rule: the command must have started on the start tree and failed there with a real exit code.
+                if item.fails_on_base
+                    && (run["base_started"] != true
+                        || run["base_exit_code"].as_i64().is_none_or(|code| [0, 126, 127].contains(&code)))
+                {
+                    failures.push(format!("{}: the command did not reproduce the failure on the start commit.", item.id));
                 }
             } else if checked && item.kind == "file" {
                 let pattern = leading(item.path.as_deref().unwrap_or_default());
@@ -1033,6 +1191,209 @@ mod tests {
             panic!("a decision")
         };
         assert_eq!(decision["outcome"], "changed");
+    }
+
+    /// A plan with one `fails_on_base` command deliverable and a start commit, run up to its `before` snapshot.
+    fn base_plan() -> (Value, Vec<StepRow>) {
+        let mut input = plan(
+            json!([{"id": "bug", "type": "command", "command": "vendor/bin/pest", "fails_on_base": true, "paths": ["tests/BugTest.php"]}]),
+            false,
+        );
+        input["plan"]["start"] = json!(HEAD);
+        input["plan"]["units"]["b0"] = json!({"token": "c", "unit": "tc-b0-c.service"});
+        let mut steps = vec![
+            row("scratch-reset", json!({})),
+            row("handed", snapshot(TREE, json!(null))),
+            row("receipt-before", json!({})),
+        ];
+        steps.extend(command("project", Some(0)));
+        steps.extend([
+            row("receipt", json!({"parts": null})),
+            row("receipt-after", json!({})),
+            row("before", snapshot(TREE, json!([]))),
+        ]);
+        (input, steps)
+    }
+
+    fn staged(answer: Value) -> Vec<StepRow> {
+        vec![
+            row("export", json!({"target": "/tmp/s/base"})),
+            row("stage-b0", answer),
+        ]
+    }
+
+    #[test]
+    fn a_fails_on_base_deliverable_runs_on_the_start_first_and_passes_only_when_it_failed_there() {
+        let (input, mut steps) = base_plan();
+        assert_eq!(name(&next(&input, &steps).unwrap()), "export");
+        steps.push(row("export", json!({"target": "/tmp/s/base"})));
+        let Next::Step { name: stage, spec } = next(&input, &steps).unwrap() else {
+            panic!("a step")
+        };
+        assert_eq!(
+            (stage.as_str(), spec["input"]["paths"].clone()),
+            ("stage-b0", json!(["tests/BugTest.php"]))
+        );
+        steps.push(row(
+            "stage-b0",
+            json!({"overlay": "ok", "directory": true, "links": 0}),
+        ));
+        assert_eq!(name(&next(&input, &steps).unwrap()), "launch-b0");
+        // The base run fails, as the bug did; its folder goes, then the head run passes.
+        steps.extend(command("b0", Some(1)));
+        assert_eq!(name(&next(&input, &steps).unwrap()), "clear-b0");
+        steps.push(row("clear-b0", json!({"cleared": true})));
+        assert_eq!(name(&next(&input, &steps).unwrap()), "launch-d0");
+        steps.extend(command("d0", Some(0)));
+        steps.extend([
+            row("receipt-final", json!({})),
+            row("after", snapshot(TREE, json!([]))),
+        ]);
+        assert_eq!(name(&next(&input, &steps).unwrap()), "commit");
+        // The same deliverable passing on the start too fails, with Swamp's reason.
+        let (input, mut steps) = base_plan();
+        steps.extend(staged(json!({"overlay": "ok", "directory": true})));
+        steps.extend(command("b0", Some(0)));
+        steps.extend([row("clear-b0", json!({}))]);
+        steps.extend(command("d0", Some(0)));
+        steps.extend([
+            row("receipt-final", json!({})),
+            row("after", snapshot(TREE, json!([]))),
+            row("scratch-clear", json!({})),
+        ]);
+        let Next::Finish(decision) = next(&input, &steps).unwrap() else {
+            panic!("a decision")
+        };
+        assert_eq!(decision["outcome"], "failed");
+        assert_eq!(
+            decision["deliverables"][0]["failures"][0],
+            "bug: the command did not reproduce the failure on the start commit."
+        );
+    }
+
+    /// The `directory` input of the step `next` names.
+    fn folder(next: &Next) -> Value {
+        let Next::Step { spec, .. } = next else {
+            panic!("a step")
+        };
+        spec["input"]["directory"].clone()
+    }
+
+    #[test]
+    fn a_folder_as_entered_runs_as_its_canonical_form_on_the_start_and_the_head() {
+        for entered in ["./web", "web/", "./web//."] {
+            let (mut input, mut steps) = base_plan();
+            input["plan"]["deliverables"][0]["directory"] = json!(entered);
+            steps.push(row("export", json!({"target": "/tmp/s/base"})));
+            let stage = next(&input, &steps).unwrap();
+            let Next::Step { spec, .. } = &stage else {
+                panic!("a step")
+            };
+            assert_eq!(
+                (folder(&stage), spec["budget_ms"].clone()),
+                (json!("web"), json!(STAGE_BUDGET_MS)),
+                "{entered}"
+            );
+            steps.push(row(
+                "stage-b0",
+                json!({"overlay": "ok", "directory": true, "links": 0}),
+            ));
+            assert_eq!(
+                folder(&next(&input, &steps).unwrap()),
+                json!("/tmp/s/base-0/web"),
+                "{entered}"
+            );
+            steps.extend(command("b0", Some(1)));
+            steps.push(row("clear-b0", json!({"cleared": true})));
+            assert_eq!(
+                folder(&next(&input, &steps).unwrap()),
+                json!("/srv/workspace/web"),
+                "{entered}"
+            );
+        }
+        for (entered, canonical_form) in [
+            (None, "."),
+            (Some(""), "."),
+            (Some("./"), "."),
+            (Some("a/./b/"), "a/b"),
+            (Some("/abs"), "/abs"),
+        ] {
+            assert_eq!(canonical(entered), canonical_form);
+        }
+    }
+
+    #[test]
+    fn a_base_run_refuses_a_bad_overlay_a_missing_start_and_a_run_without_an_exit_code() {
+        for (answer, code) in [
+            (
+                json!({"overlay": "failed", "directory": true}),
+                "failed tasks.deliverable_invalid",
+            ),
+            (
+                json!({"overlay": "ok", "directory": false}),
+                "failed tasks.deliverable_invalid",
+            ),
+            (
+                json!({"refused": "guest.stage_outside"}),
+                "failed tasks.workspace_phase_failed",
+            ),
+        ] {
+            let (input, mut steps) = base_plan();
+            steps.extend(staged(answer));
+            steps.push(row("scratch-clear", json!({})));
+            assert_eq!(name(&next(&input, &steps).unwrap()), code);
+        }
+        let (input, mut steps) = base_plan();
+        steps.extend(staged(json!({"overlay": "ok", "directory": true})));
+        steps.extend(command("b0", None));
+        steps.push(row("scratch-clear", json!({})));
+        assert_eq!(
+            name(&next(&input, &steps).unwrap()),
+            "failed tasks.workspace_phase_failed"
+        );
+        let (mut input, mut steps) = base_plan();
+        input["plan"]["start"] = json!("");
+        steps.push(row("scratch-clear", json!({})));
+        assert_eq!(
+            name(&next(&input, &steps).unwrap()),
+            "failed tasks.deliverable_invalid"
+        );
+    }
+
+    #[test]
+    fn a_long_command_runs_from_a_script_file_and_a_stopping_base_run_is_stopped() {
+        let mut input = plan(json!([]), false);
+        let long = format!("echo start\n{}", "x".repeat(3000));
+        input["plan"]["command"] = json!(long);
+        let steps = vec![
+            row("scratch-reset", json!({})),
+            row("handed", snapshot(TREE, json!(null))),
+            row("receipt-before", json!({})),
+        ];
+        let Next::Step { name: script, spec } = next(&input, &steps).unwrap() else {
+            panic!("a step")
+        };
+        assert_eq!(
+            (
+                script.as_str(),
+                spec["input"]["content"]["blob"]["content"].clone()
+            ),
+            ("script-project", json!(long))
+        );
+        let mut steps = steps;
+        steps.push(row("script-project", json!({"bytes": long.len()})));
+        let Next::Step { spec, .. } = next(&input, &steps).unwrap() else {
+            panic!("a step")
+        };
+        assert_eq!(spec["input"]["argv"][4], "/tmp/s/project.sh");
+        let (mut input, mut steps) = base_plan();
+        input["rollback_stopping"] = json!(true);
+        steps.extend(staged(json!({"overlay": "ok", "directory": true})));
+        steps.push(row(
+            "launch-b0",
+            json!({"invocation": "b", "state": "running"}),
+        ));
+        assert_eq!(name(&next(&input, &steps).unwrap()), "recover-stop-b0");
     }
 
     #[test]

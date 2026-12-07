@@ -21,5 +21,6 @@ final class CiRunnersData extends Data
         public array $repositories,
         public ?string $github_error_code,
         public array $jobs,
+        public ?string $github_observed_at,
     ) {}
 }

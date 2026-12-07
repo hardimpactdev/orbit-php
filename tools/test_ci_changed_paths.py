@@ -85,7 +85,6 @@ class ChangedPathsTest(unittest.TestCase):
         units = self.selected_files(fixtures)
         self.assertNotIn(fleet, units)
         self.assertIn(container, units)
-        self.assertIn('swamp/tests/proof_verify_copy_test.ts', units)
         self.assertTrue(any(row['file'] == container for row in fixtures['mandatory']))
         clean = self.cli('ci-units', 'plan', '--base', base, '--head', 'HEAD', python_args=('-I', '-S'))
         self.assertIn(fleet, self.selected_files(clean))

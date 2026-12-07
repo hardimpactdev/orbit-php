@@ -39,7 +39,7 @@ beforeEach(function (): void {
         throw new RuntimeException('Could not create the SQLite fixture database.');
     }
     MigratedDatabaseCopy::write($this->database);
-    config(['database.connections.sqlite.database' => $this->database, 'orbit.rust_metrics_exporter_preference' => true,
+    config(['database.connections.sqlite.database' => $this->database,
         'orbit.rust_engine_socket' => '/test/engine.sock']);
     DB::purge('sqlite');
     $this->beforeApplicationDestroyed(function (): void {

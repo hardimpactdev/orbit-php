@@ -25,7 +25,6 @@ final readonly class MetricsExporterOperationProjection implements DirectOperati
         return ['intent' => $operation->input];
     }
 
-    /** The settled Rust receipt plan of an exporter enable: the same result the Swamp run projected. */
     public function applyReceipt(Operation $operation): void
     {
         DB::transaction(function () use ($operation): void {
@@ -42,10 +41,15 @@ final readonly class MetricsExporterOperationProjection implements DirectOperati
                 throw new RuntimeException('metrics.receipt_outcome_invalid');
             }
 
-            // Orbit owns the package only when its own install step ran and changed the Node.
+            // Orbit owns the package only when its own install step ran: admission plans that step only for an absent package.
             $install = OperationEngineStep::query()->where('operation_id', $current->id)->where('name', 'install-exporter-package')->first();
-            if ($install !== null && $install->status === 'done' && $install->output !== null && $install->output !== '0') {
+            if ($install !== null && $install->status === 'done') {
                 $this->ownership->record(ValidatedData::integer($current->input['exporter_node_id']));
+            }
+            $absent = OperationEngineStep::query()->where('operation_id', $current->id)
+                ->whereIn('name', ['remove-exporter-package', 'verify-exporter-package-absent'])->where('status', 'done')->exists();
+            if ($current->kind === 'metrics.exporter_disable' && $absent) {
+                $this->ownership->forget(ValidatedData::integer($current->input['exporter_node_id']));
             }
             $this->apply($current, [
                 ...(new EngineRun($current->id, [], $engine['started_ms'], $engine['finished_ms']))->times(),
@@ -61,7 +65,7 @@ final readonly class MetricsExporterOperationProjection implements DirectOperati
 
     public function apply(Operation $operation, array $data): Operation
     {
-        if ($data['status'] === OperationStatus::Succeeded->value && $operation->input['enabled'] === false
+        if (! RustReceiptPlan::owns($operation) && $data['status'] === OperationStatus::Succeeded->value && $operation->input['enabled'] === false
             && ($operation->input['package_owned'] ?? false) === true) {
             $this->ownership->forget(ValidatedData::integer($operation->input['exporter_node_id']));
         }
@@ -69,6 +73,10 @@ final readonly class MetricsExporterOperationProjection implements DirectOperati
             ? ['node_id' => $operation->input['exporter_node_id'], 'status' => $operation->input['enabled'] ? 'enabled' : 'disabled',
                 'preference_only' => $operation->input['runtime'] === null]
             : ['error_code' => $data['error_code'] ?? null];
+
+        if (($operation->state['exporter_residue'] ?? []) !== []) {
+            $result['residue'] = $operation->state['exporter_residue'];
+        }
 
         return $this->direct->project($operation, $data, $result);
     }

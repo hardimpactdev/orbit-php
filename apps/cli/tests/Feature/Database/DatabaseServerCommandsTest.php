@@ -96,6 +96,24 @@ describe('database:server commands', function (): void {
 
         $mockClient->assertSent(DestroyDatabaseServerRequest::class);
     });
+
+    it('surfaces the executor refusal without polling for a destroy Operation', function (): void {
+        $mockClient = MockClient::global([
+            DestroyDatabaseServerRequest::class => MockResponse::make([
+                'error' => [
+                    'code' => 'database.executor_unavailable',
+                    'message' => 'The Node cannot run this database server removal on its executor.',
+                ],
+            ], 409),
+        ]);
+
+        $this->artisan('database:server:destroy', ['slug' => 'beast-mysql', '--force' => true, '--json' => true])
+            ->expectsOutputToContain('database.executor_unavailable')
+            ->assertExitCode(1);
+
+        $mockClient->assertSent(DestroyDatabaseServerRequest::class);
+        $mockClient->assertNotSent(ShowOperationRequest::class);
+    });
 });
 
 it('sends the Valkey driver', function (): void {

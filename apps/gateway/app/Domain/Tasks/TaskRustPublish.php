@@ -10,6 +10,7 @@ use App\Domain\GitHub\GitHubAppStore;
 use App\Domain\GitHub\GitHubPullRequestState;
 use App\Domain\GitHub\GitHubRepository;
 use App\Domain\GitHub\GitHubTokenGrant;
+use App\Domain\Metrics\RustMetricsEnableAdmission;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationRunBudgets;
 use App\Domain\Operations\OperationStatus;
@@ -19,6 +20,7 @@ use App\Infrastructure\GitHub\HttpGitHubApi;
 use App\Infrastructure\Swamp\NativeRunTimestamp;
 use App\Infrastructure\Swamp\SwampCommandStep;
 use App\Infrastructure\Swamp\SwampDispatch;
+use App\Models\Node;
 use App\Models\Operation;
 use App\Models\OperationEngineStep;
 use App\Support\ValidatedData;
@@ -304,12 +306,12 @@ final readonly class TaskRustPublish
         ];
     }
 
+    /** The Node's recorded executor recipient, which its converge reported, or null when it has none. */
     private static function recipient(int $node): ?string
     {
-        $encoded = config()->array('orbit.rust_task_publish_recipients')[$node] ?? null;
-        $public = is_string($encoded) ? base64_decode($encoded, true) : false;
+        $record = Node::query()->find($node);
 
-        return is_string($public) && strlen($public) === SODIUM_CRYPTO_BOX_PUBLICKEYBYTES ? $public : null;
+        return $record instanceof Node ? RustMetricsEnableAdmission::recipient($record) : null;
     }
 
     /** @param array<string,mixed> $data */

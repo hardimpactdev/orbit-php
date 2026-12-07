@@ -55,7 +55,8 @@ sequenceDiagram
     Note over GW: Store it
     %%> Result:
     %%> - stores the session encrypted, clears the last refusal, raises the cleanup revision, clears the step's sealed output
-    %%> - then admits the cleanup that revokes older `Orbit Gateway` sessions; it waits while a pairing or a held-session run that carries the old session runs
+    %%> - then admits the signed `conn.access.revoke` cleanup of earlier `Orbit Gateway` sessions on the Gateway Node
+    %%> - a missing executor capability or an open pairing leaves cleanup owed and the renewal still succeeds
     %%> - then renews the server's held sessions that end within seven days, which waited for this session
   else the issue or the proof failed
     Note over GW: Keep the old session

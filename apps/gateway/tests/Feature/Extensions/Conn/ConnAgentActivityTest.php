@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Orbit\Extensions\Conn\Domain\ConnAgentActivity;
 use Orbit\Extensions\Conn\Models\ConnEnvironment;
+use Tests\Support\InstanceSleepFixture;
 
 uses(LazilyRefreshDatabase::class);
 require_once __DIR__.'/../../Domain/Instances/ContainerInstanceHelpers.php';
@@ -27,6 +28,7 @@ require_once __DIR__.'/../../Domain/Instances/ContainerInstanceHelpers.php';
 beforeEach(function (): void {
     Queue::fake();
     Http::preventStrayRequests();
+    InstanceSleepFixture::install();
     app(ExtensionStore::class)->set('conn', true);
     CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-14 12:00:00'));
 });
@@ -124,15 +126,16 @@ function connIdleClone(): array
 
 it('reads T3 once with the Gateway admin session and the protocol header, and keeps a young waiting request awake', function (int $minutesAgo, string $decision): void {
     [$clone] = connIdleClone();
-    Http::fake(['http://10.44.0.7:3840/api/orchestration/shell' => Http::response(['schemaVersion' => 2, 'threads' => [
+    $shell = 'http://10.44.0.7:3840/api/orchestration/shell';
+    Http::fake([$shell => Http::response(['schemaVersion' => 2, 'threads' => [
         shellThread(['status' => 'waiting', 'pendingRuntimeRequest' => ['id' => 'r', 'kind' => 'user-input',
             'createdAt' => now()->subMinutes($minutesAgo)->toIso8601ZuluString()]]),
     ], 'archivedThreads' => [], 'projects' => []])]);
 
     $decisions = app(ContainerIdleSweep::class)->run(false);
 
-    Http::assertSentCount(1);
-    Http::assertSent(fn (Request $request): bool => $request->hasHeader('Authorization', 'Bearer gateway-session')
+    expect(Http::recorded(fn (Request $request): bool => $request->url() === $shell))->toHaveCount(1);
+    Http::assertSent(fn (Request $request): bool => $request->url() === $shell && $request->hasHeader('Authorization', 'Bearer gateway-session')
         && $request->hasHeader('x-t3-orchestration-protocol', '2') && $request->method() === 'GET');
     $mine = collect($decisions)->firstWhere('instanceId', $clone->id);
     expect($mine->decision === 'sleep' ? 'sleep' : $mine->reason)->toBe($decision)

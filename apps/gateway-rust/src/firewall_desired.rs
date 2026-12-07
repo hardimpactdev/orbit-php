@@ -304,13 +304,22 @@ pub(crate) fn fleet_marker_path(gateway_container: Option<&str>) -> &'static str
     }
 }
 
+pub(crate) fn fleet_marker_present() -> bool {
+    let container = std::env::var("ORBIT_GATEWAY_CONTAINER").ok();
+    std::path::Path::new(fleet_marker_path(container.as_deref())).is_file()
+}
+
+/// ContainerNodes::fleetNode().
+pub(crate) fn is_fleet_node(fleet_marker: bool, public_ssh_host: Option<&str>) -> bool {
+    fleet_marker && public_ssh_host == Some("10.232.2.12")
+}
+
 /// Reads every input of forNode() for one Node; None when the Node does not exist.
 async fn load(db: &mut AnyTransaction<'_>, node_id: i64) -> laravel::Result<Option<CatalogInput>> {
     let Some(node) = node_by_id(db, node_id).await? else {
         return Ok(None);
     };
     let roles = db.query("select role, status, cluster_id, failed_step from node_roles where node_id = ? order by id").bind(node_id).select_as::<RoleRec>().await?;
-    let marker = fleet_marker_path(std::env::var("ORBIT_GATEWAY_CONTAINER").ok().as_deref());
     let has_instance_runtime = db
         .query("select count(*) as n from instance_runtimes where node_id = ?")
         .bind(node_id)
@@ -494,7 +503,7 @@ async fn load(db: &mut AnyTransaction<'_>, node_id: i64) -> laravel::Result<Opti
             |_| std::env::var("ORBIT_NATS_SEED").is_ok_and(|v| !v.is_empty()),
             |value| value == "1",
         ),
-        fleet_marker: std::path::Path::new(marker).is_file(),
+        fleet_marker: fleet_marker_present(),
         has_instance_runtime,
         host_fact,
         vpn_subnet: setting(db, "gateway", 0, "vpn.subnet").await?,
@@ -735,8 +744,7 @@ fn container_node(input: &CatalogInput) -> Desired<bool> {
     if !input.roles.iter().any(|r| r.role == "app-dev") {
         return Ok(false);
     }
-    let fleet_node =
-        input.fleet_marker && input.node.public_ssh_host.as_deref() == Some("10.232.2.12");
+    let fleet_node = is_fleet_node(input.fleet_marker, input.node.public_ssh_host.as_deref());
     let bridge_health = input
         .host_fact
         .as_ref()

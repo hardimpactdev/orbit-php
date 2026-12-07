@@ -1,6 +1,4 @@
 sequenceDiagram
-  %% process.start on the Gateway engine: one desired-state catalogue primitive on the Process's Node: `systemd.unit.ensure` in its strict form for a host systemd unit, and `docker.container.ensure` in its parity form for a host Docker container (ADR 0267, ADR 0271; ProcessControlEngineFlow). Proved on a nested fleet by swamp/proof/process/start.cases.yaml.
-  %% Covered: host systemd units and host Docker containers. A unit in an Instance container stays on Swamp: Swamp first moves the container's app account with a script, which no fixed argv reproduces, so the engine refuses it at admission (EngineUnsupported).
   %% status: built
   %% command: process:start
   %% kind: process.start
@@ -9,81 +7,27 @@ sequenceDiagram
   %% lane GW icon=gateway pill=intent tone=blue
   %% lane EN icon=workflow pill=engine tone=purple
   %% lane N icon=server pill=executor tone=amber
-  participant CLI as CLI / MCP<br/>orbit · MCP tools
+  participant CLI as Caller<br/>CLI · MCP · API
   participant GW as Gateway<br/>Laravel API
-  participant EN as Engine<br/>Gateway and NATS
-  participant N as Target Node<br/>executor
-  CLI->>GW: process:start 417
-  Note over GW: Validate, record the task<br/>Process 417: provisioning
-  %%> Same admission as process/start.mmd: access to the Process's Node, a Process not being removed; the intent carries unit or container name, runtime, on-demand flag and Instance container
-  opt drain-waiting, dev-server, release or container plan
-    Note over GW: Refuse the engine<br/>EngineUnsupported
-    %%> - the same drain-waiting Processes as process/engine/stop.mmd, so one Process never splits its lifecycle across engines: a host systemd Process that runs Horizon (`GatewayHorizon::runs` with no Instance, whose unit carries the long-drain stop directives of SystemdProcessRenderer) and a Gateway release-container Process (Horizon, the scheduler)
-    %%> - a Vite dev Process (`vite_plan`: dev route, listener, awake marker) and a production release layout
-    %%> - decided from the Process and its placement, for both verbs, never from start-only intent fields: a `vp-dev` or `vite` Process, a Process of an Instance not placed on app-dev, any intent with a `container` (an Instance container, whose app-account move is a script, or a Gateway release container), and a Node's host systemd unit that runs Horizon (the renderer's own drain condition: `GatewayHorizon::runs` on a Node Process; a Process named like a Gateway one, an Instance's Horizon unit and a Docker Horizon Process carry no long-drain directives and stay eligible)
-    %%> - decided from the Gateway's own Node roles, never from the agent version or the Node's report: a Process on a Node not placed in development (an app-prod Node, both app roles or neither, no Node row) and an intent with `production_control` stay on Swamp
-    %%> - decided at admission, before any order: the engine admits nothing, and the whole Operation takes the Swamp branch below
-  end
-  alt the engine admits the whole Operation
-    %%> Admission, one decision per Operation (EngineKinds::routes):
-    %%> - `process.start` is in `ORBIT_ENGINE_KINDS`
-    %%> - every Node a step touches reports its action in `$KV.NODES`: `systemd.unit.ensure` with every feature of `ProcessControlEngineFlow::UnitFeatures` (`systemd.unit.strict` and `systemd.unit.strict_parity`; an executor with strict mode alone, such as agent 0.42.0, takes the Swamp branch) for a unit, `docker.container.ensure` with every feature of `ProcessControlEngineFlow::ContainerFeatures` (`docker.container.parity`; an executor with the docker family alone, such as agent 0.43.0, takes the Swamp branch) for a container; a Node without them takes the Swamp branch
-    %%> - the Gateway validates the intent and sends, for a unit, the unit name, the boot policy and `budget_ms` 20000, the limit parity strict mode applies to each `systemctl` call, as the base's `timeout 20`; for a container, the container name, the image from the Process record and `timeout_seconds` 20, the limit of each Docker request, as the base's `timeout 20` on each `docker` command; Rust holds no Process name or path
-    %%> - the flow accepts the plan shape; a part it does not cover throws `EngineUnsupported` before any order
-    %%> - eligible plans: a host systemd unit or a host Docker container of a Node Process or an app-dev Instance Process
-    Note over GW: Bind steps, take the lock<br/>commit, publish the start
-    %%> - the step rows and the Operation lock `process:<id>` commit in one transaction before the start event; an Operation never moves between engines after this
-    %%> - binding refuses `operation.target_busy` while another open Operation, on either engine, acts on the Process; while the lock is held, admission of any other Process verb refuses `operation.target_busy`
-    GW-->>CLI: 202 Accepted<br/>task ID
-    alt host systemd unit
-      EN->>N: Ensure the unit<br/>running · boot policy
-      %%> Step `converge` (`systemd.unit.ensure`, strict): Desired state: the unit is running and enabled at boot unless on-demand, as Swamp's `Set boot policy` / `Start the Process` applies it: `{unit, enabled, state: running, budget_ms, strict: true}`; an already-running unit only gets its boot policy
-      %%> The Node verifies, in strict mode: the unit must be loaded (`unit.missing` before any change), states compare exactly, and each phase has its own code
-      %%> Target: the Process (`process-<id>`), so two orders for one Process run one after the other
-      %%> A step bound before the release to the deleted `process.ensure_state` fails at `Engine::retire` as `process.apply_failed` before any order (detail `process.ensure_state process.apply_failed`); a new admission binds only `systemd.unit.ensure`
-    else Docker container
-      EN->>N: Ensure the container<br/>running · parity
-      %%> Step `converge` (`docker.container.ensure`, parity): Desired state: the container is running, as Swamp's `Start the container` applies it: `{parity: true, name, state: running, image, timeout_seconds: 20}`; one read, then `POST /containers/<id>/start` only when State.Status is not exactly `running`; an already-running container changes nothing
-      %%> The Node verifies, in parity mode: the first read answers that exact name (`docker.container_missing` otherwise), and each phase has its own code
-      %%> A step bound before the release to the deleted `process.ensure_state` fails at `Engine::retire` as `process.apply_failed` before any order (detail `process.ensure_state process.apply_failed`); a new admission binds only `docker.container.ensure`
+  participant EN as Rust worker<br/>Receipt plan
+  participant N as Target Node<br/>Executor
+  CLI->>GW: process:start PROCESS
+  Note over GW: Check admission<br/>Executor capabilities
+  alt executor can run the Node Process plan
+    Note over GW: Bind plan and Process lock<br/>Commit the Operation
+    GW-->>CLI: 202 Accepted<br/>Operation ID
+    GW->>EN: Publish the start
+    opt Docker Process
+      EN->>N: Read the container ID
+      N-->>EN: Signed ID and owner label
     end
-    alt host systemd unit
-      N-->>EN: Observed state<br/>loaded · active · boot policy
-      %%> The Node verifies the read-back inside the primitive: LoadState=loaded, ActiveState=active exactly (`failed` or any other state fails the step), UnitFileState exactly as admitted
-    else Docker container
-      N-->>EN: Observed state<br/>State.Status running
-      %%> The Node verifies the read-back inside the primitive: a second inspect of the exact name answers that name, State.Status `running` exactly, then `Config.Image` exactly as admitted
-    end
-    %%> The Node verifies, inside the primitive: a property systemd leaves out never counts as that value, and the step fails
-    %%> The Node answers a code for the failed phase: the input it refuses (`host.input_invalid`, `docker.input_invalid`), the change (`unit.missing`, `unit.apply_failed`; `docker.container_missing`, `docker.api_failed`), the read-back read (`unit.read_failed`, `docker.readback_failed`), or a read of another state (`unit.state_mismatch`; `docker.readback_mismatch`, then `docker.image_mismatch` for another image); success is projected only from this read-back
-    %%> The Gateway validates the answer and records what a base run records: `operation.native_failed`, with the Swamp step the phase stands for as its failed step: `Start the Process` or `Start the container` for the change, `Check the unit` or `Check the container` for the read, `Verify the state` for the assert
-    %%> The public detail names the base action and code: a unit or container step's code reads as the process family's (`ProcessControlEngineFlow::BaseCodes`: `unit.apply_failed` and `docker.api_failed` as `process.ensure_state process.apply_failed`, `unit.missing` as `process.unit_missing`, `docker.container_missing` as `process.container_missing`, `host.input_invalid` and `docker.input_invalid` as `process.input_invalid`, `docker.readback_failed` as `process.read_failed`, `docker.readback_mismatch` and `docker.image_mismatch` as `process.state_mismatch`); the primitive's own code stays on the engine step; a cancel records no error code, as a cancelled Swamp run does
-    %%> `applied` is 0 when nothing changed, so a repeat after a crash reports the same end state
-    opt the receipt is lost
-      EN->>N: Resend the same step<br/>fresh nonce · same step ID
-      %%> When:
-      %%> - the step passes its resend deadline with no receipt; two sends, one execution
-      %%> - the Operation keeps its lock, so Process 417 stays fenced; no other Operation and no Swamp run acts on it meanwhile
-      %%> On the Node:
-      %%> - the journal holds `done` for this Operation step, action and target: the executor answers the stored result with `repeat: true` and does not act again
-      %%> - an order still `open` replays under the target lock first; an order that expired before the lock did nothing (`executor.order_expired`), and the step is sent again
-      N-->>EN: Stored result<br/>repeat: true
-    end
-    alt every step verified
-      EN->>GW: Record Process running<br/>desired state · status
-      %%> - the kind's own projection records the result, the same rows a Swamp run records
-    else a step fails
-      EN--xGW: Failed step<br/>error_code · redacted detail
-      %%> - a deterministic refusal is a terminal receipt too; the journal keeps it and a resend repeats it
-      Note over GW: Mark the Process failed<br/>desired state unchanged
-      %%> - no rollback and nothing to clean up; the same command converges again after the cause is fixed
-    end
-  else the engine does not admit it
-    Note over GW: Start the Swamp run<br/>operation-process-start
-    %%> - the kind is not enabled, a Node lacks the action, `$KV.NODES` is unreadable, or the flow throws `EngineUnsupported`: the whole Operation runs operation-process-start (process/start.mmd)
-    %%> - no step of it runs on the engine; an Operation never splits across engines
-  end
-  loop every 2 s until terminal
-    CLI->>GW: operation:show TASK
-    GW-->>CLI: status + result
+    EN->>N: Apply running state<br/>Unit boot policy or container
+    %%> The order uses strict systemd ensure or parity Docker ensure. Docker checks the recorded container ID.
+    N-->>EN: Signed terminal receipt
+    EN-->>GW: Record the plan result
+    %%> The Gateway projects the Process state and sends its events. A primitive failure records operation.native_failed with the Process failure detail.
+    GW-->>CLI: Operation result
+  else executor cannot run the Node Process plan
+    GW-->>CLI: 409 Conflict<br/>process.executor_unavailable
+    %%> No Operation or Process change is recorded.
   end

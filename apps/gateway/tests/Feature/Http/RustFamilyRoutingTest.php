@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Domain\DatabaseServers\DatabaseDestroySafety;
+use App\Domain\Doctor\DoctorFamily;
+use App\Domain\Doctor\FactDoctor;
 use App\Domain\Engine\Engine;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Shared\ResourceOperationException;
@@ -230,6 +232,39 @@ it('forwards Project maintenance operations and keeps Project reads on PHP', fun
     }
     $this->getJson('/api/v1/projects/901')->assertNotFound();
     Http::assertSentCount(2);
+});
+
+it('passes the mail admission deadline to Rust and waits for the worker result', function (): void {
+    config(['orbit.rust_families' => 'instance', 'orbit.rust_socket' => '/test/backend.sock']);
+    $deadline = new CommandDeadline(static fn (): float => 0.0);
+    $this->app->instance(CommandDeadline::class, $deadline);
+    $before = microtime(true);
+    Http::fake(function (Request $request, array $options) use ($before): PromiseInterface {
+        $cutoff = (int) ($request->header('X-Orbit-Admission-Deadline-Ms')[0] ?? 0);
+        expect($cutoff)->toBeGreaterThan($before * 1000)
+            ->and($cutoff)->toBeLessThanOrEqual((microtime(true) + 2.75) * 1000)
+            ->and($options['timeout'])->toBe(33.0)
+            ->and($options['connect_timeout'])->toBe(1);
+
+        return Http::response(['data' => ['id' => 77]], 202);
+    });
+
+    $deadline->within(3, fn () => $this->postJson('/api/v1/instances/12/mail', [], [
+        'X-Orbit-Admission-Deadline-Ms' => '1',
+    ])->assertAccepted()->assertJsonPath('data.id', 77));
+    Http::assertSentCount(1);
+});
+
+it('returns the usual unavailable response at the credential admission transport timeout', function (): void {
+    config(['orbit.rust_families' => 'instance', 'orbit.rust_socket' => '/test/backend.sock']);
+    Http::fake(function (Request $request, array $options): PromiseInterface {
+        expect($options['timeout'])->toBe(45.0);
+
+        return Http::failedConnection('cURL error 28: Operation timed out')($request);
+    });
+
+    $this->postJson('/api/v1/instances/12/mail')->assertServiceUnavailable()
+        ->assertJsonPath('error.code', 'instance.gateway_unavailable');
 });
 
 it('sets the Project merge admission cutoff from the remaining relay budget', function (): void {
@@ -497,7 +532,36 @@ it('preserves a database creation hold after an ambiguous terminal result', func
     $safety->assertNoRustMutation(72);
 });
 
-it('refuses PHP deletion of a Rust create reservation with a foreign name', function (): void {
+it('reports a held MySQL write fence and releases it after a trusted drain result', function (string $result, bool $confirm): void {
+    config(['orbit.rust_engine_socket' => '/test/worker.sock']);
+    Http::fakeSequence('http://127.0.0.1/engine/bus')
+        ->push(['state' => 'visible'])->push(['state' => 'login_unavailable'])->push(['state' => $result]);
+    $uuid = '8a450e76-b2e1-4d3e-80f3-13c65245620e';
+    $operation = Operation::query()->create([
+        'kind' => 'database.write', 'target_type' => 'database_connection', 'target_id' => 81,
+        'node_id' => $this->target->id, 'status' => 'failed', 'lock_key' => 'database_server:72',
+        'triggered_by' => 'operator', 'input' => ['driver' => 'mysql'], 'error_code' => 'database.write_outcome_unknown',
+        'state' => ['engine' => ['owner' => 'rust', 'hold_resource' => true,
+            'write_session' => ['id' => 81, 'server' => ['uuid' => $uuid]]]],
+    ]);
+    $report = fn () => app(FactDoctor::class)->report([$this->target], [DoctorFamily::DatabaseServer])->nodes[0]->families[0];
+    expect($report()->issues[0]->code)->toBe('database_server.write_fence_held');
+    expect($report()->issues[0]->resourceId)->toBe($operation->id);
+    expect($report()->issues[0]->summary)->toContain('connection 81')->toContain($uuid);
+    $this->artisan('database:release-write-fence', ['operation' => (string) $operation->id, '--confirm-stopped' => true])->assertFailed();
+    $this->artisan('database:release-write-fence', ['operation' => (string) $operation->id])->assertFailed();
+    expect($operation->fresh()->lock_key)->toBe('database_server:72');
+
+    $this->artisan('database:release-write-fence', ['operation' => (string) $operation->id, '--confirm-stopped' => $confirm])->assertSuccessful();
+    expect($operation->fresh()->lock_key)->toBeNull();
+    expect($report()->issues)->toBe([]);
+    $activity = Activity::query()->where('command', 'database:release-write-fence')->sole();
+    expect($activity->subject_id)->toBe($operation->id)
+        ->and($activity->properties?->get('operator'))->toBeString()
+        ->and($activity->properties?->get('drain'))->toBe($result);
+})->with([['stopped', false], ['login_unavailable', true]]);
+
+it('protects a foreign name in a Rust create reservation', function (): void {
     $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
     $server = DatabaseServer::query()->create([
         'slug' => 'isolated', 'driver' => 'pgsql', 'node_id' => $this->target->id,
@@ -518,11 +582,12 @@ it('refuses PHP deletion of a Rust create reservation with a foreign name', func
         'state' => ['engine' => ['owner' => 'rust']],
     ]);
     $this->deleteJson('/api/v1/database-connections/foreign')
-        ->assertConflict()->assertJsonPath('error.code', 'database.ownership_unproven');
+        ->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
     $this->assertDatabaseHas('database_connections', ['id' => $connection->id]);
     $this->assertDatabaseMissing('operations', ['kind' => 'database.destroy']);
     $safety = app(DatabaseDestroySafety::class);
     $safety->assertAcceptsRemoval($server);
+    expect(fn () => $safety->assertOwnsConnection($connection))->toThrow(ResourceOperationException::class);
     $safety->assertOwnsConnection($sibling);
 });
 
@@ -570,6 +635,56 @@ it('keeps excluded database writes in PHP while forwarding reads to Rust', funct
     Http::assertSentCount(1);
 });
 
+it('refuses a database read in PHP without the database family and records nothing', function (): void {
+    config(['orbit.rust_families' => '', 'orbit.rust_socket' => '/test/database.sock']);
+    $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
+    Http::fake();
+    DatabaseConnection::query()->create(['slug' => 'sample', 'driver' => 'sqlite', 'node_id' => $this->target->id,
+        'path' => '/home/orbit/sample/database/database.sqlite']);
+    $base = '/api/v1/database-connections/sample';
+
+    $this->getJson($base.'/tables')->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+    $this->getJson($base.'/schema')->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+    $this->postJson($base.'/query', ['sql' => 'SELECT 1'])->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+    $this->postJson($base.'/query', ['sql' => 'DELETE FROM sample'])->assertUnprocessable();
+
+    expect(Operation::query()->count())->toBe(0);
+    Http::assertNothingSent();
+});
+
+it('refuses SQL writes with no selected Rust route and records nothing', function (string $families, string $socket, string $excluded): void {
+    config(['orbit.rust_families' => $families, 'orbit.rust_socket' => $socket, 'orbit.rust_excluded_operations' => $excluded]);
+    $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
+    DatabaseConnection::query()->create(['slug' => 'sample', 'driver' => 'sqlite', 'node_id' => $this->target->id,
+        'path' => '/home/orbit/sample/database.sqlite']);
+    Bus::fake([StartAdmittedSwampRun::class]);
+    Http::fake();
+
+    $this->postJson('/api/v1/database-connections/sample/query', ['sql' => 'INSERT INTO sample VALUES (1)', 'write' => '1'])
+        ->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+
+    $mcp = $this->postJson('/mcp', [
+        'jsonrpc' => '2.0',
+        'id' => 1,
+        'method' => 'tools/call',
+        'params' => ['name' => 'database-query', 'arguments' => [
+            'database_connection' => 'sample',
+            'sql' => 'INSERT INTO sample VALUES (1)',
+            'write' => true,
+        ]],
+    ], ['Accept' => 'application/json, text/event-stream'])->assertOk()->assertJsonPath('result.isError', true);
+    expect($mcp->getContent())->toContain('database.executor_unavailable');
+
+    expect(Operation::query()->count())->toBe(0);
+    expect(DB::table('database_execution_intents')->count())->toBe(0);
+    Bus::assertNotDispatched(StartAdmittedSwampRun::class);
+    Http::assertNothingSent();
+})->with([
+    ['', '/test/database.sock', ''],
+    ['database', '', ''],
+    ['database', '/test/database.sock', 'database.write'],
+]);
+
 it('forwards database server creation input unchanged', function (string $driver): void {
     config(['orbit.rust_families' => 'database_server', 'orbit.rust_socket' => '/test/database.sock']);
     Http::fake(fn () => Http::response(['data' => ['id' => 138]], 202));
@@ -582,6 +697,39 @@ it('forwards database server creation input unchanged', function (string $driver
         && $request->hasHeader('Idempotency-Key', 'server-create')
         && $request->hasHeader('X-Orbit-Ingress-Peer', $this->caller->wireguard_ip));
 })->with(['redis', 'pgsql', 'mysql']);
+
+it('refuses database server create before writes on every PHP fallback route', function (bool $excluded): void {
+    config([
+        'orbit.rust_families' => $excluded ? 'database_server' : '',
+        'orbit.rust_excluded_operations' => $excluded ? 'database_server.create' : '',
+        'orbit.rust_socket' => '/test/database.sock',
+        'app.url' => 'https://gateway.orbit',
+    ]);
+    $this->target->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
+    Http::fake();
+    Bus::fake();
+    $body = ['slug' => 'server-new', 'node_id' => $this->target->id, 'driver' => 'redis'];
+    $this->postJson('/api/v1/database-servers', $body, ['X-Orbit-Client' => 'cli'])
+        ->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
+
+    $tool = ['name' => 'database-server-create', 'arguments' => $body];
+    foreach (['/mcp', '/mcp/search'] as $endpoint) {
+        $params = $endpoint === '/mcp' ? $tool : ['name' => 'execute_tools', 'arguments' => ['calls' => [$tool]]];
+        $response = $this->postJson('https://gateway.orbit'.$endpoint, [
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => $params,
+        ], ['X-Orbit-Ingress-Peer' => $this->caller->wireguard_ip])->assertOk();
+        $content = $response->baseResponse instanceof Symfony\Component\HttpFoundation\StreamedResponse
+            ? $response->streamedContent() : $response->getContent();
+        expect($content)->toContain('database.executor_unavailable');
+    }
+
+    expect(DatabaseServer::query()->count())->toBe(0)
+        ->and(App\Models\Process::query()->count())->toBe(0)
+        ->and(Operation::query()->count())->toBe(0)
+        ->and(Activity::query()->where('command', 'database:server:create')->count())->toBe(0);
+    Bus::assertNotDispatched(StartAdmittedSwampRun::class);
+    Http::assertNothingSent();
+})->with([false, true]);
 
 it('serves database server reads in PHP with the Rust socket configured', function (): void {
     config(['orbit.rust_families' => 'database_server', 'orbit.rust_socket' => '/test/valkey.sock']);
@@ -685,14 +833,3 @@ it('checks available PATCH bytes before refusing multipart', function (): void {
     expect($activity->command)->toBe('database:update')->and($activity->status)->toBe('failed')
         ->and($activity->error_code)->toBe('gateway.unhandled')->and(Operation::query()->count())->toBe(0);
 });
-
-it('preserves the PHP activity exclusion for oversized Conn launches', function (string $suffix, bool $switched): void {
-    config(['orbit.rust_families' => $switched ? 'conn' : '', 'orbit.rust_socket' => '/test/backend.sock']);
-    Http::fake();
-    $this->call('POST', '/api/v1/conn/launches'.$suffix, server: [
-        'CONTENT_TYPE' => 'application/json',
-        'CONTENT_LENGTH' => (string) (ini_parse_quantity((string) ini_get('post_max_size')) + 1),
-    ])->assertStatus(413);
-    Http::assertNothingSent();
-    expect(Activity::query()->count())->toBe(0)->and(Operation::query()->count())->toBe(0);
-})->with(['', '/1/cancel', '/1/retry'])->with([false, true]);

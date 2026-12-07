@@ -31,7 +31,7 @@ pub(crate) mod create;
 mod default_readiness;
 mod deploy;
 pub(crate) mod environment;
-mod mail_update;
+pub(crate) mod mail_update;
 pub(crate) mod migrate;
 pub(crate) mod native_destroy;
 mod node_service_detach;
@@ -47,3 +47,12 @@ pub(crate) mod transfer;
 
 use super::receipt_plan;
 use receipt_plan::Next;
+
+pub(crate) fn register(routing: &mut laravel::routing::Routing) {
+    routing.api(|route| {
+        route.post(
+            "/v1/instances/{instance}/mail",
+            mail_update::admit::from_gateway,
+        );
+    });
+}

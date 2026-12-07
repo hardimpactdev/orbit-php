@@ -1,16 +1,14 @@
 use laravel::routing::Routing;
+pub(crate) mod access_revoke;
 pub(crate) mod conn;
 #[allow(
     unused_imports,
     reason = "The dependent Instance sleep worker calls this interface"
 )]
 pub(crate) use conn::thread_refresh::before_sleep as refresh_conn_threads_before_sleep;
-mod conn_launch_receipts;
 mod environment_renew;
-pub(crate) mod environment_restart;
 pub(crate) mod executor;
 pub(crate) mod project;
-pub(crate) mod proof;
 mod task_copy_completion;
 pub(crate) mod tasks_check;
 pub(crate) mod tasks_copy_turn;

@@ -25,9 +25,11 @@ use App\Infrastructure\GatewayReleases\GatewayReleaseLock;
 use App\Models\Instance;
 use App\Models\Operation;
 use App\Models\OperationEngineStep;
+use Tests\Support\InstanceSleepFixture;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Tests\Support\InstancePool;
 use Tests\Support\SwampNodeFixture;
 
 uses(LazilyRefreshDatabase::class);
@@ -35,6 +37,7 @@ require_once __DIR__.'/ContainerInstanceHelpers.php';
 
 beforeEach(function (): void {
     Queue::fake();
+    InstancePool::answer();
     Http::preventStrayRequests();
 });
 
@@ -140,6 +143,7 @@ it('refuses a wake of a nested-fleet default that no sleep froze by name, and ne
 });
 
 it('puts a nested-fleet default and a nested-fleet clone to sleep', function (): void {
+    InstanceSleepFixture::install();
     [$default, $clone] = startPair(true);
 
     expect(app(InstanceSleep::class)->start($default, null, null)->kind)->toBe(InstanceSleep::Kind)
@@ -149,7 +153,7 @@ it('puts a nested-fleet default and a nested-fleet clone to sleep', function ():
 /** The last sleep froze the Instance: `power_state` stopped, as the sleep's projection records it. */
 function frozenNested(Instance $instance, int $swapSubtree = 3): void
 {
-    startRun(app(InstanceSleep::class)->start($instance, null, null), 'succeeded', ['sleep' => 'frozen', 'swap_subtree' => $swapSubtree]);
+    InstanceSleepFixture::historical($instance, ['sleep' => 'frozen', 'swap_subtree' => $swapSubtree]);
 }
 
 it('wakes a frozen nested-fleet default or clone by resume, through the run and never the Node\'s resume', function (string $which): void {

@@ -4,12 +4,12 @@ description: "How a Project records one repository, or none for a generic Projec
 covers:
   - "apps/gateway/app/{Actions,Domain,Infrastructure}/Projects/**"
   - "apps/gateway/app/{Domain/SourceControl/{GitRepositoryIdentity,GitRepositoryOrigin,ProjectRoot,RelativeWebRoot,RepositoryDefaultBranchResolver},Infrastructure/SourceControl/NativeRepositoryDefaultBranchResolver}.php"
-  - "apps/gateway/app/{Http/{Controllers/Api/ProjectsController.php,Requests/Projects/**},Data/Projects/**}"
+  - "apps/gateway/app/{Http/{Controllers/Api/ProjectsController.php,Requests/Projects/**},Data/Projects/**,Console/Commands/ProjectMaintenanceAdmitPendingCommand.php}"
   - "apps/gateway/app/Models/{Project,ProjectUpdate,ProjectInspection}.php"
   - "apps/gateway/app/{Domain,Infrastructure}/Instances/*ProductionRepository*.php"
   - "apps/cli/app/Commands/Projects/**"
   - "swamp/extensions/behaviors/{dependency_scanner.ts,_lib/service_detection.ts,_lib/{canonical_json,dependency_inventory,dependency_results,dependency_results_schema,project_schedule}.ts,_lib/maintenance/inspect.ts,operations/project-maintenance/**}"
-  - "apps/gateway/database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2027_03_25_000000_add_generic_projects,2027_01_13_120000_add_maintenance_to_projects,2027_01_13_130000_create_project_inspections_table,2027_01_14_120000_drop_project_node_exclusions_table}.php"
+  - "apps/gateway/database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2027_03_25_000000_add_generic_projects,2027_01_13_120000_add_maintenance_to_projects,2027_01_13_130000_create_project_inspections_table,2027_01_14_120000_drop_project_node_exclusions_table,2027_04_07_000000_create_project_registry_facts_table}.php"
 ---
 
 # Projects
@@ -238,12 +238,46 @@ Projects own ordered [setup and teardown steps](/reference/instance-setup) for d
 
 Dependency maintenance is opt-in per Project and off by default. Enable it with [`project:maintenance:enable`](/cli/project/maintenance-enable) on a `github_app` Project that has a default branch, a `task_check`, and an entry in `swamp/extensions/behaviors/operations/project-maintenance/projects.json` (otherwise runs fail with `project.maintenance_not_configured`). Disable it with [`project:maintenance:disable`](/cli/project/maintenance-disable); direct runs on disabled Projects fail with `project.maintenance_disabled` (409).
 
-An hourly schedule inspects the default branch's lockfiles via the GitHub App (skipping unchanged blob SHAs and caching registry lookups daily), selects weekly routine update tasks, and observes open maintenance PRs to refresh the [dependency findings index](/reference/instance-dependency-contracts). You can also trigger runs directly with [`project:maintenance:inspect`](/cli/project/maintenance-inspect) or the `project-maintenance-inspect` and `project-maintenance-routine` MCP tools.
-Observation reads the current findings publication before reconciling its pull request state. The refresh writes a new revision when the evidence changes and the publication is still current. A superseded publication keeps the newer findings in place.
+The Gateway's own [Rust plan](/reference/gateway-engine#projectdetect) inspects the default branch's lockfiles via the GitHub App. It skips unchanged blob SHAs and caches registry lookups daily. An hourly schedule runs these inspections, selects weekly routine update tasks, and observes open maintenance PRs to refresh the [dependency findings index](/reference/instance-dependency-contracts). You can also trigger runs directly with [`project:maintenance:inspect`](/cli/project/maintenance-inspect) or the `project-maintenance-inspect` and `project-maintenance-routine` MCP tools.
 
-With `project.observe` and `tasks.maintenance_finish` enabled for the development worker, an ended watched pull request can complete a settling maintenance group and its finish Operation in the same transaction. The group must be workspace-free, with a matching published pull request and a passing linked check. [Project worker settings](/reference/gateway-environment#rust-development-sockets)
+An hourly observation reads the exact pull request URLs of the admitted repository. It accepts up to 128 distinct URLs. A foreign URL gives `422 project.pr_identity_mismatch`. A larger watch list gives `422 project.maintenance_too_large`. A Gateway that cannot run the plan gives `409 project.executor_unavailable` before recording an Operation, changing a group or requesting a GitHub App token. The tick logs a refused observation and continues with the other Projects.
+
+Observe writes a PR number and state only while the Project settings, watched URL, watched state and group maintenance still match. A merged or closed PR can finish a workspace-free maintenance group with a matching publication, a passing linked check and completed subtasks. A newer findings publication stays current. Observe writes changed findings to the Gateway tables only while the revision it read still matches. [Rust observation plan](/reference/gateway-engine#projectobserve)
 
 Each weekly routine admits at most one maintenance task per Project. Orbit uses the Monday UTC date to identify the weekly slot. A completed group carrying that schedule key fulfills the slot, including groups with an older brief format. Manual routine requests require an idempotency key. Scheduled maintenance tasks write structured briefs matching the [Todo brief contract](/reference/tasks#todo-brief-contract), and the maintenance projection checks that contract when computing whether a `backlog` task is `ready`. If a maintenance task cannot leave `backlog`, Orbit records an assistance request explaining why; fix the task and rerun `project-maintenance-routine` in the same week to resume it.
+
+### Admitted maintenance groups
+
+An inspection with `open` admits one maintenance group for its batch. The [Rust plan](/reference/gateway-engine#projectdetect) admits it with `maintenance.admission_pending` and starts nothing.
+
+The `project:maintenance:admit-pending` sweep starts the provision. It runs every minute while the tasks extension is on. It picks top-level groups with these properties:
+
+- the status is `todo`;
+- `maintenance.admission_pending` is true;
+- no assistance request is open;
+- no execution hold is active;
+- no workspace is bound;
+- no capacity wait is set, or Observe requested an hourly retry.
+
+Observe lists eligible groups in `resume_group_ids` and gives each a one-shot request. The sweep rechecks eligibility and consumes the request with the provision outcome. It starts `tasks.provision` under the key `maintenance:<group>:provision`, as caller `project-maintenance`.
+
+- **Started:** the group records the provision's `operation_id`. It clears `admission_pending` and the capacity wait.
+- **No capacity:** `tasks.capacity_unavailable` or `tasks.node_full` keeps the group pending, with its reason. The sweep then skips it, and the hourly observe retries it.
+- **Other refusal:** the group asks for assistance.
+
+A reused backlog group is admitted only in Orbit's exact shape:
+
+- its brief equals the request's brief;
+- it has no subtasks;
+- its one work row has the request's deliverables.
+
+Any other shape stays in backlog. It asks for assistance with `project.maintenance_shape_changed`. Restore Orbit's task or cancel it.
+
+A new group needs the tasks extension, and a Project that reads its repository through the GitHub App. Without either, the inspection is still stored and its task succeeds. Its result says why no group was opened: `admission_blocked` is `tasks_extension_disabled` or `github_app_required`. PHP failed such a run before. The hourly Schedule inspects with `--open`, so failing would lose every inspection that finds targets on such a Gateway.
+
+### Registry facts cache
+
+The `project_registry_facts` table holds the registry facts of the inspection: one row per package, shared by every Project and reused for a day. No Project owns a row, and an inspection never deletes one.
 
 ## Nested fleet setting
 

@@ -6,7 +6,7 @@ covers:
   - apps/gateway/config/operation_versions.php
   - apps/gateway/app/{Domain/Operations/**,Actions/Operations/**,Data/Operations/**,Http/Requests/Operations/**,Console/Commands/CheckOperationCleanupCommand.php,Console/Commands/RepairOperationFenceCommand.php}
   - apps/gateway/app/{Http/Controllers/Api/OperationsController.php,Models/Operation*.php,Jobs/Operations/**}
-  - apps/gateway/database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2026_12_28_000000_add_operation_idempotency_keys,*create_operation_idempotency_aliases_table,*route_publication_holds*,*pin_operation_versions,*fence_conn_launch_retries,*create_operation_cleanup_tasks}.php
+  - apps/gateway/database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2026_12_28_000000_add_operation_idempotency_keys,*create_operation_idempotency_aliases_table,*route_publication_holds*,*pin_operation_versions,*remove_conn_launches,*create_operation_cleanup_tasks}.php
   - packages/php-sdk/src/{Requests,Responses}/Operations/**
   - apps/cli/app/{Commands/Operations/**,Support/Operations/**,Commands/Concerns/FollowsOperations.php}
   - apps/web/src/{api/operations.ts,realtime/operation.ts,pages/OperationPanel.tsx}
@@ -20,9 +20,10 @@ Operations execute on one of these backends depending on kind and configuration:
 
 - **Swamp workflows:** The default backend for most fleet, Instance, Route, and task Operations ([Swamp execution](#swamp-execution)).
 - **Gateway engine:** Runs firewall allow, deny, remove and migrate over NATS JetStream. Other opt-in kinds use `ORBIT_ENGINE_KINDS` ([Gateway engine](/reference/gateway-engine)).
+- **Database reads:** The Rust Gateway runs `database.read` on an executor; it has no Swamp workflow ([Database reads](/reference/executor#database-reads)).
 - **Node role removal:** The Rust Gateway runs `node.role_remove` as a receipt plan of typed executor orders on each Node it names ([Gateway engine](/reference/gateway-engine#node-role-removal)).
 - **Metrics reset:** The Rust Gateway runs `metrics.credentials_reset` as one `grafana.admin_password.rotate` order on the Metrics Node.
-- **Metrics exporter enable:** The Rust Gateway runs `metrics.exporter_enable` as one receipt plan across the member and the Metrics Node. Without a Metrics Node, it records only the preference.
+- **Metrics exporters:** The Rust Gateway runs `metrics.exporter_enable` and `metrics.exporter_disable` as receipt plans across the member and the Metrics Node. Without a Metrics Node, they settle the preference without executor orders.
 - **Signed executor:** Direct WebSocket signed orders for container `instance.sleep` and `instance.wake` ([Executor](/reference/executor#signed-power-delivery)).
 - **Gateway-local:** Coordinators and diagnostics that the Gateway settles directly (`websocket.*`, `proof.run`, `executor.proof`, and record-only `instance.node_service_detach`).
 
@@ -97,8 +98,8 @@ Every direct Operation tracks its execution budget from `started_at`. `Operation
 
 | Tier | How the budget is chosen |
 | --- | --- |
-| Captured `input.run_budget_seconds` | Computed at admission for `instance.create`, `instance.destroy`, `instance.unregister`, `instance.deploy`, `instance.rollback` (900 s fallback), `instance.restore`, `instance.seed_copy` (900 s + 2,500 s per target), `schedule.run`, `tasks.check`, and `proof.command` (600 s + 180 s per batch + case time × 1.5, max 7,200 s; 3,600 s fallback) |
-| Explicit kind constants | `proof.run` (`14,700` s + `7,200` s admission), `fleet.reboot` (`10,800` s), `proof.verify` (`7,500` s: each batch inside it has its own deadline, `budget_seconds` in `swamp/proof/batches.yaml`), `instance.migrate` (`5,700` s), `tasks.copy_turn` (`4,680` s), `node.converge` / `cluster.router_*` / `tasks.cancel` / `tasks.maintenance_finish` / `database.import` (`3,900` s), `gateway.release` (`3,600` s), `instance.complete` (`1,800` s), `tool.install` / `tool.update` (`1,500` s), `instance.start` (`1,200` s), `tool.converge` (`1,080` s), `instance.php_index` (`900` s), `fleet.rollout` (`600` s), `instance.wake` (`300` s), `instance.connection_environment` (`180` s), `instance.sleep` (`150` s), and `instance.mail_update` / `instance.node_service_detach` (`120` s) |
+| Captured `input.run_budget_seconds` | Computed at admission for `instance.create`, `instance.destroy`, `instance.unregister`, `instance.deploy`, `instance.rollback` (900 s fallback), `instance.restore`, `instance.seed_copy` (900 s + 2,500 s per target), `schedule.run`, and `tasks.check` |
+| Explicit kind constants | `fleet.reboot` (`10,800` s), `instance.migrate` (`5,700` s), `tasks.copy_turn` (`4,680` s), `node.converge` / `cluster.router_*` / `tasks.cancel` / `tasks.maintenance_finish` / `database.import` (`3,900` s), `gateway.release` (`3,600` s), `instance.complete` (`1,800` s), `tool.install` / `tool.update` (`1,500` s), `instance.start` (`1,200` s), `tool.converge` (`1,080` s), `instance.php_index` (`900` s), `fleet.rollout` (`600` s), `instance.wake` (`300` s), `instance.connection_environment` (`180` s), `instance.sleep` (`150` s), and `instance.mail_update` / `instance.node_service_detach` (`120` s) |
 | History-derived fallback | 1.5× the longest succeeded run of that kind over the past 14 days (rounded up to a minute, floor 15 minutes; 30 minutes with no history) |
 
 Unbound admissions with zero attempts have a separate 600-second admission budget. Rust-owned zero-step `instance.complete` retries keep that admission budget until the worker claims them. A verified pre-claim timeout releases the Instance hold. A timeout after claim keeps the hold until the stale-hold sweep.
@@ -145,7 +146,7 @@ Every Operation exposes a consistent structure:
 | `poll_after_seconds` | Recommended polling delay (`2`–`15` s while active, `null` when terminal) |
 | `hold_wait_reason`, `ready_at` | Route wait reason (if waiting) and wake readiness timestamp (for `instance.wake`) |
 
-Public list, show, and cancel endpoints apply `Operation::scopePubliclyVisible`, which excludes internal `PrivateConnKinds` Operations from general callers.
+Public list, show, and cancel endpoints apply `Operation::scopePubliclyVisible`, which excludes the three Conn launch Operation kinds (rows left from before the launch removal), so general callers never see them.
 
 ### Operation versions across a Gateway release
 
@@ -155,7 +156,7 @@ To phase out an old version, move it to `retained` while open work drains, then 
 
 ### Record coordination and native children
 
-Parent Operations that coordinate multiple children (such as `proof.run` and [Conn launches](/reference/conn#durable-launches-v1)) do not bind a Swamp run of their own. They advance stored state and child admissions under the parent row lock, dispatch native work after commit, and use `ReconcileSwampOperations` to recover missed child settlements.
+Parent Operations that coordinate multiple children do not bind a Swamp run of their own. They advance stored state and child admissions under the parent row lock, dispatch native work after commit, and use `ReconcileSwampOperations` to recover missed child settlements.
 
 ### Kinds that left the registry
 
@@ -173,7 +174,7 @@ Start endpoints validate access, idempotency, and input, commit a `queued` Opera
 
 For Operation routes served by the public Rust listener, send request fields as a JSON object. Routes that accept form fields also support URL-encoded bodies. Multipart requests and unreadable bodies return HTTP 422 with `validation.failed` before admission, including on held-session GET requests. JSON syntax errors and duplicate top-level keys have distinct validation messages. The PHP relay checks the content type even when PHP-FPM has already consumed the body.
 
-The relay and listener use the PHP pool’s `post_max_size`. An oversized command returns HTTP 413 before content-type validation, including when PHP reports an oversized upload after consuming the multipart POST. Audited commands record one failed Activity with empty input. Conn launch create, cancel and retry retain their Activity exclusion.
+The relay and listener use the PHP pool’s `post_max_size`. An oversized command returns HTTP 413 before content-type validation, including when PHP reports an oversized upload after consuming the multipart POST. Audited commands record one failed Activity with empty input.
 
 ### Retry a start with a key
 
@@ -181,7 +182,7 @@ When a development Gateway switches a family between PHP and Rust, Operations ad
 
 Start endpoints accept `Idempotency-Key` (`1`–`128` chars of `A-Za-z0-9._:-`, case-sensitive, scoped per kind; required on automatic deploys and worker starts). Replaying the same key, target, and input returns `202` with the first Operation returned for that key even after it ends; a different target or input returns `409 operation.idempotency_conflict`. For a staged operation such as the Conn Server rollout, a replay still returns the original stage, not the next one. A request whose work runs as another kind, such as the `tool.install` of a `release` Tool that runs as `tool.release`, binds its own kind and key to that Operation, so a replay returns it.
 
-By default, fingerprints are portable across callers with access to the target. Endpoints declared with `bindCaller: true` (such as automatic deploys at `POST /api/v1/instances/{instance}/deploy/automatic`, keyed Conn starts, WebSocket app Operations, task pull-request merges, proof runs, and `node.base_inventory`) also bind `caller_node_id` and `command`, so a different caller Node replaying the same key receives `409 operation.idempotency_conflict`. Durable Conn launches (`POST /api/v1/conn/launches`) are an exception: they scope keys per caller Node (`keyed: false`), so two callers sending the same `Idempotency-Key` for the same target receive `202` with different launch IDs.
+By default, fingerprints are portable across callers with access to the target. Endpoints declared with `bindCaller: true` (such as automatic deploys at `POST /api/v1/instances/{instance}/deploy/automatic`, keyed Conn starts, WebSocket app Operations, task pull-request merges, proof runs, and `node.base_inventory`) also bind `caller_node_id` and `command`, so a different caller Node replaying the same key receives `409 operation.idempotency_conflict`.
 
 Internal callers use `OperationIdempotency::under()` and `OperationIdempotency::suspended()`. Keyed Operations are never pruned. `GET /api/v1/conn/environments/{environment}/session` ignores `Idempotency-Key` and deduplicates via its open `conn.session_hold` Operation instead.
 
@@ -213,6 +214,7 @@ When the `websocket` role is active, subscribe to `private-operation.{id}` (auth
 Two special rules protect data integrity:
 
 - **PHP Index before worker claim:** The Gateway can cancel an admitted Rust refresh before any orders are sent. Once claimed, the worker settles in-flight orders and resumes the admitted units before releasing the Instance hold.
+- **Database write:** The worker can cancel an unsent SQL order. After a possible send, it keeps the fence until a receipt settles the write or recovery times out. [Direct SQL writes](/reference/database-connections#direct-sql-writes)
 - **Database fill (`server-database-fill`):** Cancellation waits until the fill step finishes (up to its 600-second limit plus 60-second grace) before forwarding cancel so an orphaned dump cannot keep running on the database server.
 - **Started `tasks.publish` push:** Cancellation keeps the task group held until the push records success or failure.
 
@@ -226,7 +228,7 @@ Cancelling a parent Operation cascades to all non-terminal children in the same 
 
 ## How an operation runs
 
-Node publication leases keep conflicting Fleet and Node requests from writing to the same Node. A timed-out Operation keeps its lease while a native run or a signed write may still be active.
+Node publication leases keep conflicting Fleet and Node requests from writing to the same Node. A finished Operation releases its lease, including a converge that ends without an engine receipt, so the next publication on that Node is admitted. A timed-out Operation keeps its lease while a native run or a signed write may still be active.
 
 After commit, the Gateway pushes any required execution copies to Swamp's vault and queues a start job on `operation-starts`. When the root run finishes, the event observer queues immediate projection on `operations-prompt` (retried on HTTP 429 after `Retry-After`), while the minute `ReconcileSwampOperations` job on `operations` acts as a safety net. If a run succeeds while its declared end-check step was skipped or failed, the projector fails the Operation immediately with `operation.result_unreadable`. The projector records missing steps from the verified root history before it publishes the terminal status, including when reconciliation reaches the end before the live progress subscriber does.
 
@@ -249,6 +251,8 @@ Removals share Nodes with other removals and release their Route hold early righ
 
 An `instance.register` takes its hold after setup. Its final Route step uses the [current publication plan](/reference/routes#coordinate-publication). The terminal transaction releases the Nodes and records the Route result together.
 
+An [Instance sleep](/cli/instance/sleep) with a published order keeps its Instance hold while receipt delivery is unresolved. A matching receipt or proven absence from the owning Node's journal lets the Operation settle.
+
 ## Errors
 
 Common Operation error codes across all kinds:
@@ -267,7 +271,7 @@ Common Operation error codes across all kinds:
 
 Native workflows live under `swamp/` and are registered per family in `direct-operations.php`. Mutating external steps must declare `writes: true` (enforced by `swamp/tests/writes_declared_test.ts`) so Swamp retries only safe read-only or idempotent steps after a worker loss.
 
-A receipt-only kind has no Swamp workflow and no entry in that registry. It runs only as a Rust receipt plan on a Node's executor, and an extension names it with the projection that settles its receipt (`DirectReceiptContribution`, see [Extensions](/reference/extensions)). The Gateway admits it with no native start, and only the receipt settlement records its result. `conn.environment_renew` is one.
+A receipt-only kind has no Swamp workflow and no entry in that registry. It runs only as a Rust receipt plan on a Node's executor, and an extension names it with the projection that settles its receipt (`DirectReceiptContribution`, see [Extensions](/reference/extensions)). The Gateway admits it with no native start, and only the receipt settlement records its result. `conn.environment_renew` and `instance.unregister` use this admission path. A new unregister Operation for an earlier failed removal keeps the removal ID and resumes the groups that lack confirmation.
 
 ### Direct Swamp starts
 

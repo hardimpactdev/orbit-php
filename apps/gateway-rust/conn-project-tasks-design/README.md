@@ -4,16 +4,12 @@ Source `e41b21770bcdcebab1299b8476b61246484a48c5`. Codex turn state reports `gpt
 
 ## Loaded registration and admission
 
-Bootstrapped the pinned PHP console kernel using in-memory SQLite and array cache/session, without sending HTTP requests or starting workers. Read `OperationKinds::definitions()`, `DirectOperation::definitions()`, `EngineKinds::Definitions` and the loaded route collection. There are 23 durable registry entries in scope, 22 direct entries and one engine binding. The ninth Conn entry, `conn.launch`, is a Gateway coordinator. `tasks.provision` is a current request kind and old direct projector. Current accepted starts admit `instance.create` and replay its key there. `tasks.cancel` and `tasks.maintenance_finish` retain old direct declarations, although the selected scope records local completion. The live registry is a property of the bootstrapped source, including extension providers. It does not establish feature toggles or executor capabilities on a live target.
+The audit bootstrapped the pinned PHP console kernel using in-memory SQLite and array cache and session storage. It read `OperationKinds::definitions()`, `DirectOperation::definitions()`, `EngineKinds::Definitions` and the loaded route collection. `tasks.provision` is a request kind and old direct projector. Accepted starts admit `instance.create` and replay its key there. `tasks.cancel` and `tasks.maintenance_finish` retain old direct declarations, although the selected scope records local completion.
 
 | Kind | Loaded admission surface | Stock execution owner |
 | --- | --- | --- |
 | `conn.environment_renew` | `POST /conn/environments/{environment}/renew`, hourly Conn renewal command | `operation-conn-environment-renew`, then cleanup and due held renewals |
-| `conn.environment_restart` | `POST /conn/instances/{instance}/t3-restart`, Node bulk `POST /conn/nodes/{node}/t3-restart` | `operation-conn-environment-restart` for each admitted Instance |
-| `conn.gateway_sessions_revoke` | `POST /conn/environments/{environment}/sessions/cleanup`, registration and owed-work hooks | `operation-conn-direct` invoking the session branch of `operation-conn-pairing-revoke` |
-| `conn.launch` | `POST /conn/launches`, separate Conn show/cancel/retry | PHP coordinator and linked children |
-| `conn.launch_dispatch` | Private coordinator child | `operation-conn-launch` in send or recovery mode |
-| `conn.launch_inspect` | Private coordinator child | `operation-conn-launch` in inspect mode |
+| `conn.gateway_sessions_revoke` | Registration, Instance lifecycle and renewal, sweep and owed work | Signed `conn.access.revoke` Host action |
 | `conn.pairing_create` | `POST /conn/environments/{environment}/pairings`, reservation pairing can admit internally | `operation-conn-pairing-create` |
 | `conn.pairing_revoke` | `POST /conn/environments/{environment}/pairings/revoke`, owed portal work after workspace lifecycle | `operation-conn-pairing-revoke` |
 | `conn.session_hold` | Miss on `GET /conn/environments/{environment}/session`, held-session renewal/sweep | `operation-conn-session-hold` |
@@ -32,7 +28,7 @@ Bootstrapped the pinned PHP console kernel using in-memory SQLite and array cach
 | `tasks.publish` | `POST /tasks/{task}/publish`, done/release and merge-round paths | `operation-task-publish` |
 | `tasks.sync` | `POST /tasks/{task}/sync`, internal merge-round sync | `TaskSyncEngineFlow` when eligible, otherwise `operation-task-sync-copy` |
 
-Routes above are relative to `/api/v1`. The public peer/extension/Node checks precede selection. Conn launch admission deliberately omits the generic Node-access middleware and resolves the caller’s expected device/profile and target access itself. Its three kinds are private at ordinary Operation discovery. Conn operation read/cancel uses environment access and caller binding where set. Conn registration, pairing reveal and managed target grant control have their own route contracts. The live route collection verifies PHP registration. MCP uses generated tools and the same API middleware for exposed operations. It omits callback/private routes. No generated MCP manifest was present in the checkout, so this audit did not execute a generated tool or count loaded MCP tools.
+Routes above are relative to `/api/v1`. The public peer, extension and Node checks precede selection. Conn Operation reads and cancellation use environment access and caller binding where set. Conn registration, pairing reveal and managed target grant control have their own route contracts. MCP uses generated tools and the same API middleware for exposed operations.
 
 ## Runtime ownership and trust
 
@@ -45,7 +41,7 @@ Routes above are relative to `/api/v1`. The public peer/extension/Node checks pr
 
 ## Review order and open gates
 
-Start with the signed `tasks.sync` path and record-only endings. Review host session cleanup against trusted T3 transport, then the narrow GitHub-only merge and routine scopes. Pairing issuance and held-session renewal need correlated provider recovery and secure custody. Environment restart needs reviewed guest systemd primitives. Conn launch needs both qualified children, a transport that preserves incarnation, and a closed Instance graph for any broader scope. Project observe needs findings-index ownership and any selected delayed children. Project detect has a concrete manual unchanged-path prequalification and needs separately qualified changed and scheduled flows. The runtime Task check, copy turn, publish and dependency merge charts record their missing contracts and intended comparisons. Physical counts that depend on unresolved adapters, pagination or polling remain open in the briefs.
+Start with the signed `tasks.sync` path and record-only endings. Review host session cleanup against trusted T3 transport, then the narrow GitHub-only merge and routine scopes. Pairing issuance and held-session renewal need correlated provider recovery and secure custody. Conn launch needs both qualified children, a transport that preserves incarnation, and a closed Instance graph for any broader scope. Project observe needs findings-index ownership and any selected delayed children. Project detect has a concrete manual unchanged-path prequalification and needs separately qualified changed and scheduled flows. The runtime Task check, copy turn, publish and dependency merge charts record their missing contracts and intended comparisons. Physical counts that depend on unresolved adapters, pagination or polling remain open in the briefs.
 
 Every case is a proposal. None was executed. Chart validation used the repository checker, scratch placements through the original bundler, and the canonical renderer with a minimal DOM harness. That harness opened every numbered step panel and checked annotations. It did not open a browser or load the migration dashboard.
 
@@ -56,11 +52,7 @@ Each row names the commit containing the latest brief/chart pair and both blob I
 | Kind | Pair commit | Chart blob | Brief blob |
 | --- | --- | --- | --- |
 | `conn.environment_renew` · [chart](conn/environment-renew.mmd) · [brief](conn/environment-renew.md) | `d4b7d763b0f60eb8c08efd7ee5fb757b0bfe8b9c` | `8236928664053f2c060d09409edda364963de56a` | `2101aad2bc4a28260f5a9f3396905647fc3138b5` |
-| `conn.environment_restart` · [chart](conn/environment-restart.mmd) · [brief](conn/environment-restart.md) | `d011944676b2ee84951eb0edae3b6eadbaf0f502` | `b6b9f6a3a67af66f7d85c2338df3726d649f4beb` | `d807921e921dd9d92ffcd095f932edfd2ac18bcb` |
 | `conn.gateway_sessions_revoke` · [chart](conn/gateway-sessions-revoke.mmd) · [brief](conn/gateway-sessions-revoke.md) | `4f4df204e02b586ba071f1ecefd1cea8fd7586b1` | `892105d745d4a9e4c0aae01bb29642262b0f8ed7` | `d0e43c43f3600a7affa3b2374f88db58b1a1dbf1` |
-| `conn.launch_dispatch` · [chart](conn/launch-dispatch.mmd) · [brief](conn/launch-dispatch.md) | `72b52684065441d2d3cbbae3cf9edaf973c9e1d2` | `4f5fe3e4537a304fc6ce137b857d658781778af0` | `82cb9d8d94dfb09fbb1a8b142296930acc64d0d7` |
-| `conn.launch_inspect` · [chart](conn/launch-inspect.mmd) · [brief](conn/launch-inspect.md) | `f34139533b430e9a799bc1850e37aba509aae3ca` | `9ae998be0b063843546a2f03dd0e4810a2e03210` | `b61671ecfcd9b1aa2de664c04676f7921c0ff8e9` |
-| `conn.launch` · [chart](conn/launch.mmd) · [brief](conn/launch.md) | `1c1a74d26758ad200a016d688cc26a621b5613af` | `cd6e100d58e962593ae25f01aaa7d07b3dcfc7fe` | `05d57fc9a3c7807af77a5e4d358f401082975f1e` |
 | `conn.pairing_create` · [chart](conn/pairing-create.mmd) · [brief](conn/pairing-create.md) | `2b8876a8f79103ebaa2bf45c1684105ef8718ba3` | `fc345cb40028eaf1b0af77fa0a6eda376c8786ea` | `396549a11b10c1b222215dd8ce98cf42508c8f35` |
 | `conn.pairing_revoke` · [chart](conn/pairing-revoke.mmd) · [brief](conn/pairing-revoke.md) | `b9b6147d5abdddbb0d0b07eef3090ab60263581a` | `c4615a0816cafa705ad17a48cfe2f6b2a6084675` | `10bfc804dcbd161e955beb4f7417890a7b9d5a3c` |
 | `conn.session_hold` · [chart](conn/session-hold.mmd) · [brief](conn/session-hold.md) | `56681599feee1aede4e64ff4c11f7d76e397e331` | `cd7e211c1cc5228f44031067cff65c4d5bdd2ec2` | `eb3e0bd84ce33dd754538c23ff3e81c690970b5d` |

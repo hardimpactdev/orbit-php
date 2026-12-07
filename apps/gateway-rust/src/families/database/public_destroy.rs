@@ -152,6 +152,9 @@ pub(crate) async fn commit(
     let Some(target) = destroy::connection(&mut tx, slug).await? else {
         return Ok(destroy::connection_missing());
     };
+    if super::write::pending(&mut tx, target.id).await? {
+        return Ok(super::write::busy());
+    }
     if let Some(answer) = dependency_guard(&mut tx, slug, &target).await? {
         return Ok(answer);
     }
@@ -177,7 +180,7 @@ pub(crate) async fn commit(
             .bind(target.id)
             .statement()
             .await?;
-        tx.commit().await?;
+        crate::credential_admission::commit(tx).await?;
         return Ok((
             StatusCode::OK,
             json!({"data":data,"meta":{"request_id":id}}),
@@ -186,7 +189,7 @@ pub(crate) async fn commit(
     };
     match admit_managed(&mut tx, id, replay.as_ref(), &target, server).await? {
         Ok((data, operation)) => {
-            tx.commit().await?;
+            crate::credential_admission::commit(tx).await?;
             destroy::worker::publish(operation).await;
             Ok(accepted(data, id))
         }

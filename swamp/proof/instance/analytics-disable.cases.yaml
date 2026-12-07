@@ -1,0 +1,383 @@
+command: instance:analytics:disable
+chart: instance/analytics-disable
+target: app-dev
+sources: [gateway]
+rust_families: [analytics]
+baseline: [operations]
+parallel: 1
+
+batches:
+  analytics-detach:
+    summary: Detach on an Instance with no tracking Routes, with and without a historical binding.
+  analytics-withdraw:
+    summary: The real Plausible role from the product fixture. Legacy enable makes tracking sites and owned certificates.
+    budget_seconds: 6600
+  analytics-public:
+    summary: Distinct Router, public Ingress and VPN Nodes. Replay a historical public placement, then converge it.
+    budget_seconds: 3800
+  analytics-drift:
+    summary: A historical Route whose placement changes while a receipt is missing.
+    budget_seconds: 1700
+  analytics-foreign:
+    summary: A foreign replacement of a shared Caddyfile.
+    budget_seconds: 1700
+
+cases:
+  - id: empty-binding-and-mcp-repeat
+    batch: analytics-detach
+    covers: [main, skipped, succeeded]
+    summary: An empty tracking inventory detaches a historical binding and a second call returns no site metadata even with the executor absent.
+    setup:
+      - analytics_disable_input: {kind: binding, save: {instance: analytics_instance}}
+      - executor_families: {on: app-dev, without: [host]}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: "instances/${analytics_instance}/analytics"
+          key: &empty_disable_key proof-analytics-disable-empty-binding-and-mcp-repeat
+          save: {data.id: analytics_disable, meta.request_id: analytics_request}
+          expect:
+            status: 202
+            request_id: true
+            json:
+              - {path: data.kind, equals: analytics.disable}
+              - {path: data.target_type, equals: instance}
+              - {path: data.status, equals: succeeded}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result, equals: {ready: true, enabled: false, detached: true, domain: historical.proof.test, timezone: UTC}}
+      - api:
+          method: DELETE
+          path: "instances/${analytics_instance}/analytics"
+          key: *empty_disable_key
+          expect:
+            status: 202
+            request_id: true
+            request: none
+            json:
+              - {path: data.id, equals: "${analytics_disable}"}
+      - mcp:
+          tool: instance-analytics-disable
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *empty_disable_key}
+          is_error: false
+          expect:
+            request: none
+            json: [{path: operation.id, equals: "${analytics_disable}"}, {path: poll.tool, equals: operation-show}]
+            operation: [{path: status, equals: succeeded}]
+      - mcp:
+          tool: instance-analytics-disable
+          arguments: {instance: "${analytics_instance}"}
+          save: {operation.id: mcp_disable}
+          is_error: false
+          expect:
+            json: [{path: operation.kind, equals: analytics.disable}, {path: poll.tool, equals: operation-show}]
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result, equals: {ready: true, enabled: false, detached: true, domain: null, timezone: null}}
+    expect:
+      - analytics_disable_facts: {expect: [{path: binding, equals: 0}]}
+      - database_facts: &rust_owner
+          operation: "${analytics_disable}"
+          expect:
+            - {path: kind, equals: analytics.disable}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: lock_key, equals: null}
+      - database_facts:
+          operation: "${mcp_disable}"
+          expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]
+      - events: &success_events
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${analytics_disable}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${analytics_disable}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "instance:analytics:disable"}]}
+
+  - id: owning-node-access
+    batch: analytics-detach
+    covers: [refused]
+    summary: A peer without access to the owning Node cannot detach the binding or replay a recorded request.
+    setup:
+      - analytics_disable_input: {kind: empty, save: {instance: analytics_instance}}
+    act:
+      - analytics_disable_access: {key: proof-analytics-disable-owning-node-access}
+    expect:
+      - analytics_disable_facts: {expect: [{path: binding, equals: 0}]}
+
+  - id: private-and-failed-enable-sibling
+    batch: analytics-withdraw
+    covers: [main, succeeded]
+    timeout: 950
+    summary: A failed legacy enable left a confirmed Caddy revision. A sibling Route create succeeds before disable withdraws only the tracking host.
+    setup:
+      - analytics_fixture: {on: app-dev}
+      # Historical input: the real enable write completed, but a later probe failed.
+      - analytics_disable_input: {kind: failed_enable, save: {instance: analytics_instance, site: analytics_site}}
+      - analytics_disable_facts:
+          expect:
+            - {path: caddy.app-dev.loaded, equals: true}
+            - {path: caddy.app-dev.leaf, equals: true}
+            - {path: provider.site, equals: true}
+      - api:
+          method: POST
+          path: routes
+          body: {node_id: "${app-dev.id}", upstream: "http://127.0.0.1:4788", domain: sibling.analytics.proof.test}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - events_listen: {}
+    act:
+      - api: &delete_success
+          method: DELETE
+          path: "instances/${analytics_instance}/analytics"
+          key: &sibling_disable_key proof-analytics-disable-private-and-failed-enable-sibling
+          save: {data.id: analytics_disable, meta.request_id: analytics_request}
+          expect:
+            status: 202
+            request_id: true
+            json:
+              - {path: data.kind, equals: analytics.disable}
+              - {path: data.target_type, equals: instance}
+              - {path: data.input.instance_id, equals: "${analytics_instance}"}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result, equals: {ready: true, enabled: false, detached: true, domain: "${analytics_site}", timezone: UTC}}
+      - mcp: &mcp_success
+          tool: instance-analytics-disable
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *sibling_disable_key}
+          is_error: false
+          expect:
+            request: none
+            json: [{path: operation.id, equals: "${analytics_disable}"}, {path: poll.tool, equals: operation-show}]
+            operation: [{path: status, equals: succeeded}]
+    expect:
+      - analytics_disable_facts: &withdrawn
+          expect:
+            - {path: caddy.app-dev.body, equals: false}
+            - {path: caddy.app-dev.loaded, equals: false}
+            - {path: caddy.app-dev.scope, equals: false}
+            - {path: caddy.app-dev.leaf, equals: false}
+            - {path: caddy.app-dev.copy, equals: false}
+            - {path: dns.explicit, equals: false}
+            - {path: dns.record, equals: false}
+            - {path: dns.override, equals: false}
+            - {path: dns.answers, equals: []}
+            - {path: stored, equals: {route: 0, link: 0, binding: 0}}
+            - {path: provider.site, equals: true}
+      - analytics_disable_facts:
+          sibling: {host: sibling.analytics.proof.test, nodes: [app-dev]}
+          expect: [{path: sibling.loaded.app-dev, equals: true}]
+      - database_facts: *rust_owner
+      - events: *success_events
+
+  - id: canonical-dns-catalog-withdrawal
+    batch: analytics-withdraw
+    covers: [succeeded]
+    timeout: 1750
+    summary: Analytics role convergence publishes a canonical DNS catalog with empty maps. Disable accepts it and withdraws the tracking Route.
+    setup:
+      - analytics_fixture: {on: app-dev}
+      - analytics_disable_input: {kind: canonical_dns, save: {instance: analytics_instance, site: analytics_site}}
+      - analytics_disable_facts:
+          expect:
+            - {path: dns.canonical_empty_map, equals: true}
+            - {path: dns.record, equals: true}
+      - events_listen: {}
+    act:
+      - api:
+          <<: *delete_success
+          key: &canonical_disable_key proof-analytics-disable-canonical-dns-catalog-withdrawal
+      - mcp:
+          <<: *mcp_success
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *canonical_disable_key}
+    expect:
+      - analytics_disable_facts: *withdrawn
+      - database_facts: *rust_owner
+      - events: *success_events
+
+  - id: after-apply-lost-receipt
+    batch: analytics-withdraw
+    covers: [succeeded]
+    timeout: 950
+    summary: Stop the engine while the signed Caddy write waits on its lock. Drop that write's receipt after it applies, then verify the retry.
+    setup:
+      - analytics_fixture: {on: app-dev}
+      - analytics_disable_input: {kind: private, save: {instance: analytics_instance, site: analytics_site}}
+      - events_listen: {operation_kind: analytics.disable}
+    act:
+      - analytics_disable_receipt:
+          fault: receipt
+          key: proof-analytics-disable-after-apply-lost-receipt
+          save: {operation: analytics_disable, request: analytics_request}
+    expect:
+      - analytics_disable_facts: *withdrawn
+      - database_facts: *rust_owner
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${analytics_disable}"}]}
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${analytics_disable}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${analytics_disable}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "instance:analytics:disable"}]}
+
+  - id: busy-and-authorized-replay
+    batch: analytics-withdraw
+    covers: [refused, succeeded]
+    timeout: 950
+    summary: An admitted withdrawal holds the Instance and its publication Nodes. An unkeyed request is busy; the original key returns the same Operation.
+    setup:
+      - analytics_fixture: {on: app-dev}
+      - analytics_disable_input: {kind: transition, save: {instance: analytics_instance, site: analytics_site}}
+      - events_listen: {operation_kind: analytics.disable}
+    act:
+      - analytics_disable_receipt:
+          fault: busy
+          key: proof-analytics-disable-busy-and-authorized-replay
+          save: {operation: analytics_disable, request: analytics_request}
+    expect:
+      - analytics_disable_facts: *withdrawn
+      - database_facts: *rust_owner
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${analytics_disable}"}]}
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${analytics_disable}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${analytics_disable}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "instance:analytics:disable"}]}
+
+  - id: distinct-vpn-unavailable
+    batch: analytics-withdraw
+    covers: [refused]
+    timeout: 950
+    summary: The Router can withdraw but the distinct VPN Node has no publication executor. The request creates no Operation and the tracking Route stays live.
+    setup:
+      - analytics_fixture: {on: app-dev}
+      - analytics_disable_input: {kind: private, save: {instance: analytics_instance, site: analytics_site}}
+      - executor_families: {on: gateway, without: [host]}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: "instances/${analytics_instance}/analytics"
+          expect: {status: 409, code: analytics.executor_unavailable, request: none, request_id: true}
+      - mcp:
+          tool: instance-analytics-disable
+          arguments: {instance: "${analytics_instance}"}
+          is_error: true
+          expect: {code: analytics.executor_unavailable, request: none}
+    expect:
+      - analytics_disable_facts:
+          expect:
+            - {path: caddy.app-dev.loaded, equals: true}
+            - {path: caddy.app-dev.leaf, equals: true}
+            - {path: dns.explicit, equals: true}
+            - {path: stored, equals: {route: 1, link: 1, binding: 1}}
+      - events:
+          has: []
+          none: [{event: operation.created}, {event: operation.updated}]
+
+  - id: public-ingress-withdrawal
+    batch: analytics-public
+    covers: [main, succeeded]
+    timeout: 2350
+    summary: Withdraw the historical public tracking placement and retain a public sibling on the Router, Ingress and VPN.
+    setup:
+      - analytics_fixture: {on: app-dev}
+      - analytics_disable_input: {kind: public, save: {instance: analytics_instance, site: analytics_site}}
+      # The Instance is on the Router and already owns its main Route.
+      - api:
+          method: POST
+          path: routes
+          body: {instance_id: "${analytics_instance}", domain: &public_sibling_host retained.analytics.proof.test, publication: public, web_root: public}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - analytics_disable_facts:
+          expect:
+            - {path: caddy.app-dev.loaded, equals: true}
+            - {path: caddy.app-prod.loaded, equals: true}
+            - {path: dns.record, equals: true}
+            - {path: dns.answers, equals: ["${app-dev.wg}"]}
+      - analytics_disable_facts: &public_sibling_retained
+          sibling: {host: *public_sibling_host, nodes: [app-dev, app-prod], dns: true}
+          expect:
+            - {path: sibling.loaded.app-dev, equals: true}
+            - {path: sibling.loaded.app-prod, equals: true}
+            - {path: sibling.dns.explicit, equals: true}
+            - {path: sibling.dns.record, equals: true}
+            - {path: sibling.dns.answers, equals: ["${app-dev.wg}"]}
+      - events_listen: {}
+    act:
+      - api:
+          <<: *delete_success
+          key: &public_disable_key proof-analytics-disable-public-ingress-withdrawal
+      - mcp:
+          <<: *mcp_success
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *public_disable_key}
+    expect:
+      - analytics_disable_facts: *withdrawn
+      - analytics_disable_facts:
+          expect: [{path: caddy.app-prod.loaded, equals: false}, {path: caddy.app-prod.body, equals: false}]
+      - analytics_disable_facts: *public_sibling_retained
+      - database_facts: *rust_owner
+      - events: *success_events
+
+  - id: placement-changed-after-admission
+    batch: analytics-drift
+    covers: [failed]
+    timeout: 950
+    summary: The historical tracking placement changes after Caddy applies, while its receipt is withheld. The leaf and binding remain.
+    setup:
+      - analytics_fixture: {on: app-dev}
+      - analytics_disable_input: {kind: private, save: {instance: analytics_instance, site: analytics_site}}
+      - events_listen: {operation_kind: analytics.disable}
+    act:
+      - analytics_disable_receipt:
+          fault: drift
+          key: proof-analytics-disable-placement-changed-after-admission
+          save: {operation: analytics_disable, request: analytics_request}
+    expect:
+      - analytics_disable_facts:
+          expect:
+            - {path: caddy.app-dev.leaf, equals: true}
+            - {path: stored, equals: {route: 1, link: 1, binding: 1}}
+      - database_facts: *rust_owner
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${analytics_disable}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${analytics_disable}"}, {path: data.data.status, equals: failed}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${analytics_disable}"}, {path: data.data.status, equals: failed}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "instance:analytics:disable"}]}
+
+  - id: foreign-shared-caddy-revision
+    batch: analytics-foreign
+    covers: [failed]
+    timeout: 950
+    summary: A foreign replacement of the Router Caddyfile is refused before any publication write. The host, leaf, DNS and binding stay.
+    setup:
+      - analytics_fixture: {on: app-dev}
+      # Outside input: the foreign Caddyfile has bytes no admitted publication wrote.
+      - analytics_disable_input: {kind: foreign, save: {instance: analytics_instance, site: analytics_site}}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: "instances/${analytics_instance}/analytics"
+          key: &foreign_disable_key proof-analytics-disable-foreign-shared-caddy-revision
+          save: {data.id: analytics_disable}
+          expect:
+            status: 202
+            request_id: true
+            operation:
+              - {path: status, equals: failed}
+              - {path: error_code, equals: route.withdraw_failed}
+      - mcp:
+          tool: instance-analytics-disable
+          arguments: {instance: "${analytics_instance}", Idempotency-Key: *foreign_disable_key}
+          is_error: false
+          expect:
+            request: none
+            json: [{path: operation.id, equals: "${analytics_disable}"}, {path: poll.tool, equals: operation-show}]
+            operation: [{path: status, equals: failed}, {path: error_code, equals: route.withdraw_failed}]
+    expect:
+      - analytics_disable_facts:
+          expect:
+            - {path: caddy.app-dev.loaded, equals: true}
+            - {path: caddy.app-dev.leaf, equals: true}
+            - {path: dns.explicit, equals: true}
+            - {path: stored, equals: {route: 1, link: 1, binding: 1}}
+      - database_facts: *rust_owner

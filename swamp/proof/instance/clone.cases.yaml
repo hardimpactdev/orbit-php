@@ -3,9 +3,79 @@ chart: instance/clone
 target: app-prod
 sources: [gateway]
 baseline: [operations]
+fixtures:
+  members:
+    summary: Product Process and Schedule definitions for a disposable production clone.
+    steps:
+      - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
+      - prod_clone_member_project: {save: {project: member_project, candidate: member_candidate}}
+      - api:
+          method: POST
+          path: "projects/${member_project}/process-definitions"
+          body: {name: clone-worker, environments: [production],
+                 spec: {runtime: systemd, command: [/bin/sleep, "731"]}}
+          expect: {status: 201}
+      - api:
+          method: POST
+          path: "projects/${member_project}/schedule-definitions"
+          body: {name: clone-timer, environments: [production],
+                 spec: {command: /usr/bin/true, calendar: "*-*-* 03:00:00", timeout_seconds: 30}}
+          expect: {status: 201}
+      - api:
+          method: PUT
+          path: "instances/${member_candidate}/environment/CLONE_PROOF_VALUE"
+          body: {value: fixture}
+          expect: {status: 200}
+      - events_listen: {operation_kind: instance.clone}
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  prod-clone:
+    summary: >-
+      As fresh-fleet. One production clone case (host candidate on the Rust plan): its target on app-prod cannot be removed (production Instances are not
+      removable), so no other case may share the fleet it leaves.
+  prod-clone-branch:
+    summary: >-
+      As fresh-fleet. One production clone case (another branch): its target on app-prod cannot be removed (production Instances are not
+      removable), so no other case may share the fleet it leaves.
+  prod-clone-foreign:
+    summary: >-
+      As fresh-fleet. One production clone case (foreign account): its target on app-prod cannot be removed (production Instances are not
+      removable), so no other case may share the fleet it leaves.
+  prod-clone-preview:
+    summary: >-
+      As fresh-fleet. One production clone case (failed preview): its target on app-prod cannot be removed (production Instances are not
+      removable), so no other case may share the fleet it leaves.
+  prod-clone-retry:
+    summary: >-
+      As fresh-fleet. One production clone case (retry adoption): its target on app-prod cannot be removed (production Instances are not
+      removable), so no other case may share the fleet it leaves.
+  prod-clone-refused:
+    summary: >-
+      As fresh-fleet. One production clone case (executor refusal): its target on app-prod cannot be removed (production Instances are not
+      removable), so no other case may share the fleet it leaves.
+  prod-clone-members:
+    summary: A production clone installs its Process and Node timer.
+    budget_seconds: 2200
+  prod-clone-members-preview:
+    summary: A production clone leaves its members stopped after a failed preview.
+    budget_seconds: 2200
+  prod-clone-members-retry:
+    summary: A production clone retries after a Project Process definition edit.
+    budget_seconds: 2600
+  prod-clone-members-unit-conflict:
+    summary: A production clone retry finds a foreign Process unit.
+    budget_seconds: 2600
+  prod-clone-members-env-conflict:
+    summary: A production clone retry encounters an unsafe Process environment directory.
+    budget_seconds: 3000
+  prod-clone-members-refused:
+    summary: A member-bearing production clone is refused before admission when app-prod lacks host capability.
+    budget_seconds: 1800
+
 uncovered:
-  production-checkout-exception: "Task-copy proof of existing checkout cloning, retry identity and app-prod placement is owed."
-  first-production-from-container-default: "Run project:create, instance:create default, then instance:clone on an isolated app-prod Node. Verify the initial checkout commit, its preview Route, and identical retry. Task-copy proof is owed."
+  production-checkout-exception: "Docker Process members, SQLite snapshots and Vite+ checkouts (PRs 2d, 2c, 4) stay outside these cases."
+  first-production-from-container-default: "A container default candidate (PR 3) is covered by Gateway tests only until its case lands."
+  contradictory-executor-readback: "The Rust unit test covers instance.clone_member_state_mismatch. A live case would need to make systemd report a wrong state after a successful stop."
 cases:
   - id: invalid-candidate
     batch: fresh-fleet
@@ -17,3 +87,218 @@ cases:
           expect: {exit: 1, code: instance.candidate_id_invalid, request: none}
     expect:
       - unchanged: {since: act, what: [operations]}
+
+  # The production clone fixture (tools/swamp-proof-guest/production_clone.py) adopts the copy's bus and turns instance.clone on in
+  # ORBIT_RUST_RECEIPT_PLANS. Its candidate is a fixture row for a host checkout of laravel/prompts on app-dev (case input). By default its Project is a laravel-app with web root
+  # `src`: every clone gets a private preview Route on app-prod, and `src` holds no composer.json, so the clone has no profile.
+  - id: host-candidate-on-the-rust-plan
+    batch: prod-clone
+    covers: []
+    summary: >-
+      A host checkout on app-dev is cloned into a production Instance on app-prod through POST /instances/{candidate}/clone. The
+      Operation runs on the Rust plan (state.engine.owner = rust) and succeeds. The result names the candidate's branch and commit, the
+      same commit as candidate_commit, and no profile (its application directory `src` holds no composer.json). On app-prod the
+      account orbit-app-<project> exists, the root-owned release-layout marker is mode 0600, <home>/.env is <account>:orbit-env 0640, and
+      the checkout is at the result's commit. The preview Route is active, and its site answers 503 "Orbit Route unavailable" over TLS.
+    exclusive: true
+    timeout: 1500
+    setup:
+      - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
+    act:
+      - prod_clone: {name: prod}
+    expect:
+      - prod_clone_cleanup: {}
+
+  - id: another-branch-is-pinned-to-its-fetch
+    batch: prod-clone-branch
+    covers: []
+    summary: >-
+      A laravel-package Project served from its checkout root: no web root, so no preview Route, and composer.json in the application
+      directory. The candidate checkout is on a local branch; the clone names `main`. It runs on the Rust plan, is pinned to the
+      commit its fetch found, its result has candidate_commit null and the PHP version its composer.json selects, and no Route or
+      site is made.
+    exclusive: true
+    timeout: 1500
+    setup:
+      - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main, project_type: laravel-package, root: "."}
+    act:
+      - prod_clone: {name: other, candidate: local, local_branch: proof-local, branch: main}
+    expect:
+      - prod_clone_cleanup: {}
+
+  - id: foreign-account-is-refused
+    batch: prod-clone-foreign
+    covers: []
+    summary: >-
+      Case input (outside data): app-prod already has an account of the Project's production name that Orbit did not make. The clone
+      fails with instance.clone_account_conflict on the Rust plan, the account is unchanged, and no marker and no .env were written.
+    exclusive: true
+    timeout: 1500
+    setup:
+      - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
+    act:
+      - prod_foreign_account: {}
+      - prod_clone: {name: foreign, expect: failed, code: instance.clone_account_conflict}
+    expect:
+      - prod_foreign_untouched: {name: foreign}
+      - prod_clone_cleanup: {}
+
+  - id: failed-preview-is-withdrawn
+    batch: prod-clone-preview
+    covers: []
+    summary: >-
+      Fault: app-prod drops the Gateway's TLS connections, so the clone fails at its preview probe after the site is written. The
+      pending Route is recorded as published and its site is on app-prod. A production Instance is not removable (instance:destroy
+      answers 503 operation.kind_unavailable, as documented); destroying the pending preview Route through the public API removes its
+      site from app-prod's Caddyfile and its Route record.
+    exclusive: true
+    timeout: 2000
+    setup:
+      - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
+    act:
+      - prod_clone: {name: failed, fault: probe, expect: failed, code: instance.clone_publication_failed}
+      - prod_failed_site_recorded: {name: failed}
+      - prod_preview_withdraw: {name: failed}
+    expect:
+      - prod_clone_cleanup: {}
+
+  - id: retry-adopts-its-own-account
+    batch: prod-clone-retry
+    covers: []
+    summary: >-
+      A clone fails at its preview probe (fault) after it created the account and wrote its marker. The identical request, repeated
+      without the fault, adopts that account by its marker and succeeds on the Rust plan.
+    exclusive: true
+    timeout: 2000
+    setup:
+      - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
+    act:
+      - prod_clone: {name: retry, fault: probe, expect: failed, code: instance.clone_publication_failed}
+      - prod_clone: {name: retry}
+    expect:
+      - prod_clone_cleanup: {}
+
+  - id: node-without-the-plan-refuses
+    batch: prod-clone-refused
+    covers: []
+    summary: >-
+      With the host family off on app-prod (as a Node with an older delivery reports it), POST /instances/{candidate}/clone answers
+      409 instance.executor_unavailable, and no target Instance, preview Route or Operation is recorded.
+    exclusive: true
+    timeout: 900
+    setup:
+      - prod_clone_fixture: {repository: "https://github.com/laravel/prompts.git", branch: main}
+    act:
+      - prod_clone_refused: {name: refused, family: host}
+    expect:
+      - prod_clone_cleanup: {}
+
+  - id: installs-systemd-process-and-node-timer
+    batch: prod-clone-members
+    covers: []
+    summary: Clone leaves its members stopped on the Rust plan. The same key returns the same Operation, and changed input with that key is refused.
+    exclusive: true
+    timeout: 1500
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: members, replay: true}
+    expect:
+      - prod_clone_member_facts: {name: members, command: "731"}
+      - prod_clone_cleanup: {}
+
+  - id: failed-preview-keeps-members-stopped
+    batch: prod-clone-members-preview
+    covers: []
+    summary: The preview probe fails after the Rust plan installs the member units. They stay stopped, and both rows fail with the clone's error.
+    exclusive: true
+    timeout: 1500
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: preview, fault: probe, status: failed, code: instance.clone_publication_failed}
+    expect:
+      - prod_clone_member_facts: {name: preview, command: "731"}
+      - prod_clone_cleanup: {}
+
+  - id: retry-rewrites-owned-process-render
+    batch: prod-clone-members-retry
+    covers: []
+    summary: The Project Process definition changes after a failed preview. The same clone request rewrites its owned stopped unit with the new render.
+    exclusive: true
+    timeout: 2000
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: rerender, fault: probe, status: failed, code: instance.clone_publication_failed}
+      - prod_clone_member_facts: {name: rerender, command: "731"}
+      - api:
+          method: PUT
+          path: "projects/${member_project}/process-definitions/clone-worker"
+          body: {name: clone-worker, environments: [production], spec: {command: [/bin/sleep, "732"]}}
+          expect: {status: 200, json: [{path: data.spec.command, equals: [/bin/sleep, "732"]}]}
+      - prod_clone_member_facts: {name: rerender, command: "731"}
+      - prod_clone_member_run: {name: rerender}
+    expect:
+      - prod_clone_member_facts: {name: rerender, command: "732"}
+      - prod_clone_cleanup: {}
+
+  - id: refuses-foreign-member-unit-before-writes
+    batch: prod-clone-members-unit-conflict
+    covers: []
+    summary: The Rust plan refuses a same-name outside unit and does not restore an absent sibling timer.
+    exclusive: true
+    timeout: 2000
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: unitconflict, fault: probe, status: failed, code: instance.clone_publication_failed}
+      # Outside case input. Remove the Process unit marker and set the sibling timer file aside.
+      - prod_clone_member_conflict: {name: unitconflict, kind: unit, phase: plant}
+      - prod_clone_member_run: {name: unitconflict, status: failed, code: instance.clone_member_conflict}
+    expect:
+      - prod_clone_member_conflict: {name: unitconflict, kind: unit, phase: check}
+      - prod_clone_cleanup: {}
+
+  - id: refuses-unsafe-process-env-directory-before-writes
+    batch: prod-clone-members-env-conflict
+    covers: []
+    summary: The Rust plan refuses a Process env directory with the wrong mode or owner, or a symlink, without changing the path or restoring an absent sibling timer.
+    exclusive: true
+    timeout: 2300
+    setup:
+      - use: members
+    act:
+      - prod_clone_member_run: {name: envconflict, fault: probe, status: failed, code: instance.clone_publication_failed}
+      # Outside case input. Plant a same-path directory in mode 0755 and set the sibling timer file aside.
+      - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: plant}
+      - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
+      - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: check}
+      - prod_clone_member_conflict: {name: envconflict, kind: mode, phase: restore}
+      # Outside case input. Plant a mode 0700 directory under a non-root identity.
+      - prod_clone_member_conflict: {name: envconflict, kind: owner, phase: plant}
+      - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
+      - prod_clone_member_conflict: {name: envconflict, kind: owner, phase: check}
+      - prod_clone_member_conflict: {name: envconflict, kind: owner, phase: restore}
+      # Outside case input. Plant a symlink at the env directory path and set the sibling timer file aside again.
+      - prod_clone_member_conflict: {name: envconflict, kind: symlink, phase: plant}
+      - prod_clone_member_run: {name: envconflict, status: failed, code: instance.clone_member_conflict}
+    expect:
+      - prod_clone_member_conflict: {name: envconflict, kind: symlink, phase: check}
+      - prod_clone_cleanup: {}
+
+  - id: refuses-to-record-members-on-an-incapable-node
+    batch: prod-clone-members-refused
+    covers: []
+    summary: An incapable app-prod Node refuses HTTP, MCP and CLI clone admission without recording an Operation, Activity or resource.
+    exclusive: true
+    timeout: 1200
+    setup:
+      - use: members
+    act:
+      # Case input. Mask app-prod's host actions from its executor report.
+      - prod_clone_member_refused: {name: unavailable-http, caller: http}
+      - prod_clone_member_refused: {name: unavailable-mcp, caller: mcp}
+      - prod_clone_member_refused: {name: unavailable-cli, caller: cli}
+    expect:
+      - prod_clone_cleanup: {}

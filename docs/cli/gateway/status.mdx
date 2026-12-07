@@ -37,6 +37,5 @@ These Gateway Node groups report [Operation reconciliation health](/reference/op
 | --- | --- |
 | `gateway.operation_reconcile_stalled` | No pass completed within five minutes. Before the first pass, a native Operation must have been open for more than five minutes. Count is 1; `since` and `newest_since` are the last pass end, or null before the first pass |
 | `gateway.operation_settlement_stuck` | A proven terminal run remains unsettled more than five minutes after completion. Count is the number of affected Operations; `since` and `newest_since` are their oldest run completion. A later pass with none clears it |
-| `gateway.proof_place_stale_child` | Orbit excludes child rows that exceeded the [proof place bound](/decisions/0277-run-proofs-as-standalone-jobs-and-retire-the-proof-operations) from the place. Count is the number of stale children; `since` and `newest_since` are the oldest last activity. Status reads current rows without changing them |
 
 The command fails with `gateway.profile_missing` when no profile is active and with `gateway.unreachable` when the Gateway does not answer. A Gateway response without an error code uses `gateway.request_failed`; transport failures use `gateway.unreachable`.

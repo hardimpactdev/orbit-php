@@ -630,7 +630,7 @@ describe('Conn OpenAPI contract', function (): void {
         // 8. Conn realtime show (NATS PROFILE_NOTICES discovery)
         assert_response_matches_openapi(openapi_http($caller, 'GET', '/api/v1/conn/realtime'), 'GET', '/api/v1/conn/realtime', 200, $covered);
 
-        // 10-15. Environments: list, register, renew, cleanup, session, unregister
+        // 10-15. Environments: list, register, renew, session, unregister
         assert_response_matches_openapi(openapi_http($caller, 'GET', '/api/v1/conn/environments'), 'GET', '/api/v1/conn/environments', 200, $covered);
         assert_response_matches_openapi(openapi_http($caller, 'POST', '/api/v1/conn/environments', [
             'environment_id' => 'env-host-reg',
@@ -645,8 +645,8 @@ describe('Conn OpenAPI contract', function (): void {
         assert_response_matches_openapi($renew, 'POST', '/api/v1/conn/environments/{environment}/renew', 409, $covered);
         expect($renew->json('error.code'))->toBe('conn.executor_unavailable')
             ->and(Operation::query()->where('kind', 'conn.environment_renew')->exists())->toBeFalse();
-        assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/environments/{$containerEnv->environment_id}/sessions/cleanup"), 'POST', '/api/v1/conn/environments/{environment}/sessions/cleanup', 202, $covered);
-        Operation::query()->where('kind', 'conn.gateway_sessions_revoke')->update(['status' => OperationStatus::Succeeded->value, 'lock_key' => null]);
+        openapi_http($caller, 'POST', "/api/v1/conn/environments/{$containerEnv->environment_id}/sessions/cleanup")->assertNotFound();
+        expect(Operation::query()->where('kind', 'conn.gateway_sessions_revoke')->exists())->toBeFalse();
 
         // Held session (200 with ConnHeldSession)
         ConnPairing::query()->create([
@@ -769,7 +769,7 @@ describe('Conn OpenAPI contract', function (): void {
         ]);
         assert_response_matches_openapi(openapi_http($caller, 'DELETE', "/api/v1/conn/reservations/{$res2->id}"), 'DELETE', '/api/v1/conn/reservations/{reservation}', 202, $covered);
 
-        // 30-32. Conn instances: work, complete, destroy (destroy uses a dedicated clone so $cloneInstance stays active for launches)
+        // 30-32. Conn instances: work, complete, destroy
         assert_response_matches_openapi(openapi_http($caller, 'GET', "/api/v1/conn/instances/{$cloneInstance->id}/work"), 'GET', '/api/v1/conn/instances/{instance_id}/work', 200, $covered);
         assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/instances/{$createdCloneId}/complete", [], ['Idempotency-Key' => (string) Str::uuid()]), 'POST', '/api/v1/conn/instances/{instance_id}/complete', 202, $covered);
         Operation::query()->where('kind', 'instance.complete')->where('target_id', $createdCloneId)->update(['status' => OperationStatus::Succeeded->value, 'lock_key' => null]);
@@ -777,8 +777,6 @@ describe('Conn OpenAPI contract', function (): void {
         assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/instances/{$createdCloneId}/destroy", ['acknowledge_unsaved' => true], ['Idempotency-Key' => (string) Str::uuid()]), 'POST', '/api/v1/conn/instances/{instance_id}/destroy', 202, $covered);
 
         // 33-34. T3 restarts: instance, node
-        assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/instances/{$defaultInstance->id}/t3-restart"), 'POST', '/api/v1/conn/instances/{instance}/t3-restart', 200, $covered);
-        assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/nodes/{$host->id}/t3-restart"), 'POST', '/api/v1/conn/nodes/{node}/t3-restart', 200, $covered);
 
         // 35-36. Conn operations: show, cancel
         $connOp = Operation::query()->create([
@@ -816,36 +814,6 @@ describe('Conn OpenAPI contract', function (): void {
         assert_response_matches_openapi($cancelledOpResp, 'GET', '/api/v1/conn/operations/{operation}', 200, $covered);
         expect(openapi_decode_json((string) $cancelledOpResp->getContent())->data->result)->toBe([]);
         assert_response_matches_openapi(openapi_http($caller, 'GET', "/api/v1/operations/{$cancelledEmptyResultOp->id}"), 'GET', '/api/v1/operations/{operation}', 200, $covered);
-
-        // 37-41. Conn launches: create, list, show, retry, cancel
-        $launchCreate = openapi_http($caller, 'POST', '/api/v1/conn/launches', [
-            'expected_profile_id' => $profileId,
-            'expected_node_id' => $caller->id,
-            'project_id' => $project->id,
-            'workspace_id' => null,
-            'target' => ['kind' => 'existing', 'instance_id' => $cloneInstance->id],
-            'prompt' => 'Hello world',
-            'model_selection' => ['model' => 'claude-sonnet-4-6', 'provider' => 'claude', 'options' => [['id' => 'effort', 'value' => 'medium']]],
-            'runtime_mode' => 'auto',
-            'interaction_mode' => 'default',
-            'source' => 'web',
-            'command_id' => (string) Str::uuid(),
-            'thread_id' => (string) Str::uuid(),
-            'message_id' => (string) Str::uuid(),
-        ], ['Idempotency-Key' => (string) Str::uuid()]);
-        assert_response_matches_openapi($launchCreate, 'POST', '/api/v1/conn/launches', 202, $covered);
-        $launchOpId = (int) $launchCreate->json('data.id');
-
-        assert_response_matches_openapi(openapi_http($caller, 'GET', '/api/v1/conn/launches'), 'GET', '/api/v1/conn/launches', 200, $covered);
-        assert_response_matches_openapi(openapi_http($caller, 'GET', "/api/v1/conn/launches/{$launchOpId}"), 'GET', '/api/v1/conn/launches/{operation_id}', 200, $covered);
-
-        // Put launch in needs_retry so retry succeeds, then cancel
-        $launchModel = Operation::query()->findOrFail($launchOpId);
-        $launchState = $launchModel->state ?? [];
-        $launchState['launch_phase'] = 'needs_retry';
-        $launchModel->update(['status' => OperationStatus::Waiting->value, 'state' => $launchState]);
-        assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/launches/{$launchOpId}/retry", ['target' => 'launch']), 'POST', '/api/v1/conn/launches/{operation_id}/retry', 202, $covered);
-        assert_response_matches_openapi(openapi_http($caller, 'POST', "/api/v1/conn/launches/{$launchOpId}/cancel"), 'POST', '/api/v1/conn/launches/{operation_id}/cancel', 202, $covered);
 
         // 42-43. Conn tasks: list, show
         $taskGroup = Task::topLevel()->create([
@@ -1086,4 +1054,11 @@ describe('Conn OpenAPI contract', function (): void {
             ->and(array_keys($tools['conn-managed-ack']['input_schema']['properties']))
             ->toBe(['environment_id', 'generation', 'revision', 'kind', 'notice_received_at', 'fenced_at', 'handlers_closed_at', 'recovered_at']);
     });
+});
+
+it('omits the retired T3 restart routes from OpenAPI', function (): void {
+    $paths = openapi_document()['paths'];
+    expect(array_keys($paths))
+        ->not->toContain('/api/v1/conn/instances/{instance}/t3-restart')
+        ->not->toContain('/api/v1/conn/nodes/{node}/t3-restart');
 });

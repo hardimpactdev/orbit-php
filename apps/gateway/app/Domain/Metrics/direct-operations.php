@@ -2,20 +2,9 @@
 
 declare(strict_types=1);
 
-use App\Domain\Metrics\MetricsExporterOperationProjection;
 use App\Domain\Metrics\MetricsRoleProjection;
 
-$exporters = [];
-foreach (['metrics.exporter_enable' => 'operation-metrics-exporter-enable', 'metrics.exporter_disable' => 'operation-metrics-exporter-disable'] as $kind => $workflow) {
-    $exporters[$kind] = [
-        'workflow' => $workflow,
-        'projection' => MetricsExporterOperationProjection::class,
-        'workflow_inputs' => true,
-        'terminal_result' => ['job' => 'exporter', 'step' => 'Prove the exporter state', 'native' => true],
-    ];
-}
-
-return $exporters + ['metrics.enable' => [
+return ['metrics.enable' => [
     'workflow' => 'operation-metrics-enable',
     'projection' => MetricsRoleProjection::class,
     'workflow_inputs' => true,

@@ -84,9 +84,18 @@ final readonly class RouteWriteNodes
      */
     public static function refuseEngineBeside(Operation $operation, array $nodes): void
     {
-        $held = DB::table('route_publication_holds')->whereIn('node_id', $nodes)->where('operation_id', '!=', $operation->id)->exists()
-            || DB::table('route_withdrawal_holds')->whereIn('node_id', $nodes)->where('operation_id', '!=', $operation->id)->exists();
-        $other = $held ? null : self::writerBeside($operation, $nodes);
+        self::assertEngineNodesFree($nodes, $operation->id);
+    }
+
+    /** @param  list<int>  $nodes */
+    public static function assertEngineNodesFree(array $nodes, int $except = 0): void
+    {
+        if ($nodes === []) {
+            return;
+        }
+        $held = DB::table('route_publication_holds')->whereIn('node_id', $nodes)->where('operation_id', '!=', $except)->exists()
+            || DB::table('route_withdrawal_holds')->whereIn('node_id', $nodes)->where('operation_id', '!=', $except)->exists();
+        $other = $held ? null : self::writerBeside($except, $nodes);
         if ($held || $other !== null) {
             throw new ResourceOperationException('route.publication_held', 'Another Route write writes a Node of this update.', 409,
                 details: $other === null ? [] : ['operation_id' => $other->id]);
@@ -100,9 +109,9 @@ final readonly class RouteWriteNodes
      *
      * @param  list<int>  $nodes
      */
-    private static function writerBeside(Operation $operation, array $nodes): ?Operation
+    private static function writerBeside(int $except, array $nodes): ?Operation
     {
-        return Operation::query()->select(self::Columns)->whereKeyNot($operation->id)->whereIn('kind', RoutePublicationHolds::trackedKinds())
+        return Operation::query()->select(self::Columns)->whereKeyNot($except)->whereIn('kind', RoutePublicationHolds::trackedKinds())
             ->where(static fn ($query) => $query->whereNotIn('status', OperationStatus::terminalValues())
                 ->orWhere(static fn ($expired) => RoutePublicationHolds::mayKeepNodes($expired)))
             ->orderBy('id')->get()

@@ -7,6 +7,8 @@ covers:
   - swamp/extensions/behaviors/operations/analytics/**
   - apps/cli/app/Commands/Analytics/**
   - apps/cli/app/Commands/Instances/*InstanceAnalyticsCommand.php
+  - apps/gateway/database/migrations/*_create_analytics_confirmed_caddy_view.php
+  - swamp/workflows/workflow-operation-analytics-*-direct.yaml
 ---
 
 # Analytics role
@@ -85,11 +87,11 @@ To prevent ClickHouse's default system log tables and background merges from exh
 
 The Gateway pins the version's image by its index digest. A version the registry lacks is `analytics.version_unknown`. A registry that cannot be reached or answers an error is `analytics.registry_unavailable`. While an earlier update's `migrate` still runs on the Node, the update is refused with `analytics.migration_running` (409).
 
-The analytics Node's executor then runs `createdb` and `migrate`, moves the running container aside, starts the new one and checks `/api/health`. A Node whose executor cannot run the update is refused with `analytics.executor_unavailable` (409) before anything is recorded. Converge it with `orbit node:converge <node> --base`.
+The analytics Node's executor then runs `createdb` and `migrate`, moves the running container aside, starts the new one and checks `/api/health`. Orbit returns `analytics.executor_unavailable` (409) before recording anything if the Node cannot run the update or the Gateway cannot select a Rust plan. If the Node lacks executor support, converge it with `orbit node:converge <node> --base`. If the Gateway does not route the `analytics` family to Rust, include `analytics` in `ORBIT_RUST_FAMILIES`.
 
 The registry lookup honours the `HTTPS_PROXY` and `NO_PROXY` of the Gateway's `/etc/environment`, and only that lookup does; without them it connects directly.
 
-If the new container or its health fails, Orbit removes the container it made, puts the previous container back and checks it again; the version pin stays unchanged and database migrations are not reversed. On success the Process stores the pinned `repository@digest` image. An update to the version that already runs only checks health. A run interrupted after the move is settled by the next update, which restores or keeps the healthy container first. See [`analytics.update`](/reference/gateway-engine#analyticsupdate).
+If the new container or its health fails, Orbit removes the container it made, puts the previous container back and checks it again; the version pin stays unchanged and database migrations are not reversed. On success the Process stores the pinned `repository@digest` image. An update to the version that already runs only checks health once the container uses a keyed Process spec label. The first update with an older label refreshes it. A run interrupted after the move is settled by the next update, which restores or keeps the healthy container first. See [`analytics.update`](/reference/gateway-engine#analyticsupdate).
 
 ### Remove the role
 
@@ -110,7 +112,9 @@ Tracking Routes mirror the Instance's authoritative Route (Node-scoped, private 
 
 Direct `route:create`, `route:update`, `route:target:set`, `route:target:unset`, `route:converge`, and `route:destroy` refuse `analytics_tracking` Routes (`route.kind_unsupported`, `route.analytics_native_required`, `route.tracking_managed`). Use `orbit instance:analytics:show <instance>` to inspect the CNAME record and script tag, and `orbit instance:analytics:disable <instance> [--yes]` to detach the site and remove tracking Routes while preserving Plausible event history. Disable analytics before destroying an Instance (`analytics.tracking_hosts_exist`).
 
-Disabling an Instance that has a recorded site and no tracking Routes removes the binding in the Gateway and returns an already succeeded Operation. Its result includes the previous site domain and timezone, when recorded.
+Disable runs in the Rust Gateway. It withdraws the DNS records and Caddy sites for every admitted tracking Route, including Routes left after an incomplete publication and Routes with an old placement. Each Node confirms its Caddyfile and reload before retiring its owned tracking certificates. The Gateway deletes the Routes and binding once all Nodes confirm withdrawal. The Plausible site, history, and goals stay available.
+
+Without tracking Routes, disable detaches the binding in the Gateway and returns an already succeeded Operation. Its result includes the previous site domain and timezone when recorded. With tracking Routes, a required Node with an unavailable executor returns `409 analytics.executor_unavailable` before an Operation is created.
 
 ### Tracking Operation errors
 

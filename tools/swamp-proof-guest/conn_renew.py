@@ -1,6 +1,7 @@
 """The fixture of conn:environment:renew's cases: a disposable clone whose create registered its container server with the Gateway,
 and the facts a renewal changes (swamp/proof/conn/environment-renew.cases.yaml)."""
 import json
+import re
 import shlex
 
 from clone_lifecycle import CloneLane, ProofFailure, anonymous_origin, parsed, require
@@ -19,7 +20,7 @@ class RenewLane(CloneLane):
     clone's server and the Gateway's first session on it. It installs nothing of its own, unlike the clone lane's fixture, so its
     cleanup is the batch's restore of `base`."""
 
-    def setup(self, repository, branch, project_type='laravel-package', root=None):
+    def setup(self, repository, branch, project_type='laravel-package', root=None, sibling=False):
         self.enable_conn()
         code, project, error = self.api('POST', 'projects', {'slug': self.prefix, 'type': project_type,
                                                              'repository_url': anonymous_origin(repository), 'default_branch': branch,
@@ -28,6 +29,7 @@ class RenewLane(CloneLane):
         self.project = int(project['id'])
         self.default = self.instance('default', seed=True)
         self.renewed = self.instance('renewed')
+        sibling_instance = self.instance('sibling') if sibling else None
         found = self.db(f'SELECT environment_id FROM conn_environments WHERE instance_id={int(self.renewed)}')
         require(len(found) == 1, f'the create of Instance {self.renewed} registered no Conn server')
         self.environment = found[0]['environment_id']
@@ -37,7 +39,7 @@ class RenewLane(CloneLane):
         self.container = runtime[0]
         self.record('renew-fixture', {'project': self.project, 'default': self.default, 'instance': self.renewed,
                                       'environment': self.environment, 'container': self.container})
-        return {'env': self.environment, 'instance': self.renewed}
+        return {'env': self.environment, 'instance': self.renewed, 'sibling_instance': sibling_instance}
 
     def instance(self, name, seed=False):
         """One Instance of the Project on app-dev through POST /api/v1/instances, followed to its end: the first is the seeded default."""
@@ -70,6 +72,34 @@ class RenewLane(CloneLane):
         facts['server_sessions'] = self.server_sessions()
         facts['exec_output_files'] = self.exec_output_files()
         self.record('renew-facts', facts)
+        return facts
+
+    def plant_restart_history(self):
+        """One completed historical Operation for the fixture Instance, with no pending step or lock."""
+        rows = self.db(f"""INSERT INTO operations (kind, target_type, target_id, node_id, input, result, status, finished_at)
+            VALUES ('conn.environment_restart', 'instance', {int(self.renewed)}, {self.node_id}, '{{}}',
+                '{{"answer":"restarted","window_ms":250}}', 'succeeded', CURRENT_TIMESTAMP) RETURNING id""")
+        return rows[0]['id']
+
+    def restart_facts(self):
+        """Read the actual service invocation and all restart work recorded for the fixture's Node."""
+        containers = self.db(f"""SELECT r.incus_project, r.container_name FROM instance_runtimes r
+            JOIN instances i ON i.id = r.instance_id JOIN conn_environments c ON c.instance_id = i.id
+            WHERE i.project_id = {self.project} AND i.node_id = {self.node_id} ORDER BY i.id""")
+        invocations = []
+        for container in containers:
+            invocation = self.guest(self.node, 'incus', '--project', container['incus_project'], 'exec', container['container_name'],
+                                    '--', 'systemctl', 'show', '-p', 'InvocationID', '--value', 't3.service')
+            require(re.fullmatch(r'[0-9a-f]{32}', invocation) and invocation != '0' * 32,
+                    'a fixture server has no running InvocationID')
+            invocations.append(invocation)
+        facts = self.db(f"""SELECT count(*) AS restart_operations,
+            count(*) FILTER (WHERE status NOT IN ('succeeded','failed','cancelled','interrupted')) AS pending,
+            (SELECT count(*) FROM operation_engine_steps s JOIN operations o ON o.id = s.operation_id
+                WHERE o.kind = 'conn.environment_restart' AND o.node_id = {self.node_id}) AS orders
+            FROM operations WHERE kind = 'conn.environment_restart' AND node_id = {self.node_id}""")[0]
+        facts['invocations'] = invocations
+        self.record(f'restart-facts-{self.run.calls}', facts)
         return facts
 
     def server_sessions(self):

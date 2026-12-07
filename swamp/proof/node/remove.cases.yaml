@@ -1,0 +1,202 @@
+# The cases of node:remove (DELETE /api/v1/nodes/{node}). Format: docs/reference/verification-cases.
+# They assert outcomes and events only: the CLI reply, the Operation and who ran it, the record, and the Nodes' state.
+# The same cases prove the PHP or the Rust Gateway.
+#
+# app-prod is the departing Node: it holds the app-prod role, an Orbit agent, Orbit's management key (`orbit-gateway`;
+# the nested fleet's Swamp identity is the same key), the base image's own key (`orbit@beast-base`), and a peer on the
+# Gateway Node, the WireGuard Hub. Every case changes the fleet, so
+# each runs in its own batch.
+command: node:remove
+chart: node/remove
+target: app-prod
+sources: [gateway]
+baseline: [operations]
+parallel: 1
+
+# This file's own batches, after the shared ones of swamp/proof/batches.yaml (format: docs/reference/verification-cases).
+batches:
+  node-remove:
+    summary: As fresh-fleet. A case removes app-prod from the fleet through its executor, so no other case may share it.
+  node-remove-retry-online:
+    summary: As node-remove. A case makes ufw writes fail on app-prod, then retries the removal online.
+  node-remove-retry-offline:
+    summary: As node-remove. A case makes the Hub's dnsmasq test fail after the cut, then retries the removal offline.
+  node-remove-retry-after-dns:
+    summary: As node-remove. A case makes enabling the Hub's private DNS socket fail after the publication, then retries offline.
+  node-remove-offline:
+    summary: As node-remove. A case stops app-prod's executor and removes it offline.
+  node-remove-refusal:
+    summary: As fresh-fleet. The refusals of node:remove; one case restarts app-prod's executor without its host family.
+
+uncovered:
+  "path:macos": "The nested fleet has no macOS Node; the admission refuses an online macOS removal before any read, and the code path is the same refusal as executor-unavailable."
+  "path:executor-reconnect-while-removing": "A reconnect during the run cannot be timed from a case. The retry case restarts the departing executor while the Node is failed, and the bus test covers a Node in removing."
+
+cases:
+
+  - id: remove-online
+    batch: node-remove
+    covers: [main, succeeded]
+    timeout: 900
+    summary: >-
+      An online removal runs on the engine: the role is shed, the agent stops, Orbit's keys go (also a copy behind an
+      options prefix) before the Hub cut while every other key line stays, the Hub peer goes, the private name
+      nested-prod, which the catalog serves, stops answering, and the record is deleted.
+    setup:
+      - authorized_keys_plant: {on: app-prod}
+    act:
+      - cli: {run: [node:remove, "${app-prod.id}", --force], save: {id: op}, expect: {exit: 0, status: succeeded}}
+      - api:
+          method: GET
+          path: "operations/${op}"
+          expect:
+            status: 200
+            json:
+              - {path: data.result.removed, equals: true}
+              - {path: data.result.offline, equals: false}
+              - {path: data.result.roles_shed, equals: [app-prod]}
+    expect:
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: keys_before_hub, equals: true}
+      - file_text: {on: app-prod, path: /home/orbit/.ssh/authorized_keys, has: [proof-unrelated, orbit@beast-base], lacks: [orbit-gateway]}
+      - file_text: {on: app-prod, path: /usr/local/bin/orbit-agent, absent: true}
+      - file_text: {on: app-prod, path: /etc/orbit/agent, absent: true}
+      - service: {on: app-prod, name: orbit-agent.service, state: inactive}
+      - file_text: {on: gateway, path: /etc/wireguard/orbit-peers.d/4.conf, absent: true}
+      - api: {method: GET, path: "nodes/${app-prod.id}", expect: {status: 404}}
+
+  - id: retry-before-cut
+    batch: node-remove-retry-online
+    covers: [main, failed, succeeded]
+    timeout: 1200
+    summary: >-
+      A removal that fails before the Hub cut leaves the Node failed and reachable. Its executor reconnects while the Node
+      is failed, and an online retry finishes the removal.
+    setup:
+      # Every ufw write that allows fails on app-prod: the departing Node's firewall steps, before the Hub cut.
+      - fault: {on: app-prod, command: ufw, fail_after: {match: allow, count: 0}}
+    stages:
+      - act:
+          - cli: {run: [node:remove, "${app-prod.id}", --force], save: {id: first}, expect: {exit: 1, status: failed}}
+        expect:
+          - file_text: {on: gateway, path: /etc/wireguard/orbit-peers.d/4.conf, has: ["# app-prod"]}
+          - database_facts: {operation: "${first}", expect: [{path: engine_owner, equals: rust}]}
+      - act:
+          - fault: {clear: true}
+          # The executor reconnects to the bus while its Node is failed: the callout still admits it on its own subjects.
+          - service: {on: app-prod, name: orbit-executor.service, state: stop}
+          - service: {on: app-prod, name: orbit-executor.service, state: start}
+          - cli: {run: [node:remove, "${app-prod.id}", --force], save: {id: retry}, expect: {exit: 0, status: succeeded}}
+        expect:
+          - database_facts: {operation: "${retry}", expect: [{path: engine_owner, equals: rust}, {path: keys_before_hub, equals: true}]}
+          - file_text: {on: app-prod, path: /home/orbit/.ssh/authorized_keys, lacks: [orbit-gateway]}
+          - file_text: {on: gateway, path: /etc/wireguard/orbit-peers.d/4.conf, absent: true}
+          - api: {method: GET, path: "nodes/${app-prod.id}", expect: {status: 404}}
+
+  - id: retry-after-cut
+    batch: node-remove-retry-offline
+    covers: [main, failed, succeeded]
+    timeout: 1200
+    summary: >-
+      A removal that fails after the Hub cut cannot reach the Node again: an online retry is refused with nothing recorded,
+      and an offline retry finishes without listing the keys the first run revoked as retained.
+    setup:
+      # The private DNS publication fails at its dnsmasq test on the Hub, after the cut.
+      - dnsmasq_test_fault: {on: gateway}
+    stages:
+      - act:
+          - cli: {run: [node:remove, "${app-prod.id}", --force], save: {id: first}, expect: {exit: 1, status: failed}}
+        expect:
+          - database_facts: {operation: "${first}", expect: [{path: failed_step, equals: publish-dns}, {path: keys_before_hub, equals: true}]}
+          - file_text: {on: app-prod, path: /home/orbit/.ssh/authorized_keys, lacks: [orbit-gateway]}
+      - act:
+          - dnsmasq_test_fault: {on: gateway, clear: true}
+          - cli: {run: [node:remove, "${app-prod.id}", --force], expect: {exit: 1, code: node.unreachable, request: none}}
+          - cli: {run: [node:remove, "${app-prod.id}", --offline, --force], save: {id: offline}, expect: {exit: 0, status: succeeded}}
+          - api:
+              method: GET
+              path: "operations/${offline}"
+              expect:
+                status: 200
+                json:
+                  - {path: data.result.offline, equals: true}
+                  # The first run removed the role's state, the agent, the footprint and the keys before the cut: only what
+                  # stays on purpose, and the Swamp worker the plan never touches, is listed.
+                  - path: data.result.retained_on_node
+                    equals:
+                      - User account, installed packages, application data, role release data and volumes, and host-side WireGuard configuration
+                      - The Orbit executor (orbit-executor.service and its binary); the bus refuses it once the Node record is deleted
+                      - Swamp worker unit, credentials and cache
+        expect:
+          - api: {method: GET, path: "nodes/${app-prod.id}", expect: {status: 404}}
+
+  - id: retry-after-dns
+    batch: node-remove-retry-after-dns
+    covers: [main, failed, succeeded]
+    timeout: 1200
+    summary: >-
+      A removal that fails after its private DNS publication landed: the Hub no longer serves the departing name, so the
+      offline retry does not query it again and finishes.
+    setup:
+      # The publication lands; the step after it, which enables the private DNS socket, fails.
+      - dns_listener_enable_fault: {on: gateway}
+    stages:
+      - act:
+          - cli: {run: [node:remove, "${app-prod.id}", --force], save: {id: first}, expect: {exit: 1, status: failed}}
+        expect:
+          - database_facts: {operation: "${first}", expect: [{path: failed_step, equals: enable-dns-listener}, {path: keys_before_hub, equals: true}]}
+          - file_text: {on: gateway, path: /var/lib/orbit/private-dns/catalog.json, lacks: [nested-prod]}
+      - act:
+          - dns_listener_enable_fault: {on: gateway, clear: true}
+          - cli: {run: [node:remove, "${app-prod.id}", --offline, --force], save: {id: offline}, expect: {exit: 0, status: succeeded}}
+          - api:
+              method: GET
+              path: "operations/${offline}"
+              expect:
+                status: 200
+                json:
+                  - {path: data.result.offline, equals: true}
+        expect:
+          - api: {method: GET, path: "nodes/${app-prod.id}", expect: {status: 404}}
+          - service: {on: gateway, name: orbit-private-dns.socket, state: active}
+
+  - id: offline-removal
+    batch: node-remove-offline
+    covers: [main, succeeded]
+    timeout: 900
+    summary: An unreachable Node removed with --offline --force loses its Hub peer and its record; no order reaches it.
+    setup:
+      - service: {on: app-prod, name: orbit-executor.service, state: stop}
+    act:
+      - cli: {run: [node:remove, "${app-prod.id}", --force], expect: {exit: 1, code: node.unreachable, request: none}}
+      - cli: {run: [node:remove, "${app-prod.id}", --offline, --force], save: {id: op}, expect: {exit: 0, status: succeeded}}
+    expect:
+      - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]}
+      - file_text: {on: gateway, path: /etc/wireguard/orbit-peers.d/4.conf, absent: true}
+      - file_text: {on: app-prod, path: /home/orbit/.ssh/authorized_keys, has: [orbit-gateway]}
+      - api: {method: GET, path: "nodes/${app-prod.id}", expect: {status: 404}}
+
+  - id: protected-node
+    batch: node-remove-refusal
+    read_only: true
+    covers: []
+    summary: The Gateway Node, which is also the control and VPN Node, is protected; nothing is recorded.
+    act:
+      - cli: {run: [node:remove, "${gateway.id}", --force], expect: {exit: 1, code: node.control_removal_forbidden, request: none}}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+
+  - id: executor-unavailable
+    batch: node-remove-refusal
+    covers: []
+    summary: An executor without the host family cannot remove Orbit from the Node; the removal is refused with nothing recorded.
+    setup:
+      - executor_families: {on: app-prod, without: [host]}
+    act:
+      - cli: {run: [node:remove, "${app-prod.id}", --force], expect: {exit: 1, code: node.executor_unavailable, request: none}}
+    expect:
+      - unchanged: {since: act, what: [operations]}

@@ -1,6 +1,7 @@
 order = 300
 cases = [
   "retired settings leave the Gateway environment; the other lines stay as they were",
+  "defaulted settings are added when missing and a present value stays as it was",
   "host recovery removal requires a committed handover in the recorded inventory version",
 ]
 file = "swamp/tests/ansible_gateway_retired_settings_test.ts"

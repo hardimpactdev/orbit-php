@@ -1,5 +1,5 @@
 # The cases of node:role:remove (DELETE /api/v1/nodes/{node}/roles/{role}). Format: docs/reference/verification-cases.
-# They assert outcomes and events only: the CLI reply, the Operation and who ran it, the role record, and the Node's units.
+# They assert outcomes and events only: the HTTP reply, the Operation and who ran it, the role record, and the Node's units.
 # The same cases prove the PHP or the Rust Gateway.
 #
 # The nested Gateway Node holds the websocket role; its executor reports the host and docker families that role adds, through
@@ -41,8 +41,8 @@ cases:
     setup:
       - service: {on: gateway, name: orbit-websocket.service, state: active}
     act:
-      - cli: {run: [node:role:remove, "${gateway.id}", websocket, --force], save: {id: op}, expect: {exit: 0, status: succeeded}}
-      - cli: {run: [node:role:list, "${gateway.id}"], expect: {exit: 0, json: [{path: "assignments[role=websocket]", absent: true}]}}
+      - api: {method: DELETE, path: "nodes/${gateway.id}/roles/websocket", body: {force: true, purge_data: false, offline: false}, save: {data.id: op}, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
+      - api: {method: GET, path: "nodes/${gateway.id}/roles", expect: {status: 200, json: [{path: "data[role=websocket]", absent: true}]}}
     expect:
       - service: {on: gateway, name: orbit-websocket.service, state: inactive}
       - database_facts:
@@ -63,16 +63,16 @@ cases:
       - caddy_validate_fault: {on: gateway}
     stages:
       - act:
-          - cli: {run: [node:role:remove, "${gateway.id}", websocket, --force], save: {id: first}, expect: {exit: 1, status: failed}}
-          - cli: {run: [node:role:list, "${gateway.id}"], expect: {exit: 0, json: [{path: "assignments[role=websocket].status", equals: failed}]}}
+          - api: {method: DELETE, path: "nodes/${gateway.id}/roles/websocket", body: {force: true, purge_data: false, offline: false}, save: {data.id: first}, expect: {status: 202, operation: [{path: status, equals: failed}]}}
+          - api: {method: GET, path: "nodes/${gateway.id}/roles", expect: {status: 200, json: [{path: "data[role=websocket].status", equals: failed}]}}
         expect:
           # config.apply put the old Caddyfile back when validation failed: the Node still serves the site.
           - file_text: {on: gateway, path: /etc/caddy/Caddyfile, has: ["reverb.orbit:8443"]}
           - database_facts: {operation: "${first}", expect: [{path: engine_owner, equals: rust}, {path: lock_key, equals: null}]}
       - act:
           - caddy_validate_fault: {on: gateway, clear: true}
-          - cli: {run: [node:role:remove, "${gateway.id}", websocket, --force], save: {id: retry}, expect: {exit: 0, status: succeeded}}
-          - cli: {run: [node:role:list, "${gateway.id}"], expect: {exit: 0, json: [{path: "assignments[role=websocket]", absent: true}]}}
+          - api: {method: DELETE, path: "nodes/${gateway.id}/roles/websocket", body: {force: true, purge_data: false, offline: false}, save: {data.id: retry}, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
+          - api: {method: GET, path: "nodes/${gateway.id}/roles", expect: {status: 200, json: [{path: "data[role=websocket]", absent: true}]}}
         expect:
           - file_text: {on: gateway, path: /etc/caddy/Caddyfile, lacks: ["reverb.orbit"]}
           - service: {on: gateway, name: orbit-websocket.service, state: inactive}
@@ -84,7 +84,7 @@ cases:
     covers: []
     summary: A role the Node does not hold is refused before any Operation.
     act:
-      - cli: {run: [node:role:remove, "${app-prod.id}", database, --force], expect: {exit: 1, code: http.404, request: none}}
+      - api: {method: DELETE, path: "nodes/${app-prod.id}/roles/database", body: {force: true, purge_data: false, offline: false}, expect: {status: 404, code: http.404, request: none}}
     expect:
       - unchanged: {since: act, what: [operations]}
 
@@ -97,8 +97,8 @@ cases:
     setup:
       - executor_families: {on: gateway, without: [host]}
     act:
-      - cli: {run: [node:role:remove, "${gateway.id}", websocket, --force], expect: {exit: 1, code: node.executor_unavailable, request: none}}
-      - cli: {run: [node:role:list, "${gateway.id}"], expect: {exit: 0, json: [{path: "assignments[role=websocket].status", equals: active}]}}
+      - api: {method: DELETE, path: "nodes/${gateway.id}/roles/websocket", body: {force: true, purge_data: false, offline: false}, expect: {status: 409, code: node.executor_unavailable, request: none}}
+      - api: {method: GET, path: "nodes/${gateway.id}/roles", expect: {status: 200, json: [{path: "data[role=websocket].status", equals: active}]}}
     expect:
       - service: {on: gateway, name: orbit-websocket.service, state: active}
       - unchanged: {since: act, what: [operations]}

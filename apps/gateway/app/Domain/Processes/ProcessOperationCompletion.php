@@ -52,6 +52,16 @@ final readonly class ProcessOperationCompletion
             if ($operation !== null) {
                 $this->installed($operation, $process, $outcome);
             }
+            if (array_key_exists('state', $outcome->result ?? [])) {
+                $runtimeStatus = ValidatedData::nullableString($outcome->result['state']) ?? 'unknown';
+                if ($runtimeStatus !== 'unknown') {
+                    $this->statuses->remember($process, $runtimeStatus);
+                }
+            } else {
+                $runtimeStatus = $this->statuses->remembered($process) ?? 'unknown';
+            }
+            $this->broadcaster->broadcast(RecordEventType::ProcessStatus, $process->id,
+                ProcessData::fromModel($process, $runtimeStatus)->toArray());
 
             return;
         }
@@ -69,7 +79,10 @@ final readonly class ProcessOperationCompletion
             default => $process->desired_state,
         };
         $attributes = ['status' => LifecycleStatus::Active, 'desired_state' => $desired,
-            'failed_step' => null, 'error_code' => null, 'retired_runtime' => null];
+            'failed_step' => null, 'error_code' => null];
+        if (in_array($kind, ['process.create', 'process.update'], true)) {
+            $attributes['retired_runtime'] = null;
+        }
         if (isset($input['content_hash'])) {
             $attributes['systemd_activation_hash'] = $input['content_hash'];
             $attributes['systemd_activation_pending'] = false;

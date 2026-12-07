@@ -17,14 +17,6 @@ use App\Domain\Instances\InstanceState;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationStatus;
-use App\Domain\Proof\ProofChangedFile;
-use App\Domain\Proof\ProofChangedFiles;
-use App\Domain\Proof\ProofCommitRange;
-use App\Domain\Proof\ProofCommitSource;
-use App\Domain\Proof\ProofCopies;
-use App\Domain\Proof\ProofRunIntent;
-use App\Domain\Proof\ProofRunSettlement;
-use App\Domain\Proof\ProofSelectionList;
 use App\Domain\Shared\LifecycleStatus;
 use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Tasks\AssistanceKind;
@@ -48,7 +40,6 @@ use App\Models\Task;
 use App\Models\TaskComment;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Testing\TestResponse;
@@ -172,40 +163,6 @@ function vmEraServices(): void
     file_put_contents($home.'/wireguard/public.key', base64_encode(str_repeat('h', 32))."\n");
     config(['orbit.home' => $home]);
     test()->beforeApplicationDestroyed(fn () => File::deleteDirectory($home));
-}
-
-/** A trusted four-batch CI proof on the host fixture, without a real Swamp submission. */
-function vmEraCiProofWorld(int $places, bool $casesOnly = false): Node
-{
-    Queue::fake();
-    [$host] = vmEraHost(ciPlaces: $places);
-    vmEraControlNodes();
-    vmEraServices();
-    app(TaskExtensionState::class)->enable();
-    config(['proof.execution' => true]);
-    $commit = str_repeat('a', 40);
-    $source = Mockery::mock(ProofCommitSource::class);
-    $source->shouldReceive('commitExists')->andReturn(true);
-    $source->shouldReceive('branchesWithHead')->andReturn(['feature']);
-    $source->shouldReceive('changes')->andReturn(new ProofChangedFiles($commit, [new ProofChangedFile($casesOnly ? 'swamp/proof/firewall/allow.cases.yaml' : 'changed.php', 'modified')], true));
-    $source->shouldReceive('proofPaths')->andReturn(['swamp/proof/firewall/allow.cases.yaml']);
-    $source->shouldReceive('caseSelection')->andReturnUsing(static fn (string $base, string $head): array => [
-        'version' => 1, 'base' => $base, 'head' => $head, 'files' => [[
-            'command' => 'firewall:allow', 'file' => 'swamp/proof/firewall/allow.cases.yaml',
-            'only' => $casesOnly ? ['a'] : ['a', 'b', 'c', 'd'],
-            'reasons' => $casesOnly ? ['a' => 'changed'] : array_fill_keys(['a', 'b', 'c', 'd'], 'command code changed'),
-        ]],
-    ]);
-    $source->shouldReceive('range')->andReturn(new ProofCommitRange(GitHubComparisonStatus::Identical, new ProofChangedFiles($commit, [], true)));
-    $source->shouldReceive('file')->andReturnUsing(static fn (string $sha, string $path): string => match ($path) {
-        ProofSelectionList::Path => "changed.php firewall:allow\nswamp/proof/firewall/allow.cases.yaml firewall:allow\n",
-        'swamp/proof/batches.yaml' => "batches:\n  one: {}\n  two: {}\n  three: {}\n  four: {}\n",
-        default => "command: firewall:allow\ncases:\n  - {id: a, batch: one".($casesOnly ? ', summary: '.$sha : '')."}\n  - {id: b, batch: two}\n  - {id: c, batch: three}\n  - {id: d, batch: four}\n",
-    });
-    app()->instance(ProofCommitSource::class, $source);
-    $host->roles()->create(['role' => RoleName::CiRunner, 'status' => 'active']);
-
-    return $host;
 }
 
 /** The guest Node of a group's old task VM, as the removed slot pool left it. */
@@ -565,7 +522,6 @@ describe('nested-fleet Projects', function (): void {
                 ->and($error->getMessage())->toBe('Only instance:create makes Instances of a nested-fleet Project, as containers.');
         });
     };
-    $flag = static fn (Project $project) => DB::table('projects')->where('id', $project->id)->update(['nested_fleet' => true]);
 
     // A task start of such a Project takes the copy path (TaskStart): without a default to copy it is refused by name, and no VM place is used.
     it('starts no task VM for a Project flagged through the API, with or without a free place', function (int $places) use ($rows): void {
@@ -583,17 +539,4 @@ describe('nested-fleet Projects', function (): void {
             ->toThrow(fn (ResourceOperationException $error) => expect([$error->errorCode, $error->status])->toBe(['tasks.copy_source_unavailable', 409]));
         expect($rows())->toBe($before)->and($group->refresh()->status)->toBe(TaskGroupStatus::Todo)->and($group->taskable_id)->toBeNull();
     })->with(['free place' => [2], 'full pool' => [0]]);
-
-    // A flagged proof Project proves in copies (docs/cli/proof/run.mdx#the-run): the proof is recorded and takes the copy path, never a VM
-    // place. With no copy place to spare (the default cap of one copy) it waits, with no group, VM or child.
-    it('records proof:run for a flagged proof Project and admits it to copies, never to a task VM place', function (bool $ci) use ($rows, $flag): void {
-        $caller = vmEraCiProofWorld(2);
-        $flag(Project::query()->findOrFail(config('proof.project')));
-        $intent = app(ProofRunIntent::class);
-        $proof = $intent->start(str_repeat('a', 40), false, 'test', null, authenticatedCaller: $ci ? $caller : null);
-        $before = $rows();
-        $intent->admit($proof->id);
-        expect($proof->refresh()->status)->toBe(OperationStatus::Waiting)->and($proof->current_step)->toBe(ProofCopies::WaitStep)
-            ->and([...$rows(), 'waiting' => 0])->toBe([...$before, 'waiting' => 0])->and(ProofRunSettlement::children($proof->id))->toHaveCount(0);
-    })->with(['operator' => [false], 'CI' => [true]]);
 });

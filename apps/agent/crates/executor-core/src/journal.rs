@@ -48,6 +48,34 @@ pub struct DoneKey {
 
 pub use orbit_nats::machine::Outcome;
 
+/// A point lookup on this Node's own journal, for one signed order's key and expiry.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Lookup {
+    operation: OperationId,
+    action: Action,
+    target: TargetId,
+    signed_ms: u64,
+    expires_ms: u64,
+}
+
+impl Lookup {
+    fn key(&self) -> DoneKey {
+        DoneKey { operation: self.operation.clone(), action: self.action, target: self.target.clone() }
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        Self::supports(self.action)
+            && self.signed_ms > 0
+            && self.signed_ms < self.expires_ms
+            && self.expires_ms - self.signed_ms <= crate::order::MAX_EXPIRY_AHEAD_MS
+    }
+
+    fn supports(action: Action) -> bool {
+        matches!(action, Action::Sleep | Action::SystemdUnitEnsure)
+    }
+}
+
 /// Whether this outcome settles the order's step, so a later order for the step gets it. An order that expired before it
 /// ran settles neither a fenced action nor a read: a read is in the journal only to keep the first answer of a read that
 /// ran (`Replay::First`), so a fresh order for the step reads.
@@ -149,6 +177,7 @@ impl Default for Compaction {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Live {
     nonces: HashMap<Nonce, (DoneKey, u64)>,
+    expired: HashMap<Nonce, u64>,
     open: HashMap<Nonce, (PowerCheck, serde_json::Value)>,
     notes: HashMap<Nonce, (DoneKey, serde_json::Value)>,
     done: HashMap<DoneKey, (Nonce, Outcome, u64)>,
@@ -185,7 +214,7 @@ impl Live {
                 self.nonces.insert(*nonce, (key.clone(), *expires_ms));
             }
             Record::Note { nonce, key, note } => {
-                if self.open.contains_key(nonce) {
+                if self.open.contains_key(nonce) || key.action == Action::DatabaseSqlWrite {
                     self.notes.insert(*nonce, (key.clone(), note.clone()));
                 }
             }
@@ -196,9 +225,14 @@ impl Live {
                 at_ms,
             } => {
                 self.open.remove(nonce);
-                self.notes.remove(nonce);
+                if key.action != Action::DatabaseSqlWrite {
+                    self.notes.remove(nonce);
+                }
                 if ends_operation(outcome, key.action) {
                     self.done.insert(key.clone(), (*nonce, outcome.clone(), *at_ms));
+                } else if Lookup::supports(key.action) {
+                    // This nonce can no longer act, but still rejects a replay until its signed expiry.
+                    self.expired.insert(*nonce, *at_ms);
                 }
             }
         }
@@ -215,9 +249,21 @@ impl Live {
                 .is_some_and(|(key, _)| !done.contains_key(key))
         });
         let open = &self.open;
-        self.notes.retain(|nonce, _| open.contains_key(nonce));
+        let expired = &self.expired;
+        self.notes.retain(|nonce, (key, _)| {
+            open.contains_key(nonce) || (key.action == Action::DatabaseSqlWrite
+                && done.get(key).is_some_and(|(original, _, at)| original == nonce && now_ms.saturating_sub(*at) < DONE_RETENTION_MS))
+        });
         self.nonces
-            .retain(|nonce, (_, expires_ms)| *expires_ms > now_ms || open.contains_key(nonce));
+            .retain(|nonce, (key, expires_ms)| {
+                *expires_ms > now_ms || open.contains_key(nonce)
+                    // The lock holder may have checked expiry and still be writing Open.
+                    || (Lookup::supports(key.action)
+                        && !done.contains_key(key)
+                        && !expired.contains_key(nonce)
+                        && now_ms.saturating_sub(*expires_ms) < DONE_RETENTION_MS)
+            });
+        self.expired.retain(|nonce, _| self.nonces.contains_key(nonce));
         self.done
             .retain(|_, (_, _, at_ms)| now_ms.saturating_sub(*at_ms) < DONE_RETENTION_MS);
     }
@@ -255,6 +301,7 @@ impl Live {
             .iter()
             .filter(|(nonce, (key, _))| {
                 !self.open.contains_key(*nonce)
+                    && !self.expired.contains_key(*nonce)
                     && !self.done.contains_key(key)
                     && !open_keys.contains(&key)
             })
@@ -313,6 +360,10 @@ impl Live {
             .map(|(nonce, (key, note))| Record::Note { nonce: *nonce, key: key.clone(), note: note.clone() });
         let seen = records.iter().position(|record| matches!(record, Record::Seen { .. })).unwrap_or(records.len());
         records.splice(seen..seen, notes);
+        records.extend(self.expired.iter().filter_map(|(nonce, at_ms)| {
+            let (key, _) = self.nonces.get(nonce)?;
+            Some(Record::Done { nonce: *nonce, key: key.clone(), outcome: Outcome::failed(ORDER_EXPIRED), at_ms: *at_ms })
+        }));
         records.extend(
             self.done
                 .iter()
@@ -341,6 +392,7 @@ enum Command {
     /// Append, then sync the file before answering.
     AppendSynced(Record, Sender<Result<(), JournalError>>),
     Compact(Sender<Result<(), JournalError>>),
+    Lookup(Lookup, Sender<serde_json::Value>),
 }
 
 /// The handle to the journal's writer thread. Cloning it is cheap; the writer ends when every handle is gone.
@@ -358,6 +410,7 @@ impl std::fmt::Debug for Command {
             Self::Append(..) => "Append",
             Self::AppendSynced(..) => "AppendSynced",
             Self::Compact(_) => "Compact",
+            Self::Lookup(..) => "Lookup",
         })
     }
 }
@@ -553,6 +606,7 @@ const COMPACTION_POLL: Duration = Duration::from_millis(5);
 /// What the writer thread owns. It writes and renames; it syncs only for a synced append.
 struct Writer {
     path: PathBuf,
+    started_ms: u64,
     file: Arc<File>,
     live: Live,
     compaction: Compaction,
@@ -584,6 +638,9 @@ impl Writer {
                     let written = self.append(record, Durability::Synced);
                     let _ = reply.send(written);
                 }
+                Ok(Command::Lookup(query, reply)) => {
+                    let _ = reply.send(self.lookup(&query));
+                }
                 Ok(Command::Compact(reply)) => {
                     self.begin_compaction();
                     match self.in_flight.as_mut() {
@@ -604,6 +661,36 @@ impl Writer {
                 self.begin_compaction();
             }
         }
+    }
+
+    fn lookup(&self, query: &Lookup) -> serde_json::Value {
+        use serde_json::json;
+
+        let key = query.key();
+        let now = (self.clock)();
+        if let Some((_, outcome, _)) = self.live.done.get(&key) {
+            let mut line = serde_json::to_value(outcome).expect("journal outcome encodes");
+            if line["status"] == "slept" {
+                line["status"] = json!("done");
+            }
+            line["operation"] = json!(key.operation);
+            line["action"] = json!(key.action);
+            line["target"] = json!(key.target);
+            line["repeat"] = json!(true);
+            return json!({"state": "receipt", "line": line});
+        }
+        let state = if now <= query.expires_ms
+            || self.live.nonces.iter().any(|(nonce, (seen, _))| *seen == key && !self.live.expired.contains_key(nonce))
+        {
+            "open"
+        } else if now.saturating_sub(query.signed_ms) < DONE_RETENTION_MS
+            && (self.started_ms > query.expires_ms || accept_marker(&self.path).try_exists().is_ok_and(|exists| exists))
+        {
+            "absent"
+        } else {
+            "unknown"
+        };
+        json!({"state": state})
     }
 
     fn append(&mut self, record: Record, durability: Durability) -> Result<(), JournalError> {
@@ -719,6 +806,7 @@ impl Journal {
             .map_err(io_error("start the syncer for", path))?;
         let (commands, received) = mpsc::channel();
         let writer = Writer {
+            started_ms: clock(),
             path: path.to_owned(),
             file,
             live,
@@ -778,6 +866,12 @@ impl Journal {
         answer.recv().map_err(|_| JournalError::WriterGone)?
     }
 
+    pub(crate) fn lookup(&self, query: Lookup) -> Result<serde_json::Value, JournalError> {
+        let (reply, answer) = mpsc::channel();
+        self.commands.send(Command::Lookup(query, reply)).map_err(|_| JournalError::WriterGone)?;
+        answer.recv_timeout(Duration::from_secs(2)).map_err(|_| JournalError::WriterGone)
+    }
+
     /// Compacts the journal now, as the writer does on its own every interval, and waits until the compacted journal is in
     /// place.
     ///
@@ -811,8 +905,82 @@ mod tests {
         format!("{last:032x}").parse().expect("nonce")
     }
 
+    #[test]
+    fn mysql_write_drain_witness_survives_compaction_with_its_receipt() {
+        let mut key = key("42:run-write");
+        key.action = Action::DatabaseSqlWrite;
+        let nonce = nonce(1);
+        let note = Record::Note { nonce, key: key.clone(), note: serde_json::json!({"mysql":{"id":12}}) };
+        let records = vec![
+            Record::Open { nonce, key: key.clone(), expires_ms: NOW + 8_000, power_check: PowerCheck::Default, input: serde_json::json!({"driver":"mysql"}) },
+            note.clone(),
+            Record::Done { nonce, key, outcome: Outcome::failed(crate::executor::RUN_INTERRUPTED), at_ms: NOW },
+        ];
+        let mut live = Live::from_records(records);
+        live.prune(NOW + 60_000);
+        let mut restored = Live::from_records(live.records());
+        assert_eq!(restored.unfinished(), Vec::new());
+        assert!(restored.records().contains(&note));
+        restored.prune(NOW + DONE_RETENTION_MS);
+        assert!(!restored.records().contains(&note));
+    }
+
     fn start(path: &Path, compaction: Compaction) -> Journal {
         Journal::start(path, Live::default(), compaction, || NOW, |_| {}).expect("journal starts")
+    }
+
+    #[test]
+    fn exact_order_lookup_distinguishes_open_receipt_absent_and_unknown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("journal");
+        let journal = start(&path, Compaction::default());
+        let mut key = key("42:sleep");
+        key.action = Action::Sleep;
+        let query = |signed_ms, expires_ms| Lookup {
+            operation: key.operation.clone(),
+            action: key.action,
+            target: key.target.clone(),
+            signed_ms,
+            expires_ms,
+        };
+        let lookup = |signed, expires| journal.lookup(query(signed, expires)).expect("lookup");
+        assert_eq!(lookup(NOW - 8_000, NOW)["state"], "open");
+        assert_eq!(lookup(NOW - 8_000, NOW - 1)["state"], "absent", "a newer process proves absence");
+        mark_accepts(&path).expect("marker");
+        assert_eq!(lookup(NOW - DONE_RETENTION_MS, NOW - DONE_RETENTION_MS + 8_000)["state"], "unknown");
+        journal.append(&Record::Seen { nonce: nonce(1), key: key.clone(), expires_ms: NOW - 1 }).expect("seen");
+        journal.compact().expect("compact after expiry");
+        assert_eq!(lookup(NOW - 8_000, NOW - 1)["state"], "open");
+        journal.append(&Record::Done {
+            nonce: nonce(1), key: key.clone(), at_ms: NOW,
+            outcome: Outcome::Slept { receipt: serde_json::json!({"sleep": "frozen"}) },
+        }).expect("done");
+        let result = lookup(NOW - 8_000, NOW - 1);
+        assert_eq!(result["line"]["operation"], "42:sleep");
+        assert_eq!(result["line"]["status"], "done");
+        assert_eq!(result["line"]["receipt"]["sleep"], "frozen");
+        let other_target = Lookup { target: "8".parse().expect("target"), ..query(NOW - 8_000, NOW - 1) };
+        assert_eq!(journal.lookup(other_target).expect("other lookup")["state"], "absent");
+    }
+
+    #[test]
+    fn an_abandoned_timer_write_keeps_its_nonce_until_signed_expiry() {
+        let mut key = key("42:quiesce");
+        key.action = Action::SystemdUnitEnsure;
+        let nonce = nonce(1);
+        let expiry = NOW + 1000;
+        let mut live = Live::from_records([
+            Record::Seen { nonce, key: key.clone(), expires_ms: expiry },
+            Record::Done { nonce, key, at_ms: NOW, outcome: Outcome::failed(ORDER_EXPIRED) },
+        ]);
+        live.prune(NOW);
+        let mut live = Live::from_records(live.records());
+        assert_eq!(live.nonces().count(), 1);
+        assert_eq!(live.expired.get(&nonce), Some(&NOW));
+        assert_eq!(live.abandoned(), []);
+        live.prune(expiry);
+        assert_eq!(live.nonces().count(), 0);
+        assert_eq!(live.expired.get(&nonce), None);
     }
 
     #[test]

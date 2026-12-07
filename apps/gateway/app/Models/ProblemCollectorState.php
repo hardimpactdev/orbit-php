@@ -40,4 +40,21 @@ final class ProblemCollectorState extends Model
             'log_offset' => 'integer',
         ];
     }
+
+    /**
+     * Keep a zero fraction on observation so a whole-number duration decodes as a float.
+     *
+     * @param  string  $key
+     */
+    #[\Override]
+    protected function getJsonCastFlags($key): int
+    {
+        $flags = parent::getJsonCastFlags($key);
+
+        if ($key === 'observation') {
+            $flags |= JSON_PRESERVE_ZERO_FRACTION;
+        }
+
+        return $flags;
+    }
 }

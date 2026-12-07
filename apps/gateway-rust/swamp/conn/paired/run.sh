@@ -22,13 +22,12 @@ if ! (git -C "$source_repo" archive "$stock" apps/gateway apps/cli/app packages/
       pest=(env -i "PATH=$PATH" "HOME=$fixture/home" "TMPDIR=$fixture/tmp"
             php vendor/bin/pest --colors=never --no-progress --default-time-limit 30 --fail-on-empty-test-suite)
       timeout -k 5s 240s "${pest[@]}" --log-junit "$fixture/stock.xml" tests/Feature/Extensions/Conn/{ConnPairingFailure,ConnRevocation,ConnHeldSession,ConnNodeAccess}Test.php
-      timeout -k 5s 120s "${pest[@]}" --log-junit "$fixture/launch.xml" tests/Feature/Extensions/Conn/ConnLaunchesTest.php --filter 'records one encrypted intent|never returns the old snapshot|requires active peer authentication|rejects late Cancel|retains the eight fixed v1 child pins'
     ) > "$fixture/stock.log" 2>&1; then
     printf 'stock_php=failed\n'
     exit 1
 fi
 
-python3 - "$fixture/stock.xml" "$fixture/launch.xml" <<'PY'
+python3 - "$fixture/stock.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -39,19 +38,17 @@ for name in sys.argv[1:]:
     assert all(int(summary.attrib[key]) == 0 for key in ("errors", "failures", "skipped"))
     for key in counts:
         counts[key] += int(summary.attrib[key])
-print(f"stock_suites=5 stock_tests={counts['tests']} stock_assertions={counts['assertions']}")
+print(f"stock_suites=4 stock_tests={counts['tests']} stock_assertions={counts['assertions']}")
 PY
 
 if ! timeout -k 5s 45s "$bundle/conn-tests" --exact families::conn_tasks::conn::http::tests::conn_provider_boundary > "$fixture/http.log" 2>&1 ||
-   ! timeout -k 5s 45s "$bundle/conn-tests" --exact families::conn_tasks::conn::launch::tests::exact_attempt_and_retired_copy_are_required_for_publication > "$fixture/launch.log" 2>&1 ||
    ! timeout -k 5s 45s "$bundle/conn-tests" --exact families::conn_tasks::conn::attempt::tests::attempt_replays_recovers_and_retires_only_under_its_owner > "$fixture/attempt.log" 2>&1 ||
    ! grep -q '1 passed' "$fixture/attempt.log" ||
-   ! grep -q '1 passed' "$fixture/http.log" ||
-   ! grep -q '1 passed' "$fixture/launch.log"; then
+   ! grep -q '1 passed' "$fixture/http.log"; then
     printf 'rust_contracts=failed\n'
     exit 1
 fi
 
 cleanup
 trap - EXIT
-printf 'rust_contracts=3\nleftovers=0\n'
+printf 'rust_contracts=2\nleftovers=0\n'

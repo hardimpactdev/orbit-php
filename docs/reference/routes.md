@@ -24,6 +24,8 @@ A Route has one of three immutable kinds:
 | `custom_proxy` | A Node or Cluster | A service on a Node's loopback address or a Node Process. See [Custom proxy Routes](#custom-proxy-routes). |
 | `analytics_tracking` | One Instance | Plausible script and event paths. See [Analytics](/reference/analytics#publish-a-tracking-host). |
 
+Route publication includes confirmed Analytics tracking sites in the Caddy snapshot of each Node that wrote them. This preserves sibling Route writes after an Analytics enable fails before marking its tracking Routes published.
+
 An `app` Route of a production clone that no release has served yet answers HTTP `503` `Orbit Route unavailable` and serves no file; see [Instance cloning](/reference/instance-cloning#preview-route).
 
 Each active Instance of a web-serving Project has exactly one Route without a `web_root` (its own Route). It can also have extra Routes with a `web_root` to [serve additional directories](#serve-several-web-roots).
@@ -230,7 +232,7 @@ Private DNS points at the workload Node, where Caddy terminates Orbit CA TLS and
 
 #### Caddy access
 
-Development TLS leaves live under `/etc/caddy/orbit-certificates/<scope>` (`root:caddy`, mode `0750`). For host checkouts, the Node agent updates ACLs as the managed user. It denies the checkout and `.git` first, grants read on the web root and Laravel public storage target, and grants traverse on parent directories while preserving masks so `0600` `.env` files stay private. Saved ACL snapshots live under `/var/tmp` and restore automatically on failure (`instance.caddy_access_failed` / `instance.caddy_access_recovery_failed`).
+Development TLS leaves live under `/etc/caddy/orbit-certificates/<scope>` (`root:caddy`, mode `0750`). Route create and update on either engine repair the managed account directory tree under `~/.orbit/certificates` before copying a leaf. The account owns its copy, and its key and certificate files use mode `0600`. For host checkouts, the Node agent updates ACLs as the managed user. It denies the checkout and `.git` first, grants read on the web root and Laravel public storage target, and grants traverse on parent directories while preserving masks so `0600` `.env` files stay private. Saved ACL snapshots live under `/var/tmp` and restore automatically on failure (`instance.caddy_access_failed` / `instance.caddy_access_recovery_failed`).
 
 ### Cluster scope
 
@@ -318,6 +320,8 @@ Route updates never modify checkout source, Nodes, or Clusters. Orbit prepares n
 
 Node/Cluster TLD changes, Cluster activation/deactivation, and Node attach/detach preflight every affected private Route across the fleet before moving any Route (refusing if any active public Route would change domain or scope with `route.reconciliation_required`). Generated Routes recompute domains from the new effective TLD via replacement Routes; explicit Routes keep their domain; custom proxies keep Node scope; analytics tracking hosts follow their Instance's Route.
 
+[Cluster activation](/cli/cluster/activate) commits Route checkpoints before waiting for Caddy publication. The Cluster stays inactive until its Routes serve the intended placements. If the private DNS grace cannot finish within the activation budget, the old placement keeps serving and the repeat continues from the stored DNS move time. HTTP 504 `cluster.activation_timeout` also covers a timeout during cleanup after the Cluster became active. Repeating activation reconciles the live Router rules, DNS and Routes in either state.
+
 ### Replace a Cluster Router
 
 The [receipt-bound Router plan](/reference/gateway-engine#receipt-bound-tool-and-router-plans) can prepare the first Router for a Cluster with no TLD, Routes or eligible LAN rule. It refreshes APT and applies the Caddy and OpenSSL candidates under a Node publication hold. The hold lasts until settlement.
@@ -386,6 +390,10 @@ Pass `--offline` to skip inactive or unreachable Nodes (a VPN Node is never skip
 | `app-dev` / `app-prod` role | Refused while hosting a Route target. |
 | `ingress` role | Refused while the Cluster has a public Route. |
 | Cluster Router | Refused while the Cluster owns any Route. |
+
+## Unregister an Instance's Routes
+
+Unregister fences every admitted publication Node, including private DNS, and sends signed guarded writes. Each write compares its observed file revision under the publication lock. A retry renders the unconfirmed Nodes again from current records, excluding the admitted Route IDs. Shared site resources remain in the render while a surviving Route uses them. [Instance withdrawal](/reference/instance-removal#withdraw-routes)
 
 ## Coordinate publication
 

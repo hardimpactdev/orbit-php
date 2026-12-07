@@ -1,19 +1,11 @@
 # Kinds whose Swamp workflow step names must equal the Swamp steps in their chart.
-analytics.disable
 analytics.enable
 cluster.router_set
 cluster.router_unset
-conn.gateway_sessions_revoke
 conn.pairing_create
 conn.pairing_revoke
 conn.session_hold
-database.read
 database.update
-database.write
-database_server.close
-database_server.create
-database_server.destroy
-database_user.create
 fleet.peer_dns
 gateway.release
 instance.clone
@@ -23,12 +15,9 @@ instance.register
 instance.restore
 instance.rollback
 instance.run_steps
-instance.sync_environment
 instance.transfer
-instance.unregister
 metrics.disable
 metrics.enable
-metrics.exporter_disable
 node.add
 node.ssh_access_converge
 node.update
@@ -37,9 +26,6 @@ process.destroy
 process.restart
 process.start
 process.stop
-process.update
-project.detect
-project.observe
 project.pr_merge
 project.routine
 route.caddy_converge
@@ -49,11 +35,8 @@ route.target_set
 route.update
 schedule.install_instance_definitions
 schedule.run
-tasks.check
 tasks.dependency_merge
 tasks.pr_merge
 tasks.pr_ready
 tasks.publish
 tasks.sync
-vault.sync
-vault.teardown

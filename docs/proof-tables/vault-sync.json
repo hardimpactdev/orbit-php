@@ -1,0 +1,6 @@
+{
+  "vault-steps": [
+    [3, "| `vault_items` | `setup`, `expect` | The person on the other side of Orbit reads the collection with the test-only checker `tools/swamp-proof-guest/vault-items.py` on the nested Gateway, logged in as the fixture account that `vault_credentials` bound (on stdin). Per source: its live and trashed item IDs, collections, installation mark, and whether its password is the one the case expects (`passwords`). `save` binds values. It prints no field value. |"],
+    [4, "| `vault_plant` | `setup`, `act` | Case input by the person on the other side of Orbit, with the same checker: a second collection, their own or a marked item, a share into another collection, a manual edit, or an item in the trash. One kind per step. It prints no field value. |"]
+  ]
+}

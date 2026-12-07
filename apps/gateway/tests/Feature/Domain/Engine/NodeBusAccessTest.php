@@ -104,13 +104,34 @@ it('admits an active Node\'s WireGuard address with a one-hour user limited to t
             "\$JS.API.DIRECT.GET.KV_CONTENT.\$KV.CONTENT.n{$id}.>", "\$KV.NODES.n{$id}"]);
 });
 
-it('refuses an address that is no active Node', function (string $host): void {
-    $this->node->forceFill(['status' => 'removing'])->saveQuietly();
+it('refuses an address that is no Node, or a Node that is neither active nor being removed', function (string $host, string $status): void {
+    $this->node->forceFill(['status' => $status])->saveQuietly();
     $response = busSignedClaims(NodeBusAccess::authorize(busAuthRequest($host)), $this->seed);
 
     expect($response['nats'])->not->toHaveKey('jwt')
         ->and($response['nats']['error'])->toBe('peer.identity_unknown');
-})->with(['removed Node' => '10.44.0.2', 'unknown address' => '10.44.0.99', 'no address' => '']);
+})->with([
+    'a provisioning Node' => ['10.44.0.2', 'provisioning'],
+    'unknown address' => ['10.44.0.99', 'removing'],
+    'no address' => ['', 'removing'],
+]);
+
+it('keeps a departing Node\'s executor on its own subjects while its removal runs or after it failed, until the record goes', function (string $status): void {
+    $this->node->forceFill(['status' => $status])->saveQuietly();
+    $response = busSignedClaims(NodeBusAccess::authorize(busAuthRequest('10.44.0.2')), $this->seed);
+    $user = busSignedClaims($response['nats']['jwt'], $this->seed);
+    $id = $this->node->id;
+
+    expect($response['nats'])->not->toHaveKey('error')
+        ->and($user['name'])->toBe("node-{$id}")
+        ->and($user['nats']['sub']['allow'])->toBe(["_INBOX.node-{$id}.>", "orbit.node.{$id}.reads"]);
+    $websocket = NatsCredentials::claims(NodeBusAccess::authorize(busAuthRequest('10.44.0.2', transport: 'websocket')));
+    expect($websocket['nats'])->not->toHaveKey('jwt');
+
+    $this->node->delete();
+    $gone = busSignedClaims(NodeBusAccess::authorize(busAuthRequest('10.44.0.2')), $this->seed);
+    expect($gone['nats']['error'])->toBe('peer.identity_unknown');
+})->with(['removing', 'failed']);
 
 it('answers nothing to a request it cannot read', function (string $request): void {
     expect(NodeBusAccess::authorize($request))->toBe('');

@@ -1,4 +1,7 @@
 //! Converge the shared mail endpoint, guest sockets and exact mailer assignment.
+pub(crate) mod admit;
+mod refresh;
+
 use std::collections::BTreeSet;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -27,6 +30,15 @@ struct Container {
     bridge_admitted_at: u64,
     mail: Endpoint,
     mail_units: Vec<Unit>,
+    identity: Value,
+    nested_fleet: bool,
+    app_account: AccountScript,
+}
+
+#[derive(Deserialize)]
+struct AccountScript {
+    path: String,
+    content: String,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +108,33 @@ fn skipped(reason: &str) -> Next {
     Next::Finish(json!({"mail": {"status": "skipped", "reason": reason, "ports": PORTS}}))
 }
 
+fn owned_fragment(row: &Value, path: &str) -> bool {
+    row["unit_drop_in_paths"] == ""
+        && matches!(
+            row["unit_file_state"].as_str(),
+            Some("" | "static" | "disabled" | "enabled")
+        )
+        && match row["load_state"].as_str() {
+            Some("loaded") => row["fragment_path"] == path,
+            Some("not-found") => row["fragment_path"] == "",
+            _ => false,
+        }
+}
+
+fn listeners_available(listeners: &Value, unit: &Value, port: u16) -> bool {
+    if listeners["state"] == "idle" {
+        return true;
+    }
+    let Some([listener]) = listeners["listeners"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    listeners["state"] == "listening"
+        && owns(unit, port)
+        && listener["address"] == "127.0.0.1"
+        && listener["port"] == port
+        && listener["init_owned"] == true
+}
+
 fn safe_name(name: &str) -> bool {
     name.bytes()
         .next()
@@ -133,15 +172,26 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
     {
         return Err(FAILED);
     }
-    let at = json!({"instance": {"name": container.name, "project": container.project}});
-    if !done(steps, "check-proxy-binary") {
-        return Ok(Next::Step {
-            name: "check-proxy-binary".to_owned(),
-            spec: json!({
-                "action": "file.read", "input": {"at": at, "path": "/usr/lib/systemd/systemd-socket-proxyd"},
-                "expect": {"state": "present", "type": "file", "execute": true},
-            }),
-        });
+    let at = json!({"instance": {"name": container.name, "project": container.project}, "identity": container.identity});
+    if input["rollback_stopping"] == true {
+        return Ok(refresh::recovery(&at, steps).unwrap_or(Next::Fail(FAILED)));
+    }
+    let Some(proxy) = observe(steps, "check-proxy-binary")? else {
+        return Ok(step(
+            "check-proxy-binary",
+            "file.read",
+            json!({"at": at, "path": "/usr/lib/systemd/systemd-socket-proxyd", "prefix": "\u{7f}ELF"}),
+            true,
+        ));
+    };
+    if proxy["type"] != "file"
+        || proxy["prefix_matches"] != true
+        || proxy["mode"]
+            .as_str()
+            .and_then(|mode| u32::from_str_radix(mode, 8).ok())
+            .is_none_or(|mode| mode & 0o111 == 0)
+    {
+        return Err("instance.host_unavailable");
     }
 
     let mut resources = Vec::new();
@@ -158,6 +208,20 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
         };
         if file["state"] != "absent" && (file["type"] != "file" || file["prefix_matches"] != true) {
             return Ok(skipped("mail_unit_conflict"));
+        }
+        if unit.name.ends_with(".service") {
+            let key = format!("effective-{}", unit.name);
+            let Some(service) = observe(steps, &key)? else {
+                return Ok(step(
+                    &key,
+                    "systemd.unit.read",
+                    effective(&at, &unit.name),
+                    true,
+                ));
+            };
+            if !owned_fragment(&service, &path) {
+                return Ok(skipped("mail_unit_conflict"));
+            }
         }
         let changed = file["sha256"] != digest(unit.content.as_bytes())
             || file["uid"] != 0
@@ -178,11 +242,7 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
             return Ok(step(&key, "systemd.unit.read", effective(&at, &unit), true));
         };
         let path = format!("/etc/systemd/system/{unit}");
-        if row["fragment_path"]
-            .as_str()
-            .is_none_or(|fragment| !fragment.is_empty() && fragment != path)
-            || row["drop_in_paths"] != ""
-        {
+        if !owned_fragment(&row, &path) {
             return Ok(skipped("mail_unit_conflict"));
         }
         let key = format!("listener-{port}");
@@ -194,7 +254,7 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
                 true,
             ));
         };
-        if listeners["state"] != "idle" && !owns(&row, port) {
+        if !listeners_available(&listeners, &row, port) {
             return Ok(skipped("mail_port_in_use"));
         }
 
@@ -211,20 +271,25 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
             && [path, format!("../{unit}")]
                 .iter()
                 .any(|target| link["link_sha256"] == digest(target.as_bytes()));
+        if link["state"] != "absent" && !linked {
+            return Ok(skipped("mail_unit_conflict"));
+        }
         sockets.push((port, unit, linked, row));
     }
 
     let Some(bridge) = observe(steps, "bridge-endpoint")? else {
         let endpoint = json!({"host": container.mail.host, "port": container.mail.port, "docker": container.mail.docker});
+        let mut order = bridge_endpoint(
+            &container.network,
+            &container.bridge_cidr,
+            container.bridge_admitted_at,
+            &endpoint,
+        );
+        order["interface"] = json!(container.network);
         return Ok(output_step(
             "bridge-endpoint",
             "incus.bridge_endpoint.ensure",
-            bridge_endpoint(
-                &container.network,
-                &container.bridge_cidr,
-                container.bridge_admitted_at,
-                &endpoint,
-            ),
+            order,
         ));
     };
     let allowed = bridge["egress_added"].as_bool().ok_or(FAILED)?;
@@ -242,7 +307,22 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
     let wanted = json!({"action": "allow", "destination": format!("{}/32", container.mail.host), "protocol": "tcp",
         "destination_port": container.mail.port.to_string(), "state": "enabled", "description": "Orbit development SMTP"});
     let rules = acl["egress"].as_array().ok_or(FAILED)?;
-    let owned = |rule: &Value| rule["description"] == wanted["description"];
+    let owned = |rule: &Value| {
+        rule["description"] == wanted["description"]
+            && rule["action"] == "allow"
+            && rule["protocol"] == "tcp"
+            && rule["state"] == "enabled"
+            && rule["destination"]
+                .as_str()
+                .and_then(|value| value.strip_suffix("/32"))
+                .is_some_and(|host| host.parse::<std::net::Ipv4Addr>().is_ok())
+            && rule["destination_port"]
+                .as_str()
+                .is_some_and(|port| port.parse::<u16>().is_ok_and(|port| port != 0))
+            && ["source", "source_port", "icmp_type", "icmp_code"]
+                .iter()
+                .all(|key| rule[*key].is_null() || rule[*key] == "")
+    };
     let mut previous: Vec<_> = rules.iter().filter(|rule| owned(rule)).cloned().collect();
     for rule in &mut previous {
         rule.as_object_mut()
@@ -288,7 +368,9 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
             .decode(marker["content"]["base64"].as_str().ok_or(FAILED)?)
             .map_err(|_| FAILED)?;
         pending = serde_json::from_slice(&bytes).map_err(|_| FAILED)?;
-        pending.retain(|name| names.contains(name));
+        if !pending.is_subset(&names) {
+            return Err(FAILED);
+        }
     }
     pending.extend(
         resources
@@ -385,34 +467,28 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
         ));
     }
 
-    if !done(steps, "clear-old-mail-stage") {
+    let stage = "/srv/workspace/.env.orbit-mail";
+    let Some(old) = observe(steps, "read-old-mail-stage")? else {
+        return Ok(step(
+            "read-old-mail-stage",
+            "file.read",
+            json!({"at":at,"path":stage,"prefix":"MAIL_MAILER="}),
+            true,
+        ));
+    };
+    if old["type"] == "file" && !done(steps, "clear-old-mail-stage") {
         return Ok(step(
             "clear-old-mail-stage",
             "file.ensure",
-            json!({"state": "absent", "at": at, "path": "/srv/workspace/.env.orbit-mail"}),
+            json!({"state":"absent","at":at,"path":stage,"from_revision":refresh::revision(&old)}),
             false,
         ));
     }
-    let Some(mut mailer) = observe(steps, "edit-mailer")? else {
-        return Ok(output_step(
-            "edit-mailer",
-            "dotenv.ensure",
-            json!({
-                "at": at, "path": "/srv/workspace/.env", "literal_exchange": {"key": "MAIL_MAILER", "replacements": {
-                    "MAIL_MAILER=log": "MAIL_MAILER=smtp", "MAIL_MAILER=\"log\"": "MAIL_MAILER=\"smtp\"",
-                    "MAIL_MAILER='log'": "MAIL_MAILER='smtp'",
-                }},
-            }),
-        ));
+    let mailer = match refresh::plan(&container, &at, &directory, &input["mail_refresh"], steps)? {
+        refresh::Refresh::Step(next) => return Ok(next),
+        refresh::Refresh::Result(mailer) => mailer,
     };
-    if mailer["status"] == "already_desired" {
-        mailer["status"] = "already_smtp".into();
-    }
-    if mailer["status"] == "changed"
-        && let Some(step) = refresh_units("mailer", &at, &input["mail_refresh"], steps)?
-    {
-        return Ok(step);
-    }
+
     let applied = allowed || acl_changed || !pending.is_empty() || enabled;
     Ok(Next::Finish(
         json!({"mail": {"status": if applied { "applied" } else { "unchanged" }, "ports": PORTS},
@@ -422,3 +498,62 @@ fn plan(input: &Value, steps: &[StepRow]) -> Result<Next, &'static str> {
 
 crate::families::engine_handler!(handler!("instance.mail_update", self));
 crate::families::local_plan!("instance.mail_update.r1");
+
+crate::firewall_notices::activity_command!("instance:mail:update");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_requires_the_filtered_drop_ins_and_its_own_fragment() {
+        let path = "/etc/systemd/system/orbit-mail-1025.service";
+        let service = json!({"load_state":"loaded","unit_file_state":"disabled","fragment_path":path,
+            "drop_in_paths":"/run/systemd/system/service.d/zzz-lxc-service.conf","unit_drop_in_paths":""});
+        assert!(owned_fragment(&service, path));
+
+        for (field, value) in [
+            ("unit_drop_in_paths", json!(null)),
+            (
+                "unit_drop_in_paths",
+                json!("/etc/systemd/system/orbit-mail-1025.service.d/override.conf"),
+            ),
+            (
+                "fragment_path",
+                json!("/run/systemd/system/orbit-mail-1025.service"),
+            ),
+            ("load_state", json!("masked")),
+            ("unit_file_state", json!("linked")),
+        ] {
+            let mut foreign = service.clone();
+            foreign[field] = value;
+            assert!(!owned_fragment(&foreign, path), "{field}");
+        }
+    }
+
+    #[test]
+    fn catches_an_additional_foreign_socket_even_when_the_approved_socket_is_active() {
+        let unit = json!({"active_state":"active","listen":"127.0.0.1:1025 (Stream)"});
+        let own = json!({"address":"127.0.0.1","port":1025,"init_owned":true});
+        assert!(listeners_available(
+            &json!({"state":"listening","listeners":[own.clone()]}),
+            &unit,
+            1025
+        ));
+        for foreign in [
+            json!({"address":"::1","port":1025,"init_owned":false}),
+            json!({"address":"127.0.0.1","port":1025,"init_owned":false}),
+        ] {
+            assert!(!listeners_available(
+                &json!({"state":"listening","listeners":[own.clone(),foreign.clone()]}),
+                &unit,
+                1025
+            ));
+            assert!(!listeners_available(
+                &json!({"state":"listening","listeners":[foreign]}),
+                &unit,
+                1025
+            ));
+        }
+    }
+}

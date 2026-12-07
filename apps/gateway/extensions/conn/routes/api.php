@@ -8,10 +8,8 @@ use App\Http\Middleware\RequireEnabledExtension;
 use App\Http\Middleware\RequireNodeAccess;
 use Illuminate\Support\Facades\Route;
 use Orbit\Extensions\Conn\Http\Controllers\ConnAttentionController;
-use Orbit\Extensions\Conn\Http\Controllers\ConnEnvironmentRestartController;
 use Orbit\Extensions\Conn\Http\Controllers\ConnEnvironmentsController;
 use Orbit\Extensions\Conn\Http\Controllers\ConnInstancesController;
-use Orbit\Extensions\Conn\Http\Controllers\ConnLaunchesController;
 use Orbit\Extensions\Conn\Http\Controllers\ConnManagedTargetsController;
 use Orbit\Extensions\Conn\Http\Controllers\ConnModelPricesController;
 use Orbit\Extensions\Conn\Http\Controllers\ConnNodesController;
@@ -45,13 +43,6 @@ Route::middleware([
         Route::get('me', [ConnNodesController::class, 'show'])->name('conn:me');
         Route::get('operations/{operation}', [ConnOperationsController::class, 'show'])->whereNumber('operation')->name('conn:operation:show');
         Route::post('operations/{operation}/cancel', [ConnOperationsController::class, 'cancel'])->whereNumber('operation')->name('conn:operation:cancel');
-        Route::withoutMiddleware(RecordCommandActivity::class)->group(function (): void {
-            Route::get('launches', [ConnLaunchesController::class, 'index'])->name('conn:launch:list');
-            Route::post('launches', [ConnLaunchesController::class, 'store'])->withoutMiddleware(RequireNodeAccess::class)->name('conn:launch:create');
-            Route::get('launches/{operation_id}', [ConnLaunchesController::class, 'show'])->whereNumber('operation_id')->name('conn:launch:show');
-            Route::post('launches/{operation_id}/cancel', [ConnLaunchesController::class, 'cancel'])->whereNumber('operation_id')->name('conn:launch:cancel');
-            Route::post('launches/{operation_id}/retry', [ConnLaunchesController::class, 'retry'])->whereNumber('operation_id')->name('conn:launch:retry');
-        });
         // Profile events (/reference/conn#profile-events): NATS WebSocket discovery for Conn profile notices.
         Route::withoutMiddleware(RecordCommandActivity::class)->group(function (): void {
             Route::get('realtime', [ConnRealtimeController::class, 'show'])->name('conn:realtime:show');
@@ -91,12 +82,9 @@ Route::middleware([
         Route::post('instances/{instance_id}/destroy', [ConnInstancesController::class, 'destroy'])->whereNumber('instance_id')->name('conn:instance:destroy');
         Route::post('instances/{instance_id}/complete', [ConnInstancesController::class, 'complete'])->whereNumber('instance_id')->name('conn:instance:complete');
         Route::get('environments', [ConnEnvironmentsController::class, 'index'])->name('conn:environment:list');
-        // Operator commands: restart idle container T3 servers for their machine name (/reference/conn#restart-for-the-machine-name).
-        Route::post('instances/{instance}/t3-restart', [ConnEnvironmentRestartController::class, 'instance'])->whereNumber('instance')->name('conn:environment:restart');
-        Route::post('nodes/{node}/t3-restart', [ConnEnvironmentRestartController::class, 'node'])->whereNumber('node')->name('conn:node:environments:restart');
+        // Renew the Gateway session for an Instance server (/reference/conn#renewal-of-an-instance-server).
         Route::post('environments/{environment}/renew', [ConnEnvironmentsController::class, 'renew'])->name('conn:environment:renew');
         Route::get('environments/{environment}/session', [ConnSessionsController::class, 'show'])->name('conn:environment:session');
-        Route::post('environments/{environment}/sessions/cleanup', [ConnEnvironmentsController::class, 'cleanup'])->name('conn:environment:cleanup');
         Route::delete('environments/{environment}', [ConnEnvironmentsController::class, 'destroy'])->name('conn:environment:unregister');
         // The read-only Tasks panel (/reference/conn#tasks-panel): the task list and show, read for a device.
         Route::middleware(RequireEnabledExtension::class.':tasks')->withoutMiddleware(RecordCommandActivity::class)->group(function (): void {

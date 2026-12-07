@@ -7,15 +7,16 @@ covers:
   - apps/gateway/routes/api/instance-power.php
   - apps/cli/app/Commands/Instances/SleepInstanceCommand.php
   - packages/php-sdk/src/Requests/Instances/SleepInstanceRequest.php
-  - swamp/ansible/{instance-container-power.yml,tasks/instance-container-power.yml,tasks/instance-power-call.yml}
-  - swamp/workflows/workflow-operation-instance-sleep.yaml
+  - apps/gateway-rust/src/families/instance_fleet/power.rs
+  - apps/agent/crates/power/**
+  - swamp/proof/instance/sleep.cases.yaml
 ---
 
 Put one development container Instance to sleep now. Orbit freezes the whole container and moves its memory to swap, so it holds almost no RAM. Its processes, disk, databases, Route, T3 threads and sessions stay. [Sleep and wake](/reference/development-containers#sleep-and-wake) explains the lifecycle.
 
-With signed power enabled, the command and idle sweep use the same executor and record the same `instance.sleep` Operation. The Gateway chooses the engine at admission and sends the signed order to the Node once, over its WebSocket.
+The command and idle sweep record an `instance.sleep` Operation. The owning Node's executor receives a signed order through NATS. The order names the live Incus guest by project, name and UUID.
 
-Every development container sleeps the same way: a clone, its Project's default, and an Instance of a nested-fleet Project. What keeps an Instance awake is data, never its name: a keep-alive Process, a Node service, an open Operation, a task, the never-sleep list, or recent traffic.
+Every development container sleeps the same way: a clone, its Project's default, and an Instance of a nested-fleet Project. A keep-alive Process, a Node service, an open Operation, a task that still needs the Instance, the never-sleep list, or recent traffic can keep it awake.
 
 **This command does not check T3.** If an agent turn runs in the Instance, the freeze holds it, and a model provider may drop its connection during a long sleep. T3 continues the turn when the Instance wakes. The result says `t3_turn: not_checked`. The [idle sleep](/reference/development-containers#sleep-and-wake) after an idle hour does check T3 first, never cuts a turn, and admits the same Operation; its result says `t3_turn: idle`. An Instance without a T3 server, such as a default, has no turn to check: either result says `t3_turn: no_server`. It never puts an Instance to sleep before it has watched it for one idle window, and never one that uses a Node service.
 
@@ -34,19 +35,20 @@ orbit instance:sleep 42 --json
 | `--idempotency-key=KEY` | Reuse a key to retry this operation start. |
 | `--json` | [Machine output](/reference/cli-ux#input-and-output-modes). |
 
-Orbit first writes the asleep marker on the Node. From then on, each request to the Route waits while the Instance wakes. Then Orbit lets the container's memory go to swap and freezes the container (`incus pause`). While it is frozen, Orbit records which pages of each of its processes were resident, and then it reclaims all of its memory. The wake reads those pages back before the container resumes, so the app answers sooner ([Prepared restore](/reference/prepared-restore)). The record holds addresses only. It sends no request to the app and picks no process by name. The result's `prepared_restore` says whether a plan is `ready`, with its size and `prepare_seconds`, and how much memory stayed in RAM. A nested-fleet Instance gets no plan yet. In a nested-fleet Instance, swap opens for the inner fleet's containers too. When swap cannot take it, Orbit stops the container instead. The result says which: `sleep: frozen` or `sleep: stopped`. A nested-fleet Instance is never stopped: a stop would lose the inner fleet's Club key and its tunnel. Orbit resumes it instead, and the sleep fails with `instance.container_freeze_failed`. A visit to the Route, or [`instance:wake`](/cli/instance/wake), resumes or starts it again. The wake removes the marker as soon as the app answers, before it waits for T3.
+Orbit checks that any published Route recognizes the asleep marker, then writes the marker and freezes the container through Incus. Requests to the Route wait while the Instance wakes. The executor opens swap limits for the guest cgroup and its descendants and captures a restore plan while the guest is frozen. It records how much memory it reclaimed and how much remains. If more than 32 MiB of anonymous memory remains, Orbit resumes and stops an ordinary container. For a nested fleet, Orbit resumes the guest and fails the sleep with `instance.container_freeze_failed`, preserving the inner fleet's running state. The result names a confirmed freeze or stop as `sleep: frozen` or `sleep: stopped`. A Route visit or [`instance:wake`](/cli/instance/wake) wakes it.
 
 Before Orbit admits the sleep of an Instance with a T3 server, the [Conn thread index](/reference/conn#thread-index) reads the container's T3 threads one last time, while its switch is on. It reads after the refusals, so a refused or repeated request does not wait, and it waits at most 3 seconds. A device then still lists the asleep Instance's threads. A failed read does not stop the sleep.
 
 When a sleep stops rather than freezes the container, the command says that its next wake starts it without restoring memory. In JSON, `sleep: stopped` and `prepared_restore.status: skipped` distinguish this from a frozen sleep.
 
-The Instance must be a development container. No other lifecycle work and no task may run in it. Planned: a production Instance is accepted too, and the command puts its live release container to sleep ([Production containers](/reference/production-containers#sleep-and-wake)).
+The Instance must be a development container with no unfinished lifecycle work. Support for the live release of a [production container](/reference/production-containers#sleep-and-wake) is planned.
 
-Sleeping an Instance that already sleeps runs again and changes nothing. If the freeze fails and the container still runs, Orbit removes the marker. If signed sleep fails after freezing, it reports the failure and keeps the marker and swap state. Wake the Instance through the same engine.
+An active task blocks sleep before its first session, while it waits for input, and when its latest session is `done`, regardless of age. If its newest session failed, or was idle or working and last reported more than one turn ago (3,600 seconds), the Instance can sleep. An unfinished turn that started within that time still blocks sleep.
+
+A failed sleep that leaves the bound guest running removes the marker it wrote. A failed sleep that leaves the bound guest frozen keeps the marker and swap state for wake.
 
 The API is `POST /api/v1/instances/{instance}/sleep`; it starts an `instance.sleep` Operation. The MCP tool is `instance-sleep`.
 
-The command uses [signed power routing](/reference/executor#signed-power-delivery) when `ORBIT_EXECUTOR_POWER_ENABLED` is on. It defaults to off and keeps the Python path when off.
 
 ## How it works
 
@@ -56,7 +58,7 @@ A sleep, the idle sleep included, never waits for or is refused by a role conver
 
 A sleep cancels a nested clone's open fleet wait (`instance.fleet`), but keeps its recorded fleet. A clone whose fleet no start has proved ready still owes it, so its next wake starts the fleet ([A clone starts its fleet](/reference/development-containers#a-clone-starts-its-fleet)).
 
-A signed Sleep keeps its Instance hold when the Gateway cannot confirm the order's result. The executor journal can settle that hold after delivery recovers. [Executor receipts](/reference/executor)
+A sleep keeps its Instance hold while a published order's result is unknown. A matching receipt or proven absence from the Node's journal settles the hold. [Executor receipts](/reference/executor#executor-journal-read)
 
 ## Errors
 
@@ -65,16 +67,12 @@ A signed Sleep keeps its Instance hold when the Gateway cannot confirm the order
 | `instance.id_invalid` | The Instance ID is not a positive number. |
 | `operation.kind_unavailable` | The Instance has no container. |
 | `instance.sleep_unsupported` | The Instance is not a development Instance. |
-| `instance.lifecycle_busy`, `operation.target_busy` | Lifecycle work, Process work or a task runs on the Instance. |
+| `instance.lifecycle_busy`, `operation.target_busy` | Lifecycle or Process work holds the Instance, or an active task still needs it. A `done` session blocks sleep at any age. A failed or stale idle or working session releases the guard when no recent unfinished turn still holds it. |
 | `instance.sleep_route_unready` | Caddy's loaded site of the Instance has no asleep rule yet. Nothing changed. Publish the Node's Caddy sites and retry. |
-| `instance.container_asleep_failed` | The asleep marker could not be written. The container still runs. |
-| `instance.power_helper_busy` | Another power action on the Instance's Node stayed busy, such as a wake still at work. The asleep marker stays. Retry later. |
-| `instance.power_helper_failed` | The power helper refused its input or crashed. The asleep marker stays; the run's output has the helper's error. Retry, or read the Node's journal. |
-| `instance.container_frozen_unmanaged` | The kernel already holds the container frozen while Incus calls it running. The sleep changed nothing and the marker stays, so the next visit wakes it. See [a freeze that Incus lost](/reference/prepared-restore#a-freeze-that-incus-lost). |
-| `instance.container_freeze_failed` | The container could not be frozen, the stop after a full swap failed, or swap could not take a nested-fleet Instance's memory. The marker is gone when the container still runs. |
-| `instance.container_sleep_incomplete` | The signed sleep failed after the Instance became unavailable. The executor keeps the marker and saved swap limits so it can wake the Instance. |
-| `executor.sign_failed` | The Gateway could not sign an order. Nothing was sent. |
-| `executor.publish_failed` | The Gateway could not send the signed order, and the Node's journal shows it never arrived. Nothing changed, and the Instance is free. |
-| `executor.not_accepted` | The Node's journal has no record of the signed order after it expired. The Node never acted, and the Instance is free. |
-| `executor.order_expired` | The signed order expired on the Node while it waited for another order on the same Instance. The Node never acted, and the Instance is free. |
-| `executor.result_unknown` | No result arrived within 6 seconds, and the Gateway could not read the Node's journal, or the journal cannot prove the order never arrived (an older executor, or an order older than 24 hours). The Operation ends `interrupted`. The Instance stays locked, and the Gateway reads the journal again every 10 seconds until it settles the Operation. |
+| `instance.executor_unavailable` | The Node or Gateway worker cannot serve the signed sleep plan. Orbit records no Operation. |
+| `instance.sleep_target_changed` | The runtime or the guest's Incus identity changed after admission. |
+| `instance.restore_readers_busy` | Readers from an earlier restore still hold the guest. |
+| `instance.container_frozen_unmanaged` | The kernel holds the guest frozen while Incus reports it running. See [a freeze that Incus lost](/reference/prepared-restore#a-freeze-that-incus-lost). |
+| `instance.container_freeze_failed` | Freeze failed, swap could not hold a nested fleet, or the stop after full swap failed. |
+| `instance.container_sleep_incomplete` | Sleep failed after freezing the guest. Orbit kept the marker and saved limits for wake. |
+| `engine.order_not_run` | The executor journal proved the order expired without running. |

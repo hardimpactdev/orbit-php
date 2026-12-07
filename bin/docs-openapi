@@ -841,19 +841,13 @@ SUMMARIES = {
     'conn:model-price:list': 'List Conn model prices', 'conn:model-price:create': 'Append a Conn model price',
     'conn:profile:settings:show': 'Show profile settings', 'conn:profile:settings:update': 'Replace profile settings sections', 'conn:profile:settings:patch': 'Patch profile settings sections',
     'conn:profile:panel:list': 'List profile panels', 'conn:profile:panel:upsert': 'Upsert one synced profile panel', 'conn:profile:panel:delete': 'Delete one synced profile panel',
-    'conn:environment:cleanup': 'Admit stale Gateway session cleanup',
     'conn:environment:renew': "Renew the Gateway's session on an Instance's T3 server",
     'conn:environment:unregister': 'Unregister a host T3 server',
     'conn:environment:session': "Read the calling Node's held session on a T3 server",
-    'conn:environment:restart': "Restart an idle container T3 server so that it shows its machine name",
-    'conn:node:environments:restart': "Restart each idle container T3 server on a Node that does not show its machine name",
     'conn:environment:list': 'List T3 servers', 'conn:environment:register': 'Register a T3 server',
     'conn:project:branches': 'List a Conn Project’s remote branches',
     'conn:instance:name:check': 'Check a proposed clone name',
     'conn:project:list': 'List reachable Projects and clone readiness', 'conn:instance:create': "Create a thread's clone",
-    'conn:launch:create': 'Admit a durable Conn launch', 'conn:launch:list': 'List visible Conn launches',
-    'conn:launch:show': 'Read a Conn launch', 'conn:launch:cancel': 'Cancel a Conn launch before handoff',
-    'conn:launch:retry': 'Retry launch recovery or application completion',
     'conn:operation:show': 'Show a Conn operation', 'conn:operation:cancel': 'Cancel a Conn operation', 'conn:pairing:show': 'Read a one-time pairing URL',
     'conn:pairing:list': 'List pairings on a T3 server', 'conn:pairing:create': 'Mint a pairing link', 'conn:pairing:revoke': "Revoke a Node's sessions on a T3 server",
     'conn:thread:list': 'List the thread index of registered Conn servers', 'conn:thread:record': 'Record a thread Conn started',
@@ -886,9 +880,11 @@ SUMMARIES = {
     'task:start': 'Provision a Task group workspace', 'task:complete': 'Complete a Task group',
 }
 DESCRIPTIONS = {
+    'cluster:activate': 'Activates the Cluster and returns it after Router LAN rules, private DNS and affected Routes converge. The Gateway budgets 55 seconds. On HTTP 504 cluster.activation_timeout, repeat the same request to finish from live state. Applies to a Cluster whose stored state is already active. See /cli/cluster/activate.',
     'node:executor:proof': 'Requires an active WireGuard peer with Node access and Gateway authority. Send an empty request body and no query parameters. The Gateway sends one signed no-op and returns the terminal Operation. Check `data.status` for the verdict. See /reference/executor#the-proof-operation.',
-    'instance:unregister': 'Requires node access to the Instance\'s Node. Orbit forgets a host checkout development Instance and keeps its folder: no source, Git, `.env`, teardown, SQLite file or database is touched. Returns HTTP 202 with instance.unregister: Swamp withdraws the Route, stops and removes the Processes and removes the hibernation files; on success the Gateway deletes the Instance with its Route, Processes, Schedules, auto-deploy, environment and database records. Refuses a container Instance with `instance.unregister_container` (409) and an Instance that owns a server database with `instance.unregister_owned_database` (409), before any change. A failed removal of another kind returns `instance.removal_conflict`. Follow operation:show. See /cli/instance/unregister.',
-    'instance:sleep': 'Requires node access to the Instance\'s Node. Only for a development container, a default and a nested-fleet Instance included; another Instance returns `instance.sleep_unsupported` (409). Returns HTTP 202 with instance.sleep: Swamp writes the asleep marker, so the Route shows the wake page, then freezes the container with its memory in swap (`sleep: frozen`), or stops it when swap is full (`sleep: stopped`); a nested-fleet Instance is never stopped and fails `instance.container_freeze_failed` instead. `swap_subtree` counts the inner cgroups the freeze opened. It does not check T3: a running agent turn is held and may lose its provider connection, and the result says `t3_turn: not_checked`, or `no_server` for an Instance without a T3 server. The Operation fails with `instance.sleep_route_unready`, and changes nothing, while the Node\'s loaded Caddy site lacks the asleep check. Follow operation:show.',
+    'instance:unregister': 'Requires access to the Instance Node. Orbit forgets an app-dev checkout and leaves the checkout folder and its files on disk. Returns HTTP 202 with instance.unregister. For a checkout without a Route, the Rust worker withdraws Node timers, owned Processes and hibernation files after admission removes Instance cron triggers. Swamp handles routed checkouts. On success Orbit deletes the admitted records and keeps Operation history. A retry with a new key resumes the saved removal. See /cli/instance/unregister.',
+    'instance:mail:update': 'Requires access to the Instance Node. Returns HTTP 202 with the full instance.mail_update Operation. The Node executor verifies the live Mailpit path and replaces one exact stock mailer assignment. Retry finishes any pending refresh after a committed edit. An unavailable executor returns 409 instance.executor_unavailable before recording an Operation. A stopped guest returns 409 process.target_inactive. A Mailpit port in the development band returns 422 instance.dev_band_reserved. Follow operation:show. See /cli/instance/mail-update.',
+    'instance:sleep': 'Requires node access to the Instance\'s Node. Only for a development container, a default and a nested-fleet Instance included; another Instance returns `instance.sleep_unsupported` (409). Returns HTTP 202 with instance.sleep. The Node executor writes the asleep marker and freezes the container with its memory in swap (`sleep: frozen`), or stops it when swap is full (`sleep: stopped`); a nested-fleet Instance is never stopped and fails `instance.container_freeze_failed` instead. `swap_subtree` counts the inner cgroups the freeze opened. It does not check T3: a running agent turn is held and may lose its provider connection, and the result says `t3_turn: not_checked`, or `no_server` for an Instance without a T3 server. The Operation fails with `instance.sleep_route_unready` while the Node\'s loaded Caddy site lacks the asleep check. A Node that cannot run the signed plan returns `instance.executor_unavailable` (409) before admission. Follow operation:show.',
     'instance:wake': 'Requires node access to the Instance\'s Node. Only for a development container. Returns HTTP 202 with instance.wake; an open wake of the same Instance is returned instead of a second. A nested-fleet Instance takes the wake only while its last sleep froze it: then Swamp resumes it with its inner fleet, and a stopped one fails `instance.nested_fleet_stopped`. Otherwise a nested-fleet default returns `instance.sleep_unsupported` (409), and a nested-fleet clone returns instance.start instead: Swamp starts the container, delivers its Club key and starts its inner fleet, then waits for Doctor; the result names `fleet_seconds`. Every other Instance: Swamp resumes a frozen container, or starts a stopped one, waits until the app answers, removes the asleep marker, then waits for T3 in an Instance with a T3 server. The result names the path in `wake`. A failed wake keeps the marker. Follow operation:show.',
     'instance:node-service:attach': 'Records an explicit standalone Node Process target for an Instance checkout. Does not provision network access or change environment values or runtime. See /reference/processes-and-schedules#node-service-target-records.',
     'instance:node-service:list': 'Lists the selected Instance\'s recorded Node service attachments in attachment ID order, with identities and environment key names only. Requires authority for the Instance\'s owning Node. Contacts no Node and performs no mutation.',
@@ -909,7 +905,7 @@ DESCRIPTIONS = {
     'instance:deploy:automatic': 'Starts the existing instance.deploy operation for exactly the required full commit SHA. Requires Gateway Node access, an enabled production Instance, and Idempotency-Key. Records swamp:auto-deploy from the authorized automatic command and caller_node_id from the authenticated Gateway peer. Deployment and operation reads expose both fields; clients cannot supply them. Replays bind caller, command, Instance and commit. Rechecks pause and rollback blocks under the Instance lock before effects. Branch membership is checked on the first-parent chain during queued source preparation; refusal ends with deployment.commit_not_on_branch. Follow with operation:show. See /reference/deployments#pinned-commits-and-automatic-callers.',
     'instance:deploy': 'Starts an `instance.deploy` operation and answers 202 with it at once; the deploy runs on the Gateway queue. Follow it with `operation:show` and `after_sequence` after `poll_after_seconds`, until `status` is `succeeded`, `failed`, or `cancelled`. A second deploy while one holds the Instance returns `operation.target_busy` (409) with `details.operation_id`. See /reference/operations.',
     'instance:rollback': 'Starts an `instance.rollback` operation that selects one retained release, and answers 202 with it at once; the rollback runs on the Gateway queue. Follow it with `operation:show` and `after_sequence` after `poll_after_seconds`, until `status` is `succeeded`, `failed`, or `cancelled`. A release the Instance does not retain returns `rollback.release_not_retained` (422) and changes nothing. A deploy of the Instance that no worker has started ends `cancelled` with `operation.superseded`; any other operation that holds the Instance, such as a deploy a worker has started, returns `operation.target_busy` (409) with `details.operation_id`. See /reference/deployments#the-rollback-operation.',
-    'ci:runners': 'Returns the CI runner view in one read: each CI Node with its places, proof copies, resources and runners, and every self-hosted job of the last 48 hours in the repositories that the GitHub App reads. A source that cannot answer sets an error code in its part and does not fail the read. Requires Gateway access. See /reference/ci-runner-view#read-the-view.',
+    'ci:runners': 'Returns the CI runner view from Gateway records. The Gateway collects Prometheus runner state every 15 seconds and the 48-hour GitHub job window every minute. Source failures return HTTP 200 with the last available data, observation timestamps, and inline source errors. Before collection the source lists are empty and their observation timestamps are null. Requires Gateway access. See /reference/ci-runner-view#read-the-view.',
     'task:swamp-runs': 'Returns the latest five Swamp workflow runs for this task group, with bounded redacted step output and a run log tail. Poll every five seconds. Availability is available, stale with the last successful snapshot, or unavailable. Requires Gateway access and the Tasks extension. See /reference/tasks#swamp-run-output.',
     'task:agent:show': 'Returns one redacted snapshot from recorded Gateway state: transcript entries, state and token metrics. kind is snapshot and cursor is null. after_sequence is accepted but never requests a Pi read or a delta. archived means a stored transcript exists; later turns can replace it. Output updates when each turn ends, including a child turn inside a running parent. A thread without recorded transcript evidence returns an empty snapshot. Requires Gateway access. See /reference/tasks#read-a-thread.',
     'operation:show': 'Returns one parent Operation with its admitted input, native status, safe result and error code, and poll_after_seconds for the next read. Starts no work and records no Gateway step receipts. See /reference/operations#read-an-operation.',
@@ -962,12 +958,13 @@ DESCRIPTIONS = {
     'analytics:credentials': 'Returns whether a Plausible Stats API key is stored. The key itself is never returned.',
     'analytics:credentials:set': 'Stores a Plausible Stats API key, management login fields, or a Plugins token for one site. Omitted credentials keep their values. The response reports whether a Stats API key is stored.',
     'analytics:credentials:unset': 'Clears the stored Plausible Stats API key.',
-    'database:user:create': 'Adds a user to a database on a Database server, or sets the password and privileges of an existing one. `read_only` grants read access; otherwise MySQL grants all database privileges and PostgreSQL grants data-write access. `replication` (default false) grants PostgreSQL LOGIN REPLICATION with read-only access and owner defaults for future public tables. It requires live wal_level=logical (`database.wal_level_not_logical` otherwise); other drivers return `database.driver_unsupported`. Omitting replication on a repeat removes the attribute. App migrations own publications. User inspection returns the recorded replication boolean. A connection without a server returns `database.server_required`. A user belongs to one connection: the server admin login or a system role returns `database.user_reserved`; the owner of a connection on the server, a user another connection recorded, or an unrecorded account on the server returns `database.name_conflict`.',
+    'database:user:create': 'Adds a MySQL or PostgreSQL login or rotates its password and grants. Use the credential after the Operation succeeds. The Node executor verifies the login and grants before the Gateway records the user. An unavailable executor returns database.executor_unavailable (409) before recording work. A live role must be recorded for this connection or carry its exact attempt tag, otherwise database.name_conflict applies. The read_only flag grants SELECT and replication grants PostgreSQL LOGIN REPLICATION with read-only privileges. A replication request requires live wal_level=logical before the executor changes the role. Omitting replication on a repeat removes the attribute. An external connection returns database.server_required. Reserved role names return database.user_reserved.',
     'database:create': 'Registers an existing database, or with `server` creates a MySQL/PostgreSQL database and owner or a Valkey ACL user on that Database server. `server` excludes every connection field; `instance_id` makes that Instance the owner, creates the test database (plus a bounded PostgreSQL worker pool, configured by `test_processes`), and attaches the connection under prefix DB. The response never contains a password.',
-    'database:server:create': 'Runs a MySQL server as a Docker Node Process. The Gateway generates the root password, passes it to the container for the first start only, and then keeps it only encrypted. A retry of the same request continues from the first step that did not finish; another Node, tag, or port for an existing slug returns `database.server_slug_conflict`. No response contains the password.',
+    'database:server:create': 'Creates a MySQL, PostgreSQL, or Valkey server as a Docker Node Process. The target Node executor provisions the server from signed orders. Poll the returned Operation until it ends. An executor refusal records nothing and returns `database.executor_unavailable`. Retrying with a different Node, driver, tag, or port for an existing slug returns `database.server_slug_conflict`.',
     'database:server:destroy': 'Removes the Process and the record of a Database server that no connection uses. The data volume stays on the Node. A server that a connection points to returns `database.server_in_use`.',
-    'database:server:update': 'Requires a password for the default user on an adopted Valkey server. Only JSON require_password:true is accepted. All registered connections must have passwords. An already protected server runs its readiness check. The internal operation kind remains database_server.close.',
+    'database:server:update': 'Requires a password for the default user on an adopted Valkey server. Only JSON require_password:true is accepted. All registered connections must have passwords. The server Node executor closes the ACL or verifies it on a repeat request. An accepted request returns a pending database_server.close Operation.',
     'database:server:show': 'Shows one Database server with the connections of the databases on it.',
+    'process:destroy': 'Requires access to the Process Node. Returns HTTP 202 with process.destroy. Follow operation:show. For a Node-owned systemd or Docker Process on app-dev, a missing executor returns process.executor_unavailable (409) before admission. A foreign runtime or unexpected environment entry fails the Operation with process.unit_foreign, process.container_foreign, or process.env_entry_invalid. A failed or cancelled Operation keeps the Process in Removing. Replay a lost reply with the same Idempotency-Key. Use a fresh key to retry cleanup. See /cli/process/destroy.',
     'websocket:app:create': 'Saves a Reverb app and requests live application without restarting Reverb. Returns HTTP 202 with a normal Operation, which ends once every required Reverb process reports the new revision. Without a serving Reverb process it returns `websocket.runtime_unavailable` (409) and stores nothing. No response contains the secret. Reuse Idempotency-Key after a lost response. A taken name, `gateway`, or an invalid slug returns `validation.failed`.',
     'websocket:app:destroy': 'Removes an app and closes only its sockets with code 4001. Returns HTTP 202 with a normal Operation, which ends once every required Reverb process reports the new revision. Without a serving Reverb process it returns `websocket.runtime_unavailable` (409) and stores nothing. The Gateway app returns `websocket.app_reserved` (409). An app attached to an Instance returns `websocket.app_in_use` (409).',
     'instance:websocket:add': 'Writes the app credentials into the stored environment of the Instance: `BROADCAST_CONNECTION`, `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`, `REVERB_HOST`, `REVERB_PORT`, and `REVERB_SCHEME`. It replaces the app that the Instance had. Optional `public: true` publishes Pusher paths on the existing public app Route and projects its domain; `false` selects the private endpoint. Omission preserves a same-app public selection. Public attachment checks Laravel route collisions and rebuilds Caddy. Rotation preserves the selected host. The response names the keys and never returns their values. `env:sync` writes the workload file. The Gateway app `gateway` returns `websocket.app_reserved` (409).',
@@ -1016,19 +1013,16 @@ DESCRIPTIONS = {
     'conn:profile:settings:update': 'Requires node access to at least one Node. Replaces the sections of the settings document that the body holds (`workspaces`, `appearance`, `devices`; at least one) and keeps every section it does not hold. A body that holds any other section, such as `attachedThreads`, `sidebarHiddenThreads`, or `panels`, returns `validation.failed` (422) and writes nothing; patch that section instead. A replace keeps `sidebarHiddenThreads` and `panels` at their value and version. `devices` replaces every device type and must hold at least one; a patch removes one type. Send the document version you last read; a stale version returns `conn.settings_version_conflict` (409) with `details.current_version`. Prefer `conn:profile:settings:patch`, which versions each section. An empty object is refused, a write that grows the document past 4 MB returns `validation.failed` (422), and the document keys keep Conn camelCase.',
     'conn:profile:settings:patch': 'Requires node access to at least one Node. Changes sections of the settings document, each with the version the client last read: `{"sections": {"appearance": {"version": 3, "value": {...}}, "panels": {"version": 0, "value": {"schema": 2, "items": [...]}}, "devices.iphone": {"version": 0, "value": null}}}`. A section is `workspaces`, `appearance`, `attachedThreads`, `sidebarHiddenThreads`, `panels`, or `devices.<type>`; an unknown name returns `validation.failed` (422). A section with no recorded version reads as 0, including one written before sections had versions. A null value removes any section but `workspaces` and `sidebarHiddenThreads`, which it stores as `{"schema": 1, "threads": []}`; `sidebarHiddenThreads` is checked for form only and attaches nothing (/reference/conn#sidebar-hidden-threads); `panels` stores schema 2 panel items (/reference/conn#panels); a new attached thread whose environment is gone or not visible to the caller returns `validation.failed` (422), while a thread already attached may be carried by any caller (/reference/conn#attached-threads); an empty string returns `validation.failed` (422). The request is all or nothing: if any section is at another version it returns `conn.settings_version_conflict` (409) with `details.current_version` and `details.sections`, the current version of each section sent, and writes nothing. A write adds 1 to each section version and to the document version.',
     'project:list': 'Lists the Projects with an Instance on a Node the caller has node access to; the Gateway sees every Project. Each item carries the Project fields plus a summary for Conn clients that tag a General thread to a Project: `repository` (the credential-free `host/owner/name` identity), `node_name` (the Node of the `default` Instance when the caller has Gateway authority or access to that Node; otherwise null, also without a `default` Instance), `icon` and `color` (always null: Orbit stores neither), and `instance_count` (the Instances on Nodes the caller can reach). See /reference/projects#project-summary.',
-    'conn:environment:list': 'Lists the registered T3 servers whose registering Node the caller has node access to, with their URL, server version, registration time, admin session expiry, `roles` (the registering Node\'s active role names), and `is_primary_agent` (true only for a host server registered by the fleet\'s primary `agent`-role Node). `status` is `session_expired` when the server must register again; cleanup_pending records a newer registration revision awaiting Swamp cleanup. A server of a container Instance names its `instance_id` and the container\'s `power_state` (`running` or `stopped`); it also supplies `project_id`, `project_name`, `project_slug`, `instance_name`, `node_name`, and `instance_url` for Conn to display Orbit facts while container T3 servers stay stock. `instance_url` follows the Instance URL rule (authoritative Route, otherwise first Route, or null without a Route), separately from the T3 `url`. Other servers have null for all eight Instance fields.',
-    'conn:environment:register': 'Needs no node access. The calling Node becomes the server\'s Node; an environment id that another Node registered, or whose Node was removed while the caller has no Gateway access, returns `conn.environment_owned` (409). Called from a T3 server\'s host on startup with an admin session from `t3 auth session issue --label "Orbit Gateway"`. The Gateway checks that `url` serves `environment_id` and that T3 accepts `admin_session` with admin scopes, stores the session encrypted, and records a cleanup revision. Swamp later revokes earlier Gateway sessions while preserving the current session. Returns `conn.environment_mismatch` or `conn.admin_scope_missing` (422), and `conn.server_unreachable`, `conn.session_rejected`, `conn.request_refused`, or `conn.response_invalid` (502).',
+    'conn:environment:list': 'Lists the registered T3 servers whose registering Node the caller has node access to, with their URL, server version, registration time, admin session expiry, `roles` (the registering Node\'s active role names), and `is_primary_agent` (true only for a host server registered by the fleet\'s primary `agent`-role Node). `status` is `session_expired` when the server must register again; `cleanup_pending` records a newer registration revision awaiting cleanup through the Gateway Node executor. A server of a container Instance names its `instance_id` and the container\'s `power_state` (`running` or `stopped`); it also supplies `project_id`, `project_name`, `project_slug`, `instance_name`, `node_name`, and `instance_url` for Conn to display Orbit facts while container T3 servers stay stock. `instance_url` follows the Instance URL rule (authoritative Route, otherwise first Route, or null without a Route), separately from the T3 `url`. Other servers have null for all eight Instance fields.',
+    'conn:environment:register': 'Needs no node access. The calling Node becomes the server\'s Node; an environment id that another Node registered, or whose Node was removed while the caller has no Gateway access, returns `conn.environment_owned` (409). Called from a T3 server\'s host on startup with an admin session from `t3 auth session issue --label "Orbit Gateway"`. The Gateway checks that `url` serves `environment_id` and that T3 accepts `admin_session` with admin scopes, stores the session encrypted, and records a cleanup revision. After commit, Rust admits cleanup of earlier Gateway sessions through the Gateway Node executor. Registration returns 200 with cleanup still owed if the executor is unavailable or a pairing blocks it. Returns `conn.environment_mismatch` or `conn.admin_scope_missing` (422), and `conn.server_unreachable`, `conn.session_rejected`, `conn.request_refused`, or `conn.response_invalid` (502).',
     'conn:project:branches': 'Requires access to the ready default Instance. Reads at most 100 matching remote branches: default first, then bytewise ascending names. query is an optional case-insensitive substring of at most 255 characters; leading or trailing whitespace is refused. Further matches are omitted; narrow query. Each branch names its newest open PR from this repository (creation time, then number descending) and the lowest-id visible matching Instance. Source credentials plus git share ten seconds; PR credentials plus at most five pages of 100 open PRs share a separate ten seconds. Installation facts and CLI tokens are reused within the request. External reads take at most twenty seconds total plus local work; PR failure or overflow keeps branches with null PRs and meta.pull_requests_unavailable=true. Non-GitHub sources have null PRs. See /reference/conn#threads-in-an-orbit-project.',
     'conn:project:list': 'Requires node access to at least one Node. By default, preserves the pre-directory set for installed Conn clients: Projects with a reachable active container default and a seed snapshot. Optional include_unavailable accepts 1/true/0/false (absent=false); true lists all reachable Projects as project:list does. Invalid include_unavailable values return validation.failed (422). Unknown query fields are ignored. Both forms retain instance_domain_suffix, ordered checks, cloneable and cloneable_reason, in ascending slug order, with no defined relative order for slugs that compare equal. The compatible set can include a later technical refusal; cloneable is unchanged. Node fields and suffix are null when hidden. Check again re-reads without cached eligibility. Cloneability excludes host bridge and shared-folder readiness, capacity and later failures; create is the guard. This read writes no rows. See /reference/conn#threads-in-an-orbit-project.',
     'conn:instance:name:check': 'Requires node access to the ready container default, as conn:instance:create does. Checks a proposed clone name without reserving it or writing any row. Returns name, available, reason (null, taken, invalid, default or domain_invalid), and the domain preview (null for invalid names, non-web Projects or no usable TLD). A generated domain over the live CSR common-name limit of 64 characters, over 253 characters in total, or with a label over 63 answers domain_invalid; create refuses it with route.domain_invalid before starting an Operation. Every Instance row in the Project holds its name, including the caller\'s own, pending creates and removals. Unavailable names answer 200; malformed query fields answer validation.failed (422). A Project without a ready default answers instance.default_missing (409).',
     'conn:instance:create': 'Requires node access to the Node of the Project\'s default Instance. Admits instance.create of a clone named `name` on that Node, as instance:create does, and returns the Operation (202) whose target_id is the new Instance. Follow it with conn:operation:show. The same name again resumes the caller\'s own clone; a name another device\'s create holds returns `instance.name_taken` (409). A name that resolves to `default` returns `validation.failed` (422); a Project without a ready container default returns `instance.default_missing` (409). Optional branch is a closed object: mode new requires from; mode existing requires name. One credentialed remote-head read shares ten seconds with credentials, before reservation. Refusals: branch.in_use (409; details.instance or {} when hidden); branch.not_found (422; details.field branch.name or branch.from); branch.exists (422; details.field name and details.branch); source.head_unavailable (502). Explicit results add branch and base_branch (null for existing). Dependencies and build come from the default seed; no setup reruns. Omit branch to preserve installed-client behavior with no remote admission read.',
     'conn:pairing:list': 'Requires node access to the Node that registered the server. Lists the pairing links the Gateway minted on one T3 server for devices, newest first, with the Node and revocation time of each. Optional include_held accepts 1, true, 0 or false: true adds the pairings the Gateway holds sessions for, and each row then has held.',
-    'conn:environment:restart': 'Requires enabled Conn and node access to the Node that serves the Instance. Reads the T3 label at once and, when it is not `<instance>.<project slug>`, the threads with the Gateway admin session; admits one conn.environment_restart only when no run works and no runtime request is pending. Always 200 with one answer in `restarts`: restarting (with operation_id; follow operation:show), current, busy, skipped or failed. See /cli/conn/environment-restart.',
-    'conn:node:environments:restart': 'Requires enabled Conn and node access to the Node. The same answer as conn:environment:restart for each container Instance on the Node, by Instance ID. Labels are read at once; each Instance is read right before its own admission. At most four restarts a call (later ones answer skipped next_run), and Instances left after 120 seconds answer skipped deadline. Always 200. See /cli/conn/node-environments-restart.',
     'conn:environment:session': 'Requires enabled Conn and node access to the Node that serves the T3 server, else `node_access.required` (403). Works for a registered host server and for the T3 server of a container Instance. Returns the calling Node\'s held session with 200 at once, with no Operation: environment_id, url, pairing_id, token_type Bearer, access_token and expires_at, with Cache-Control no-store. The client presents access_token as its bearer to url directly. Without a held session it admits one conn.session_hold, in which the Gateway mints a pairing link with its admin session and redeems it on T3\'s pairing endpoint, and returns that Operation with 202; concurrent first reads return the same Operation. Follow conn:operation:show, then read again. It ignores Idempotency-Key, so a repeated read answers the current state. Refusals: conn.environment_asleep (no held session while a container\'s Instance sleeps), conn.session_expired, instance.removal_conflict (409). On a 401 from the server, read again.',
     'conn:thread:list': 'Requires node access to at least one Node. Lists threads on registered host and container servers whose Node the caller can access, as conn:environment:list filters them. Optional `project` and `instance` (positive IDs) narrow the results. A host row has no `instance_id`; its `project_id` is its Conn filing, or null for General. `classification` holds the librarian’s result, or null if no decision was made. The API exposes no message text. `meta.environments` lists every covered server with `power_state`, `read_at` and `read_error`. Only an `instance` list reads one server through first, for at most 0.5 seconds, while ORBIT_CONN_THREAD_INDEX_POLL is on, the server runs, and its last read is more than 10 seconds old. See /reference/conn#thread-index.',
     'conn:thread:record': 'Requires node access to the Node that serves the Conn server, else `node_access.required` (403). Records a thread on a registered host or container server, so the index lists it before the next read. `thread_id` is the server’s thread ID, up to 255 characters. `title` is cut to 255 characters. Answers 201 for a new row and 200 on a repeat, which updates the title. The row’s state stays null until the Gateway reads the server.',
-    'conn:environment:cleanup': 'Requires Gateway Node access. Records conn.gateway_sessions_revoke for a pending registration cleanup revision and returns HTTP 202. Swamp revokes only non-current Orbit Gateway admin sessions through owner-bound keyed effects. A clean revision returns HTTP 204; an active cleanup returns operation.target_busy. A newer registration stays pending for a later maintenance tick. No credentials enter this request or its Operation.',
     'conn:environment:renew': 'Requires enabled Conn and node access to the Node that serves the T3 server, else `node_access.required` (403). Only for the T3 server of a container Instance; a host server returns `conn.environment_not_instance` (409). Returns HTTP 202 with conn.environment_renew, the same Operation the hourly renewal admits, at once and also for a stopped container that the hourly renewal waits on. A renewal that runs returns `operation.target_busy` (409). The executor of the Node that runs the Instance issues a new `Orbit Gateway` session in the container and seals it to the Gateway; the Gateway proves it with one authenticated read and stores it; then a cleanup revokes the older Gateway sessions. A Node whose executor cannot run it returns `conn.executor_unavailable` (409) and records nothing; a container whose agent folder is not in the current recipe returns `conn.renewal_unavailable` (503). A refusal fails with a `conn.*` code, which the server record keeps as `renewal_error_code`. No credential enters the request or its Operation. Follow conn:operation:show.',
     'conn:environment:unregister': 'Requires enabled Conn and node access to the Node that registered the server (or Gateway access if its Node was removed), else `node_access.required` (403). Host servers only: a server bound to an Instance returns `conn.environment_is_instance` (409); destroy the Instance to remove it. A running `conn.*` Operation on the server returns `operation.target_busy` (409). Removes the server record, its pairings, held sessions, cached threads, and managed target records in one transaction without contacting the T3 server, then drops attached thread references from profiles and deletes execution secret vault copies after commit. Idempotent: returns HTTP 200 with `removed: true` when removed and `removed: false` when unknown or already removed. A still-running host T3 server that registers again reappears.',
     'conn:pairing:create': 'Requires enabled Conn and node access to the Node that registered the server, else `node_access.required` (403). Returns HTTP 202 with conn.pairing_create for Swamp. Poll conn:operation:show until succeeded, then read conn:pairing:show using result.pairing_id. Credentials never enter Operation receipts. An expired admin session returns conn.session_expired (409). With renew: true, a client renews a session that nears its end; when the calling Node\'s newest pairing on that server is revoked, it refuses with conn.pairing_revoked (409) and starts no Operation. Without renew, a pairing succeeds after a revoke. The Idempotency-Key covers the body: repeat a renewal with the same key and the same body.',
@@ -1050,8 +1044,8 @@ DESCRIPTIONS = {
     'ai-router:model:list': 'Returns the models CLIProxyAPI offers, each as `id` and `provider`, from the collector snapshot. The request never calls CLIProxyAPI. A snapshot with no models returns an empty list. Returns `ai_router.disabled` while the collector is not set up.',
     'vault:status': 'Returns the Vaultwarden setup and the state of the published Database items from the Gateway records. It never contacts Vaultwarden and never returns a secret.',
     'vault:setup': 'Records vault.setup and returns HTTP 202 with an Operation. Swamp logs in, unlocks and proves a writable collection before the Gateway projects encrypted setup. Follow operation:show until succeeded, failed or cancelled. The HTTPS origin must be on a .orbit host and trust only the Orbit root CA. Safe Vault errors appear on the Operation. client_secret and master_password are arguments in the caller transcript; they never enter Operation input, receipts or Swamp data. Requires the placed integration worker.',
-    'vault:sync': 'Records vault.sync and returns HTTP 202 with an Operation. Swamp reconciles Database items, adopts lost creates, and removes duplicates and orphans while preserving unrelated items. Follow operation:show; admission alone is not collection success. vault:status keeps last_synced_at until successful completion and exposes errors including vault.executor_unclaimed after five unclaimed minutes. Another unfinished Vault Operation returns operation.target_busy (409). Not configured returns vault.not_configured (409).',
-    'vault:destroy': 'Records vault.teardown and returns HTTP 202 with an Operation. Swamp permanently deletes managed collection items unless keep_items is true. The Gateway removes setup and the ledger only after proven success; failure preserves them for retry. Follow operation:show. Another unfinished Vault Operation returns operation.target_busy (409); missing setup returns vault.not_configured (409).',
+    'vault:sync': 'Records vault.sync and returns HTTP 202 with an Operation. The Gateway engine worker creates, rewrites or adopts Database items and moves the items of removed sources to the trash. More than 5 removals that are also more than half the ledger are held as vault.mass_delete_held; send confirm_deletes true to apply them. Follow operation:show; admission alone is not collection success. Another unfinished Vault Operation returns vault.sync_busy (409). Not configured returns vault.not_configured (409).',
+    'vault:destroy': 'Records vault.teardown and returns HTTP 202 with an Operation. The Gateway engine worker permanently deletes the published items, including ones already in the trash, unless keep_items is true; keep_items clears the setup and ledger at once. The Gateway removes the setup and the ledger only after proven success; failure preserves them for retry. Follow operation:show. Another unfinished Vault Operation returns vault.sync_busy (409); missing setup returns vault.not_configured (409).',
 }
 
 
@@ -2013,59 +2007,6 @@ def closed_object(properties):
     return {'type': 'object', 'additionalProperties': False, 'required': list(properties), 'properties': properties}
 
 
-def conn_model_selection_schema():
-    return {
-        'type': 'object',
-        'additionalProperties': False,
-        'required': ['model'],
-        'properties': {
-            'model': {'type': 'string', 'minLength': 1, 'pattern': r'\S'},
-            'instanceId': {'type': 'string', 'pattern': r'^[a-zA-Z][a-zA-Z0-9_-]{0,63}$(?![\s\S])'},
-            'provider': {'type': 'string', 'pattern': r'^[a-zA-Z][a-zA-Z0-9_-]{0,63}$(?![\s\S])'},
-            'options': {'oneOf': [
-                {'type': 'null'},
-                {'type': 'object', 'additionalProperties': True},
-                {'type': 'array', 'items': closed_object({
-                    'id': {'type': 'string', 'minLength': 1, 'pattern': r'\S'},
-                    'value': {'oneOf': [{'type': 'boolean'}, {'type': 'string', 'minLength': 1, 'pattern': r'\S'}]},
-                })},
-            ]},
-        },
-    }
-
-
-def conn_launch_snapshot():
-    number = {'type': 'integer', 'minimum': 1}
-    nullable_number = {'type': ['integer', 'null'], 'minimum': 1}
-    text = {'type': 'string'}
-    nullable_text = {'type': ['string', 'null']}
-    uuid = {'type': 'string', 'format': 'uuid'}
-    timestamp = {'type': ['string', 'null'], 'format': 'date-time'}
-    stage = closed_object({
-        'status': {'type': 'string', 'enum': ['pending', 'running', 'succeeded', 'failed', 'cancelled', 'skipped']},
-        'started_at': timestamp, 'finished_at': timestamp,
-        'error': {'oneOf': [{'type': 'null'}, closed_object({'code': text, 'detail': text})]},
-    })
-    action = closed_object({'available': {'type': 'boolean'}, 'reason': nullable_text, 'requires': nullable_text})
-    thread = closed_object({'environment_id': text, 'project_id': text, 'thread_id': uuid, 'message_id': uuid,
-                            'model_selection': {**conn_model_selection_schema(), 'additionalProperties': True}, 'accepted_at': {'type': 'string', 'format': 'date-time'}})
-    return closed_object({
-        'id': number, 'kind': {'type': 'string', 'const': 'conn.launch'},
-        'status': {'type': 'string', 'enum': ['queued', 'running', 'waiting', 'succeeded', 'failed', 'cancelled', 'interrupted']},
-        'created_at': timestamp, 'started_at': timestamp, 'finished_at': timestamp, 'cancel_requested': {'type': 'boolean'},
-        'poll_after_seconds': {**nullable_number, 'description': 'Continue polling while set, even if the thread is ready.'},
-        'error_code': nullable_text, 'launch_id': uuid, 'profile_id': number, 'project_id': number,
-        'instance_id': nullable_number, 'workspace_id': nullable_text, 'target_node_id': number, 'initiator_node_id': number,
-        'source': {'type': 'string', 'enum': ['web', 'mobile']},
-        'phase': {'type': 'string', 'enum': ['preparing', 'dispatching', 'publishing', 'ready', 'needs_retry', 'cancelling', 'cancelled']},
-        'stages': closed_object({key: stage for key in ('workspace_server', 'first_message', 'publication', 'application_preview', 'cleanup')}),
-        'readiness': closed_object({key: {'type': ['boolean', 'null']} for key in ('workspace_server', 'first_message', 'application_preview')}),
-        'actions': closed_object({key: action for key in ('cancel', 'retry_launch', 'retry_application')}),
-        'children': closed_object({f'{role}_operation_id': nullable_number for role in ('create', 'wake', 'completion', 'destroy')}),
-        'thread': {'oneOf': [{'type': 'null'}, thread]},
-    })
-
-
 def register_conn_schemas():
     text = {'type': 'string'}
     nullable_text = {'type': ['string', 'null']}
@@ -2258,7 +2199,6 @@ def register_conn_schemas():
     }
 
 
-components['ConnLaunchSnapshot'] = conn_launch_snapshot()
 register_conn_schemas()
 
 
@@ -2571,8 +2511,6 @@ for route in sorted(routes, key=lambda r: (r['uri'], r['method'])):
             sch, desc = {'type': 'integer', 'minimum': 1}, 'Numeric Project Document entry ID.'
         if p == 'operation' and route['name'] == 'websocket:operation:show':
             sch, desc = {'type': 'string', 'format': 'uuid'}, 'WebSocket registry operation UUID.'
-        if p == 'operation_id' and route['name'].startswith('conn:launch:'):
-            sch, desc = {'type': 'integer', 'minimum': 1}, 'Numeric Conn launch Operation ID.'
         if p == 'instance' and env_route:
             sch, desc = ENV_INSTANCE
         op['parameters'].append({'name': p, 'in': 'path', 'required': True, 'schema': sch, 'description': desc})
@@ -2767,27 +2705,9 @@ for route in sorted(routes, key=lambda r: (r['uri'], r['method'])):
             'description': 'Required claim idempotency key (`drive:<TASK_ID>` or `drive:<key>`).',
             'example': 'drive:42',
         })
-    if route['name'] == 'conn:launch:create' and body_schema:
-        props = body_schema['properties']
-        op['parameters'].append({'name': 'Idempotency-Key', 'in': 'header', 'required': True, 'schema': props.pop('Idempotency-Key'),
-                                 'description': 'Stable launch UUID scoped to the initiating Node.'})
-        body_schema['required'].remove('Idempotency-Key')
-        props['prompt'].update({'minLength': 1, 'writeOnly': True})
-        props['model_selection'] = conn_model_selection_schema()
-        selectors = props['target']['properties']
-        branch = {'type': 'string', 'minLength': 1, 'maxLength': 255}
-        new_target = closed_object({'kind': {'type': 'string', 'const': 'new'}, 'name': selectors['name'], 'branch': {'oneOf': [
-            {'type': 'null'},
-            closed_object({'mode': {'type': 'string', 'const': 'new'}, 'from': branch}),
-            closed_object({'mode': {'type': 'string', 'const': 'existing'}, 'name': branch}),
-        ]}})
-        new_target['required'].remove('branch')
-        props['target'] = {'oneOf': [new_target, closed_object({'kind': {'type': 'string', 'const': 'existing'}, 'instance_id': {'type': 'integer', 'minimum': 1}})]}
-    if route['name'] == 'conn:launch:retry':
-        body_schema = closed_object({'target': {'type': 'string', 'enum': ['launch', 'application']}})
     BODYLESS_OUTCOME_3 = {
-        'conn:environment:renew', 'conn:environment:cleanup', 'conn:instance:complete',
-        'conn:operation:cancel', 'conn:reservation:create', 'conn:launch:cancel', 'instance:wake',
+        'conn:environment:renew', 'conn:instance:complete',
+        'conn:operation:cancel', 'conn:reservation:create', 'instance:wake',
     }
     if route['name'] in BODYLESS_OUTCOME_3:
         body_schema = None
@@ -2988,14 +2908,6 @@ for route in sorted(routes, key=lambda r: (r['uri'], r['method'])):
                 components['AdoptedTool'] = {'allOf': [ref('ToolData'), {'type': 'object', 'required': ['agent'], 'properties': {
                     'agent': {'oneOf': [ref('NodeAgentData'), {'type': 'null'}], 'description': 'The agent liveness; while it is offline the answer is possibly outdated. Null on a Node without an observing agent.'}}}]}
             responses['201'] = envelope({'$ref': '#/components/schemas/AdoptedTool'}, "Recorded at once from the Node agent's latest `packages` fact; no task runs.")
-        elif route['name'] in ('conn:environment:restart', 'conn:node:environments:restart'):
-            restart = {'type': 'object', 'required': ['instance_id', 'instance', 'answer', 'reason', 'operation_id'], 'additionalProperties': False, 'properties': {
-                'instance_id': {'type': 'integer'}, 'instance': {'type': 'string'},
-                'answer': {'type': 'string', 'enum': ['restarting', 'current', 'busy', 'skipped', 'failed']},
-                'reason': {'type': ['string', 'null'], 'description': 'busy: t3_working, conn_operation or a refusal code; skipped: frozen, stopped, no_t3, t3_unreadable, deadline or next_run; failed: an error code.'},
-                'operation_id': {'type': ['integer', 'null'], 'description': 'The conn.environment_restart Operation of a restarting answer, or the failed one of a failed dispatch.'}}}
-            responses['200'] = envelope({'type': 'object', 'required': ['restarts'], 'additionalProperties': False, 'properties': {'restarts': {'type': 'array', 'items': restart}}},
-                'One answer per Instance; a restarting answer names its Operation, whose result says restarted, skipped or failed.')
         elif route['name'] == 'conn:model-price:list':
             price_item = {
                 'type': 'object',
@@ -3061,9 +2973,6 @@ for route in sorted(routes, key=lambda r: (r['uri'], r['method'])):
         elif route['name'] == 'conn:thread:record':
             responses['201'] = envelope(data, 'Recorded a new row; `state` is null until the Gateway reads the server.')
             responses['200'] = envelope(data, 'The thread was recorded already; its title and `seen_at` were updated.')
-        elif route['name'] == 'conn:environment:cleanup':
-            responses['202'] = envelope(ref('OperationData'), 'Accepted pending registration cleanup. Follow conn:operation:show.')
-            responses['204'] = {'description': 'The registration cleanup revision is already complete.'}
         elif route['name'] == 'conn:environment:unregister':
             responses['200'] = envelope({'type': 'object', 'required': ['environment_id', 'removed'], 'additionalProperties': False, 'properties': {
                 'environment_id': {'type': 'string', 'description': 'The requested Conn environment ID.'},
@@ -3116,23 +3025,6 @@ for route in sorted(routes, key=lambda r: (r['uri'], r['method'])):
         responses['200'] = envelope(receipt, 'The Gateway already recorded this `event_id`; nothing changed.')
         responses['202'] = envelope(receipt, 'Recorded the event and queued its push.')
         responses['429'] = error_response('More than 120 events in a minute for this server (`conn.attention_rate_limited`); `details.retry_after` names the seconds to wait.')
-    if route['name'].startswith('conn:launch:'):
-        data = ref('ConnLaunchSnapshot')
-        if route['name'] == 'conn:launch:list':
-            data = {'type': 'array', 'items': data}
-        if method == 'post':
-            responses.pop('200', None)
-            responses['202'] = envelope(data, 'Accepted. Follow the launch snapshot.')
-        else:
-            responses['200'] = envelope(data, 'Launch progress visible through the current profile and target Node access.')
-        if route['name'] != 'conn:launch:list':
-            responses['404'] = error_response('No visible launch or target matches the request.')
-        if route['name'] == 'conn:launch:create':
-            responses['409'] = error_response('The expected device or profile changed (`conn.launch_scope_changed`), or the key has a different request (`operation.idempotency_conflict`). The Instance name or target may also be unavailable.')
-        elif route['name'] == 'conn:launch:cancel':
-            responses['409'] = error_response('The T3 handoff is committed (`conn.launch_handoff_committed`), or cancellation is unavailable.')
-        elif route['name'] == 'conn:launch:retry':
-            responses['409'] = error_response('The action cannot retry this work (`conn.launch_retry_unavailable`). `error.details.requires` names a known unmet prerequisite.')
     if route['name'] == 'conn:project:branches':
         meta = responses['200']['content']['application/json']['schema']['properties']
         meta['meta'] = {'allOf': [{'$ref': '#/components/schemas/Meta'}, {'type': 'object', 'properties': {'pull_requests_unavailable': {'type': 'boolean', 'description': 'True when the bounded GitHub PR read failed or exceeded 500 open requests; all pull_request fields are null.'}}, 'required': ['pull_requests_unavailable']}]}
@@ -3203,6 +3095,18 @@ for route in sorted(routes, key=lambda r: (r['uri'], r['method'])):
         responses['404'] = error_response('Conn push is off (`conn.push_disabled`).')
     if starts_operation or (route['method'] in ('POST', 'PUT', 'PATCH', 'DELETE') and route['name'] not in INTERNAL):
         responses['409'] = error_response('A guard refused the change and the Gateway changed nothing; `error.code` names the guard.')
+    if route['name'] == 'process:update':
+        op['description'] = (
+            'Change only supplied fields of an installed Process. Returns an Operation to poll. Plain app-dev host '
+            'Processes update on the Rust executor. A Database server owns its Process updates, including Valkey image updates.'
+        )
+        responses['409'] = error_response(
+            'The Node cannot run the update (process.executor_unavailable), the Database server owns the Process '
+            '(process.required_by_database_server), or the patch changes a Route or Node service listener '
+            '(process.route_upstream_changed or process.node_service_endpoint_in_use). These refusals record no update.'
+        )
+    if route['name'] == 'cluster:activate':
+        responses['504'] = error_response('The activation deadline elapsed (cluster.activation_timeout). Repeat the same request to finish convergence.')
     if route['name'] == 'conn:environment:session':
         responses['409'] = error_response('conn.environment_asleep: a container\'s Instance sleeps and the Node holds no session. conn.session_expired: the Gateway admin session ended. instance.removal_conflict: a container\'s Instance is being removed.')
     if route['name'] in ('instance:log-stream:create', 'process:log-stream:create', 'schedule:log-stream:create'):
@@ -3244,8 +3148,15 @@ for route in sorted(routes, key=lambda r: (r['uri'], r['method'])):
         responses['409'] = error_response('An enabled extension depends on this one (`extension.required`); `error.details.required_by` names it.')
     if body_schema is not None:
         responses['422'] = error_response('The JSON body is not an object, has duplicate or unknown members, or fails validation (`validation.failed`).')
+    if route['name'] == 'process:destroy':
+        responses['409'] = error_response('A required service, custom Route or owning role holds the Process, or its Node cannot run destroy on the executor (process.executor_unavailable). No Operation is started.')
+        responses['422'] = error_response('Invalid input (validation.failed), or the named Instance does not own the Process (process.instance_mismatch).')
+        responses['503'] = error_response('A current Project definition owns the container Process (operation.kind_unavailable).')
     if route['name'] == 'instance:rollback':
         responses['422'] = error_response('The JSON body fails validation (`validation.failed`), or the Instance does not retain the release (`rollback.release_not_retained`). The Gateway records nothing and supersedes no deploy.')
+    if route['name'] == 'instance:unregister':
+        responses['409'] = error_response('A required executor cannot run checkout cleanup or Route withdrawal (`instance.executor_unavailable`). An artifact or removal set cannot be verified (`instance.removal_conflict`), another Operation holds an attached Route (`route.publication_held`), a publication file differs from its owned revision (`owned_revision_conflict`), or a Route attachment has ambiguous ownership or is in a state that prevents removal (`instance.remove_refused`). The Gateway also refuses a container Instance (`instance.unregister_container`) or one that owns a server database (`instance.unregister_owned_database`). Nothing is recorded.')
+        responses['503'] = error_response('This placement has no host checkout unregister path (`operation.kind_unavailable`), or the cron Schedule removal did not finish (`swamp.schedule_publish_unavailable`).')
     if keyed:
         responses['409']['description'] += ' The key already belongs to another target or input (`operation.idempotency_conflict`), or another operation holds the target (`operation.target_busy`).'
         responses.setdefault('422', error_response('Invalid input (`validation.failed`).'))['description'] += ' A malformed Idempotency-Key also returns `validation.failed`.'

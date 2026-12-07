@@ -21,6 +21,7 @@ pub(crate) fn register(routing: &mut Routing) {
     database::register(routing);
     conn_tasks::register(routing);
     instance_fleet::register(routing);
+    instance::register(routing);
 }
 
 pub(crate) fn register_conn_provider(routing: &mut Routing) {
@@ -156,6 +157,20 @@ pub(crate) async fn on_receipt(kind: &str, node: i64, line: Value) -> laravel::R
 #[cfg(test)]
 mod registry_tests {
     use super::{FAMILY_ORDER, family_of, registered_entries, registered_local_plans};
+
+    #[test]
+    fn retired_conn_launch_kinds_have_no_worker_or_child_plan() {
+        let local = registered_local_plans();
+        for kind in ["conn.launch", "conn.launch_dispatch", "conn.launch_inspect"] {
+            assert!(super::handler(kind).is_err(), "{kind}");
+            let prefix = format!("{kind}.");
+            assert!(
+                local.iter().all(|plan| !plan.starts_with(&prefix)),
+                "{kind}"
+            );
+        }
+        assert!(super::handler("instance.create").is_ok());
+    }
 
     #[test]
     fn every_declared_handler_belongs_to_a_family_in_the_lookup_order() {

@@ -90,7 +90,7 @@ fn listener_rpc(request: &Request) -> bool {
         Method::GET => request.uri().path() == "/engine/local-plans",
         Method::POST => matches!(
             request.uri().path(),
-            "/engine/bus" | "/engine/analytics-disable" | crate::credential_admission::PATH
+            "/engine/bus" | crate::credential_admission::PATH
         ),
         _ => false,
     }
@@ -156,8 +156,12 @@ pub fn serve(app: io::Result<Application>, path: &Path, forward_peer: bool) -> E
                     )
                 };
                 if !forward_peer {
-                    app.scope(async || laravel::task::spawn(crate::families::core_ops::vault_public::drain_copies()))
-                        .await;
+                    app.scope(async || laravel::task::spawn(async {
+                        if let Err(error) = crate::families::core_ops::vault_public::settle_legacy_copies().await {
+                            tracing::warn!(%error, "Legacy Vault Swamp copies were not settled");
+                        }
+                    }))
+                    .await;
                 }
                 // The private Task cancel writer runs in the worker: the same account, database and ORBIT_HOME as PHP.
                 if !forward_peer
@@ -328,6 +332,7 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
                 ][..],
             ),
             ("/api/v1/database-connections/", &["query", "import"][..]),
+            ("/api/v1/instances/", &["mail"][..]),
             (
                 "/api/v1/projects/",
                 &["maintenance/inspect", "maintenance/routine", "pr-merge"][..],
@@ -380,6 +385,13 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
         );
     let public_database_connection = std::env::var_os("ORBIT_RUST_LISTEN_SOCKET").is_some()
         && public_database_connection_write(request.method(), path);
+    let public_analytics_disable = request.method() == laravel::axum::http::Method::DELETE
+        && request
+            .uri()
+            .path()
+            .strip_prefix("/api/v1/instances/")
+            .and_then(|path| path.strip_suffix("/analytics"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
     let public_analytics_metrics = request.method() == laravel::axum::http::Method::POST
         && matches!(
             path,
@@ -394,16 +406,6 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
         .strip_prefix("/api/v1/conn/environments/")
         .and_then(|path| path.split_once('/'))
         .is_some_and(|(environment, action)| !environment.is_empty() && action == "session");
-    let public_conn_launch = request.method() == laravel::axum::http::Method::POST
-        && (request.uri().path() == "/api/v1/conn/launches"
-            || request
-                .uri()
-                .path()
-                .strip_prefix("/api/v1/conn/launches/")
-                .and_then(|path| path.split_once('/'))
-                .is_some_and(|(operation, action)| {
-                    !operation.is_empty() && matches!(action, "cancel" | "retry")
-                }));
     let public_conn_cancel = request.method() == laravel::axum::http::Method::POST
         && request
             .uri()
@@ -419,10 +421,7 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
             .and_then(|path| path.split_once('/'))
             .is_some_and(|(environment, action)| {
                 !environment.is_empty()
-                    && matches!(
-                        action,
-                        "sessions/cleanup" | "pairings" | "pairings/revoke" | "renew"
-                    )
+                    && matches!(action, "pairings" | "pairings/revoke" | "renew")
             });
     let public_conn_instance_alias = request.method() == laravel::axum::http::Method::POST
         && (request
@@ -440,9 +439,9 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
     if !public_write
         && !public_websocket
         && !public_analytics_metrics
+        && !public_analytics_disable
         && !public_conn_held_session
         && !public_conn_cancel
-        && !public_conn_launch
         && !public_conn_instance_alias
         && !public_conn_provider
         && !public_database_user
@@ -511,6 +510,34 @@ mod tests {
         assert_eq!(ingress.fingerprint.as_deref(), Some(digest.as_str()));
         headers.remove("idempotency-key");
         assert!(PhpIngress::from_headers(&headers).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_keyed_public_mail_request_keeps_its_peer_and_needs_no_php_fingerprint() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let app = axum::Router::new()
+            .route(
+                "/api/v1/instances/{instance}/mail",
+                axum::routing::post(
+                    |ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap| async move {
+                        assert_eq!(peer.ip(), "192.0.2.1".parse::<IpAddr>().unwrap());
+                        assert_eq!(headers["idempotency-key"], "mail-proof");
+                        StatusCode::ACCEPTED
+                    },
+                ),
+            )
+            .layer(middleware::from_fn(original_peer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut connection = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        connection.write_all(b"POST /api/v1/instances/2/mail HTTP/1.1\r\nHost: localhost\r\nX-Orbit-Ingress-Peer: 192.0.2.1\r\nIdempotency-Key: mail-proof\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).await.unwrap();
+        server.abort();
+        assert!(answer.starts_with("HTTP/1.1 202"), "{answer}");
     }
 }
 

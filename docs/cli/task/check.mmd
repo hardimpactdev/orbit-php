@@ -1,18 +1,18 @@
 sequenceDiagram
-  %% Target design: docs/reference/tasks.md#check-an-external-group and the Instance workspace phases in docs/reference/task-instance-workspace.md.
-  %% Execution: task-instance-check owns the copy phases and the typed check result.
+  %% Target design: docs/reference/tasks.md#check-an-external-group and the executor's task check actions in docs/reference/executor.md.
+  %% Execution: the Node's executor runs the check as one Rust receipt plan; the Rust planner decides a handoff check.
   %% status: migrated
   %% command: task:check
   %% kind: tasks.check
   autonumber
   %% lane CLI icon=terminal pill=caller tone=gray
   %% lane GW icon=gateway pill=intent tone=blue
-  %% lane SW icon=workflow pill=executes tone=green
+  %% lane EX icon=server pill=executes tone=green
   %% lane I icon=server pill=target tone=amber
   participant CLI as CLI / MCP<br/>orbit · MCP tools
   participant GW as Gateway<br/>Laravel API
-  participant SW as Swamp<br/>serve on Node 209
-  participant I as Instance<br/>via its Node
+  participant EX as Executor<br/>Node agent
+  participant I as Instance<br/>the task copy
   CLI->>GW: task:check 7<br/> --phase=handoff
   %%> Command:
   %%> - `orbit task:check 7 --phase=handoff`
@@ -22,66 +22,35 @@ sequenceDiagram
   %%> - group 42 is open and external, with its own task copy, else `tasks.no_workspace` ("The group requires its task copy."): task VM workspaces are removed
   %%> - subtask 7 is the current open subtask, else `tasks.subtask_not_current`
   %%> - a baseline only before any implementer started, else `tasks.baseline_done`
-  %%> - `task:start` of a Project whose default is a container, or of a nested-fleet Project, creates that ownership with a task copy
-  %%> - that workspace's last completion did not fail, else `tasks.copy_completion_failed` with its Operation, failed step, error code and the retry `orbit instance:complete ID`; and it is `active`, else `tasks.copy_not_ready`
+  %%> - that workspace's last completion did not fail, else `tasks.copy_completion_failed`; and it is `active`, else `tasks.copy_not_ready`
   %%> - that workspace needs a running runtime, else `tasks.instance_not_running`, and a recorded branch, else `tasks.no_workspace`
   %%> - that workspace refuses a handoff that needs hosted CI (`tasks.instance_hosted_check_unavailable`), before a check row exists
-  %%> - its baseline has an empty setup list: the copied seed already ran the Project's setup steps
+  %%> - the Node can run the plan: it has the task check actions, else 409 `tasks.executor_unavailable`, and nothing is recorded
   %%> Result:
-  %%> - check 17 recorded as running; the full intent holds the Project check, setup (baseline), deliverables (handoff), base commit and the Instance Node's SSH target
-  %%> - `workspace` holds the recorded Incus project and container, the Instance branch and a new scratch ID; the SSH target is its Node
-  GW->>SW: Start run, full intent<br/>operation-task-check
-  %%> Inputs:
-  %%> - the copy intent; hosted CI is refused at admission
+  %%> - check 17 recorded as running, with the copy's lock, and the receipt plan bound: `tasks.check.r1` for a baseline, `tasks.check.r2` for a handoff
+  %%> - a handoff of a copy with a base first admits a child `tasks.sync` and waits for it without the lock; the sync's end binds the plan ([The handoff check merges main first](/reference/tasks#the-handoff-check-merges-main-first))
   GW-->>CLI: 202 Accepted<br/>task #5170
-    SW->>I: Check in the Instance
-    %%> What it does:
-    %%> - one child workflow runs the whole check through Ansible phases on the Instance Node; every repository command runs in the container as `agent` in `/srv/workspace`, with the agent's HOME and login shell
-    %%> - a scoped Project check such as `bin/task-check` prints one summary line per part; its `ci-policy` part runs the CI policy tests (`python3 -m unittest discover -s tools -p 'test_ci_*.py'`) when the change touches what those tests read: the CI registry and its fixture tomls, the workflows, the CI scripts or a Swamp test file, before Pest and the fixtures, within the check's budget
-    %%> - see [task Instance workspace](/reference/task-instance-workspace#check-phases)
-    %%> Base first (handoff only):
-    %%> - its child first runs `task-copy-base`, phase `base`, the same one `task:sync` runs ([Bring main into a copy](/reference/tasks#bring-main-into-a-copy)): the Node fetches the current default branch head into the copy's mirror and the copy gets it in `refs/remotes/origin/<default>`
-    %%> - the read token follows the sync's rules: the Gateway mints it as the run starts, the Node's one fetch reads it as a Git header through stdin, and it never reaches the copy
-    %%> - a failed base (mirror or GitHub down) does not block the check: the check runs on the tree as it is, and the result says `base: unavailable` with `base_reason`; the base's scratch cleanup runs after it, whatever it did
-    %%> - then the `base-merge` phase, as `agent` in the copy: `git merge-tree --write-tree HEAD refs/remotes/origin/<default>`; HEAD already holds the head: nothing, `merged_default` is null
-    %%> - a clean merge: any uncommitted work is committed first with the check's message, then one merge commit, parents HEAD then the head, message `Merge main <full sha> before the check`, author and committer `Orbit <orbit@users.noreply.github.com>`
-    %%> - only the copy's own workflow changes refuse at publish (`git diff <merge-base>...<commit>`): the default branch's workflow changes that the merge brings in are never the copy's
-    %%> - a conflict refuses with `tasks.check_conflict` and `conflicting_paths`, at most 100 in at most 3,000 bytes, and `conflicting_more`, before the long parts run; the workspace is left exactly as it was
-    %%> - every refusal comes before the copy changes: the work and merge commits are objects no ref names; a merge that would add a file over an untracked or ignored one fails with `tasks.workspace_phase_failed`; only then the working tree, the index and the branch move
-    %%> - after the merge step succeeds, HEAD holds the default head, whether this check merged it or an earlier check, or a sync and a hand merge, did; file deliverables and `fails_on_base` runs compare with the subtask's start plus that head, so main's changes are never the subtask's work
-    %%> - the base-merge, check, commit and commit-ref phases run as the behavior `task-instance-check-NODE-GROUP`, for up to 900 s, 10,800 s, 600 s and 600 s, so the check of another group's copy on this Node never waits for its lock; its short steps keep their Node names
-    %%> Refuses:
-    %%> - a changed checkout identity or branch: `tasks.workspace_identity_changed`
-  Note over SW: Read the result
+  GW->>EX: Signed orders of the plan
+  %%> Inputs:
+  %%> - each step is one executor action; a handoff's planner appends the next step from the answers so far
+  EX->>I: Snapshot, run, read
   %%> What it does:
-  %%> - reads the receipt of `Check in the Instance`
-  %%> - a direct data step exposes the Instance check's result JSON to a calling workflow
-  %%> - it keeps the complete check receipt on passed, failed and changed outcomes
-  Note over SW: Check the result
-  %%> What it does:
-  %%> - native assert checks the Instance receipt for an execution error
-  %%> - the Gateway captures that receipt in the same history read; no shell prints it again
-  opt hosted CI is pending
-    Note over GW: Record scheduled CI
-    %%> What it does:
-    %%> - on each native schedule tick, `collect` shapes public observations for admitted checks after their SSH snapshots
-    %%> - queued or running GitHub Actions jobs on the candidate keep CI pending even before Required checks appears
-    %%> - another head or App cannot extend the wait; missing CI still expires after ten minutes, active CI after 55 minutes
-    %%> - the existing reader takes these rows directly from the collector output; no reporting shell runs
-    %%> - Swamp inlines only a small step output in the run history; a larger one, such as a check with long output, is read as the `output` data artifact of `task-check-ci-data` with `data.get`, at the version the history names
-  end
-  alt every step passes
-    SW-->>GW: Run succeeded<br/>outcome · commit · ci
-    %%> Result:
-    %%> - a copy's handoff check also names `default_commit`, the default head it judged against, `merged_default`, the head it merged or null, and `base`: `current`, or `unavailable` with `base_reason`
+  %%> - a handoff merges the default head first when Git merges it cleanly (`git.merge`); a conflict ends the check with `tasks.check_conflict` and changes nothing
+  %%> - the work tree is read through a private index before and after the commands (`git.worktree.snapshot`)
+  %%> - the Project command and each command deliverable run as `agent` in their own transient units, with the check environment; a long command runs from a script file
+  %%> - a `fails_on_base` deliverable runs on the start tree first ([Task check base runs](/reference/executor#task-check-base-runs))
+  %%> - only the redacted output tail and the validated part table reach the Gateway; the scratch is cleared
+  EX-->>GW: Step answers
+  alt the plan finishes
     Note over GW: Record check 17<br/>passed, failed or changed
     %%> Rules:
+    %%> - the planner decides a handoff check, and only a passed one is committed (`git.commit`) and pinned; the Gateway projects the decision and never decides again
     %%> - a check preserves its admitted subtask base as the start commit; the candidate HEAD is never a new base for a retry
-    %%> - a passed handoff check records the group's pull request mode in effect at that moment (`pr_mode`); only a check that recorded `pr_when_done` lets the `task:pr-when-done` tick publish by itself. Recording it starts nothing (docs/reference/tasks.md#where-the-mode-comes-from)
-  else a step fails
-    I--xSW: exit ≠ 0 or no reply
-    SW--xGW: Run failed<br/>error_code, failed step
+    %%> - a passed handoff check records the group's pull request mode in effect at that moment (`pr_mode`) (docs/reference/tasks.md#where-the-mode-comes-from)
+  else a step fails or the budget ends
     Note over GW: Record the failed check<br/>group lifecycle stays external
+    %%> Rules:
+    %%> - a cancel or failure stops each unit that may still run, then clears the scratch
   end
   loop every 2 s until terminal
     CLI->>GW: operation:show #5170

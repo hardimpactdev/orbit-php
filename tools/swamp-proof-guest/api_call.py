@@ -5,6 +5,8 @@ Test support of the proof runner (swamp/proof/runner/steps.py `api` and `mcp`), 
     {"url": "https://10.45.0.1", "ca": "<file>", "method": "POST", "path": "/api/v1/...", "body": {...} | null,
      "headers": {"Idempotency-Key": "..."}, "follow": "data.id" | null, "seconds": 150}
 
+A named caller can pass the pinned PEM as `ca_pem` instead of a file path.
+
 It sends the request with curl (the operator's identity is the address the request comes from), and prints one JSON document:
 
     {"status": 202, "request_id": "...", "body": {...} | null, "text": "<body when not JSON>", "secs": 0.12,
@@ -17,6 +19,7 @@ pass. The MCP endpoint may answer as an event stream: the last `data:` line is t
 import json
 import subprocess
 import sys
+import tempfile
 import time
 
 TERMINAL = ('succeeded', 'failed', 'cancelled')
@@ -96,8 +99,7 @@ def follow(request, operation):
         time.sleep(1)
 
 
-def main():
-    request = json.loads(sys.stdin.read())
+def request_api(request):
     status, request_id, text, secs = curl(request['url'], request['ca'], request['method'], request['path'], request.get('body'),
                                           request.get('headers'))
     body = parse(text)
@@ -112,6 +114,19 @@ def main():
             answer['operation_error'] = f'no Operation id at {request["follow"]}'
         else:
             answer['operation'], answer['operation_error'] = follow(request, operation)
+    return answer
+
+
+def main():
+    request = json.load(sys.stdin)
+    ca_pem = request.pop('ca_pem', None)
+    if ca_pem is None:
+        answer = request_api(request)
+    else:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8') as trust:
+            trust.write(ca_pem)
+            trust.flush()
+            answer = request_api({**request, 'ca': trust.name})
     print(json.dumps(answer))
 
 

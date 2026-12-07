@@ -6,7 +6,6 @@ namespace App\Domain\Tasks;
 
 use App\Domain\Instances\InstanceState;
 use App\Domain\Operations\OperationStatus;
-use App\Domain\Proof\ProofGroup;
 use App\Jobs\Tasks\DestroyTaskCopy;
 use App\Jobs\Tasks\RetryTaskCopyCreate;
 use App\Models\Instance;
@@ -75,7 +74,7 @@ final readonly class TaskLifecycle
             return;
         }
         if (in_array($group->status, TaskGroupStatus::active(), true)) {
-            $operation->status === OperationStatus::Cancelled || self::proof($group) ? $group->update(['status' => TaskGroupStatus::Failed,
+            $operation->status === OperationStatus::Cancelled ? $group->update(['status' => TaskGroupStatus::Failed,
                 'settled_at' => now(), 'reserved_at' => null, 'capacity_wait_reason' => null]) : $this->createFailed($operation, $group);
         }
         DestroyTaskCopy::dispatch($instance->id);
@@ -110,12 +109,6 @@ final readonly class TaskLifecycle
         TaskAssistance::apply($group, AssistanceKind::Failure, reason: self::CreateFailedReason."Operation {$first['operation_id']} ended at step "
             ."{$first['failed_step']} with {$first['error_code']}, and its retry, {$retry}. Orbit removes the copy; start the task again with "
             ."`orbit task:start {$group->id}` once it is gone.", replaceFailure: true);
-    }
-
-    /** Whether the group is a proof run's (ProofGroup): its run owns the copy and ends with it, so its create never starts again. */
-    private static function proof(Task $group): bool
-    {
-        return Operation::query()->where('kind', ProofGroup::OwnerKind)->where('target_type', 'task_group')->where('target_id', $group->id)->exists();
     }
 
     /**

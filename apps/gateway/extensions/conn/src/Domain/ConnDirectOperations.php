@@ -5,20 +5,11 @@ declare(strict_types=1);
 namespace Orbit\Extensions\Conn\Domain;
 
 use App\Domain\Operations\DirectOperationContribution;
-use App\Domain\Operations\OperationKinds;
-use Orbit\Extensions\Conn\Actions\AdmitConnEnvironmentRestartAction;
 
 final readonly class ConnDirectOperations implements DirectOperationContribution
 {
     public function definitions(): array
     {
-        $kinds = array_fill_keys(['conn.gateway_sessions_revoke'], [
-            'workflow' => 'operation-conn-direct', 'projection' => ConnCleanupProjection::class, 'result_hook' => ConnDirectResult::class,
-            'workflow_inputs' => true,
-            'terminal_result' => ['job' => 'conn', 'step' => 'Revoke old sessions', 'native' => true,
-                'captures' => ['revocation_receipts' => ['job' => 'conn', 'step' => 'Revoke old sessions']]],
-            'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^conn-pairing-revoke-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$']],
-        ]);
         $kinds['conn.pairing_create'] = ['workflow' => 'operation-conn-pairing-create',
             'projection' => ConnPairingProjection::class, 'workflow_inputs' => true,
             'terminal_result' => ['job' => 'cleanup', 'step' => 'Confirm pairing', 'native' => true,
@@ -41,16 +32,6 @@ final readonly class ConnDirectOperations implements DirectOperationContribution
                 ['vault' => 'orbit-control-inputs', 'key_pattern' => '^nckrtl-conn-session-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}-(?:link-link-pairing-[1-9][0-9]*-credential|hold-held-pairing-[1-9][0-9]*-access_token)$']]];
 
         // conn.environment_renew runs only on the executor: ConnReceiptProjections names its receipt projection.
-
-        // A restart for the machine name reports through its own result step; the run takes no secret.
-        $kinds[AdmitConnEnvironmentRestartAction::Kind] = ['workflow' => 'operation-conn-environment-restart', 'projection' => ConnEnvironmentRestartProjection::class,
-            'workflow_inputs' => true, 'terminal_result' => ['job' => 'restart', 'step' => 'result']];
-
-        $launch = ['workflow' => 'operation-conn-launch', 'projection' => ConnLaunchNativeProjection::class,
-            'workflow_inputs' => true, 'terminal_result' => ['job' => 'launch', 'step' => 'result']];
-        $kinds[OperationKinds::ConnLaunchInspect] = $launch;
-        $kinds[OperationKinds::ConnLaunchDispatch] = [...$launch,
-            'execution_copies' => [['vault' => ConnLaunchNativeProjection::Vault, 'key_pattern' => '^conn-launch-dispatch-[1-9][0-9]*$']]];
 
         return $kinds;
     }

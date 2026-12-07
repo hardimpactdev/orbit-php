@@ -67,9 +67,82 @@ impl Power {
 
 pub(super) const ENGINE_HANDLER: super::super::EngineHandler = super::super::EngineHandler {
     supports: |kind| kind == Power::Sleep.kind(),
-    advance: |id, deadline| Box::pin(advance(Power::Sleep, id, deadline)),
-    on_receipt: |node, delivery| Box::pin(deliver(Power::Sleep, node, delivery)),
+    advance: |id, deadline| Box::pin(advance_sleep(id, deadline)),
+    on_receipt: |node, delivery| Box::pin(deliver_sleep(node, delivery)),
 };
+
+pub(crate) const SLEEP_PLAN: &str = "instance.sleep.r1";
+crate::families::local_plan!(SLEEP_PLAN);
+crate::firewall_notices::activity_command!("instance:sleep");
+
+async fn graph_bound(id: i64) -> laravel::Result<bool> {
+    Ok(gateway_db()?
+        .query(
+            "select id from operations where id=? and kind='instance.sleep'
+                  and json_type(input, '$.sleep_plan')='object'",
+        )
+        .bind(id)
+        .scalar::<i64>()
+        .await?
+        .is_some())
+}
+
+async fn advance_sleep(id: i64, deadline: bool) -> laravel::Result<()> {
+    if graph_bound(id).await? {
+        return super::super::receipt_plan::advance(id, deadline).await;
+    }
+    advance(Power::Sleep, id, deadline).await
+}
+
+async fn deliver_sleep(node: i64, delivery: Value) -> laravel::Result<()> {
+    if let Some((id, _)) = engine::receipt_step(&delivery["line"])?
+        && graph_bound(id).await?
+    {
+        return super::super::receipt_plan::on_receipt(node, delivery).await;
+    }
+    deliver(Power::Sleep, node, delivery).await
+}
+
+pub(in crate::families) fn is_sleep_step(step: &engine::StepRow) -> bool {
+    step.name == "sleep" && step.action == "sleep"
+}
+
+pub(in crate::families) async fn runtime_matches(
+    tx: &mut AnyTransaction<'_>,
+    row: &engine::OpRow,
+) -> laravel::Result<bool> {
+    let input: Value = serde_json::from_str(&row.input).map_err(invalid)?;
+    let binding = &input["sleep_plan"];
+    Ok(tx.query("select r.id from instance_runtimes r join instances i on i.id=r.instance_id
+                  join operations o on o.target_type='instance' and o.target_id=i.id and o.node_id=r.node_id
+                  where o.id=? and r.id=? and i.node_id=r.node_id
+                    and r.incus_project=? and r.container_name=? and r.power_state=?")
+        .bind(row.id).bind(binding["runtime_id"].as_i64())
+        .bind(binding["project"].as_str()).bind(binding["name"].as_str())
+        .bind(binding["power_state"].as_str()).scalar::<i64>().await?.is_some())
+}
+
+pub(in crate::families) async fn record_sleep_receipt(
+    tx: &mut AnyTransaction<'_>,
+    id: i64,
+    line: &Value,
+    delivery: &str,
+) -> laravel::Result<()> {
+    let mut receipt = if line["status"] == "refused" {
+        line["first"].clone()
+    } else {
+        line.clone()
+    };
+    receipt["operation"] = json!(id.to_string());
+    receipt["delivery"] = json!(delivery);
+    tx.query("update operations set executor_result=?, executor_result_received_us=? where id=?")
+        .bind(receipt.to_string())
+        .bind(engine::now_ms() * 1000)
+        .bind(id)
+        .statement()
+        .await?;
+    Ok(())
+}
 
 pub(super) async fn deliver(power: Power, node: i64, mut delivery: Value) -> laravel::Result<()> {
     // The authenticated message ID stays outside the Node's JSON line.

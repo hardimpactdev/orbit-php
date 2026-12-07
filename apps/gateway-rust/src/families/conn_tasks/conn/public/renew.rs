@@ -189,13 +189,11 @@ pub(super) async fn admit_http(
 }
 
 pub(crate) async fn commit(
-    deadline: super::relay::Deadline,
     request_id: &str,
     caller_id: i64,
     replay: Option<Replay>,
     environment_id: &str,
 ) -> laravel::Result<Answer> {
-    deadline.check()?;
     let db = gateway_db()?;
     let Some(actor) = db
         .query("select id, name from nodes where id = ? and status = 'active'")
@@ -388,7 +386,7 @@ pub(crate) async fn commit(
 
     crate::firewall_notices::operation(&mut tx, op_id, true, true).await?;
     let answer = accepted_operation(&mut tx, op_id, false, request_id).await?;
-    deadline.commit(tx).await?;
+    crate::credential_admission::commit(tx).await?;
     drop(writer);
 
     if engine::publish_start(op_id).await.is_err() {

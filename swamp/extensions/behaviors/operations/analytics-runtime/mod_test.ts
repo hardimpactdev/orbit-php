@@ -81,6 +81,32 @@ Deno.test("owned current spec selects replacement and already-current spec skips
         observe(intent, row(intent.before.spec).replace("process", "foreign"))
     );
 });
+Deno.test("inspection accepts only the captured legacy label and keeps it out of stdout", async () => {
+    const [shell, ...argv] = plan(intent, runId, true).inspect_argv;
+    const legacy = "c".repeat(64);
+    for (
+        const [label, expected] of [[legacy, intent.before.spec], [
+            "d".repeat(64),
+            "invalid",
+        ]]
+    ) {
+        const row = `true\nprocess\n9\n${label}\nrunning\n`;
+        const child = new Deno.Command(shell, {
+            args: [...argv.slice(0, 6), "/usr/bin/printf", "%s", row],
+            stdin: "piped",
+            stdout: "piped",
+        }).spawn();
+        const writer = child.stdin.getWriter();
+        await writer.write(new TextEncoder().encode(legacy + "\n"));
+        await writer.close();
+        const result = await child.output();
+        assertEquals(result.success, true);
+        assertEquals(
+            new TextDecoder().decode(result.stdout),
+            `true\nprocess\n9\n${expected}\nrunning\n`,
+        );
+    }
+});
 Deno.test("runtime plan refuses mismatched Process and image before host effects", () => {
     assertThrows(() => plan({ ...intent, process_id: 10 }, "/scripts"));
     assertThrows(() =>

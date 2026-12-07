@@ -9,7 +9,6 @@ covers:
   - apps/gateway/{app/Models/{Instance,InstanceEnvironmentValue}.php,database/migrations/2026_12_03_000000_allow_cold_recipe_image_rebuilds.php}
   - apps/cli/app/Commands/Environment/**
   - packages/php-sdk/src/{Requests,Responses}/Environment/**
-  - swamp/{workflows/workflow-operation-instance-env-import.yaml,extensions/behaviors/operations/instance-env-import/**}
 ---
 
 # Instance environment variables
@@ -99,6 +98,8 @@ Synchronization takes a consistent snapshot of the Instance, its authoritative R
 
 Orbit renders every stored key in sorted order with double-quoted values, preserving literal whitespace, newlines, quotes, dollar signs, backslashes, and empty strings. The file is written as the Instance user with mode `0640` and group `orbit-env` (allowing the Node agent to observe key names without reading values), then verified by SHA-256. Stored configuration is the sole source: manual edits to stored keys are overwritten. An identical file stays untouched and reports `changed: false`.
 
+On a host checkout or production home, the Gateway's engine writes and checks the files through the Node's executor. A Node whose executor does not report the actions the sync needs refuses with `env.executor_unavailable` (409) before anything is recorded. An account that cannot be read, or a `.env` or `.env.testing` that is neither absent, a link nor a plain file of the account, refuses with `env.file_unsafe` (409).
+
 Only one operation can hold an Instance at a time; a competing request returns `operation.target_busy` (409). If stored values change between admission and execution, the Operation fails with `env.configuration_changed`. The owned-key list updates only after synchronization succeeds.
 
 ### Unmanaged keys and `--force`
@@ -106,7 +107,7 @@ Only one operation can hold an Instance at a time; a competing request returns `
 Before replacing `.env`, Orbit checks whether the live file contains keys that are neither in stored configuration nor in Orbit's last written key set (or keys removed by a detach since the last sync).
 
 - On host checkouts and legacy production homes, admission reads `env_keys` from the [Node agent](/reference/node-agent#environment-key-names). Unmanaged keys refuse with `env.sync_would_drop_keys` (409), and unobserved files refuse with `env.keys_not_observed` (409).
-- On production release containers, the sync checks the actual live file inside the serving container before writing.
+- On the serving production release container, the engine reads the key names of each live `.env` inside the container before its first write.
 - Pass `--force` (`{"force": true}`) to skip both checks and replace `.env`. On a host checkout without an agent report, a forced sync skips `.env.testing` and reports `skipped_unobserved`.
 
 To preserve unmanaged keys without losing them, store them with `env:update` or import them with `env:import --replace` before synchronizing. A Route transition on a production Instance skips the unmanaged-key check because deploys already own that file.
@@ -124,10 +125,12 @@ On a development host checkout, synchronization writes files only. In a developm
 Production synchronization refreshes the runtime on every request, even when `.env` is unchanged:
 
 1. If the current release contains `bootstrap/cache/config.php`, Orbit runs `php artisan config:cache` as the Instance user. Uncached applications stay uncached, and a missing current release skips this step.
-2. Orbit reloads the Instance's PHP runtime (resetting OPcache).
+2. Orbit sends `SIGUSR2` to the Instance's PHP-FPM service, the reload its unit runs, which resets OPcache.
 3. Orbit restarts active Instance Processes whose desired state is `running` and whose `restart_on_deploy` setting is `true`.
 
 If any refresh step fails, the Operation fails with `env.runtime_refresh_failed` and the written `.env` files remain in place.
+
+In the serving release container, a sync checks the release, every target file and every key before its first write, so the common refusals write nothing. Each write stages the new file and renames it into place, so an interrupted write leaves the old file, and a file changed since the check is refused. A later failure rolls nothing back, unlike the release control helper before phase 1, which restored the old files. The Operation result then names each `.env` the sync wrote (`written`) and each it did not (`unwritten`). A rerun converges.
 
 ### Database and Node service endpoints
 
@@ -195,8 +198,9 @@ Update and the admission of import or synchronization return these codes with th
 | `env.configuration_invalid` | 422 | A key, value, placeholder, count, size, or Laravel `APP_URL` rule failed (recorded on the Operation for import). |
 | `env.configuration_missing` | 409 | Synchronization found no stored configuration. Import or store values first. |
 | `env.reference_unavailable` | 409 | A placeholder remained unresolved after rendering, or a required Route is missing or transitioning. |
+| `env.executor_unavailable` | 409 | The Instance Node's executor cannot run the import or sync. Nothing is recorded. Converge the Node and try again. |
+| `env.file_unsafe` | 409 | The Instance account cannot be read, or `.env` or `.env.testing` is not a plain file of the account. Nothing is recorded. |
 | `env.sync_would_drop_keys` | 409 | The live file has unmanaged keys (`details.keys` names them). Import them or pass `--force`. |
-| `env.executor_unavailable` | 409 | The Instance's Node executor cannot do the sealed file reads `env:import` needs. Nothing is recorded. |
 | `env.keys_not_observed` | 409 | The Node agent has not observed the file's key names. Run `env:import` then `env:sync --force` (or `--force` alone for a missing file). |
 | `operation.target_busy` | 409 | Another operation holds the Instance. |
 | `operation.kind_unavailable` | 409 | The operation is not supported for this Instance (such as `env:import` on a container Instance). |
@@ -209,6 +213,9 @@ Update and the admission of import or synchronization return these codes with th
 | `env.configuration_changed` | Operation | Stored values changed between admission and execution. Repeat synchronization. |
 | `env.sync_unconfirmed` | Operation | The written file could not be confirmed or its SHA-256 differed from the rendered file. Repeat synchronization. |
 | `env.runtime_refresh_failed` | Operation | Config caching, PHP reload, or Process restart failed. The written `.env` files remain in place. |
+| `env.write_failed` | Operation | A `.env` write in the serving release failed. The result lists the files written and not. |
+| `deployment.live_control_unavailable` | Operation | The serving release changed, is switching, or its container is not the release's own. Nothing more is written. |
+| `deployment.database_endpoint_changed` | Operation | The release's SQL proxy devices differ from the stored routes. Deploy the change before syncing. |
 | `env.testing_tracking_unknown` | Operation | Git could not report whether `.env.testing` is tracked. `.env` was written; `.env.testing` stayed unchanged. |
 
 ## Why it works this way

@@ -1,9 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-cd "$(dirname "$0")"
-case "${1-}" in stock|rust) ;; *) exit 2 ;; esac
-exec sudo -n unshare --net --pid --fork --kill-child --mount-proc bash -ec '
-ip link set lo up
-sysctl -qw net.ipv4.ip_unprivileged_port_start=0
-exec runuser -u orbit -- /usr/bin/python3 -I "$1/run.py" "$2"
-' _ "$PWD" "$1"

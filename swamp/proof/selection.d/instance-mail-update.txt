@@ -1,0 +1,8 @@
+apps/gateway-rust/src/families/instance/mail_update.rs                instance:mail:update
+apps/gateway-rust/src/families/instance/mail_update/**                 instance:mail:update
+apps/gateway/app/Domain/Instances/Environment/DevelopmentMailUpdate.php instance:mail:update
+apps/gateway/app/Http/Controllers/Api/InstanceMailController.php       instance:mail:update
+apps/gateway/routes/api/instance-mail.php                              instance:mail:update
+apps/agent/crates/firewall/src/dnat.rs                                instance:mail:update
+swamp/proof/instance/mail-update.cases.yaml                           instance:mail:update
+swamp/proof/runner/step_ops/instance_mail_update.py                   instance:mail:update

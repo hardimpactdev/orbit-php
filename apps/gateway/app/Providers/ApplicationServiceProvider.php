@@ -11,6 +11,8 @@ use App\Console\Commands\BootstrapGatewayCommand;
 use App\Console\Commands\BootstrapPlanCommand;
 use App\Console\Commands\CaddyBuildCommand;
 use App\Console\Commands\CheckProcessArtifactReleasesCommand;
+use App\Console\Commands\CollectCiRunnerJobsCommand;
+use App\Console\Commands\CollectCiRunnerStatesCommand;
 use App\Console\Commands\FinalizeInterruptedActivitiesCommand;
 use App\Console\Commands\InstallSwampReaderCredentialCommand;
 use App\Console\Commands\MachineRecipeCommand;
@@ -50,6 +52,8 @@ final class ApplicationServiceProvider extends ServiceProvider
             BootstrapPlanCommand::class,
             CaddyBuildCommand::class,
             CheckProcessArtifactReleasesCommand::class,
+            CollectCiRunnerJobsCommand::class,
+            CollectCiRunnerStatesCommand::class,
             FinalizeInterruptedActivitiesCommand::class,
             MachineRecipeCommand::class,
             NodeAddCommand::class,

@@ -62,7 +62,7 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 | `POST /api/v1/websocket-apps/{websocket_app}/rotate` | websocket | Direct public path, PHP-built JSON | Binds app, actor, version and revision; repair/deletion conflicts | Rust rotate admission and worker | M |
 | `DELETE /api/v1/websocket-apps/{websocket_app}` | websocket | Direct public path, PHP-built JSON | Binds app and actor, attachments and rollout policy | Rust destruction admission and worker | L |
 | `GET /api/v1/websocket-operations/{operation}` | websocket | PHP public polling | Actor/access and UUID poll representation | Preserve PHP polling contract in phase 1 | M |
-| `DELETE /api/v1/vault` | vault | Public path, JSON via RouteVaultRetention | Only keep-items branch, gateway ID, secret revision, integration and Operation version | Rust retention admission and settlement. Full teardown needs separate parity | L |
+| `DELETE /api/v1/vault` | vault | PHP admission → Rust (keep-items in one transaction; deleting branch on the Rust worker, CLI capability gate) | Vault settings, ledger, installation ID, Gateway selection | Rust teardown admission and worker plan (`vault.teardown.r1`) | L |
 | `PUT /api/v1/vault` | vault | PHP admission → Rust worker (CLI capability gate) | Vault settings, revisions and private material, Gateway selection | Rust setup/worker plans | L |
 | `POST /api/v1/vault/sync` | vault | PHP admission → Rust worker (CLI capability gate) | Vault revision and secret copies, Gateway selection | Rust sync/worker plans | L |
 | `DELETE /api/v1/instances/{instance}/analytics` | analytics | Direct /api/v1/analytics-disable-r2 | Instance, eligibility, caller, admission capture | Rust teardown admission and plan | L |
@@ -97,15 +97,9 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 | `GET /api/v1/conn/me` | conn | Forward configured | Peer identity and extension policy | Managed router has no matching public handler | M |
 | `GET /api/v1/conn/operations/{operation}` | conn | Forward configured | Conn operation ownership/visibility and polling envelope | Managed router has no matching public handler | M |
 | `POST /api/v1/conn/operations/{operation}/cancel` | conn | Forward configured | Conn ownership and cancellability, lock and cancellation | Managed router has no matching public handler | L |
-| `POST /api/v1/conn/launches` | conn | PHP admission + private provider/job | Profile, project, caller-scoped key, prompt and durable launch intent | Rust dispatch/inspect worker and private settlement. Public creation missing | L |
-| `GET /api/v1/conn/launches/{operation_id}` | conn | PHP read and settlement | Caller launch visibility and projection of private provider state | Rust launch inspection/settlement worker, no public GET | M |
-| `POST /api/v1/conn/launches/{operation_id}/cancel` | conn | PHP control and settlement | Caller, launch attempt and fence, private terminal observation; attempt cleanup | Rust private attempt provider, no public cancel | L |
-| `POST /api/v1/conn/launches/{operation_id}/retry` | conn | PHP control and settlement | Caller, durable request and attempt generation; retire prior attempts | Rust provider/recovery, no public retry | L |
 | `POST /api/v1/conn/environments/{environment}/pairings` | conn | Direct private /conn/pairing-create | Environment membership, Admin session and signed operation binding | Rust private pairing provider and receipt checks | L |
 | `POST /api/v1/conn/environments/{environment}/pairings/revoke` | conn | Direct private /conn/pairing-revoke | Environment and pairing selection, credential/authority, PHP projection | Rust private revocation provider | L |
-| `POST /api/v1/conn/environments/{environment}/sessions/cleanup` | conn | Direct private /conn/gateway-sessions-revoke | Identify obsolete sessions, caller grant and Admin credential | Rust bulk provider and terminal result | L |
 | `GET /api/v1/conn/environments/{environment}/session` | conn | PHP session and hold admission | Environment access and credential identity; session response rules | Private session-hold link/redeem are providers. Public session read needs parity | L |
-| `POST /api/v1/conn/nodes/{node}/t3-restart` | conn | PHP fan-out | Resolve target Node environments; per-environment access and binding | Rust can execute the individual admitted restart | L |
 | `POST /api/v1/doctor` | doctor | Fixture private /api/v1/private/doctor/role → from_gateway | Doctor parameter/role and Node selection, permission, validated plan and Activity | Private doctor role handler. No live PHP substitution found at this ref | L |
 | `GET /api/v1/ci/runners` | ci | Fixture private /api/v1/private/ci/runners → from_gateway | Role/target/CI allowlists, inspection plan, Activity | Private runners handler. No live PHP substitution found | M |
 | `GET /api/v1/extensions` | extension | Fixture public path → from_gateway | Extension registry, Gateway access and Activity | Rust reads provided SQLite registry. Public parity remains | M |
@@ -139,7 +133,6 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 
 | Public endpoint | Family | Current mechanism | PHP work for Rust to take over | Existing Rust and remaining work | Size |
 | --- | --- | --- | --- | --- | --- |
-| `POST /api/v1/conn/instances/{instance}/t3-restart` | conn | PHP admission → worker/provider | Extension and environment/caller visibility, server identity, credentials or sealed envelopes | Rust scoped provider or receipt plan | L |
 | `POST /api/v1/conn/environments/{environment}/renew` | conn | PHP admission → worker/provider | Extension and environment/caller visibility, server identity, credentials or sealed envelopes | Rust scoped provider or receipt plan | L |
 
 ### Tool worker-backed endpoints
@@ -157,8 +150,6 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 
 | Public endpoint | Family | Current mechanism | PHP work for Rust to take over | Existing Rust and remaining work | Size |
 | --- | --- | --- | --- | --- | --- |
-| `POST /api/v1/proof/run` | proof | PHP admission → worker/provider | Task/copy access, proof target and workflow policy | Rust evaluator/worker slice | L |
-| `POST /api/v1/proof/verify` | proof | Forward configured; PHP evaluator | Bound repository/target, chart and evidence policy | Rust evaluator CLI. No public registration | L |
 
 ### Tasks worker-backed endpoints
 
@@ -253,8 +244,6 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 | `POST /api/v1/tasks` | tasks | PHP or family middleware without matching Rust registration | TaskGroupsController::store, bound-resource access, request validation and Activity policy | Public route needed if included in the family cutover | L |
 | `GET /api/v1/tasks/{task}` | tasks | PHP or family middleware without matching Rust registration | TaskGroupsController::show, bound-resource access, request validation and Activity policy | Public route needed if included in the family cutover | M |
 | `PATCH /api/v1/tasks/{task}` | tasks | PHP or family middleware without matching Rust registration | TaskGroupsController::update, bound-resource access, request validation and Activity policy | Public route needed if included in the family cutover | L |
-| `POST /api/v1/proof/pool/drain` | proof | PHP or family middleware without matching Rust registration | ProofPoolController::drain, bound-resource access, request validation and Activity policy | Public route needed if included in the family cutover | L |
-| `POST /api/v1/proof/pool/resume` | proof | PHP or family middleware without matching Rust registration | ProofPoolController::resume, bound-resource access, request validation and Activity policy | Public route needed if included in the family cutover | L |
 | `GET /api/v1/processes` | process | PHP or family middleware without matching Rust registration | ProcessesController::index, bound-resource access, request validation and Activity policy | Public route needed if included in the family cutover | M |
 | `GET /api/v1/processes/{process}/logs` | process | PHP or family middleware without matching Rust registration | ProcessesController::logs, bound-resource access, request validation and Activity policy | Public route needed if included in the family cutover | M |
 | `GET /api/v1/metrics/status` | metrics | PHP or family middleware without matching Rust registration | MetricsController::status, bound-resource access, request validation and Activity policy | Public route needed if included in the family cutover | M |
@@ -291,7 +280,6 @@ Rust's `gateway_config::enabled_families` parses the switch. The managed router 
 | `GET /api/v1/database-connections/{database_connection}/describe/{table}` | database | PHP · public route | Identifier validation and schema projection | No matching Rust public registration. Include only if planned for family cutover | M |
 | `GET /api/v1/database-servers` | database_server | PHP · public route | Gateway/Node list scope | No matching Rust public registration. Include only if planned for family cutover | M |
 | `GET /api/v1/database-servers/{database_server}` | database_server | PHP · public route | Bound server and credential-safe detail | No matching Rust public registration. Include only if planned for family cutover | M |
-| `GET /api/v1/conn/launches` | conn | PHP · public route | Caller visibility, extension policy and environment/profile scope | Private Rust providers leave these public reads in PHP | M |
 | `GET /api/v1/conn/environments` | conn | PHP · public route | Caller visibility, extension policy and environment/profile scope | Private Rust providers leave these public reads in PHP | M |
 | `GET /api/v1/conn/environments/{environment}/pairings` | conn | PHP · public route | Caller visibility, extension policy and environment/profile scope | Private Rust providers leave these public reads in PHP | M |
 | `GET /api/v1/conn/environments/{environment}/pairings/{pairing}` | conn | PHP · public route | Caller visibility, extension policy and environment/profile scope | Private Rust providers leave these public reads in PHP | M |
@@ -364,7 +352,7 @@ These entry points support mounted routes, existing in-flight Operations or CLI/
 | Instance worker planning RPCs | `/engine/instance-{create,clone,restore}-plan`, `/engine/instance-transfer-preparation`, `/engine/instance-php-index/qualify` and local-plan discovery receive PHP captures. Rust public handlers can call Rust planning functions directly. PHP index, seed copy, fleet, start and connection-environment include background/child or CLI entry points. Keep `instance.start` and `instance.fleet` excluded. |
 | Node, Process and Schedule internal admissions | `/engine/role-relocate/manifest`, `/engine/schedule/plan` and the signed member-install callbacks carry qualified state. Node agent rekey and worker-known-hosts also have non-HTTP entry points. Retain the worker contracts and service authentication. |
 | Executor proof | Worker RPC `/engine/executor-proof/{start,finish}` receives Operation ID, request ID and a verified wait/receipt from PHP. Its configured listener uses a synthetic loopback header. That identity can never qualify a public request. Power proof has its own private proof path. |
-| Conn provider | `/api/v1/private/conn/{pairing-create,pairing-revoke,session-hold/link,session-hold/redeem,gateway-sessions-revoke,terminal-attempt,retire-attempts,launch-settlement}`. PHP passes persisted attempt/Operation identity and credential snapshots. Pairing, cleanup and held-session jobs enter through `RustConnOperations`, launch settlement through `ConnLaunchRustSettlement`. Terminal observation and retirement are internal provider operations. |
+| Conn provider | `/api/v1/private/conn/{pairing-create,pairing-revoke,session-hold/link,session-hold/redeem,terminal-attempt,retire-attempts}`. PHP passes persisted attempt/Operation identity and credential snapshots. Pairing and held-session jobs enter through `RustConnOperations`. Gateway session cleanup uses the local `/engine/credential-admission` worker endpoint and the signed `conn.access.revoke` action. Terminal observation and retirement are internal provider operations. |
 | Task cancellation and Cluster router unset | `RustTaskCancel` uses AF_UNIX JSON and SCM_RIGHTS to share the held execution lock, then claims effects. `RustRouterUnsetWriter` uses a guarded Unix writer for a qualified DB transaction. Both carry state that public Rust admission must obtain itself. |
 | Project, Vault and proof providers | `ProjectRustSettlement` binds detect/observe, routine and PR-merge provider state with plan checks, and PHP still projects results. Vault uses local worker/CLI eligibility and private secret snapshots. Proof verify/command use configured evaluators, including paths invoked by another admission. Caddy, background Project observation, task maintenance finish, and several ledger-only member operations have no standalone public admission in this snapshot. |
 
@@ -376,9 +364,8 @@ These entry points support mounted routes, existing in-flight Operations or CLI/
 | `ORBIT_RUST_DATABASE_CREATE_SERVER`, `ORBIT_RUST_DATABASE_SERVER_CREATE_NODE`, `ORBIT_RUST_METRICS_PACKAGE_VERSIONS` | Move named PostgreSQL server, Valkey freshness and Metrics package qualification beside the Rust admissions. Current database declines return to PHP only before admission. Decide the supported input envelope before enabling the whole route. |
 | `ORBIT_RUST_ENGINE_SOCKET`, `ORBIT_RUST_RECEIPT_PLANS`, `ORBIT_RUST_HOST_CONTROL`, `ORBIT_RUST_TASKS_SYNC`, `ORBIT_RUST_HELD_FLEET_REBOOT`, `ORBIT_RUST_METRICS_EXPORTER_PREFERENCE` | Worker address and plan/host-control eligibility. Keep capability checks and pinned ownership. Record which settings still belong to executor plan rollout after HTTP pass-through. |
 | `ORBIT_RUST_CONN_OPERATIONS_SOCKET`, `ORBIT_RUST_ANALYTICS_DISABLE_SOCKET`, `ORBIT_RUST_CLUSTER_ROUTER_UNSET_SOCKET`, `ORBIT_RUST_TASK_CANCEL_SOCKET` / `_STORE`, `ORBIT_RUST_VAULT_CLI` | Existing alternate transports and shared-store checks. Public ingress must stop depending on PHP to produce their plan data. Keep internal service clients where needed. |
-| `ORBIT_RUST_PROOF_VERIFY_EVALUATOR`, `ORBIT_RUST_PROOF_COMMAND_EVALUATOR` | Evaluator executables are worker dependencies, separate from ordinary HTTP route selection. |
 | `ORBIT_RUST_CONN_SERVER_ROLLOUT_NODES`, `ORBIT_RUST_OBSERVER_ROLLOUT_NODES`, `ORBIT_RUST_FLEET_CLI_NODES`, `ORBIT_RUST_RETAINED_RELEASE_SHA` | Fleet canaries and retained Gateway release qualification. Move their checks with the corresponding Rust admission. |
-| `ORBIT_RUST_TASK_TURN_RECIPIENTS`, `ORBIT_RUST_TASK_PUBLISH_RECIPIENTS`, `ORBIT_RUST_TASKS_PR_READY_REPOSITORIES`, `ORBIT_RUST_TOOL_KEY_HOSTS` | Explicit recipient, repository and key-source allowlists. Preserve fail-closed lookup and private material handling. Node SSH/known-hosts selectors include `ORBIT_RUST_NODE_SSH_CONTROL_NODE`, `ORBIT_RUST_NODE_SSH_ACCESS_NODE`, `ORBIT_RUST_NODE_ADD_NAME`, and `ORBIT_RUST_WORKER_KNOWN_HOSTS_{PIN_NODE,CALLER_NODE,SCOPE_FILE}`. |
+| `ORBIT_RUST_TASK_TURN_RECIPIENTS`, `ORBIT_RUST_TASKS_PR_READY_REPOSITORIES`, `ORBIT_RUST_TOOL_KEY_HOSTS` | Explicit recipient, repository and key-source allowlists. Preserve fail-closed lookup and private material handling. Node SSH/known-hosts selectors include `ORBIT_RUST_NODE_SSH_CONTROL_NODE`, `ORBIT_RUST_NODE_SSH_ACCESS_NODE`, `ORBIT_RUST_NODE_ADD_NAME`, and `ORBIT_RUST_WORKER_KNOWN_HOSTS_{PIN_NODE,CALLER_NODE,SCOPE_FILE}`. |
 
 ## Shared public front door
 

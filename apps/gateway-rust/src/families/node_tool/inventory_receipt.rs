@@ -1,5 +1,5 @@
-//! Services projection of the stock Zod receipt schema. Regenerate with
-//! z.toJSONSchema(inventory.options[2], {reused: "ref"}) from receipt.ts.
+//! Services and router projections of the stock Zod receipt schema (`anyOf`). Regenerate each with
+//! z.toJSONSchema(inventory.options[2] and [0], {reused: "ref"}) from receipt.ts; their `$defs` are shared.
 use std::sync::LazyLock;
 
 use serde_json::Value;
@@ -101,5 +101,74 @@ mod tests {
             *changed.pointer_mut(path).unwrap() = replacement;
             assert!(!super::valid(&changed), "{path}");
         }
+    }
+
+    /// The router receipt from the services fixture: the common files and units, the router's units and services, and its
+    /// three digests; no services field.
+    fn router() -> Value {
+        let mut report: Value = serde_json::from_str(include_str!(
+            "../../../../../swamp/extensions/behaviors/operations/node-base-inventory/services.fixture.json"
+        ))
+        .unwrap();
+        let fields = report.as_object_mut().unwrap();
+        for key in [
+            "websocket_ready",
+            "backing_containers",
+            "executor_relay_user",
+            "executor_relay_group",
+            "powersync",
+        ] {
+            fields.remove(key);
+        }
+        fields.insert("profile".into(), json!("router"));
+        let sha = json!({"status": "ok", "sha256": "a".repeat(64)});
+        for key in ["wireguard", "firewall", "publication"] {
+            fields.insert(key.into(), sha.clone());
+        }
+        let files = fields["files"].as_object_mut().unwrap();
+        let metadata = files["/etc/orbit/agent"].clone();
+        files.retain(|path, _| {
+            !path.starts_with("/etc/orbit/executor")
+                && !path.starts_with("/var/lib/orbit/executor")
+                && !path.starts_with("/etc/sudoers.d/")
+                && path != "/usr/local/libexec"
+                && path != "/etc/systemd/system/orbit-executor.service"
+                && path != "/etc/systemd/system/orbit-websocket.service"
+        });
+        files.insert("/usr/local/libexec/orbit-executor".into(), metadata);
+        let units = fields["units"].as_object_mut().unwrap();
+        let unit = units["orbit-agent.service"].clone();
+        units.remove("orbit-websocket.service");
+        for name in [
+            "caddy.service",
+            "orbit-node-worker.service",
+            "incus.service",
+            "dnsmasq.service",
+            "systemd-resolved.service",
+            "orbit-cluster-dns.service",
+        ] {
+            units.insert(name.into(), unit.clone());
+        }
+        fields.insert("active_services".into(), json!({"status": "ok", "units": {"php8.4-fpm.service": unit, "orbit-cluster-dns.service": unit}}));
+        report
+    }
+
+    #[test]
+    fn accepts_a_router_receipt_and_refuses_services_fields_or_names_in_it() {
+        let report = router();
+        assert!(super::valid(&report));
+        let mut services_field = report.clone();
+        services_field["websocket_ready"] = json!({"status": "ok", "ready": true});
+        assert!(!super::valid(&services_field));
+        let mut database = report.clone();
+        database["active_services"]["units"]["postgresql@16-main.service"] =
+            report["units"]["orbit-agent.service"].clone();
+        assert!(!super::valid(&database));
+        let mut unread = report.clone();
+        unread["firewall"] = json!({"status": "read_error"});
+        assert!(super::valid(&unread));
+        let mut opaque = report;
+        opaque["wireguard"]["private_key"] = json!("x");
+        assert!(!super::valid(&opaque));
     }
 }

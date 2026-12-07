@@ -41,14 +41,11 @@ final class OperationBudgetTable
         'instance.seed_copy' => 'run_budget_seconds',
         // The 240 s restart phase (a 100 s try-restart and about 84 s of label reads), a 30 s queue wait, input, result and cleanup,
         // rounded up to five minutes. No live sample yet.
-        'conn.environment_restart' => 300,
         // The 13620 s rollout phase (at most four Nodes of up to 3380 s each, each download, checks, canary probe, swap and rollback with
         // their task timeouts, swamp/ansible/conn-server-rollout.yml), a 30 s queue wait, input, result and cleanup, rounded up to
         // five minutes. No live sample yet.
         'fleet.conn_server_rollout' => 14200,
         // One placed 85 s T3 phase, plus the input, receipt and cleanup step bounds and their queue allowances.
-        'conn.launch_inspect' => 300,
-        'conn.launch_dispatch' => 300,
         // No run yet. Basis: the import step's own bound, DatabaseImport::TimeoutSeconds (3,600 s: a 2 GB dump at 1 MB/s), plus
         // 300 s for the vault copy, the run start and the result. Replace with the 14-day p95 after the first successes.
         'database.import' => 3900,
@@ -90,16 +87,6 @@ final class OperationBudgetTable
         // rounded up to five minutes. An expiry pauses releases. Replace with the 14-day p95 after the first success.
         // The pre-load busy guard adds up to 600 s to the existing 3,000 s release allowance.
         'gateway.release' => 3600,
-        // The proof the CLI follows closes when its last run ends: the two-hour admission wait, the longest run of a shard
-        // (ProofBatchPlan::MaxShardSeconds) and five minutes.
-        'proof.run' => 14700,
-        // The fixed work of the shard and of each of its batches and the measured case times, x 1.5, captured at admission
-        // (ProofBatchPlan::budget). Basis of the fixed parts: shards of proof 14337 took 996 to 1,909 s for 3 to 8 batches.
-        'proof.command' => 'run_budget_seconds',
-        // Each batch has its own deadline from its start, its reset included (`budget_seconds` in swamp/proof/batches.yaml), which bounds its
-        // runner step. The run must hold every batch of the command with the most: instance:destroy's fresh-fleet (4,200 s) and
-        // real-copy-shapes (3,000 s), plus the plan and the report; rounded up to five minutes. Its two batches took 51 minutes in one run.
-        'proof.verify' => 7500,
         // Five 900 s phases, roles up to 1,800 s, and 400 s for setup and results, plus the captured Tools phase.
         'node.converge' => 'run_budget_seconds',
         // The migrate path declares 4,830 s, including the 150 s pre-cutover Node preparation phase.
@@ -151,7 +138,7 @@ final class OperationBudgetTable
      *
      * @var array<string,int>
      */
-    public const array UncapturedSeconds = ['proof.command' => 3600, 'instance.seed_copy' => 7800, 'instance.rollback' => 900, 'node.converge' => 13500, 'tool.converge' => 7000];
+    public const array UncapturedSeconds = ['instance.seed_copy' => 7800, 'instance.rollback' => 900, 'node.converge' => 13500, 'tool.converge' => 7000];
 
     /** The longest fixed budget. Serve cuts a run at this length, so it must not be shorter than a fixed budget below. */
     public static function longestFixedSeconds(): int

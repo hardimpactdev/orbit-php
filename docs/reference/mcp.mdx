@@ -33,6 +33,7 @@ Callers are identified by their WireGuard IP address with no token or OAuth logi
 
 - Unknown or inactive peers receive HTTP `403 peer.identity_unknown` before listing tools.
 - `gateway-desired-fleet-state` is open to any active WireGuard peer without an access grant.
+- `schedule-run` accepts the active WireGuard peer of an eligible retained timer's host. [Node timers](/reference/schedules#node-timers)
 - All other tools enforce standard [Node access grants](/cli/node/access-add) (`403 node_access.required`).
 - Clients must trust the Orbit root CA (via `orbit gateway:trust` or `NODE_EXTRA_CA_CERTS` for Node.js clients).
 
@@ -60,7 +61,7 @@ Successful calls return the API JSON as text. API errors return a normal MCP res
 
 `OrbitServer` instructions and the generated `task-create` / `task-update` tool descriptions surface Orbit's [todo brief contract](/reference/tasks#todo-brief-contract) upfront: prefer small standalone PRs over subtasks (never 1 subtask), structure group briefs with `**Problem:**`, `**Expected outcome:**`, and `**Guardrails:**` list items (plus `**Slice:**` on subtasks and no unresolved `<Owner:` markers), and include a `command` deliverable unless `**Proof:**` explains manual verification. Backlog task responses return inline `todo_readiness`, and `todo` refusals return `422 tasks.brief_invalid` or `422 tasks.command_deliverable_required` with failing items and `required_template` in `error.details`.
 
-Machine callbacks, streaming endpoints, browser pages, direct Swamp internal endpoints (`operation-direct-*`), Conn launch HTTP endpoints, internal WebSocket registry hooks, and the OpenAPI document itself (`gateway-openapi`) are excluded from the catalogue in `bin/mcp-tools`. Log tools (`instance-logs`, `process-logs`, `schedule-logs`) and `task-swamp-runs` return bounded snapshots rather than streams.
+Machine callbacks, streaming endpoints, browser pages, direct Swamp internal endpoints (`operation-direct-*`), internal WebSocket registry hooks, and the OpenAPI document itself (`gateway-openapi`) are excluded from the catalogue in `bin/mcp-tools`. Log tools (`instance-logs`, `process-logs`, `schedule-logs`) and `task-swamp-runs` return bounded snapshots rather than streams.
 
 ### Operations
 
@@ -103,3 +104,5 @@ CI runs `bin/mcp-tools --check` and verifies every public API route has a matchi
 ## Why it works this way
 
 Generating tools from `docs/openapi.json` keeps over a hundred endpoints in sync with validation and descriptions automatically. Dispatching through Laravel's HTTP kernel reuses WireGuard identity, grants, redaction, and Activity without duplicating security logic, while keeping the server stateless avoids tying up PHP-FPM workers with long-lived SSE notification streams.
+
+Use the bodyless `instance-unregister` tool with the numeric `instance` ID. It returns an Operation and polling instructions. A retry with a new `Idempotency-Key` resumes a failed checkout removal. The original key replays the original Operation. [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout)

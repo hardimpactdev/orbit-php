@@ -66,6 +66,9 @@ struct ParityInput {
     /// The image the read-back requires as `Config.Image`.
     #[serde(default)]
     image: Option<String>,
+    /// With a full ID fence, only that container may be changed or verified.
+    #[serde(default)]
+    expected_id: Option<String>,
     /// Each request's own limit.
     timeout_seconds: u64,
 }
@@ -197,8 +200,9 @@ struct RestartParityInput {
     #[serde(default)]
     socket: Option<String>,
     name: String,
-    /// The image the read-back requires as `Config.Image`.
-    image: String,
+    /// An image check for callers that address the restart by name. Without it, use the full expected ID.
+    #[serde(default)]
+    image: Option<String>,
     /// The run the restart replaces: any other run answers `already` and is not restarted.
     expect: Expected,
     /// Each read's own limit.
@@ -506,6 +510,13 @@ fn ensure_parity(input: &Value) -> Result<u32, Failure> {
     {
         return Err(invalid("image"));
     }
+    if input
+        .expected_id
+        .as_deref()
+        .is_some_and(|id| !immutable_id(id))
+    {
+        return Err(invalid("expected_id"));
+    }
     target(input.socket.as_deref(), &input.name, input.timeout_seconds)?;
     // A new deadline for each request.
     let docker = || system(input.socket.as_deref(), input.timeout_seconds);
@@ -518,6 +529,7 @@ fn ensure_parity(input: &Value) -> Result<u32, Failure> {
                 format!("{} is missing", input.name),
             )
         })?;
+    verify_id(input.expected_id.as_deref(), &container.id)?;
     let mut changes = 0;
     if container.state.status != want {
         let verb = if input.state == Converge::Running {
@@ -542,6 +554,7 @@ fn ensure_parity(input: &Value) -> Result<u32, Failure> {
                 format!("{} is missing", input.name),
             )
         })?;
+    verify_id(input.expected_id.as_deref(), &after.id)?;
     if after.state.status != want {
         return Err(Failure::new(
             "docker.readback_mismatch",
@@ -549,7 +562,7 @@ fn ensure_parity(input: &Value) -> Result<u32, Failure> {
                 "{}: State.Status={}, not {want}",
                 input.name, after.state.status
             ),
-        ));
+        ).with_runtime_state(after.state.status));
     }
     if let Some(image) = input
         .image
@@ -562,7 +575,7 @@ fn ensure_parity(input: &Value) -> Result<u32, Failure> {
                 "{}: Config.Image={}, not {image}",
                 input.name, after.config.image
             ),
-        ));
+        ).with_runtime_state(after.state.status));
     }
     Ok(changes)
 }
@@ -716,8 +729,13 @@ fn restart_parity(
     if !input.parity {
         return Err(invalid("parity must be true"));
     }
-    if !image_valid(&input.image) {
+    let image = input.image.as_deref();
+    if image.is_some_and(|image| !image_valid(image)) {
         return Err(invalid("image"));
+    }
+    let expected_id = image.is_none().then_some(input.expect.id.as_str());
+    if expected_id.is_some_and(|id| !immutable_id(id)) {
+        return Err(invalid("expect.id"));
     }
     if [&input.expect.id, &input.expect.started_at]
         .iter()
@@ -735,6 +753,7 @@ fn restart_parity(
     let pinned = format!("{}@{}", input.expect.id, input.expect.started_at);
     let run = |found: &Container| format!("{}@{}", found.id, found.started_at);
     let current = read("docker.container_missing")?;
+    verify_id(expected_id, &current.id)?;
     let restarted = if let Attempt::Recovered(Some(_)) = attempt {
         "recovered"
     } else if run(&current) != pinned {
@@ -742,8 +761,9 @@ fn restart_parity(
     } else {
         record(&json!({"id": current.id, "started_at": current.started_at}))
             .map_err(|detail| Failure::new("docker.record_failed", detail))?;
-        // By name, as `docker container restart <name>`; no `t`, so the container's own stop timeout applies.
-        let url = format!("/containers/{name}/restart");
+        // No `t`, so the container's own stop timeout applies.
+        let selector = expected_id.unwrap_or(name);
+        let url = format!("/containers/{selector}/restart");
         // As the Docker client of `docker container restart`: any 2xx or 3xx answer succeeds, whatever its body, except a
         // redirect it would follow, which it refuses for a POST.
         match system(input.socket.as_deref(), input.restart_seconds).status("POST", &url) {
@@ -762,7 +782,7 @@ fn restart_parity(
     let new = |found: &Container| run(found) != pinned;
     let mut after = read("docker.readback_failed")?;
     for _ in 1..SETTLE_READS {
-        let ready = after.status == "running" && after.image == input.image;
+        let ready = after.status == "running" && image.is_none_or(|image| after.image == image);
         let settling = matches!(after.status.as_str(), "restarting" | "created");
         if new(&after) && (ready || !settling) {
             break;
@@ -776,6 +796,7 @@ fn restart_parity(
         after.status,
         after.image
     );
+    verify_id(expected_id, &after.id)?;
     if !new(&after) {
         let code = if restarted == "recovered" {
             "docker.restart_unresolved"
@@ -785,13 +806,13 @@ fn restart_parity(
         return Err(Failure::new(
             code,
             format!("the expected run {pinned} is still in place: {detail}"),
-        ));
+        ).with_runtime_state(after.status));
     }
     if after.status != "running" {
-        return Err(Failure::new("docker.readback_mismatch", detail));
+        return Err(Failure::new("docker.readback_mismatch", detail).with_runtime_state(after.status));
     }
-    if after.image != input.image {
-        return Err(Failure::new("docker.image_mismatch", detail));
+    if image.is_some_and(|image| after.image != image) {
+        return Err(Failure::new("docker.image_mismatch", detail).with_runtime_state(after.status));
     }
     Ok(Restart {
         restarted,
@@ -872,6 +893,33 @@ pub fn container_read_presence(input: &Value) -> Result<Option<Container>, Failu
         MembershipRead::Presence,
         runtime,
     )
+}
+
+/// Read and pin an exact container by name and label, or establish that the name is absent.
+///
+/// # Errors
+///
+/// Refuses invalid input, an unexpected Docker response, or a container whose labels differ.
+pub fn container_read_owned(input: &Value) -> Result<Value, Failure> {
+    let mut input = input.clone();
+    let labels: BTreeMap<String, String> = input
+        .as_object_mut()
+        .and_then(|fields| fields.remove("owner_labels"))
+        .and_then(|value| serde_json::from_value(value).ok())
+        .filter(|labels: &BTreeMap<String, String>| !labels.is_empty())
+        .ok_or_else(|| invalid("owner_labels"))?;
+    if input.get("labels").is_some() || input.get("presence").is_some() || input.get("runtime").is_some() {
+        return Err(invalid("owner_labels cannot combine with labels, presence or runtime"));
+    }
+    input["labels"] = serde_json::json!(labels.keys().collect::<Vec<_>>());
+    input["presence"] = Value::Bool(true);
+    let Some(found) = container_read_presence(&input)? else {
+        return Ok(serde_json::json!({"state": "absent", "id": "", "status": "absent"}));
+    };
+    if found.labels.as_ref() != Some(&labels) || !immutable_id(&found.id) {
+        return Err(Failure::new("docker.container_owner_mismatch", "container ownership differs"));
+    }
+    Ok(serde_json::json!({"state": "present", "id": found.id, "status": found.status}))
 }
 
 /// One read of a container's run by its exact name, within its own `timeout` seconds, as the process family's
@@ -1132,7 +1180,7 @@ fn image_valid(image: &str) -> bool {
 }
 
 /// A `State.StartedAt` as a value that orders runs: its seconds, then its fraction in nanoseconds.
-fn started(text: &str) -> Option<(String, u32)> {
+pub(crate) fn started(text: &str) -> Option<(String, u32)> {
     let parts = STARTED.captures(text)?;
     let fraction = parts.get(2).map_or("", |fraction| fraction.as_str());
     let nanos = format!("{fraction:0<9}").parse().ok()?;
@@ -1332,6 +1380,16 @@ pub(crate) fn immutable_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn verify_id(expected: Option<&str>, observed: &str) -> Result<(), Failure> {
+    if expected.is_some_and(|id| id != observed) {
+        return Err(Failure::new(
+            "docker.container_id_mismatch",
+            "the named container does not have the recorded ID",
+        ));
+    }
+    Ok(())
 }
 
 /// A null expected ID asserts absence without deleting anything. A full ID also fences

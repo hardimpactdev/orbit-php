@@ -62,11 +62,19 @@ Enable runs on the Rust Gateway through the agent executors of the member and th
 
 Enable changes a managed file only when it is absent or Orbit's: it begins with `# Managed by Orbit`, or holds a digest Orbit renders for that path, such as the pinned binaries. A PHP pool counts as Orbit's when its runtime's identity marker (`/etc/orbit/php-fpm/<user>/orbit.identity`) holds that runtime's identity. Anything else is refused with `metrics.exporter_footprint_foreign` (409) before anything is recorded.
 
-Orbit records that it installed `prometheus-node-exporter` only when an enable's own install step changed the Node. A disable, `metrics:disable` included, removes the package only while that record is set, so an operator's own exporter stays installed.
+Disable reconciles the live Prometheus configuration first. It validates changed bytes with `promtool`, overwrites the mounted file against its live digest, sends SIGHUP, and verifies that the member's targets on ports `9100`, `9102`, `9103`, and `9114` are absent from the active list. Prometheus continues scraping the other Nodes without a restart. A retry sends SIGHUP again if the file already holds the desired bytes and the active targets still include the member.
 
-The allow rules restrict no other Node: the `orbit:wireguard-members` rule already admits every WireGuard member to every port. Narrowing that is a firewall follow-up.
+The member cleanup stops units with an Orbit-owned effective fragment, removes digest-guarded files and exact tagged Metrics firewall rules, and restores the normal PHP pools and Caddy publication. Orbit records ownership after an enable's install step completes. Admission adds that step only when the package is absent. Disable removes the package only with that record and a stock service configuration. Confirmation of package absence clears the record. The result lists preserved resources such as preinstalled packages, units with operator overrides, and indistinguishable legacy firewall rules in `residue`.
 
-A member or Metrics Node whose executor lacks the actions is refused with `metrics.executor_unavailable` (409); `details.converge` lists the Nodes to converge with `node:converge <node> --base`. Without a Metrics Node, enable records only the preference. Disable reloads Prometheus first so scraping stops before removing exporters.
+On Incus Nodes, Orbit checks that root owns the shared service drop-in and that it matches the stock digest. Orbit leaves the drop-in in place.
+
+Enable tags its allows on the member's WireGuard interface and address. Disable removes a tagged rule only when its action, source, destination, interface, port, protocol and direction still match. Older untagged rules stay in place and appear in `residue`.
+
+When FPM or Caddy stops exposing metrics, enable removes its old tagged allow and deny together.
+
+The `orbit:wireguard-members` rule already admits every WireGuard member to every port. Narrowing that is a firewall follow-up.
+
+A member or Metrics Node whose executor lacks the actions is refused with `metrics.executor_unavailable` (409); `details.converge` lists the Nodes to converge with `node:converge <node> --base`. Without a Metrics Node and with no role transition running, enable and disable record only the preference. Same-key retries return the existing Operation. Use a new key after a failed Operation to reconcile from live state.
 
 Each selected Node installs `/etc/systemd/system/prometheus-node-exporter.service.d/orbit.conf` binding to its WireGuard address with `Restart=always`, `RestartSec=2`, `--collector.systemd --collector.systemd.unit-include=orbit-node-worker[.]service`, and textfile directory `/var/lib/prometheus/node-exporter` (used by [`ci-runner`](/reference/node-provisioning#runner-state-for-the-runner-view)).
 
@@ -84,10 +92,12 @@ Prometheus scrapes `/api/v1/metrics/task-insights` on the active Gateway every 6
 
 Process lists resolve `runtime_status` in priority order:
 
-1. Recent `process.status` broadcast from a Gateway start, stop, or restart (valid for 30 seconds on host/checkout Processes).
+1. A runtime state recently recorded by a Gateway action (valid for 30 seconds on host/checkout Processes).
 2. Fresh [Node agent view](/reference/node-agent#gateway-view).
 3. Prometheus fallback (cached 10 seconds), falling back to SSH if Prometheus is unreachable.
 4. For [container Processes](/reference/development-containers#processes), one batched `incus exec` SSH call per Node (4-second budget) returns `runtime_status`, `observed_at`, and `runtime_error_code`.
+
+A failed Process Operation reports the runtime state its own run observed, or `unknown` when the run observed none, and refreshes the cache when the state is known. Only a result from before this change falls back to the cached state. [Process events](/reference/events#process)
 
 On a container Gateway, Horizon and scheduler Process status reads the serving release's unit and verifies its revision. Sampled status is not a health check; [Doctor](/cli/doctor/doctor#what-each-family-checks) detects `process.crash_loop` directly on the Node.
 

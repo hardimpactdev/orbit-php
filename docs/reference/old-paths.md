@@ -27,6 +27,12 @@ Each row names a retained path, its replacement, and the evidence required befor
 
 Responses keep `vm_power` and `task_vm_id` as `null` and `task_vm_guest` as `false`; consumers must not infer workspace state from them.
 
+## T3 machine-name restarts
+
+The Instance and Node T3 restart commands handled a one-time machine-name update. Their HTTP routes now return 404, and their MCP tool names return the standard unknown-tool error. Read completed `conn.environment_restart` Operations through [Operation show](/cli/operation/show).
+
+The previous [Instance command](https://github.com/hardimpactdev/orbit/blob/cli-v0.11247.0/docs/cli/conn/environment-restart.mdx) and [Node command](https://github.com/hardimpactdev/orbit/blob/cli-v0.11247.0/docs/cli/conn/node-environments-restart.mdx) are documented in the previous CLI release.
+
 ## The task VM proof run
 
 Container copy proofs do not yet pass `head` and `merge_base` to run merge-base replay. Until replay is ported to copies, keep:
@@ -46,6 +52,10 @@ Task VMs and the Pi task loop are removed; tasks run exclusively in [container t
 ### Task VM settings
 
 Task VM settings, `task_vms` Node keys, `image_refresh_hold`, slot capacity, VM readers, and VM workflows are removed (`tasks.provision` remains only as an idempotency request kind for `instance.create`). Migration `2027_03_03_000000_drop_task_vm_tables.php` drops `task_vms`, `task_vm_image_builds`, and `task_vm_image_recipe` (rolling it back recreates empty tables, not data).
+
+## The Swamp task check
+
+The Swamp workflows `operation-task-check`, `task-instance-check` and `task-check-ci` are removed. So are their behaviors and the `base-merge`, `check`, `commit` and `commit-ref` phases of the workspace playbook. `tasks.check` runs only on the Node's executor ([Checks and deliverables](/reference/tasks#checks-and-deliverables)). A Node without the actions answers 409 `tasks.executor_unavailable`. Stored check rows keep their `ci` evidence.
 
 ## Off in the live fleet
 

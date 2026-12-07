@@ -50,6 +50,8 @@ Orbit validates candidate and destination rules before reserving any record:
 | `instance.production_placement_conflict` | 409 | The Project already has a production Instance on that Node. |
 | `instance.removal_conflict` | 409 | Target Instance is currently being removed. |
 | `instance.clone_database_slug_taken` | 409 | Derived SQLite connection slug is already owned by another Instance. |
+| `instance.clone_account_conflict` | Operation | The production account exists without this target's ownership marker (run failure, nothing changed). |
+| `instance.executor_unavailable` | 409 | A Node of the clone cannot run its signed plan, or the candidate does not answer the source profile read. No Operation, Activity or resource is recorded. |
 | `route.tld_required` | 409 | Destination Node has no TLD for a web-serving Project. |
 | `route.domain_conflict` | 409 | Another Route already owns the preview domain. |
 | `operation.kind_unavailable` | 409 / 503 | Unsupported placement (active Cluster on a web Project, non-default container, nested-fleet Project, or candidate with attached databases). |
@@ -72,17 +74,25 @@ When `sqlite_source_path` is provided on a host-checkout candidate, Orbit takes 
 
 ### Processes and Schedules
 
-Orbit copies the Project's production Process and Schedule definitions at admission and installs them enabled but stopped. The first deployment starts them.
+Orbit copies the Project's production Process and Schedule definitions at admission and installs them disabled and stopped. The first deployment enables and starts them as configured. The Schedule service is static and starts through its timer.
+
+On the Rust plan, Orbit checks every member before it writes any member file. It can write an absent unit or replace an inactive, disabled unit with the matching Process or Schedule ID marker. The Process env directory at `/etc/orbit/processes/<id>/` must be absent or a root-owned directory with mode `0700`. A symlink or an ownership conflict fails the Operation with `instance.clone_member_conflict` and leaves all members untouched. Orbit writes new Process env files with keyed digest names, owned by root with mode `0600`. Orbit also recognizes older files whose names use a plain SHA-256 digest.
+
+After installation, Orbit checks each unit’s boot and active state. A mismatch fails the Operation with `instance.clone_member_state_mismatch`. A failed preview leaves its installed units disabled and stopped and settles the member records with the clone's error. On retry, Orbit can rewrite its own stopped unit from a changed Process definition, retaining the Process ID.
 
 ### Preview Route
 
 Web-serving Projects receive a private preview Route using `<preview_name>.<node-tld>`. Orbit generates the Node key and CSR, signs it with the Gateway CA, publishes Caddy, and verifies the TLS chain before activating the Route. Until a release serves the clone, its site answers every request with the fixed unavailable response, HTTP `503` with the body `Orbit Route unavailable` and `Cache-Control: no-store`, and serves no checkout file. The clone's check therefore verifies TLS only. The first deploy switches the Route to its `live` container, whose readiness requires HTTP `200`.
 
+### Account ownership
+
+The clone reads the production account and its root-owned marker `/var/lib/orbit/app-instance-sources/<instance>/release-layout` before it writes anything. An absent account gets the marker first and is then created. A present account is adopted only when the marker is this target's, which an earlier attempt of the same clone wrote; any other account of that name fails the clone with `instance.clone_account_conflict` and nothing is changed. Each attempt writes `<home>/.env` again from the stored values.
+
 ## Result and retries
 
 On success, Orbit activates the preview Route and Instance and returns key-only `warnings` in the Operation result (flagging copied keys that reference the candidate Node, development TLD, host paths outside the production home, or development drivers like `QUEUE_CONNECTION=sync`). Values never appear in warnings.
 
-If a clone fails, Orbit keeps the reserved target and records the error on the Instance and its pending Route; cancellation records the error on the Instance while leaving the pending Route unchanged. Repeat the identical request to retry (`instance.clone_retry_conflict` if any input changed); repeating after completion returns the original admission.
+If a clone fails, Orbit keeps the reserved target and records the error on the Instance and its pending Route. A preview site written before the failure is recorded as published, so destroying that Route with `route:destroy` withdraws it. A retry publishes and probes the site again. Cancellation records the error on the Instance and leaves the pending Route as it was. Repeat the identical request to retry (`instance.clone_retry_conflict` if any input changed); repeating after completion returns the original admission. A clone of another branch than the candidate's is pinned to the commit its fetch found, and its result has `candidate_commit: null`.
 
 ## Next steps
 

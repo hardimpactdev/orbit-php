@@ -80,7 +80,8 @@ final readonly class ProcessUpgradeProjection implements DirectOperationProjecti
             $this->apply($current, [
                 ...(new EngineRun($current->id, [], ValidatedData::integer($engine['started_ms'] ?? null),
                     ValidatedData::integer($engine['finished_ms'] ?? null)))->times(),
-                'status' => $status->value, 'error_code' => $code, 'result' => ['before' => $before, 'pruned' => $pruned],
+                'status' => $status->value, 'error_code' => $code,
+                'result' => ['before' => $before, 'pruned' => $pruned, ...Arr::only($outcome, ['state'])],
                 ...($failed === null || $verified ? [] : ['failure' => ['failed_step' => self::failureLabel($failed), 'stderr_recorded' => false]]),
             ]);
         });
@@ -130,6 +131,9 @@ final readonly class ProcessUpgradeProjection implements DirectOperationProjecti
                 : ['error_code' => $code],
             default => [],
         };
+        if ($status === OperationStatus::Failed || $status === OperationStatus::Interrupted) {
+            $result += Arr::only($reported, ['state']);
+        }
         $untouched = in_array($code, self::Untouched, true) || ($code !== self::RollbackFailed && ! self::switched($data));
 
         return DB::transaction(function () use ($operation, $data, $status, $result, $untouched): Operation {

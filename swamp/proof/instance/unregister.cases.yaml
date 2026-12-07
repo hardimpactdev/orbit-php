@@ -3,21 +3,947 @@ chart: instance/unregister
 target: app-dev
 sources: [gateway]
 baseline: [operations]
-uncovered:
-  refused: "Need a container Instance fixture and a host Instance that owns a server database. Refuse each with instance.unregister_container and instance.unregister_owned_database, request none, unchanged Operations, Schedules and Route."
-  main: "Need a registered host checkout Instance fixture with a Process and a Schedule. Unregister it with --yes; the Instance, Process, Schedule, auto-deploy and environment records are gone, the unit and hibernation files are absent, and the checkout folder with its files, Git data and .env is unchanged."
-  route: "Same fixture with a published Route: the site, PHP pool, certificate and private DNS records are gone and other sites on the Node stay."
-  unregistered: "Repeat the command after success; it is refused with http.404 and starts no Operation."
-  failed: "Inject a Process removal failure: the Instance stays removing with a failed removal; a rerun converges and skips the held withdrawal."
+rust_families: [instance]
+parallel: 1
+
+batches:
+  unregister-capabilities:
+    summary: A timer participant without the host executor family, isolated from the successful timer case.
+    budget_seconds: 1800
+
+  private-local: {summary: Local private site., budget_seconds: 3600}
+  private-in-tld: {summary: Local site using the Node TLD., budget_seconds: 3600}
+  pooled-sibling: {summary: Two checkouts served by one PHP-FPM version., budget_seconds: 3600}
+  pending-route: {summary: Product publication fault., budget_seconds: 3600}
+  failed-secondary: {summary: Labelled failure after a product secondary site publishes., budget_seconds: 3600}
+  other-node: {summary: Retained placement participant., budget_seconds: 3600}
+  cluster-router: {summary: Private Route served by the Cluster Router., budget_seconds: 3600}
+  lan-shared: {summary: Two Routes share the Router-to-workload path., budget_seconds: 3600}
+  ingress-public: {summary: Public Route served by the Cluster Ingress., budget_seconds: 3600}
+  shared-target: {summary: Labelled historical ambiguous Route target., budget_seconds: 3600}
+  publication-busy: {summary: A real Route update waits on a participant., budget_seconds: 3600}
+  participant-unavailable: {summary: A publication Node loses its host capabilities., budget_seconds: 3600}
+  foreign-revision: {summary: Labelled outside edit after publication., budget_seconds: 3600}
+  retry-with-sibling: {summary: Fail withdrawal, then publish a sibling site., budget_seconds: 3600}
+
+fixtures:
+  private-checkout:
+    params:
+      domain: ''
+      pooled: false
+    steps:
+      - unregister_route_checkout: {name: main, save: checkout, pooled: '${pooled}'}
+      - api:
+          method: POST
+          path: routes
+          key: 'u2-create-${domain}'
+          body: {instance_id: '${checkout}', domain: '${domain}'}
+          save: {data.target_id: route}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - api:
+          method: GET
+          path: routes/${route}
+          expect: {status: 200, json: [{path: data.status, equals: active}]}
+      - unregister_route_site_facts: {'on': app-dev, domain: '${domain}', expect: [{path: configured, equals: true}]}
+  sibling:
+    params:
+      domain: ''
+      pooled: false
+    steps:
+      - unregister_route_checkout: {name: sibling, save: sibling, pooled: '${pooled}'}
+      - api:
+          method: POST
+          path: routes
+          key: 'u2-create-${domain}'
+          body: {instance_id: '${sibling}', domain: '${domain}'}
+          save: {data.target_id: sibling_route}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+  cluster-members:
+    params:
+      router: '${app-prod.id}'
+      key: ''
+    steps:
+      - api:
+          method: POST
+          path: clusters
+          body: {name: unregister-u2-proof, tld: u2proof}
+          save: {data.id: cluster}
+          expect: {status: 201}
+      - api:
+          method: PUT
+          path: clusters/${cluster}/nodes/${app-dev.id}
+          expect: {status: 200}
+      - api:
+          method: PUT
+          path: clusters/${cluster}/nodes/${app-prod.id}
+          expect: {status: 200}
+      - api:
+          method: PUT
+          path: clusters/${cluster}/router/${router}
+          key: '${key}'
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+
 cases:
-  - id: invalid-id
+  - id: bare-legacy-mcp
     batch: fresh-fleet
-    covers: []
-    summary: Reject a nonnumeric Instance locally.
+    covers: ["path:main", "path:unregistered"]
+    summary: MCP admits a planted app-dev checkout with real Git metadata and no recorded starting commit. Rust forgets it and keeps its files.
+    setup:
+      # Legacy case input: the Git checkout exists, but its active row has no starting_commit.
+      - unregister_checkout: {name: bare, save: checkout, commitless: true}
+      - events_listen: {}
     act:
-      - cli:
-          run: [instance:unregister, invalid]
-          forms: [json, human]
-          expect: {exit: 1, code: instance.id_invalid, request: none}
+      - mcp:
+          tool: instance-unregister
+          arguments: {instance: "${checkout}", Idempotency-Key: u1-bare}
+          is_error: false
+          save: {operation.id: op}
+          expect:
+            json: [{path: operation.kind, equals: instance.unregister}]
+            operation: [{path: status, equals: succeeded}, {path: result.removed, equals: true}]
     expect:
-      - unchanged: {since: act, what: [operations]}
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${op}"
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+      - unregister_checkout_kept: {path: "${checkout_path}"}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "instance:unregister"}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: "${checkout}"}]}
+
+  - id: populated-checkout
+    batch: fresh-fleet
+    covers: ["path:main", "path:unregistered"]
+    summary: A running unit and an owned Docker ID go with their records. The SQLite database, Git and environment files stay.
+    setup:
+      - unregister_checkout: {name: populated, save: checkout, records: true}
+      - api:
+          method: POST
+          path: processes
+          key: u1-host-process
+          body: {target_type: instance, target_id: "${checkout}", name: runner, runtime: systemd,
+                 command: [/bin/sleep, infinity], start: true, keep_alive: true, restart_policy: always}
+          save: {data.target_id: process}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - api:
+          method: POST
+          path: processes
+          key: u1-docker-process
+          body: {target_type: instance, target_id: "${checkout}", name: keepworker, runtime: docker,
+                 image: "busybox:1.36", command: [sleep, infinity], start: true, environment: {PROOF_KEY: value}}
+          save: {data.target_id: docker_process}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_docker_id: {process: "orbit-process-${docker_process}-keepworker", save: docker_id}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-populated
+          save: {data.id: op}
+          expect:
+            status: 202
+            json: [{path: data.kind, equals: instance.unregister}, {path: data.target_id, equals: "${checkout}"}]
+            operation: [{path: status, equals: succeeded}, {path: result.removed, equals: true}]
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-populated
+          expect: {status: 202, json: [{path: data.id, equals: "${op}"}]}
+      - unregister_refusal: {instance: "${checkout}", key: u1-populated-fresh, status: 404, code: http.404}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${op}"
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: processes, equals: 0}
+            - {path: sqlite, equals: 0}
+            - {path: environment, equals: 0}
+            - {path: attempts, equals: 1}
+      - unregister_process_absent: {unit: "orbit-process-${process}-runner.service", docker: "${docker_id}"}
+      - container_facts: {on: app-dev, name: "orbit-process-${docker_process}-keepworker", expect: [{path: container, equals: absent}]}
+      - unregister_checkout_kept: {path: "${checkout_path}"}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: process.deleted, where: [{path: data.id, equals: "${process}"}]}
+            - {event: process.deleted, where: [{path: data.id, equals: "${docker_process}"}]}
+
+  - id: timer-and-cron
+    batch: fresh-fleet
+    timeout: 600
+    covers: ["path:main", "path:unregistered"]
+    summary: Withdraw a Node timer from its recorded app-prod host and an Instance cron trigger from Swamp. Neither fires after its next due time.
+    setup:
+      - unregister_checkout: {name: scheduled, save: checkout}
+      # Case input: a retained Node timer, installed and fired through the Schedule API.
+      - unregister_timer: {instance: "${checkout}", on: app-prod, save: timer}
+      - api:
+          method: POST
+          path: schedules
+          key: u1-legacy-cron
+          body: {target_type: instance, target_id: "${checkout}", name: keepcron, calendar: "* * * * *",
+                 command: "echo fired >> ${checkout_path}/cron.fires", timeout_seconds: 15}
+          save: {data.input.id: cron}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_cron_fire: {instance: "${checkout}", schedule: "${cron}", path: "${checkout_path}", phase: before}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-scheduled
+          save: {data.id: op}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${op}"
+          expect: [{path: operation.owner, equals: rust}, {path: schedules, equals: 0}]
+      - unregister_timer_check: {schedule: "${timer}"}
+      - unregister_cron_fire: {instance: "${checkout}", schedule: "${cron}", path: "${checkout_path}", phase: after}
+      - unregister_checkout_kept: {path: "${checkout_path}"}
+      - events:
+          has:
+            - {event: schedule.deleted, where: [{path: data.id, equals: "${timer}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: foreign-timer-marker
+    batch: fresh-fleet
+    covers: ["path:refused"]
+    summary: A foreign marker at the exact timer path refuses before admission and preserves the timer.
+    setup:
+      - unregister_checkout: {name: foreign, save: checkout}
+      # Case input: a retained Node timer with a foreign ownership marker.
+      - unregister_timer: {instance: "${checkout}", on: app-prod, save: timer, foreign: true}
+      - events_listen: {}
+    act:
+      - unregister_refusal: {instance: "${checkout}", key: u1-foreign, status: 409, code: instance.removal_conflict}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          expect: [{path: instance, equals: active}, {path: attempts, equals: 0}, {path: removal, equals: null}]
+      - unregister_timer_check: {schedule: "${timer}", digest: "${timer_digest}"}
+      - events:
+          has: []
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+
+  - id: retry-after-partial-cleanup
+    batch: fresh-fleet
+    timeout: 360
+    covers: ["path:failed", "path:main", "path:unregistered"]
+    summary: A Process unit changes during stop. The first Process stays gone and retry uses the same removal with only the unfinished groups.
+    setup:
+      - unregister_checkout: {name: retry, save: checkout}
+      - api:
+          method: POST
+          path: processes
+          key: u1-retry-first
+          body: {target_type: instance, target_id: "${checkout}", name: first, runtime: systemd,
+                 command: [/bin/sleep, infinity], start: true}
+          save: {data.target_id: first}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - api:
+          method: POST
+          path: processes
+          key: u1-retry-second
+          body: {target_type: instance, target_id: "${checkout}", name: second, runtime: systemd,
+                 command: [/bin/sleep, infinity], start: true}
+          save: {data.target_id: second}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_fault: {phase: inject, unit: "orbit-process-${second}-second.service"}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-retry-first-attempt
+          save: {data.id: failed_op}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: instance.removal_incomplete}]}
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${failed_op}"
+          save: {removal: removal}
+          expect: [{path: instance, equals: removing}, {path: removal_status, equals: failed}, {path: "complete[0]", equals: "process-${first}"}]
+      - unregister_fault: {phase: restore, unit: "orbit-process-${second}-second.service"}
+      - api:
+          method: POST
+          path: "instances/${checkout}/unregister"
+          key: u1-retry-second-attempt
+          save: {data.id: retry_op}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          operation: "${retry_op}"
+          expect:
+            - {path: instance, equals: null}
+            - {path: removal, equals: "${removal}"}
+            - {path: operation.removal, equals: "${removal}"}
+            - {path: operation.owner, equals: rust}
+            - {path: "operation.cleanup_groups[0]", equals: "process-${second}"}
+            - {path: attempts, equals: 2}
+      - unregister_checkout_kept: {path: "${checkout_path}"}
+      - events:
+          has:
+            - event: operation.updated
+              where:
+                - {path: channel, equals: "private-operation.${failed_op}"}
+                - {path: data.data.status, equals: failed}
+
+
+  - id: timer-executor-unavailable
+    batch: unregister-capabilities
+    covers: ["path:refused"]
+    summary: A missing host executor on the recorded timer Node refuses before touching the Schedule or recording a removal.
+    setup:
+      - unregister_checkout: {name: unavailable, save: checkout}
+      # Case input: a retained Node timer on a Node whose host executor will be disabled.
+      - unregister_timer: {instance: "${checkout}", on: app-prod, save: timer}
+      - executor_families: {on: app-prod, without: [host]}
+    act:
+      - unregister_refusal: {instance: "${checkout}", key: u1-unavailable, status: 409, code: instance.executor_unavailable}
+    expect:
+      - unregister_facts:
+          instance: "${checkout}"
+          expect: [{path: instance, equals: active}, {path: schedules, equals: 1}, {path: attempts, equals: 0}]
+
+  - id: production-and-container-refusals
+    batch: fresh-fleet
+    covers: ["path:refused"]
+    summary: The host executor on app-prod does not make production eligible. The ready container default refuses with its own code.
+    setup:
+      - unregister_checkout: {name: production, save: production, production: true}
+      - api: {method: GET, path: instances, save: {"data[name=default].id": container}, expect: {status: 200}}
+    act:
+      - unregister_refusal: {instance: "${production}", key: u1-production, status: 503, code: operation.kind_unavailable}
+      - unregister_refusal: {instance: "${container}", key: u1-container, status: 409, code: instance.unregister_container}
+    expect:
+      - unregister_facts: {instance: "${production}", expect: [{path: attempts, equals: 0}]}
+      - unregister_facts: {instance: "${container}", expect: [{path: attempts, equals: 0}]}
+
+  - id: process-holds-checkout
+    batch: fresh-fleet
+    covers: ["path:refused"]
+    summary: A Process stop in flight holds the checkout before the unregister can record a removal.
+    setup:
+      - unregister_checkout: {name: busy, save: checkout}
+      - api:
+          method: POST
+          path: processes
+          key: u1-busy-process
+          body: {target_type: instance, target_id: "${checkout}", name: held, runtime: systemd,
+                 command: [/bin/sleep, infinity], start: true}
+          save: {data.target_id: process}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_fault: {phase: hold, unit: "orbit-process-${process}-held.service"}
+    act:
+      - api: {method: POST, path: "processes/${process}/stop", key: u1-busy-stop, expect: {status: 202}}
+      - unregister_refusal: {instance: "${checkout}", key: u1-busy, status: 409, code: operation.target_busy}
+    expect:
+      - unregister_facts: {instance: "${checkout}", expect: [{path: processes, equals: 1}, {path: attempts, equals: 0}]}
+
+  - id: owned-server-database-refusal
+    batch: database
+    covers: ["path:refused"]
+    summary: Unregister refuses an app-dev checkout that owns a real managed server database.
+    setup:
+      - unregister_checkout: {name: database, save: checkout}
+      - api:
+          method: POST
+          path: database-connections
+          key: u1-owned-database
+          body: {slug: u1-owned, server: proof-mysql, instance_id: "${checkout}"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - unregister_refusal: {instance: "${checkout}", key: u1-owned, status: 409, code: instance.unregister_owned_database}
+    expect:
+      - api: {method: GET, path: database-connections/u1-owned, expect: {status: 200}}
+      - unregister_checkout_kept: {path: "${checkout_path}"}
+
+  - id: private-local
+    batch: private-local
+    covers: ["path:route", "path:unregistered"]
+    summary: Publish an explicit private Route on the checkout Node.
+    setup:
+      - use: {fixture: private-checkout, domain: u2-private.proof.test}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-private.proof.test', scope: 'app-instance-${checkout}', present: true, dns: true, pool: false}
+      - use: {fixture: sibling, domain: u2-private-sibling.proof.test}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - unregister_routed: {instance: '${checkout}', key: u2-private-local-withdraw, save: op}
+      - api:
+          method: POST
+          path: 'instances/${checkout}/unregister'
+          key: u2-private-local-withdraw
+          expect: {status: 202, json: [{path: data.id, equals: '${op}'}]}
+      - unregister_refusal: {instance: '${checkout}', key: u2-private-local-new, status: 404, code: http.404}
+      - unregister_refusal: {instance: '${sibling}', key: u2-private-local-withdraw, status: 409, code: operation.idempotency_conflict}
+      - api:
+          method: POST
+          path: 'instances/${sibling}/unregister'
+          key: u2-private-local-options
+          body: {force: true}
+          expect: {status: 422, code: validation.failed}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-private.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-private.proof.test', scope: 'app-instance-${checkout}', present: false, dns: true, pool: false}
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-private-sibling.proof.test', expect: [{path: loaded, equals: true}, {path: configured, equals: true}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-private-sibling.proof.test', scope: 'app-instance-${sibling}', present: true, dns: true, pool: false}
+      - unregister_facts:
+          instance: '${checkout}'
+          operation: '${op}'
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: route_withdrawn, equals: true}
+            - {path: publication_holds, equals: 0}
+      - unregister_checkout_kept: {path: '${checkout_path}'}
+      - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+            - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+  - id: private-in-tld
+    batch: private-in-tld
+    covers: ["path:route", "path:unregistered"]
+    summary: Publish a private Route whose name uses the workload Node's TLD.
+    setup:
+      - api:
+          method: GET
+          path: nodes/${app-dev.id}
+          expect: {status: 200}
+          save: {data.tld: tld}
+      - use: {fixture: private-checkout, domain: 'u2-in-tld.${tld}'}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - unregister_routed: {instance: '${checkout}', key: u2-private-in-tld-withdraw, save: op}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-in-tld.${tld}', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-in-tld.${tld}', scope: 'app-instance-${checkout}', present: false, dns: false, pool: false}
+      - unregister_facts:
+          instance: '${checkout}'
+          operation: '${op}'
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: route_withdrawn, equals: true}
+            - {path: publication_holds, equals: 0}
+      - unregister_checkout_kept: {path: '${checkout_path}'}
+      - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+            - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+  - id: pooled-sibling
+    batch: pooled-sibling
+    covers: ["path:route", "path:unregistered"]
+    timeout: 300
+    summary: Publish two checkout Routes on the same PHP-FPM version.
+    setup:
+      - use: {fixture: private-checkout, domain: u2-pooled.proof.test, pooled: true}
+      - use: {fixture: sibling, domain: u2-pooled-sibling.proof.test, pooled: true}
+      - unregister_route_site_facts: {'on': app-dev, domain: u2-pooled-sibling.proof.test, expect: [{path: configured, equals: true}]}
+      - unregister_route_shared_pools: {first: '${checkout}', second: '${sibling}'}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-pooled.proof.test', scope: 'app-instance-${checkout}', present: true, dns: true, pool: true}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - unregister_routed: {instance: '${checkout}', key: u2-pooled-sibling-withdraw, save: op}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-pooled.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-pooled.proof.test', scope: 'app-instance-${checkout}', present: false, dns: true, pool: true}
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-pooled-sibling.proof.test', expect: [{path: loaded, equals: true}, {path: configured, equals: true}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-pooled-sibling.proof.test', scope: 'app-instance-${sibling}', present: true, dns: true, pool: true}
+      - unregister_facts:
+          instance: '${checkout}'
+          operation: '${op}'
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: route_withdrawn, equals: true}
+            - {path: publication_holds, equals: 0}
+      - unregister_checkout_kept: {path: '${checkout_path}'}
+      - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+            - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+  - id: pending-route
+    batch: pending-route
+    covers: []
+    summary: Admit a private Route while the real Caddy validator fails.
+    setup:
+      - unregister_route_checkout: {name: pending, save: checkout}
+      - caddy_validate_fault: {'on': app-dev}
+      - api:
+          method: POST
+          path: routes
+          key: u2-pending-route
+          body: {instance_id: '${checkout}', domain: u2-pending.proof.test}
+          save: {data.target_id: route}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: route.publish_failed}]}
+      - api:
+          method: GET
+          path: routes/${route}
+          expect: {status: 200, json: [{path: data.status, equals: pending}]}
+      # The leaf is installed before Caddy validation. Private DNS publishes in parallel.
+      - unregister_route_artifacts: {'on': app-dev, domain: u2-pending.proof.test, scope: 'app-instance-${checkout}', present: true, dns: observe}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - caddy_validate_fault: {'on': app-dev, clear: true}
+      - unregister_routed: {instance: '${checkout}', key: u2-pending-route-withdraw, save: op}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-pending.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-dev, domain: u2-pending.proof.test, scope: 'app-instance-${checkout}', present: false, dns: true}
+      - unregister_facts:
+          instance: '${checkout}'
+          operation: '${op}'
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: route_withdrawn, equals: true}
+            - {path: publication_holds, equals: 0}
+      - unregister_checkout_kept: {path: '${checkout_path}'}
+      - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+            - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+  - id: failed-secondary
+    batch: failed-secondary
+    covers: ["path:route", "path:unregistered"]
+    summary: Keep the active primary site and model a failed probe after secondary publication.
+    setup:
+      - use: {fixture: private-checkout, domain: u2-secondary-parent.proof.test}
+      - api:
+          method: POST
+          path: routes
+          key: u2-secondary-route
+          body: {instance_id: '${checkout}', domain: u2-secondary.proof.test, web_root: public}
+          save: {data.target_id: secondary}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_route_site_facts: {'on': app-dev, domain: u2-secondary.proof.test, expect: [{path: configured, equals: true}]}
+      - unregister_route_history: {route: '${secondary}', checkout: '${checkout}', case: failed-publication}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - unregister_routed: {instance: '${checkout}', key: u2-failed-secondary-withdraw, save: op}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-secondary-parent.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-secondary-parent.proof.test', scope: 'app-instance-${checkout}', present: false, dns: true, pool: false}
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-secondary.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-secondary.proof.test', scope: 'route-${secondary}', present: false, dns: true, pool: false}
+      - unregister_facts:
+          instance: '${checkout}'
+          operation: '${op}'
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: route_withdrawn, equals: true}
+            - {path: publication_holds, equals: 0}
+      - unregister_checkout_kept: {path: '${checkout_path}'}
+      - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+      - api: {method: GET, path: 'routes/${secondary}', expect: {status: 404}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+            - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+            - {event: route.deleted, where: [{path: data.id, equals: '${secondary}'}]}
+
+  - id: other-node
+    batch: other-node
+    covers: ["path:route", "path:unregistered"]
+    summary: Retain the old serving Node in a labelled record after product private publication.
+    setup:
+      - use: {fixture: private-checkout, domain: u2-placement.proof.test}
+      - unregister_route_history: {route: '${route}', checkout: '${checkout}', case: retained-placement, other_node: '${app-prod.id}'}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - unregister_routed: {instance: '${checkout}', key: u2-other-node-withdraw, save: op}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-placement.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_site_facts: {'on': app-prod, domain: 'u2-placement.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-dev, domain: 'u2-placement.proof.test', scope: 'app-instance-${checkout}', present: false, dns: true, pool: false}
+      - unregister_facts:
+          instance: '${checkout}'
+          operation: '${op}'
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: route_withdrawn, equals: true}
+            - {path: publication_holds, equals: 0}
+      - unregister_checkout_kept: {path: '${checkout_path}'}
+      - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+            - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+  - id: cluster-router
+    batch: cluster-router
+    covers: ["path:route", "path:unregistered"]
+    timeout: 900
+    summary: Publish a real private Cluster Route with a Router distinct from the workload.
+    setup:
+      - use: {fixture: cluster-members, key: u2-cluster-router-assign}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-cluster-router-activate}
+      - use: {fixture: private-checkout, domain: u2-router.u2proof}
+      - unregister_route_site_facts: {'on': app-dev, domain: u2-router.u2proof, expect: [{path: loaded, equals: true}, {path: load_readable, equals: true}]}
+      - unregister_route_site_facts: {'on': app-prod, domain: u2-router.u2proof, expect: [{path: configured, equals: true}]}
+      - unregister_route_artifacts: {'on': app-prod, domain: u2-router.u2proof, scope: 'route-${route}-router', present: true}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - unregister_routed: {instance: '${checkout}', key: u2-cluster-router-withdraw, save: op}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-router.u2proof', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_site_facts: {'on': app-prod, domain: 'u2-router.u2proof', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_artifacts: {'on': app-prod, domain: 'u2-router.u2proof', scope: 'route-${route}-router', present: false, dns: false, pool: false}
+      - unregister_facts:
+          instance: '${checkout}'
+          operation: '${op}'
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: route_withdrawn, equals: true}
+            - {path: publication_holds, equals: 0}
+      - unregister_checkout_kept: {path: '${checkout_path}'}
+      - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+            - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+  - id: lan-shared
+    batch: lan-shared
+    covers: ["path:route", "path:unregistered"]
+    timeout: 900
+    summary: Publish sibling private Routes through the same Cluster Router and workload Node.
+    setup:
+      - unregister_route_record_lan: {'on': app-dev}
+      - unregister_route_record_lan: {'on': app-prod}
+      - use: {fixture: cluster-members, key: u2-lan-shared-assign}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-lan-shared-activate}
+      - use: {fixture: private-checkout, domain: u2-lan.u2proof}
+      - use: {fixture: sibling, domain: u2-lan-sibling.u2proof}
+      - unregister_route_site_facts: {'on': app-prod, domain: u2-lan-sibling.u2proof, expect: [{path: configured, equals: true}]}
+      - api:
+          method: GET
+          path: nodes/${app-prod.id}
+          expect: {status: 200}
+          save: {data.lan_ip: router_lan}
+      - unregister_route_lan_facts: {'on': app-dev, source: '${router_lan}', present: true}
+      - events_listen: {operation_kind: instance.unregister}
+    stages:
+    - act:
+        - unregister_routed: {instance: '${checkout}', key: u2-lan-shared-withdraw, save: op}
+      expect:
+        - unregister_route_site_facts: {'on': app-dev, domain: 'u2-lan.u2proof', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+        - unregister_route_site_facts: {'on': app-prod, domain: 'u2-lan.u2proof', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+        - unregister_route_site_facts: {'on': app-prod, domain: 'u2-lan-sibling.u2proof', expect: [{path: loaded, equals: true}, {path: configured, equals: true}, {path: load_readable, equals: true}]}
+        - unregister_route_lan_facts: {'on': app-dev, source: '${router_lan}', present: true}
+        - unregister_facts:
+            instance: '${checkout}'
+            operation: '${op}'
+            expect:
+              - {path: instance, equals: null}
+              - {path: operation.owner, equals: rust}
+              - {path: removal_status, equals: completed}
+              - {path: route_withdrawn, equals: true}
+              - {path: publication_holds, equals: 0}
+        - unregister_checkout_kept: {path: '${checkout_path}'}
+        - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+        - events:
+            has:
+              - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+              - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+              - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+              - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+              - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+    - act:
+        - unregister_routed: {instance: '${sibling}', key: u2-lan-shared-last-owner, save: last_op}
+      expect:
+        - unregister_route_lan_facts: {'on': app-dev, source: '${router_lan}', present: false}
+        - unregister_route_site_facts: {'on': app-prod, domain: u2-lan-sibling.u2proof, expect: [{path: loaded, equals: false}, {path: configured, equals: false}]}
+        - unregister_facts:
+            instance: '${sibling}'
+            operation: '${last_op}'
+            expect: [{path: instance, equals: null}, {path: operation.owner, equals: rust}, {path: publication_holds, equals: 0}]
+        - api: {method: GET, path: 'routes/${sibling_route}', expect: {status: 404}}
+        - unregister_checkout_kept: {path: '${sibling_path}'}
+        - events:
+            has:
+              - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${last_op}'}, {path: data.data.status, equals: succeeded}]}
+              - {event: route.deleted, where: [{path: data.id, equals: '${sibling_route}'}]}
+
+  - id: ingress-public
+    batch: ingress-public
+    covers: []
+    timeout: 1200
+    summary: Converge the Ingress for an older public app-dev Route attachment.
+    setup:
+      - use: {fixture: cluster-members, router: '${app-dev.id}', key: u2-ingress-public-assign}
+      - api:
+          method: POST
+          path: nodes/${app-prod.id}/roles
+          key: u2-ingress-role
+          body: {role: ingress}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-ingress-public-activate}
+      - use: {fixture: private-checkout, domain: u2-public.proof.test}
+      - unregister_route_history: {route: '${route}', checkout: '${checkout}', case: public-ingress}
+      - api:
+          method: POST
+          path: nodes/${app-prod.id}/converge
+          key: u2-public-ingress-converge
+          body: {}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - unregister_route_site_facts: {'on': app-prod, domain: u2-public.proof.test, expect: [{path: configured, equals: true}]}
+      - unregister_route_ingress_rules: {'on': app-prod, present: true}
+      - events_listen: {operation_kind: instance.unregister}
+    act:
+      - unregister_routed: {instance: '${checkout}', key: u2-ingress-public-withdraw, save: op}
+    expect:
+      - unregister_route_site_facts: {'on': app-prod, domain: 'u2-public.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+      - unregister_route_ingress_rules: {'on': app-prod, present: false}
+      - unregister_facts:
+          instance: '${checkout}'
+          operation: '${op}'
+          expect:
+            - {path: instance, equals: null}
+            - {path: operation.owner, equals: rust}
+            - {path: removal_status, equals: completed}
+            - {path: route_withdrawn, equals: true}
+            - {path: publication_holds, equals: 0}
+      - unregister_checkout_kept: {path: '${checkout_path}'}
+      - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+            - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+            - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+            - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+  - id: shared-target
+    batch: shared-target
+    covers: []
+    timeout: 900
+    summary: Model a labelled older shared Route attachment to an active second target.
+    setup:
+      - use: {fixture: cluster-members, key: u2-shared-target-assign}
+      - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-shared-target-activate}
+      - use: {fixture: private-checkout, domain: u2-shared.u2proof}
+      - unregister_checkout: {name: production, save: sibling, production: true}
+      - unregister_route_history: {route: '${route}', checkout: '${checkout}', case: shared-target, sibling: '${sibling}'}
+      - events_listen: {}
+    act:
+      - unregister_refusal: {instance: '${checkout}', key: u2-shared-target-refusal, status: 409, code: instance.remove_refused}
+      - mcp:
+          tool: instance-unregister
+          arguments: {instance: '${checkout}', Idempotency-Key: u2-shared-target-mcp-refusal}
+          is_error: true
+          expect: {code: instance.remove_refused, request: none}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-shared.u2proof', expect: [{path: loaded, equals: true}, {path: configured, equals: true}, {path: load_readable, equals: true}]}
+      - unregister_facts:
+          instance: '${checkout}'
+          expect: [{path: instance, equals: active}, {path: removal, equals: null}, {path: attempts, equals: 0}]
+      - events:
+          has: []
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+
+  - id: publication-busy
+    batch: publication-busy
+    covers: []
+    summary: Pause the publication executor while a real private Route update is admitted.
+    setup:
+      - use: {fixture: private-checkout, domain: u2-busy.proof.test}
+      - service: {'on': app-dev, name: orbit-executor, state: pause}
+      - api:
+          method: PATCH
+          path: routes/${route}
+          key: u2-hold-route-update
+          body: {domain: u2-busy-replacement.proof.test}
+          save: {data.id: held}
+          expect: {status: 202}
+      - unregister_route_update_open: {operation: '${held}'}
+      - events_listen: {}
+    act:
+      - unregister_refusal: {instance: '${checkout}', key: u2-publication-busy-refusal, status: 409, code: route.publication_held}
+      - mcp:
+          tool: instance-unregister
+          arguments: {instance: '${checkout}', Idempotency-Key: u2-publication-busy-mcp-refusal}
+          is_error: true
+          expect: {code: route.publication_held, request: none}
+      - service: {'on': app-dev, name: orbit-executor, state: resume}
+    expect:
+      - unregister_facts:
+          instance: '${checkout}'
+          expect: [{path: instance, equals: active}, {path: removal, equals: null}, {path: attempts, equals: 0}]
+      - events:
+          has: []
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+
+  - id: participant-unavailable
+    batch: participant-unavailable
+    covers: []
+    summary: Remove the DNS participant's host family after the real Route publishes.
+    setup:
+      - use: {fixture: private-checkout, domain: u2-no-host.proof.test}
+      - executor_families: {'on': gateway, without: [host]}
+      - events_listen: {}
+    act:
+      - unregister_refusal: {instance: '${checkout}', key: u2-participant-unavailable-refusal, status: 409, code: instance.executor_unavailable}
+      - mcp:
+          tool: instance-unregister
+          arguments: {instance: '${checkout}', Idempotency-Key: u2-participant-unavailable-mcp-refusal}
+          is_error: true
+          expect: {code: instance.executor_unavailable, request: none}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-no-host.proof.test', expect: [{path: loaded, equals: true}, {path: configured, equals: true}, {path: load_readable, equals: true}]}
+      - unregister_facts:
+          instance: '${checkout}'
+          expect: [{path: instance, equals: active}, {path: removal, equals: null}, {path: attempts, equals: 0}]
+      - events:
+          has: []
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+
+  - id: foreign-revision
+    batch: foreign-revision
+    covers: []
+    summary: Change the Caddyfile outside the product after private Route publication.
+    setup:
+      - use: {fixture: private-checkout, domain: u2-foreign.proof.test}
+      - unregister_foreign_caddy_revision: {'on': app-dev, domain: u2-foreign.proof.test}
+      - events_listen: {}
+    act:
+      - unregister_refusal: {instance: '${checkout}', key: u2-foreign-revision-refusal, status: 409, code: owned_revision_conflict}
+      - mcp:
+          tool: instance-unregister
+          arguments: {instance: '${checkout}', Idempotency-Key: u2-foreign-revision-mcp-refusal}
+          is_error: true
+          expect: {code: owned_revision_conflict, request: none}
+    expect:
+      - unregister_route_site_facts: {'on': app-dev, domain: 'u2-foreign.proof.test', expect: [{path: loaded, equals: true}, {path: configured, equals: true}, {path: load_readable, equals: true}]}
+      - unregister_facts:
+          instance: '${checkout}'
+          expect: [{path: instance, equals: active}, {path: removal, equals: null}, {path: attempts, equals: 0}]
+      - events:
+          has: []
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: instance.unregister}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+
+  - id: retry-with-sibling
+    batch: retry-with-sibling
+    covers: ["path:route", "path:unregistered"]
+    timeout: 480
+    summary: Fail a routed unregister with Caddy validation, then publish a sibling.
+    setup:
+      - use: {fixture: private-checkout, domain: u2-retry.proof.test}
+      - caddy_validate_fault: {'on': app-dev}
+      - events_listen: {operation_kind: instance.unregister}
+    stages:
+    - act:
+        - unregister_routed: {instance: '${checkout}', key: u2-first-withdrawal, save: first, status: failed}
+        - unregister_facts:
+            instance: '${checkout}'
+            operation: '${first}'
+            save: {removal: first_removal, complete: first_complete}
+            expect: [{path: instance, equals: removing}, {path: removal_status, equals: failed}, {path: operation.owner, equals: rust}, {path: route_withdrawn, equals: false}]
+      expect:
+        - api:
+            method: GET
+            path: operations/${first}
+            expect:
+              status: 200
+              json:
+                - {path: data.status, equals: failed}
+                - {path: data.error_code, equals: route.withdrawal_failed}
+                - {path: data.result.removed, equals: false}
+                - {path: data.result.failed_step, equals: 'route-apply-${app-dev.id}'}
+        - events:
+            has:
+              - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${first}'}, {path: data.data.status, equals: failed}]}
+            none:
+              - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+              - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}
+
+    - act:
+        - caddy_validate_fault: {'on': app-dev, clear: true}
+        - use: {fixture: sibling, domain: u2-retry-sibling.proof.test}
+        - unregister_routed: {instance: '${checkout}', key: u2-retry-with-sibling-withdraw, save: op}
+      expect:
+        - unregister_route_site_facts: {'on': app-dev, domain: 'u2-retry.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
+        - unregister_route_artifacts: {'on': app-dev, domain: 'u2-retry.proof.test', scope: 'app-instance-${checkout}', present: false, dns: true, pool: false}
+        - unregister_route_site_facts: {'on': app-dev, domain: 'u2-retry-sibling.proof.test', expect: [{path: loaded, equals: true}, {path: configured, equals: true}, {path: load_readable, equals: true}]}
+        - unregister_route_artifacts: {'on': app-dev, domain: 'u2-retry-sibling.proof.test', scope: 'app-instance-${sibling}', present: true, dns: true, pool: false}
+        - unregister_facts:
+            instance: '${checkout}'
+            operation: '${op}'
+            skip_confirmed: '${first_complete}'
+            expect:
+              - {path: instance, equals: null}
+              - {path: operation.owner, equals: rust}
+              - {path: removal_status, equals: completed}
+              - {path: route_withdrawn, equals: true}
+              - {path: publication_holds, equals: 0}
+              - {path: removal, equals: '${first_removal}'}
+        - unregister_checkout_kept: {path: '${checkout_path}'}
+        - api: {method: GET, path: 'routes/${route}', expect: {status: 404}}
+        - events:
+            has:
+              - {event: operation.created, where: [{path: data.id, equals: '${op}'}]}
+              - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.data.status, equals: succeeded}]}
+              - {event: activity.created, where: [{path: data.data.command, equals: 'instance:unregister'}]}
+              - {event: instance.deleted, where: [{path: data.id, equals: '${checkout}'}]}
+              - {event: route.deleted, where: [{path: data.id, equals: '${route}'}]}

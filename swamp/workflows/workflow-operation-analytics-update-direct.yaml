@@ -20,24 +20,20 @@ inputs:
       type: object
     execution_secrets:
       type: object
-      properties:
-        environment:
-          type: object
-          properties:
-            vault:
-              type: string
-              enum:
-              - orbit-control-inputs
-            key:
-              type: string
-              pattern: ^process-create-operation-[1-9][0-9]*$
-          required:
-          - vault
-          - key
-          additionalProperties: false
-      required:
-      - environment
-      additionalProperties: false
+      additionalProperties:
+        type: object
+        properties:
+          vault:
+            type: string
+            enum:
+            - orbit-control-inputs
+          key:
+            type: string
+            pattern: ^(process-create|analytics-legacy-spec)-operation-[1-9][0-9]*$
+        required:
+        - vault
+        - key
+        additionalProperties: false
   required:
   - operation_id
   - node_id
@@ -59,6 +55,7 @@ jobs:
       inputs:
         intent: ${{ inputs.intent }}
         run_id: ${{ run.id }}
+        legacy: ${{ has(inputs.execution_secrets.legacy_spec) }}
     dependsOn: []
   - name: inspect
     labels:
@@ -84,16 +81,9 @@ jobs:
         name: inspect
         hosts:
         - target
-        argv:
-        - /usr/bin/docker
-        - --host=unix:///var/run/docker.sock
-        - container
-        - inspect
-        - --format
-        - '{{ index .Config.Labels "orbit.managed" }}{{ printf "\n" }}{{ index .Config.Labels "orbit.container.kind" }}{{ printf "\n" }}{{ index
-          .Config.Labels "orbit.process.id" }}{{ printf "\n" }}{{ index .Config.Labels "orbit.process.spec" }}{{ printf "\n" }}{{.State.Status}}'
-        - ${{ inputs.intent.before.container }}
+        argv: ${{ steps.plan.outputs.inspect_argv }}
         sudo: true
+        stdin: '${{ vault.get(inputs.execution_secrets.environment.vault, has(inputs.execution_secrets.legacy_spec) ? inputs.execution_secrets.legacy_spec.key : inputs.execution_secrets.environment.key) }}'
     dependsOn:
     - step: plan
       condition:
@@ -193,16 +183,9 @@ jobs:
         name: reinspect
         hosts:
         - target
-        argv:
-        - /usr/bin/docker
-        - --host=unix:///var/run/docker.sock
-        - container
-        - inspect
-        - --format
-        - '{{ index .Config.Labels "orbit.managed" }}{{ printf "\n" }}{{ index .Config.Labels "orbit.container.kind" }}{{ printf "\n" }}{{ index
-          .Config.Labels "orbit.process.id" }}{{ printf "\n" }}{{ index .Config.Labels "orbit.process.spec" }}{{ printf "\n" }}{{.State.Status}}'
-        - ${{ inputs.intent.before.container }}
+        argv: ${{ steps.plan.outputs.inspect_argv }}
         sudo: true
+        stdin: '${{ vault.get(inputs.execution_secrets.environment.vault, has(inputs.execution_secrets.legacy_spec) ? inputs.execution_secrets.legacy_spec.key : inputs.execution_secrets.environment.key) }}'
     dependsOn:
     - step: migrate
       condition:
@@ -258,7 +241,8 @@ jobs:
         node_id: ${{ inputs.node_id }}
         kind: process.create
         intent: ${{ steps.plan.outputs.after }}
-        execution_secrets: ${{ inputs.execution_secrets }}
+        execution_secrets:
+          environment: ${{ inputs.execution_secrets.environment }}
     dependsOn:
     - step: remove
       condition:
@@ -347,7 +331,8 @@ jobs:
         node_id: ${{ inputs.node_id }}
         kind: process.create
         intent: ${{ steps.plan.outputs.before }}
-        execution_secrets: ${{ inputs.execution_secrets }}
+        execution_secrets:
+          environment: ${{ inputs.execution_secrets.environment }}
     dependsOn:
     - step: recover-remove
       condition:

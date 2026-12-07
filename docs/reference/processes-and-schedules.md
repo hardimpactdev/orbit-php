@@ -16,6 +16,9 @@ covers:
 
 A Process is a long-running systemd service or Docker container that Orbit manages for one owner: an Instance or a managed Node. A Project can also declare Process and Schedule definitions that Orbit copies into new Instances. [`process`](/cli/process) lists the CLI commands, and [Schedules](/reference/schedules) covers scheduled jobs.
 
+
+Unregistering a checkout without a Route holds its Process records through cleanup. The executor checks the unit's Process marker and the boot link, or checks the container's Process labels and immutable Docker ID. If cleanup fails, the same removal retains the Process records and confirmed progress for retry. [Unregister a host checkout](/reference/instance-removal#unregister-a-host-checkout)
+
 ## Owners
 
 Each Process belongs to either an Instance or a Node:
@@ -27,6 +30,14 @@ Each Process belongs to either an Instance or a Node:
 Instance transfer captures the Process batch for both placements. It checks the recorded source and prospective destination against the frozen batch before rendering the destination service definition. The source and destination retain the same Process IDs. [Instance transfer](/reference/instance-transfer)
 
 `process:create` and `process:list` take one owner (`--instance`, `--node`, or `--project` for a definition). Update, start, stop, restart, logs, and destroy take the Process ID.
+
+### Destroy a Node Process
+
+On an active `app-dev` Node in development placement, the executor removes the Process's owned systemd unit or Docker container and any previous runtime that a switch left behind. A marker or container label establishes ownership. The executor checks the unit and its boot link again before removal or deletes only the pinned Docker container ID. Named volumes, sibling Processes and external environment sources stay in place.
+
+Destroy removes the Process directory under `/etc/orbit/processes/<id>`. The directory may hold root-owned regular files with mode `0600` and names made of 64 lowercase hexadecimal digits and `.env`. Orbit accepts names from the current HMAC writer and older SHA-256 names. A different entry fails the Operation with `process.env_entry_invalid` and stays in place. A foreign unit or container fails with `process.unit_foreign` or `process.container_foreign`.
+
+HTTP returns 202 and an Operation while removal runs. The record stays in Removing after failure or cancellation. Retry a lost reply with the same idempotency key and retry unfinished cleanup with a fresh key. If the executor cannot run destroy, the Gateway returns `process.executor_unavailable` (409) before recording anything. [Process destroy](/cli/process/destroy)
 
 ### Node account
 
@@ -121,6 +132,10 @@ Container defaults skip the `vite` preset (and deployments remove any earlier on
 
 Process create, update, start, stop, restart, and destroy return an [Operation](/reference/operations) with HTTP 202. On a non-container executor Node, `start` and `restart` execute synchronously and return HTTP 200 with Process data so an operator can recover executor services directly; `update`, `create`, `stop`, and `destroy` always return HTTP 202. Pass `--idempotency-key` to replay an admitted Operation safely. Every Node Process installs through these Operations, the ai-router collector included: its create or update writes the root-only environment file that its unit names.
 
+Clients receive the saved Process status when an unsuccessful Operation updates the Process record. [Process events](/reference/events#process)
+
+The Gateway uses keyed hashes for Docker Process spec labels and managed systemd environment filenames. A Process with an older label or filename takes the new format when its runtime configuration is next applied. Starting, stopping, and restarting an installed Process use the existing unit or container. Operation replies omit Process spec and unit hashes from older receipts.
+
 ## Upgrade a Process
 
 A systemd Process running a downloaded GitHub release can carry a release artifact ([ADR 0273](/decisions/0273-upgrade-a-process-to-a-new-upstream-version)). Configure it with [`process:artifact:set`](/cli/process/artifact-set) (or remove it with [`process:artifact:unset`](/cli/process/artifact-unset)) and upgrade on demand with [`process:upgrade`](/cli/process/upgrade). Orbit checks GitHub daily via `process:artifacts:check-latest` (`latest_version`, `latest_checked_at`) and never upgrades a Process automatically.
@@ -153,21 +168,29 @@ Creating or starting a Process requires an active Instance and Node (`process.ta
 
 `process.start`, `process.stop`, and `process.restart` verify the release directory (on production), prepare Vite Caddy routing when needed, apply systemd boot policy (skipping enablement on on-demand dev units), run the start/stop/restart action, and verify the resulting state. For `vp-dev`, if Vite has not yet bound its port during the immediate check, start fails with `vite.listener_unavailable` (or `vite.not_ready` on checkout readiness failure); stop the Process or retry `process:start` once Vite is ready.
 
-`process.start` and `process.stop` of a host systemd unit or a host Docker container can run on the Gateway engine as one signed order: the strict catalogue primitive `systemd.unit.ensure` for a unit, and the parity `docker.container.ensure` for a container. The projection is the same as on Swamp. A cancelled engine run records no error code, as on Swamp. Dev-server, production release, Instance-container, Gateway release-container and a Node's host Horizon units keep the Swamp workflow. So does every Process on an app-prod Node, or on a Node the Gateway's roles do not place in development, whatever its agent reports ([process.start and process.stop](/reference/gateway-engine#processstart-and-processstop)).
+`process.start` and `process.stop` of a plain Node-owned systemd unit or Docker container use signed Rust executor orders. A unit changes its boot policy with its runtime state. The executor verifies a container’s ownership label and changes the recorded container ID. A Node without the required executor reports `409 process.executor_unavailable` before admission.
+
+Instance-owned Processes, dev servers, production placement and release targets, and a host Horizon unit keep their existing control paths. [Gateway engine](/reference/gateway-engine#processstart-and-processstop)
 
 A Gateway release container runs the Gateway's scheduler as a systemd timer that starts one `schedule:run` each minute, not as its `schedule-work` Process. The record stays for a host Gateway, which runs `schedule:work` through it; starting it on a container Gateway runs a second scheduler until the next release stops it ([the scheduler in release containers](/reference/gateway-recovery#the-scheduler-in-release-containers)).
 
-`process.restart` of the same shapes runs as two orders: a read of the run in place (`systemd.unit.read`, `docker.container.read`, whose first answer the executor journals and replays), then the parity restart bound to that run (`systemd.unit.restart`, `docker.container.restart`). A lost receipt never restarts the Process twice. A Node whose agent does not report both actions, the read's replay feature and the restart's parity feature keeps the Swamp workflow ([process.restart](/reference/gateway-engine#processrestart)).
+`process.restart` of the same Node-owned shapes uses two signed orders. The executor journals the first read of the unit invocation or the container ID and start time. The restart acts on that recorded run and reuses the fence on receipt replay. Node Service and custom proxy attachments keep their endpoints. [Gateway engine](/reference/gateway-engine#processrestart)
 
 The process family's own actions (`process.ensure_state`, `process.read_instance`, `process.restart`) are deleted. A step an Operation bound to one before that release fails without an order, and the Operation records the failure a base run recorded for that phase.
 
-A plain Node-owned systemd or Docker Process, stopped or started, is always created by signed executor steps on any active Linux Node. A unit file carries `X-Orbit-Process-ID=<id>`, and the create refuses a unit file without that line (`process.unit_foreign`). A container carries `orbit.managed` and `orbit.process.id`, and the create refuses another container at its name (`process.container_foreign`). A Docker image is pulled by its tag and pinned to the digest the pull answers. A managed environment is sealed to the Node; a container's never touches the host's disk. A Node whose executor cannot run the steps refuses the create with `process.executor_unavailable` (409). Instance-owned creates keep the native workflow ([process:create](/cli/process/create)).
+A plain Node-owned systemd or Docker Process, stopped or started, is always created by signed executor steps on any active Linux Node. A unit file carries `X-Orbit-Process-ID=<id>`, and the create refuses a unit file without that line (`process.unit_foreign`). A container carries `orbit.managed` and `orbit.process.id`, and the create refuses another container at its name (`process.container_foreign`).
 
-The development Gateway can select signed executor steps for an argv-only edit of an active and running Node-owned unit with no required mounts, or removal of an active and running Node-owned unit. The update scope uses ordinary units without managed private environment. Requests outside these scopes use the native workflows. [Process lifecycle receipt plans](/reference/gateway-engine#process-lifecycle-receipt-plans)
+A Docker image is pulled by its tag and pinned to the digest the pull answers. A managed environment is sealed to the Node. Docker creation passes it directly to the container. A Node whose executor cannot run the steps refuses the create with `process.executor_unavailable` (409). Instance-owned creates keep the native workflow ([process:create](/cli/process/create)).
 
 ### Update in place
 
 [`process:update`](/cli/process/update) (`PATCH /api/v1/processes/{process}`) updates only the fields you send, keeping the Process ID, name, owner, and desired state intact. Omitted fields keep their stored values; send `working_directory: null` to restore the default, or an empty map/list (`{}` / `[]`) to clear a collection. Switching runtimes returns `process.option_invalid` (422) if an omitted field from the old runtime would be discarded.
+
+Plain Node-owned systemd and Docker Processes on app-dev use signed Rust executor orders. If the Node lacks the plan, actions, or recipient key it needs, Orbit returns `409 process.executor_unavailable` before recording the update. Serving-Gateway release units, host Horizon, Instance-owned Processes, and Vite Processes keep their existing execution paths. Direct Database-server Process updates return `409 process.required_by_database_server`. [Database-server Process ownership](/reference/database-servers#update-a-valkey-servers-image)
+
+A stopped Process stays stopped. For Docker, Orbit checks the existing container's owner and immutable ID, verifies the replacement's image digest and bindings, and keeps named volumes. An older Docker Process gets the current keyed spec label on its next update.
+
+A Docker update writes a managed environment to a root-owned `0600` file at `/etc/orbit/processes/{id}/{digest}.env`. The filename uses a keyed digest. After verifying the updated runtime, Orbit keeps the active file and prunes old environment digest files without following links. An unexpected entry stays in place and the Operation fails with `process.env_entry_invalid`. The container retains its verified runtime state. Remove the unexpected entry and retry with a fresh idempotency key.
 
 Ordinary systemd Processes also accept `required_mount_paths` (up to 64 unique normalized absolute paths), rendered as a `RequiresMountsFor=` directive and checked for existence before activation.
 
@@ -175,13 +198,13 @@ Updates that preserve a targeting Route's exact resolved TCP listener succeed wi
 
 ### Persisted intent and retry recovery
 
-Orbit validates the request, acquires locks, and persists the new specification before mutating the Node. If convergence fails or is interrupted, applied files remain in place and no automatic rollback runs. Inspect the Process and repeat the same create or update request to converge; retries preserve ownership checks, named volumes, and desired state.
+Orbit validates the request, acquires locks, and persists the new specification before mutating the Node. If convergence fails or is interrupted, applied files remain in place and no automatic rollback runs. Inspect the Process and repeat the same create or update request to converge. A replay with the same idempotency key returns its original Operation. A new key rechecks live state and completes any remaining activation or runtime retirement. An identical update that has already converged preserves the active invocation or container.
 
 Competing Process mutations return `operation.target_busy` (409). Competing Instance Process operations wait up to 30 seconds before returning `process.operation_busy`, and competing Instance lifecycle operations return `instance.lifecycle_busy` (409).
 
 ### Process runtime state
 
-`desired_state` is stored intent (`running` or `stopped`), whereas `runtime_status` is an observation from the [runtime status index](/reference/metrics#process-runtime-status) (or a direct container read for container Instances).
+`desired_state` stores the requested state (`running` or `stopped`). List reads get `runtime_status` from the [runtime status index](/reference/metrics#process-runtime-status) or a direct read for container Instances. A failed or interrupted Operation's [`process.status` event](/reference/events#process) reports what its run observed. Orbit keeps a known observation in the index while fresh metrics catch up.
 
 For a systemd Process desired `running`, Doctor reports `process.crash_loop` drift when the unit is in `activating` / `auto-restart` or its `NRestarts` count increases during inspection. A stopped non-`keep_alive` Process on a sleeping development Instance is not reported as drift while its hibernation awake marker is absent.
 
@@ -192,13 +215,13 @@ A Project can store Process and Schedule definitions under `/api/v1/projects/{pr
 - Development `instance:create` (and `instance:register --setup`) creates and starts `development` Process definitions after setup finishes. Container defaults reconcile edited or removed definitions on their next deployment.
 - Production cloning copies `production` Process and Schedule definitions into the new Instance.
 - Process definition `PUT` merges supplied `spec` fields with stored values (preserving `[REDACTED]` environment keys). Schedule definition `PUT` replaces the whole definition.
-- Editing a definition never mutates existing production copies or existing clones; deleting a Project deletes its definitions.
+- Editing a definition leaves existing production copies alone. Retrying a failed production clone can refresh the unfinished systemd Process render. Deleting a Project deletes its definitions.
 
 ## Production copies
 
 [Cloning](/reference/instance-cloning) a production Instance copies every `production` Process and Schedule definition from the Project (ignoring the candidate's own Processes and Schedules). Each Process installs stopped and each Schedule installs disabled so workers and cron jobs never run before the new Instance's data is ready. Start them with [`process:start`](/cli/process/start) and [`schedule:enable`](/cli/schedule/enable) when ready.
 
-A copy is independent of its definition after creation. A name conflict stops preparation with `process.name_taken` or `schedule.retry_conflict`, and retries install only unfinished copies.
+A settled copy is independent of its definition. A name conflict stops preparation with `process.name_taken` or `schedule.retry_conflict`, and retries install only unfinished copies.
 
 ## Why it works this way
 

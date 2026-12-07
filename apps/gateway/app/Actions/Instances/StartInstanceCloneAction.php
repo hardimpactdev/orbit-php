@@ -18,6 +18,7 @@ use App\Domain\Instances\InstanceSourceProfileGuard;
 use App\Domain\Instances\InstanceState;
 use App\Domain\Instances\NativeInstanceProvisioningIntent;
 use App\Domain\Instances\RustInstanceClone;
+use App\Domain\Instances\RustInstanceCloneMembers;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\OperationIdempotency;
 use App\Domain\Operations\OperationStore;
@@ -136,25 +137,27 @@ final readonly class StartInstanceCloneAction
                 $input = [...$input, ...$this->previewPlan($route, $target, $node)];
             }
             $input['direct_provisioning'] = $provisioning->clone($target, $input);
-            // Production Process and Schedule definitions become records now; the run installs them, enabled but not started.
+            // Production Process and Schedule definitions become records now. The run leaves their units disabled and stopped.
             $input['members'] = app(ProcessInstanceOperation::class)->capture($target, 'process.install_instance_definitions')['members'];
-            $input['schedule_members'] = app(ScheduleInstanceOperation::class)->capture($target)['members'];
+            $input['schedule_members'] = app(ScheduleInstanceOperation::class)->capture($target, clone: true)['members'];
 
             $rust = app(RustInstanceClone::class);
             if (($capture = $rust->capture($candidate, $target, $input)) !== null) {
                 $bound = [...$input, 'rust_clone' => $capture];
-                if (($steps = $rust->steps($bound)) !== null) {
-                    $operation = $this->operations->execute('instance.clone', 'instance', $target->id, $node->id,
-                        $bound, $caller, $requestId, lockKey: OperationStore::lockKey('instance', $target->id), start: false);
-                    if ($operation->wasRecentlyCreated) {
-                        RouteWriteNodes::refuseBesideEngine($operation);
-                        if (app(RoutePublicationHolds::class)->admit($operation)) {
-                            $rust->bind($operation, $steps);
-                        }
-                    }
-
-                    return $operation;
+                if (isset($capture['members'])) {
+                    $bound = app(RustInstanceCloneMembers::class)->refreshProcesses($target, $bound);
                 }
+                $steps = $rust->steps($bound);
+                $operation = $this->operations->execute('instance.clone', 'instance', $target->id, $node->id,
+                    $bound, $caller, $requestId, lockKey: OperationStore::lockKey('instance', $target->id), start: false);
+                if ($operation->wasRecentlyCreated) {
+                    RouteWriteNodes::refuseBesideEngine($operation);
+                    if (app(RoutePublicationHolds::class)->admit($operation)) {
+                        $rust->bind($operation, $steps);
+                    }
+                }
+
+                return $operation;
             }
 
             return $this->operations->execute('instance.clone', 'instance', $target->id, $node->id, $input, $caller, $requestId);
@@ -223,6 +226,13 @@ final readonly class StartInstanceCloneAction
      */
     private function previewPlan(Route $route, Instance $target, Node $node): array
     {
+        // A failed attempt left its site recorded as published on this pending Route, so that destroying the Route withdraws it. The
+        // plan writes and probes a site only when the Node's render changes, so the retry renders "before" without that site and
+        // publishes it again; the projection records it as published again if this attempt fails too.
+        $wasPublished = $route->sites_published;
+        if ($wasPublished) {
+            $route->update(['sites_published' => false]);
+        }
         $capture = app(NativeRouteAdmission::class)->capture('route.create', $route->refresh(),
             ['mode' => 'converge', 'created' => true, 'instance_id' => $target->id], $node->id);
         $plan = ValidatedData::object($capture['route_create']);
@@ -232,7 +242,8 @@ final readonly class StartInstanceCloneAction
         }
 
         return ['route_id' => $route->id, 'route_lifecycle' => $capture['route_lifecycle'], 'route_create' => $plan,
-            'certificates' => $capture['certificates'], 'route_execution_secrets' => $capture['execution_secrets']];
+            'certificates' => $capture['certificates'], 'route_execution_secrets' => $capture['execution_secrets'],
+            'preview_was_published' => $wasPublished];
     }
 
     private function conflict(string $code, string $message): ResourceOperationException

@@ -5,11 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Requests\DatabaseConnections;
 
 use App\Data\DatabaseConnections\AddDatabaseConnectionData;
-use App\Data\DatabaseConnections\CreateServerDatabaseData;
 use App\Domain\DatabaseConnections\DatabaseDriver;
 use App\Http\Requests\TopLevelJsonObjectInspector;
 use App\Models\DatabaseServer;
-use App\Support\ValidatedData;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\ValidationException;
 use UnexpectedValueException;
@@ -41,22 +39,6 @@ final class StoreDatabaseConnectionRequest extends FormRequest
         } catch (UnexpectedValueException $exception) {
             throw ValidationException::withMessages(['body' => [$exception->getMessage()]]);
         }
-    }
-
-    public function serverPayload(): CreateServerDatabaseData
-    {
-        $validated = $this->validated();
-
-        return new CreateServerDatabaseData(
-            slug: is_string($validated['slug'] ?? null) ? $validated['slug'] : '',
-            server: is_string($validated['server'] ?? null) ? $validated['server'] : '',
-            instanceId: self::nullableInt($validated, 'instance_id'),
-            patterns: isset($validated['patterns']) ? ValidatedData::stringList($validated['patterns']) : [],
-            allow: isset($validated['allow']) ? ValidatedData::stringList($validated['allow']) : [],
-            database: self::nullableInt($validated, 'database'),
-            locale: self::nullableString($validated, 'locale'),
-            testProcesses: self::nullableInt($validated, 'test_processes'),
-        );
     }
 
     public function payload(): AddDatabaseConnectionData

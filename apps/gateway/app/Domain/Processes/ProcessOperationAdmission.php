@@ -11,6 +11,7 @@ use App\Domain\GatewayReleases\GatewayReleaseHost;
 use App\Domain\Hibernation\RuntimeHibernation;
 use App\Domain\Instances\Deployment\ProductionContainerRelease;
 use App\Domain\Instances\Deployment\ProductionContainerUnits;
+use App\Domain\Instances\RustInstanceUnregister;
 use App\Domain\Nodes\GatewayRuntimeFiles;
 use App\Domain\Nodes\ManagedUserAccount;
 use App\Domain\Operations\OperationStatus;
@@ -20,6 +21,7 @@ use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Engine\RustReceiptPlan;
 use App\Infrastructure\Processes\DockerProcessRenderer;
 use App\Infrastructure\Processes\SystemdProcessRenderer;
+use App\Models\Instance;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Process;
@@ -34,10 +36,13 @@ final readonly class ProcessOperationAdmission
     public function __construct(private StartOperationAction $operations, private ProcessTargetResolver $targets, private SystemdProcessRenderer $systemd, private DockerProcessRenderer $docker) {}
 
     /** `$namedInstanceId` is the Instance the caller named for a destroy; a container Process is removed only with its own. */
-    public function execute(Process $process, string $verb, bool $created = false, bool $preserveRecord = false, ?Node $caller = null, ?string $requestId = null, ?int $namedInstanceId = null, bool $commandUpdate = false): Operation
+    public function execute(Process $process, string $verb, bool $created = false, bool $preserveRecord = false, ?Node $caller = null, ?string $requestId = null, ?int $namedInstanceId = null, bool $engineUpdate = false): Operation
     {
-        return DB::transaction(function () use ($process, $verb, $created, $preserveRecord, $caller, $requestId, $namedInstanceId, $commandUpdate): Operation {
+        return DB::transaction(function () use ($process, $verb, $created, $preserveRecord, $caller, $requestId, $namedInstanceId, $engineUpdate): Operation {
             self::assertNotUpgrading($process);
+            if (Instance::isMorphType($process->owner_type) && RustInstanceUnregister::ownsInstance($process->owner_id)) {
+                throw new ResourceOperationException('operation.target_busy', 'A checkout removal owns this Process.', 409);
+            }
             // A Process an engine run holds stays fenced until its terminal receipt (docs/cli/process/engine/start.mmd).
             $lock = OperationStore::lockKey('process', $process->id);
             EngineTargetFence::free($lock);
@@ -56,14 +61,20 @@ final readonly class ProcessOperationAdmission
             }
             $nodeId = ValidatedData::integer($input['node_id']);
             $kind = 'process.'.$verb;
-            $steps = app(RustProcessLifecycle::class)->steps($kind, $process, $input, $commandUpdate);
+            $steps = $engineUpdate
+                ? app(RustProcessUpdate::class)->steps($process, $this->targets->forInstallation($process), $input)
+                : app(RustProcessLifecycle::class)->steps($kind, $process, $input);
             $operation = $this->operations->execute($kind, 'process', $process->id, $nodeId, $input, 'operator', $requestId,
                 lockKey: $steps === [] ? null : $lock, start: $steps === []);
             if ($steps !== [] && $operation->wasRecentlyCreated) {
                 EngineTargetFence::alone($operation);
                 app(RustReceiptPlan::class)->bind($operation, $steps);
             }
-            $process->update(['status' => $verb === 'destroy' ? LifecycleStatus::Removing : LifecycleStatus::Provisioning, 'failed_step' => null, 'error_code' => null]);
+            $process->forceFill(['status' => $verb === 'destroy' ? LifecycleStatus::Removing : LifecycleStatus::Provisioning,
+                'failed_step' => null, 'error_code' => null,
+                ...($engineUpdate && $process->runtime === ProcessRuntime::Systemd ? ['systemd_activation_pending' => $input['activation_pending']] : []),
+                ...($verb === 'destroy' && $steps !== [] ? ['desired_state' => DesiredProcessState::Stopped] : []),
+            ])->save();
 
             return $operation;
         });
@@ -143,6 +154,7 @@ final readonly class ProcessOperationAdmission
             $input['directory'] = $target->defaultWorkingDirectory;
         }
         if (in_array($verb, ['create', 'update'], true)) {
+            $input['keyed_runtime_digest'] = true;
             if ($systemd) {
                 $content = $this->systemd->render($process, $target, $account);
                 if ($templateAccount) {
@@ -152,12 +164,12 @@ final readonly class ProcessOperationAdmission
             } else {
                 $input['spec'] = $this->docker->specHash($process, $target);
             }
-            if ($process->retired_runtime !== null) {
-                $retired = clone $process;
-                $retired->runtime = $process->retired_runtime;
-                $input += ['retired_runtime' => $retired->runtime->value,
-                    'retired_name' => $retired->runtime === ProcessRuntime::Systemd ? $this->systemd->unitName($retired) : $this->docker->containerName($retired)];
-            }
+        }
+        if ($process->retired_runtime !== null && in_array($verb, ['create', 'update', 'destroy'], true)) {
+            $retired = clone $process;
+            $retired->runtime = $process->retired_runtime;
+            $input += ['retired_runtime' => $retired->runtime->value,
+                'retired_name' => $retired->runtime === ProcessRuntime::Systemd ? $this->systemd->unitName($retired) : $this->docker->containerName($retired)];
         }
 
         if ($hostVite && in_array($verb, ['create', 'update', 'start', 'restart'], true) && $target->instance !== null) {

@@ -586,6 +586,37 @@ class StepTest(unittest.TestCase):
         self.fleet.ufw['app-dev'].append(self.fleet.ufw['app-dev'][1])
         self.assertIn('appears 2 times', steps.ufw(self.run, {'on': 'app-dev', 'rows': [allow]})[0])
 
+    def test_ufw_reads_tagged_rules_when_the_destination_fills_its_column(self):
+        output = '[ 9] 10.45.0.1 9100/tcp on orbit ALLOW IN    10.45.0.3                  # orbit:metrics-node-exporter\n'
+        rule = {'to': '10.45.0.1 9100/tcp on orbit', 'action': 'ALLOW', 'from': '10.45.0.3', 'comment': 'orbit:metrics-node-exporter'}
+        with patch.object(self.fleet, 'sh', return_value=completed(out=output)):
+            self.assertEqual(steps.ufw(self.run, {'on': 'app-dev', 'family': 4, 'rows': [rule]}), [])
+            self.assertIn('is present', steps.ufw(self.run, {'on': 'app-dev', 'family': 4, 'rows': [], 'absent': [rule]})[0])
+
+    def test_partial_application_requires_each_allow_above_deny_without_ordering_the_allows(self):
+        port = self.blocked_port()
+        steps.ufw_rule(self.run, {'as': 'existing', 'on': 'app-dev', 'action': 'allow', 'proto': 'tcp',
+                                  'port': port, 'from': BRIDGE['gateway'], 'above': 'deny'})
+        case = spec.load(Path(__file__).resolve().parents[2] / 'firewall/allow.cases.yaml',
+                         Path(__file__).resolve().parents[2] / 'batches.yaml').case('partial-application')
+        self.assertEqual(case.stages[0].act[0].args['expect']['steps'], {'name': 'ensure-0', 'count': 1})
+        # The file may place the case on another Node; the rows below are those of app-dev.
+        checks = [self.run.resolve(spec.swap_roles(step.args, 'app-dev', case.node)) for step in case.stages[0].expect if step.name == 'ufw']
+        self.assertEqual(len(checks), 2)
+        tcp = (f'{port}/tcp', 'ALLOW', BRIDGE['gateway'], 'proof:existing')
+        udp = (f'{port}/udp', 'ALLOW', BRIDGE['gateway'], 'orbit')
+        before, deny, after = self.fleet.ufw['app-dev'][0], self.fleet.ufw['app-dev'][2], self.fleet.ufw['app-dev'][3]
+        for allows in ([tcp, udp], [udp, tcp]):
+            self.fleet.ufw['app-dev'] = [before, *allows, deny, after]
+            self.assertEqual([steps.ufw(self.run, check) for check in checks], [[], []])
+        for misplaced, kept, check in ((tcp, udp, checks[0]), (udp, tcp, checks[1])):
+            self.fleet.ufw['app-dev'] = [before, kept, deny, misplaced, after]
+            self.assertIn('out of order', steps.ufw(self.run, check)[0])
+        self.fleet.ufw['app-dev'] = [before, udp, (*tcp[:3], 'orbit'), deny, after]
+        self.assertIn('appears 0 times', steps.ufw(self.run, checks[0])[0])
+        self.fleet.ufw['app-dev'] = [before, tcp, deny, after]
+        self.assertIn('appears 0 times', steps.ufw(self.run, checks[1])[0])
+
     def test_ufw_ref_in_family_6_means_the_v6_line_of_the_rule(self):
         port = self.blocked_port()
         self.fleet.ufw['app-dev'].append((f'{port}/tcp (v6)', 'DENY', 'Anywhere (v6)', 'proof:deny'))

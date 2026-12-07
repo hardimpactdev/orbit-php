@@ -53,11 +53,26 @@ final readonly class DirectInstanceDestroyIntent
         $members = InstanceLifecycleInput::members($input);
         $stored = InstanceRemoval::query()->whereKey(ValidatedData::string($input['removal_id']))->first();
         if ($stored?->native_intent !== null) {
-            return [[...$this->assertReplayAvailable($stored, $input), 'force' => $input['force']], new \Illuminate\Database\Eloquent\Collection];
+            $saved = $this->assertReplayAvailable($stored, $input);
+            if (! self::convertsUnregister($input, $saved)) {
+                return [[...$saved, 'force' => $input['force']], new \Illuminate\Database\Eloquent\Collection];
+            }
         }
         $ids = $this->memberIds($input, $members);
         $databases = $this->databases->snapshot(Instance::query()->with('node')->findOrFail(ValidatedData::integer($input['instance_id'])), $ids);
         [, $attached] = $this->routes($input, $members, $ids);
+        if (isset($input['rust_unregister'])) {
+            if ($databases['servers'] !== []
+                || $attached->modelKeys() !== data_get($input, 'rust_unregister.binding.routes.ids', [])) {
+                throw InstanceUnregisterCleanup::conflict();
+            }
+            $runtime = ValidatedData::object($input['unregister_runtime']);
+            $logical = [...Arr::except($input, ['unregister_runtime', 'native_destroy', 'route_engine', 'route_guards', 'route_engine_hold']), 'environment' => 'development',
+                'direct_destroy' => ['node_id' => $input['node_id'], 'runtime' => $runtime, 'routes' => [],
+                    'database' => ['owner_instance_id' => $input['instance_id'], ...$databases]]];
+
+            return [$logical, $attached];
+        }
         [$beforeSites, $previousRoutes] = $this->routeInputs($attached);
         if ($stored !== null && ($stored->requested_instance_id !== $input['instance_id'] || $stored->inventory_digest !== $input['inventory_digest'])) {
             throw new ResourceOperationException('instance.removal_conflict', 'The admitted removal set changed.', 409);
@@ -107,7 +122,7 @@ final readonly class DirectInstanceDestroyIntent
         [$input, $attached] = $this->prepare($input);
         $members = InstanceLifecycleInput::members($input);
         $stored = InstanceRemoval::query()->whereKey(ValidatedData::string($input['removal_id']))->first();
-        if ($stored?->native_intent !== null) {
+        if ($stored?->native_intent !== null && ! self::convertsUnregister($input, $stored->native_intent)) {
             return $this->replay($stored, $input);
         }
         $ids = ValidatedData::integerList(array_column($members, 'instance_id'));
@@ -115,15 +130,21 @@ final readonly class DirectInstanceDestroyIntent
         $direct = ValidatedData::object($input['direct_destroy']);
         $database = Arr::except(ValidatedData::object($direct['database']), ['owner_instance_id']);
         $kind = InstanceRemovalKind::ofInput($input);
-        $receipt = app(RecordDatabaseOperationAction::class)->prepare($kind->operationKind(), 'instance',
-            ValidatedData::integer($input['instance_id']), ValidatedData::integer($input['node_id']), $database, []);
+        $databaseIntent = data_get($stored?->native_intent, 'direct_destroy.database.intent_id');
+        if ($databaseIntent === null) {
+            $receipt = app(RecordDatabaseOperationAction::class)->prepare($kind->operationKind(), 'instance',
+                ValidatedData::integer($input['instance_id']), ValidatedData::integer($input['node_id']), $database, []);
+            $databaseIntent = $receipt->input['intent_id'];
+        }
         $input['direct_destroy'] = [...$direct, 'database' => [
-            'owner_instance_id' => $input['instance_id'], 'intent_id' => ValidatedData::integer($receipt->input['intent_id']), ...$database,
+            'owner_instance_id' => $input['instance_id'], 'intent_id' => ValidatedData::integer($databaseIntent), ...$database,
         ]];
         $removal = InstanceRemoval::query()->firstOrCreate(['id' => $input['removal_id']], [
             'requested_instance_id' => $input['instance_id'], 'requested_name' => $input['name'], 'kind' => $kind,
             'force' => $input['force'], 'inventory_digest' => $input['inventory_digest'], 'total' => count($members),
             'status' => InstanceRemovalStatus::Removing, 'current_step' => InstanceRemovalStep::SourcePreparation,
+            // The member constraint needs the signed checkout evidence before it accepts a missing starting commit.
+            ...($kind === InstanceRemovalKind::Unregister && isset($input['rust_unregister']) ? ['native_intent' => $input] : []),
         ]);
         if ($removal->requested_instance_id !== $input['instance_id'] || $removal->inventory_digest !== $input['inventory_digest'] || $removal->kind !== $kind) {
             throw new ResourceOperationException('instance.removal_conflict', 'The admitted removal set changed.', 409);
@@ -143,9 +164,21 @@ final readonly class DirectInstanceDestroyIntent
         }
         Instance::query()->whereKey($ids)->update(['status' => InstanceState::Removing]);
         Route::query()->whereKey($routeIds)->update(['status' => RouteStatus::Retiring, 'sites_published' => false]);
-        $removal->update(['status' => InstanceRemovalStatus::Removing, 'failed_step' => null, 'error_code' => null, 'native_intent' => $input]);
+        $removal->update(['status' => InstanceRemovalStatus::Removing, 'failed_step' => null, 'error_code' => null,
+            ...($stored?->native_intent === null ? ['native_intent' => $input] : [])]);
+        if ($stored?->route_withdrawn_at !== null) {
+            $input['route_withdrawn'] = true;
+        }
 
         return $input;
+    }
+
+    /** @param array<string,mixed> $input
+     * @param  array<string,mixed>  $saved
+     */
+    private static function convertsUnregister(array $input, array $saved): bool
+    {
+        return isset($input['rust_unregister']) && ! isset($saved['rust_unregister']);
     }
 
     /** Stored runtime and teardown description; no execution or model write.

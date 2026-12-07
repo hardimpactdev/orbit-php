@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Domain\SwampCredentials\SwampCredentialAlerts;
 use App\Infrastructure\AgentView\WebSocketClient;
 use App\Infrastructure\AgentView\WebSocketEndpoint;
 use App\Infrastructure\Swamp\SwampConnection;
@@ -14,7 +15,8 @@ use Illuminate\Support\Facades\Cache;
 
 uses(LazilyRefreshDatabase::class);
 
-const POLL_CHECK_WORKFLOW = '4a2d9dd5-9f83-41d4-b8df-8e46367ed230';
+// A scheduled workflow whose result the Gateway projects: the Swamp credential monitor.
+const POLL_CHECK_WORKFLOW = SwampCredentialAlerts::Workflow;
 
 /** A read connection that answers each `workflow.run.search` with the next page the test names. */
 function pollSocket(array $pages): WebSocketClient
@@ -64,7 +66,7 @@ function pollSocket(array $pages): WebSocketClient
 }
 
 /** @return array<string,mixed> */
-function pollRun(string $run, string $workflow = POLL_CHECK_WORKFLOW, string $name = 'task-check-ci', string $status = 'succeeded'): array
+function pollRun(string $run, string $workflow = POLL_CHECK_WORKFLOW, string $name = 'swamp-credential-monitor', string $status = 'succeeded'): array
 {
     return ['runId' => $run, 'workflowId' => $workflow, 'workflowName' => $name, 'status' => $status,
         'startedAt' => '2026-11-06T01:00:00.000Z', 'completedAt' => '2026-11-06T01:00:05.000Z'];

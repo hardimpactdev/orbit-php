@@ -7,6 +7,7 @@ namespace App\Http\Middleware;
 use App\Data\Instances\InstanceRemovalData;
 use App\Domain\Activity\ActivityInputRedaction;
 use App\Domain\AppDev\RuntimeConvergenceException;
+use App\Domain\Clusters\ClusterActivationTimeout;
 use App\Domain\Doctor\DoctorFamily;
 use App\Domain\Firewall\FirewallOperationException;
 use App\Domain\Instances\Deployment\DeploymentRelease;
@@ -29,6 +30,7 @@ use App\Http\Responses\RendersApiError;
 use App\Infrastructure\Activity\ActivityShutdownFinalizer;
 use App\Infrastructure\Activity\CommandActivityInputSanitizer;
 use App\Infrastructure\Activity\CommandActivityTargetResolver;
+use App\Infrastructure\Database\SqliteCommandDeadline;
 use App\Infrastructure\Processes\CommandDeadline;
 use App\Infrastructure\Processes\CommandResult;
 use App\Models\Activity;
@@ -40,6 +42,7 @@ use App\Support\ValidatedData;
 use Closure;
 use Illuminate\Container\Attributes\Tag;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Carbon;
@@ -56,14 +59,15 @@ use Throwable;
 use UnexpectedValueException;
 
 /**
- * Records one Activity per authorized command. Every request that can change something and every
- * failed request is kept. A successful read is kept once per command, caller, and target path in
- * each READ_SAMPLE_SECONDS. Schedule operations (ADR 0013) and credential reads are always kept
- * (ADR 0152).
+ * Records one Activity per authorized command. Successful reads are sampled by command, caller,
+ * and target path. Failed reads, schedule operations, and credential reads bypass sampling.
+ * A read retains its response if its Activity insert fails.
  */
 final readonly class RecordCommandActivity
 {
     public const int READ_SAMPLE_SECONDS = 60;
+
+    private const array DeferredInstanceAdmission = ['instance:sleep', 'instance:clone', 'instance:unregister'];
 
     /** @param iterable<ActivityInputRedaction> $redactions */
     public function __construct(
@@ -77,14 +81,33 @@ final readonly class RecordCommandActivity
 
     public function handle(Request $request, Closure $next): Response
     {
-        $endDeadline = $this->deadline->startRequest(Config::float('orbit.command_timeout', 570.0), CommandDeadline::CleanupReserveSeconds);
+        $activation = $request->routeIs('cluster:activate');
+        $restoreDeadline = $activation
+            ? $this->deadline->startBoundedRequest(
+                ClusterActivationTimeout::ForwardSeconds,
+                ClusterActivationTimeout::CleanupSeconds,
+                ClusterActivationTimeout::ActivitySeconds,
+            )
+            : $this->deadline->startRequest(Config::float('orbit.command_timeout', 570.0), CommandDeadline::CleanupReserveSeconds);
+        $endDeadline = $restoreDeadline;
 
         try {
+            if ($activation) {
+                $restoreSqlite = app(SqliteCommandDeadline::class)->start();
+                $endDeadline = static function () use ($restoreDeadline, $restoreSqlite): void {
+                    try {
+                        $restoreSqlite();
+                    } finally {
+                        $restoreDeadline();
+                    }
+                };
+            }
             $response = $this->record($request, $next, $endDeadline);
         } catch (Throwable $exception) {
+            $failure = $this->activationFailure($request, $exception);
             $endDeadline();
 
-            throw $exception;
+            throw $failure;
         }
 
         if (! $response instanceof StreamedResponse) {
@@ -132,6 +155,26 @@ final readonly class RecordCommandActivity
             return $response;
         }
 
+        // These unselected routes refuse before admitting work or recording Activity.
+        if ($request->routeIs('database:server:create', 'database:server:update', 'database:server:destroy', 'instance:mail:update')) {
+            return $next($request);
+        }
+
+        if ($request->routeIs('database:user:create')) {
+            // The PHP fallback only validates or refuses. Wait for its result before recording an Activity.
+            try {
+                $this->deadline->cap(Config::float('orbit.command_timeout', 570.0));
+
+                return $next($request);
+            } catch (Throwable $exception) {
+                if (! $exception instanceof ResourceOperationException || $exception->errorCode !== 'database.executor_unavailable') {
+                    $this->fail($this->start($request), $request, $exception, $startedAt);
+                }
+
+                throw $exception;
+            }
+        }
+
         $activity = $this->start($request);
         // A persisted `running` row is ended at shutdown if a fatal error stops the request first.
         $shutdown = $activity->exists ? ActivityShutdownFinalizer::arm($activity) : null;
@@ -151,11 +194,23 @@ final readonly class RecordCommandActivity
 
             return $response;
         } catch (Throwable $exception) {
-            $this->fail($activity, $request, $exception, $startedAt);
+            if (! $exception instanceof ResourceOperationException
+                || ! self::unrecordedAdmission($activity->command, $exception->status, $exception->errorCode)) {
+                $this->fail($activity, $request, $this->activationFailure($request, $exception), $startedAt);
+            }
             $shutdown?->disarm();
 
             throw $exception;
         }
+    }
+
+    private function activationFailure(Request $request, Throwable $exception): Throwable
+    {
+        if ($request->routeIs('cluster:activate') && ! $exception instanceof ClusterActivationTimeout && $this->deadline->causedTimeout($exception)) {
+            return new ClusterActivationTimeout($exception);
+        }
+
+        return $exception;
     }
 
     /** @param Closure(): void $endDeadline */
@@ -208,8 +263,9 @@ final readonly class RecordCommandActivity
     {
         $attributes = [...$this->attributes($request), 'status' => 'running'];
 
-        // A read is written once, when it ends, and only if it fails or is the sampled one.
-        if ($this->isRead($request)) {
+        // Writes that can refuse executor admission record Activity after the response.
+        // Reads are also written at the end, and only if they fail or are sampled.
+        if ($this->isRead($request) || in_array($attributes['command'], self::DeferredInstanceAdmission, true)) {
             return new Activity([...$attributes, 'created_at' => Carbon::now()]);
         }
 
@@ -226,7 +282,8 @@ final readonly class RecordCommandActivity
         $startedAt = microtime(true);
         $attributes = $this->attributes($request, includeInput: false);
         if (! $requireActivePeer || $attributes['caller_node_id'] !== null) {
-            Activity::query()->create([...$attributes, 'status' => 'failed', 'error_code' => $code, 'duration_ms' => $this->duration($startedAt)]);
+            $activity = new Activity([...$attributes, 'status' => 'failed', 'error_code' => $code, 'duration_ms' => $this->duration($startedAt)]);
+            $this->saveActivity($activity, $request);
         }
     }
 
@@ -278,11 +335,44 @@ final readonly class RecordCommandActivity
 
         $activity->fill($updates);
 
-        if (! $activity->exists && $activity->status === 'succeeded' && ! $this->samplesRead($activity, $request)) {
+        if (! $activity->exists && $activity->status === 'succeeded' && $this->isRead($request) && ! $this->samplesRead($activity, $request)) {
             return;
         }
 
-        $activity->save();
+        try {
+            $save = fn () => $this->saveActivity($activity, $request);
+            if ($request->routeIs('cluster:activate')) {
+                $this->deadline->finalizeActivity($save);
+            } else {
+                $this->deadline->cleanup($save);
+            }
+        } catch (Throwable $exception) {
+            if (! $this->deadline->isBounded() || ! $this->deadline->causedTimeout($exception)) {
+                throw $exception;
+            }
+
+            Log::warning('Cluster activation Activity could not be saved within its deadline.', [
+                'request_id' => $activity->request_id,
+                'exception' => $exception::class,
+            ]);
+        }
+    }
+
+    private function saveActivity(Activity $activity, Request $request): void
+    {
+        try {
+            $activity->save();
+        } catch (QueryException $exception) {
+            if ($activity->exists || ! $this->isRead($request)) {
+                throw $exception;
+            }
+
+            Log::warning('Read Activity could not be saved.', [
+                'request_id' => $activity->request_id,
+                'route' => $activity->command,
+                'error_class' => $exception::class,
+            ]);
+        }
     }
 
     /**
@@ -312,6 +402,20 @@ final readonly class RecordCommandActivity
         }
     }
 
+    private static function unrecordedAdmission(?string $command, int $status, mixed $code): bool
+    {
+        if ($status !== 409) {
+            return false;
+        }
+
+        return match ($command) {
+            'instance:sleep', 'instance:clone' => $code === 'instance.executor_unavailable',
+            'instance:unregister' => in_array($code, ['instance.executor_unavailable', 'instance.remove_refused',
+                'route.publication_held', 'owned_revision_conflict'], true),
+            default => false,
+        };
+    }
+
     private function complete(
         Activity $activity,
         Request $request,
@@ -320,6 +424,9 @@ final readonly class RecordCommandActivity
     ): void {
         $statusCode = $response->getStatusCode();
         $requestErrorCode = $request->attributes->get('orbit.error_code');
+        if (self::unrecordedAdmission($activity->command, $statusCode, $requestErrorCode)) {
+            return;
+        }
         $commandResult = $request->attributes->get('orbit.command_result');
         $toolException = $request->attributes->get('orbit.tool_exception');
         $errorCode = null;
@@ -728,7 +835,14 @@ final readonly class RecordCommandActivity
         }
 
         if ($command !== 'node:role:add') {
-            return $this->inputSanitizer->sanitizeProperties($request->collect()->all());
+            $input = $request->collect()->all();
+            if (in_array($command, ['process:create', 'process:update'], true)
+                && array_key_exists('environment', $input) && ! is_array($input['environment'])) {
+                // A failed request can carry a scalar secret where the environment map belongs.
+                $input['environment'] = CommandActivityInputSanitizer::REDACTED;
+            }
+
+            return $this->inputSanitizer->sanitizeProperties($input);
         }
 
         try {

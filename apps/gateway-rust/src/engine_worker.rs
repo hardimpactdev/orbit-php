@@ -1,4 +1,5 @@
 //! PHP is the machine bus subscriber. These routes exist only on the private worker socket.
+use std::io::Write as _;
 use std::os::unix::fs::MetadataExt;
 
 use laravel::axum::{
@@ -62,6 +63,33 @@ fn settled(result: laravel::Result<()>) -> StatusCode {
     }
 }
 
+pub(crate) fn report_projection_failure(
+    operation: i64,
+    step: &str,
+    code: &str,
+    error: &laravel::Error,
+    failure_error: Option<&laravel::Error>,
+) {
+    let diagnostic = |error: &laravel::Error| {
+        serde_json::json!({
+            "type": error.type_name(),
+            "origin": error.location().map(ToString::to_string),
+            "chain": error.chain().map(crate::public_http::diagnostic_cause).collect::<Vec<_>>(),
+        })
+    };
+    let record = serde_json::json!({
+        "message": "engine receipt projection failed",
+        "level": "error",
+        "operation": operation,
+        "step": step,
+        "code": code,
+        "error": diagnostic(error),
+        "failure_projection_error": failure_error.map(diagnostic),
+    });
+    // The private listener writes to the journal via stderr. Error messages may contain receipt values.
+    let _ = writeln!(std::io::stderr().lock(), "<3>{record}");
+}
+
 /// Qualify the key-holding worker against this listener's Gateway file.
 pub(crate) async fn supports_local_plan(plan: &str) -> bool {
     let Some(socket) = std::env::var_os("ORBIT_RUST_ENGINE_SOCKET").filter(|path| !path.is_empty())
@@ -107,18 +135,16 @@ pub async fn local_plans() -> Result<Json<serde_json::Value>, StatusCode> {
     let store = std::fs::metadata(super::var("DB_DATABASE", "gateway.sqlite"))
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let plans = [
-        "process.systemd-control",
         "schedule.first-timer-enable",
         "schedule.container.r1",
         crate::families::core_ops::schedule_install::PLAN,
         crate::families::core_ops::schedule_run::PLAN,
-        crate::families::core_ops::metrics_exporter::METRICS_EXPORTER,
-        crate::families::core_ops::metrics_exporter::RECEIPT_PLAN,
         "metrics.credentials_reset",
         "metrics.enable.r1",
         "metrics.disable.r1",
         "vault.setup.r1",
         "vault.sync.r1",
+        "vault.teardown.r1",
         "analytics.update.r1",
         "analytics.enable.r1",
         "ai_router.task_guard.r1",

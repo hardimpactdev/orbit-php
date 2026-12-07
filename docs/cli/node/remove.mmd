@@ -1,18 +1,17 @@
 sequenceDiagram
-  %% Target design: ADR 0244 task, one Swamp run, Ansible phases for idempotent Node state (rule 22). docs/reference/node-provisioning.md#remove-a-node.
-  %% status: reviewed
+  %% Target design: ADR 0244 task; docs/reference/node-provisioning.md#remove-a-node; ADR 0271 and docs/reference/gateway-engine.md (execution).
+  %% Engine flow (phase 1): the Rust engine runs one ordered plan of typed executor orders over NATS. Every step on the departing Node, the management keys last, runs before the Hub cut, the point of no return; only other-Node work runs after it. Admission reads the Nodes it needs to plan; a Node that cannot answer, or lacks an action or feature, refuses with node.executor_unavailable before anything is recorded. No Swamp path.
+  %% status: draft
   %% command: node:remove
   %% kind: node.remove
   autonumber
   %% lane CLI icon=terminal pill=caller tone=gray
-  %% lane GW icon=gateway pill=intent tone=blue
-  %% lane SW icon=workflow pill=executes tone=green
+  %% lane GW icon=gateway pill=executes tone=blue
   %% lane N icon=server pill=target tone=amber
   %% lane P icon=server pill=target tone=purple
   participant CLI as CLI / MCP<br/>orbit · MCP tools
-  participant GW as Gateway<br/>Laravel API
-  participant SW as Swamp<br/>workflow execution
-  participant N as Target Node<br/>reached over ssh
+  participant GW as Gateway<br/>state machine
+  participant N as Target Node<br/>executor
   participant P as Fleet Nodes<br/>hub · DNS
   CLI->>GW: node:remove NODE
   %%> Command:
@@ -23,88 +22,61 @@ sequenceDiagram
   %%> - `--force` and `--offline` are consent; the Gateway requires `--force` for an offline removal or a Node with roles
   %%> Who can call it:
   %%> - the `orbit` CLI and the MCP tool send the same request
-  Note over GW: Validate, mark removing
+  Note over GW: Validate, read, plan
   %%> Requirements:
   %%> - the calling Node has an access grant to the target Node, and the target is not the caller
   %%> - the Gateway, VPN and control Nodes are protected
   %%> - no Instances, Database servers, Schedules, Routes or user firewall rules remain; an online removal also has no Processes and no role dependents
-  %%> - a task VM host is drained and its task VM settings cleared
   %%> - no other removal runs for the Node (`node.removal_busy`)
-  %%> Builds:
-  %%> - the pinned SSH targets, the publication changes for the fleet, and the exact managed paths
+  %%> - online: the Node's executor answers a signed read, else `409 node.unreachable`; a macOS Node runs no executor yet (`node.executor_unavailable`)
+  %%> What it does:
+  %%> - reads the Nodes the removal touches: units, files, task host rules, the Hub's live peers and files, the DNS digests
+  %%> - plans each role's removal and the Node's own steps, and holds the publishing Nodes
   %%> Result:
-  %%> - the Node is recorded as `removing`, and a task is recorded with the full intent
-  GW->>SW: Start run, full intent<br/>operation-node-remove
+  %%> - the Node is recorded as `removing`, and a task is recorded with the ordered steps
   GW-->>CLI: 202 Accepted<br/>task ID
-  %%> What you get:
-  %%> - the task ID, at once
   %%> Next:
   %%> - the CLI follows the task with `operation:show`
-  SW->>N: Reach the Node<br/>SSH argv
+  GW->>P: Metrics and roles<br/>membership · role plans
   %%> What it does:
-  %%> - probes the Node with its approved identity
-  %%> - an unreachable Node without `--offline` fails the run here (`node.removal_incomplete`); with `--offline` only its registry membership and fleet publications are removed
-  SW->>N: Shed the Node's roles<br/>native child workflow
-  %%> What it does:
-  %%> - removes each mutable role and withdraws its publications on other Nodes; protected roles stay with their owning lifecycle
-  %%> - an unreachable Node's own services are not touched
-  opt Linux Node reachable
-    SW->>N: Remove Orbit from the Node<br/>Ansible phase: remove
+  %%> - publishes the Metrics membership without the Node and reloads Prometheus
+  %%> - removes each role: its units, files and publications on other Nodes
+  opt online
+    GW->>N: Remove Orbit from the Node<br/>ufw · units · paths
     %%> What it does:
-    %%> - restores public SSH, removes the services, files, configuration, containers and firewall rules Orbit created, and the agent and worker footprint
-    %%> - withdraws residual catalog-owned task-host DHCP/DNS input rules through the shared Ansible phase before removing the management keys
-    %%> Retained:
-    %%> - packages, users, user data, package managers and unrelated SSH keys
-    SW->>N: Check the removal<br/>Ansible phase: check
-    %%> Why before the keys:
-    %%> - the check needs SSH, and a failed run must stay reachable for the rerun
-    SW->>N: Revoke management keys<br/>Ansible phase: keys
+    %%> - keeps public SSH, withdraws the task host rules, stops and removes the agent and exporter footprint, reloads systemd
+    GW->>N: Revoke management keys<br/>ssh.authorized_key.ensure absent
     %%> What it does:
-    %%> - removes only the admitted Orbit management keys; the control key goes last, and nothing connects to the Node afterwards
+    %%> - removes Orbit's two keys, also a copy behind an options prefix; every other line stays; then checks the removed paths are absent
+    %%> Why last before the cut:
+    %%> - Orbit uses the bus, never SSH, so no later step needs the keys
   end
-  opt macOS or iPadOS peer reachable
-    SW->>N: Remove the peer's keys<br/>SSH argv
-    %%> What it does:
-    %%> - revokes the admitted keys; the account, tools and host tunnel stay
-  end
-  SW->>P: Remove the hub peer<br/>native child workflow
+  GW->>P: Remove the Hub peer<br/>wireguard.peers.ensure
+  %%> Point of no return:
+  %%> - Orbit reaches the departing executor over the bus through the Hub; after this, no order reaches it
   %%> What it does:
-  %%> - Decided by the orchestrator, for Nick's review: deletes this Node's own peer file on the hub, then loads the files that remain with `wg syncconf`, so the live peer goes with the file
-  %%> - it runs for every removed Node, also one whose key the Gateway never recorded, because the Node's own enrollment run may have written the file
-  %%> - it writes no other peer and keeps none: the intent is a snapshot from admission, and a removal admitted at the same time as another must not put the other's peer back (two removals five seconds apart left a removed VM live on the hub for five minutes)
-  SW->>P: Withdraw Router ingress<br/>SSH argv
-  SW->>P: Withdraw Metrics<br/>cfgmgmt file · SSH argv
-  SW->>P: Withdraw private DNS<br/>native child workflow
-  opt routing domains change
-    SW->>P: Refresh peer DNS<br/>native child workflow
-  end
-  %%> Why after the Node:
-  %%> - the hub peer is withdrawn after the Node-side cleanup, so the cleanup still has a path
-  SW->>SW: Confirm the removal<br/>native assert
+  %%> - planned from a live read: a present peer is removed and verified, an absent one is verified only
+  GW->>P: Withdraw from the fleet<br/>ufw · peer DNS · DNS records
   %%> What it does:
-  %%> - checks the fleet no longer lists the Node; it contacts no machine
-  %%> Run files:
-  %%> - the run folder with the intent, inventory and any secrets is removed after success or failure
+  %%> - withdraws the Router ingress rules, refreshes peer DNS, and publishes the DNS records without the Node, then checks its name is gone
   alt every step passes
-    SW-->>GW: Run succeeded<br/>terminal event
-    %%> How the Gateway learns it:
-    %%> - its shared run reader sees the terminal event; Swamp never calls the Gateway
+    N-->>GW: receipts
     Note over GW: Delete the Node record
     %%> Result:
     %%> - the Node record and its owned records are deleted, and the removal is broadcast
-    %%> - before the delete, extensions keep what must outlive the Node: Conn withdraws the Node's held sessions and hands their owed revokes to the Gateway Node, which revokes each by pairing_id
-    %%> - the result lists `roles_shed` and `retained_on_node`; for an unreachable machine it also names the Orbit keys and the worker unit that stay on it
+    %%> - before the delete, extensions keep what must outlive the Node: Conn withdraws the Node's held sessions and hands their owed revokes to the Gateway Node
+    %%> - the result lists `roles_shed`, `offline` and `retained_on_node`
   else a step fails, is cancelled or the budget ends
-    N--xSW: exit ≠ 0 or timeout
-    SW--xGW: Run failed<br/>error_code, failed step
+    N--xGW: failed receipt
     Note over GW: Keep the Node, mark failed
     %%> Result:
-    %%> - the Node stays with status `failed` and the failed step `remove:operation`, so you can see it; its claimed roles are marked failed too
-    %%> - a cancelled or interrupted run ends the same way; later retirement steps do not run
+    %%> - the Node stays `failed`; the bus still admits its executor until the record is deleted
     %%> On the Node:
     %%> - finished steps stay; there is no rollback
     %%> Retry:
-    %%> - run the same command again after fixing the cause; every step skips work that is already done
+    %%> - before the Hub cut: rerun online; the plan reads live state and does only what is left
+    %%> - at or after the cut: rerun with `--offline --force`; the result lists only what no run removed
+    %%> - a retry after the DNS publication does not query the departing name again; the records and catalog digests prove its withdrawal
   end
   loop every 2 s until terminal
     CLI->>GW: operation:show TASK

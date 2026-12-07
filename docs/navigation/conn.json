@@ -17,8 +17,6 @@
           "group": "conn",
           "pages": [
             "cli/conn/index",
-            "cli/conn/environment-restart",
-            "cli/conn/node-environments-restart",
             "cli/conn/environment-unregister",
             "cli/conn/profile-panel-list",
             "cli/conn/profile-panel-upsert",

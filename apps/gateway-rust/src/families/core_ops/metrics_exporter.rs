@@ -2,17 +2,45 @@
 use laravel::db::AnyTransaction;
 use serde_json::{Value, json};
 
-pub const METRICS_EXPORTER: &str = "metrics.exporter_preference";
+pub(crate) const METRICS_EXPORTER: &str = "metrics.exporter_preference";
 
-pub fn for_kind(kind: &str) -> bool {
+fn for_kind(kind: &str) -> bool {
     matches!(kind, "metrics.exporter_enable" | "metrics.exporter_disable")
 }
 
 /// The receipt-bound plan of an exporter change: its member and Metrics Node steps.
-pub const RECEIPT_PLAN: &str = "metrics.exporter_enable.r1";
+pub(crate) const RECEIPT_PLAN: &str = "metrics.exporter_enable.r1";
+
+pub(crate) const DISABLE_PLAN: &str = "metrics.exporter_disable.r1";
+
+const HANDLER: crate::families::EngineHandler = crate::families::EngineHandler {
+    supports: for_kind,
+    advance: |id, deadline| Box::pin(advance(id, deadline)),
+    on_receipt: |node, line| Box::pin(on_receipt(node, line)),
+};
+
+crate::families::local_plan!(METRICS_EXPORTER);
+crate::families::local_plan!(RECEIPT_PLAN);
+crate::families::local_plan!(DISABLE_PLAN);
+crate::families::engine_handler!(HANDLER);
+crate::firewall_notices::activity_command!("metrics:exporter:disable");
+
+/// An exporter Operation bound to a receipt plan (members and the Metrics Node) runs the shared receipt engine; one with no
+/// Metrics role is the preference-only local plan, settled here.
+async fn advance(id: i64, deadline: bool) -> laravel::Result<()> {
+    if receipt_bound(id).await? {
+        return crate::families::receipt_plan::advance(id, deadline).await;
+    }
+    let _writer = crate::engine::WRITER.lock().await;
+    let mut tx = crate::activity_http::gateway_db()?.begin().await?;
+    crate::engine::claim(&mut tx, id).await?;
+    settle(&mut tx, id, deadline).await?;
+    tx.commit().await?;
+    Ok(())
+}
 
 /// Whether the Operation carries a receipt plan of its own kind, rather than the preference-only local plan.
-pub(super) async fn receipt_bound(id: i64) -> laravel::Result<bool> {
+async fn receipt_bound(id: i64) -> laravel::Result<bool> {
     let state = crate::activity_http::gateway_db()?
         .query("select state from operations where id = ?")
         .bind(id)
@@ -23,7 +51,7 @@ pub(super) async fn receipt_bound(id: i64) -> laravel::Result<bool> {
 }
 
 /// Receipts belong to receipt-bound exporter plans; the preference-only plan sends no order.
-pub(super) async fn on_receipt(node: i64, line: Value) -> laravel::Result<()> {
+async fn on_receipt(node: i64, line: Value) -> laravel::Result<()> {
     let Some((id, _)) = crate::engine::receipt_step(&line)? else {
         return Ok(());
     };
@@ -93,11 +121,7 @@ fn outcome(
 }
 
 /// The caller has claimed the SQLite writer. A lost event can retry this same plan without a step or another admission.
-pub async fn settle(
-    tx: &mut AnyTransaction<'_>,
-    id: i64,
-    deadline_event: bool,
-) -> laravel::Result<()> {
+async fn settle(tx: &mut AnyTransaction<'_>, id: i64, deadline_event: bool) -> laravel::Result<()> {
     let invalid = || crate::engine::fail("engine.local_plan_mismatch");
     let row = tx.query("select kind, operation_version, parent_operation_id, target_type, target_id, node_id,
         input, state, status, sequence, cast(round(unixepoch(cancel_requested_at, 'subsec') * 1000) as integer) as cancel_ms

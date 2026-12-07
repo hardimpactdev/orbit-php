@@ -1,11 +1,9 @@
 mod cancel;
 mod cancel_create;
-mod cleanup;
 pub(crate) mod create_alias;
 pub(crate) mod destroy_alias;
 pub(crate) mod development_unit;
 mod held_session;
-pub(crate) mod launch;
 mod pairing;
 mod provider;
 pub(crate) mod readiness;
@@ -28,19 +26,6 @@ pub(in crate::families::conn_tasks) fn register(routing: &mut laravel::routing::
             "/v1/conn/instances/{instance_id}/destroy",
             async |parts, body| relay::Command::Destroy.handle(parts, body).await,
         );
-        route.post("/v1/conn/launches", launch::create);
-        route.post(
-            "/v1/conn/launches/{operation_id}/cancel",
-            launch::control::cancel,
-        );
-        route.post(
-            "/v1/conn/launches/{operation_id}/retry",
-            launch::control::retry,
-        );
-        route.post(
-            "/v1/conn/environments/{environment}/sessions/cleanup",
-            cleanup::cleanup,
-        );
         route.post(
             "/v1/conn/environments/{environment}/renew",
             async |parts, body| relay::Command::Renew.handle(parts, body).await,
@@ -60,7 +45,7 @@ pub(in crate::families::conn_tasks) fn register(routing: &mut laravel::routing::
     });
 }
 
-pub(super) async fn enabled() -> laravel::Result<bool> {
+pub(in crate::families::conn_tasks) async fn enabled() -> laravel::Result<bool> {
     Ok(gateway_db()?
         .query("select value from settings where scope_type = 'gateway' and scope_id = 0 and key = 'extension.conn.enabled' and is_secret = 0")
         .scalar::<String>().await?.as_deref() == Some("1"))

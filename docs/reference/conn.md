@@ -1,6 +1,6 @@
 ---
 title: "Conn layer"
-description: "How the Gateway authenticates Conn devices as Nodes, shares settings through profiles, manages T3 server admin sessions and pairings, creates clones, and tracks durable launches."
+description: "How the Gateway authenticates Conn devices as Nodes, shares settings through profiles, manages T3 server admin sessions and pairings, and creates clones."
 covers:
   - '{apps/gateway/extensions/conn/**,apps/gateway-rust/swamp/conn/gateway-parity/evidence/*.json}'
   - swamp/extensions/behaviors/operations/conn-*/**
@@ -29,8 +29,6 @@ Every caller is authenticated by its active WireGuard Node IP (`403 peer.identit
 | Server list, pairing endpoints, held session, thread record (`POST /environments/{id}/threads`), attention (`POST /environments/{id}/attention`) | The Node that registered the server, or node access to it |
 | `GET /me`, `PUT /me/profile`, `PUT/GET/DELETE /me/push-device`, profiles/settings, Conn Operations, `GET /projects`, `GET /threads` | Node access to at least one Node (results filter to accessible Nodes) |
 | `POST /projects/{id}/instances`, `GET /projects/{id}/branches`, `GET /projects/{id}/instances/check` | Node access to the Node hosting the Project's default Instance |
-| `POST /launches` | Active peer; `expected_node_id`, `expected_profile_id`, and target Node access enforced inside the admission transaction (`withoutMiddleware(RequireNodeAccess::class)`) |
-| `GET /launches`, `GET /launches/{id}`, cancel, retry | Active peer bound to the recorded profile with access to the target Node |
 | `POST /environments` (registration) | Active WireGuard peer (no node access edge required) |
 
 A Node reaches the servers it registered and the server of each Instance it hosts, with no access edge to itself, while it has node access to at least one Node. When it loses its last access edge, it loses its own servers too, and its [held sessions](#held-sessions) on them are withdrawn and revoked like any other. Gateway Nodes and peers with Gateway access reach every server.
@@ -100,6 +98,8 @@ When a profile write commits, the Gateway publishes `conn.profile.updated` (`{ p
 ## Registration
 
 A T3 server calls `POST /api/v1/conn/environments` with its environment ID and admin session. The calling Node owns that registration; another Node attempting to claim the same environment ID receives HTTP `409 conn.environment_owned`. If the owning Node is removed, only a peer with Gateway access can re-register the environment.
+
+After the registration commits, the Gateway admits [cleanup of earlier admin sessions](#session-cleanup). Registration returns HTTP 200 after storing the new session. Cleanup admission can defer while the executor is unavailable or a pairing is open. The new revision stays owed.
 
 Every entry in `GET /api/v1/conn/environments` also carries two additive fields from its registering Node: `roles` (the registering Node's active role names in canonical order, or `[]` when the Node was removed) and `is_primary_agent` (boolean). At most one active `agent`-role Node is the fleet's primary agent: the Node explicitly designated with `primary_agent: true` (`PATCH /api/v1/nodes/{node}` / `orbit node:update --primary-agent=true`, which takes Gateway access), or, when none is explicitly designated, the sole active `agent`-role Node. With zero or multiple undesignated `agent`-role Nodes, none is primary. `is_primary_agent` is `true` only on a host (non-Instance) server registered by that primary agent Node; Instance servers always return `is_primary_agent: false`.
 
@@ -175,15 +175,11 @@ A manual `POST /api/v1/conn/environments/{environment}/renew` accepts an empty b
 
 A renewal runs only on the executor of the Node that runs the Instance, as one [signed session issue](/reference/gateway-engine#receipt-bound-tool-and-router-plans) (`conn.guest_session.issue`). It has no Swamp path. When that Node's executor does not report the action, or the Gateway's private worker cannot serve the plan, the route, the hourly command and a wake refuse with `conn.executor_unavailable` (409) and record nothing. A container whose recorded agent folder is not in the current machine recipe returns `conn.renewal_unavailable` (503).
 
-The executor issues the session in the container and seals it to the Gateway. The Gateway verifies the replacement session against the registered environment with one authenticated read before storing it. A failed or cancelled renewal keeps the previous credential. A successful renewal records a new cleanup revision, then admits revocation of the older Gateway sessions.
+The executor issues the session in the container and seals it to the Gateway. The Gateway verifies the replacement session against the registered environment with one authenticated read before storing it. A failed or cancelled renewal keeps the previous credential. A successful renewal records a new cleanup revision, then admits the earlier-session cleanup on the Gateway Node. If cleanup defers, renewal still succeeds and its revision stays owed.
 
 The server can report that it already issued a session for this revision (`conn.session_issued`). The Gateway keeps the previous credential while it lacks a verified replacement.
 
-### Restart for the machine name
-
-When a container Instance's presented machine name changes, `POST /api/v1/conn/instances/{instance}/t3-restart` and `POST /api/v1/conn/nodes/{node}/t3-restart` restart T3 cleanly once no active turn is running so the new machine label takes effect.
-
-A restart Operation holds the Instance lock while it checks that the container is running, the machine name is written and the service has no busy processes. On the signed executor path, Orbit binds the process check to that service invocation and requires a different active invocation before it checks the server's environment identity and label.
+Requests to the former T3 machine-name restart routes return HTTP 404. [Completed restart Operations](/reference/old-paths#t3-machine-name-restarts) remain readable.
 
 ## Pairing and revocation
 
@@ -213,7 +209,9 @@ A hold records the server's URL at admission and reads the admin session when it
 
 ### Session cleanup
 
-`POST /api/v1/conn/environments/{environment}/sessions/cleanup` revokes stale sessions on a T3 server. Removing a Node access grant (`NodeAccessRemovalHook`) or removing a Node (`NodeRemovalHook`) automatically rotates profile event keys and cleans up held sessions.
+Registration, Instance renewal and lifecycle, and owed work admit `conn.gateway_sessions_revoke`. Rust sends a signed `conn.access.revoke` order to the Gateway Node over NATS. It revokes only sessions labelled exactly `Orbit Gateway`, excluding the authenticating admin session, and leaves all pairing links in place. The receipt can complete only the revision it names.
+
+A Gateway Node whose executor cannot run cleanup refuses admission with `409 conn.executor_unavailable` before recording a cleanup Operation. After-commit callers keep the new session and leave its revision owed. Removing a Node or its access grant still rotates profile event keys and cleans up held sessions.
 
 ### Owed work
 
@@ -221,7 +219,7 @@ Registered host servers and container servers both carry owed work. A server's o
 
 The end of a Conn Operation that holds the server (a hold, a revoke, a cleanup) and a container Instance's wake admit the next owed revoke, then the cleanup, without the hourly tick. An interrupted revoke or cleanup is admitted again at once. A container whose Instance sleeps or is being removed starts nothing until its wake; a host server has no such pause. The Gateway stops serving a withdrawn session at once.
 
-The `conn:owed-work:advance` command runs every five minutes while Conn is on. It admits what no such event will. A revoke or cleanup that failed, as an unreachable host leaves it, is admitted again once 15 minutes have passed. A host server whose registering Node was removed is cleaned up for the active Gateway Node.
+The `conn:owed-work:advance` command runs every five minutes while Conn is on. It admits what no such event will. A revoke or cleanup that failed, as an unreachable host leaves it, is admitted again once 15 minutes have passed. A host server whose registering Node was removed is cleaned up for the active Gateway Node. A cleanup retry reads the provider again using the registration that is current. A session already absent needs no second revoke.
 
 A revoke that waited while the Gateway admin session had ended starts once a session is recorded. Work whose after-commit admission a crash lost starts at the next run. A withdrawn session past its recorded end owes nothing, because T3 refuses it already. One whose end is unknown owes its revoke until a revoke by its pairing id covers it, however old.
 
@@ -354,12 +352,6 @@ When the Node's agent reports `instance.t3_pairing` in `features`, the reserved 
 
 If a user deletes a clone while `instance.complete` is running, Conn admits `instance.destroy` with `after_operation_id` pointing at the completion Operation so destroy waits cleanly and starts immediately when completion ends.
 
-## Durable launches v1
-
-Durable launches (`POST /api/v1/conn/launches`, `GET /api/v1/conn/launches`, `GET /api/v1/conn/launches/{launch}`, `cancel`, `retry`) coordinate waking or creating a container Instance, preparing its T3 server, and delivering the first user message (with `model_selection` capped at 16,384 bytes) under one durable Gateway record.
-
-Launches pin child Operation versions at admission, never lock the parent synchronously from inside a child's terminal transaction, and recover missed settlements inside `ReconcileSwampOperations`. Conflicting scope edits return `409 conn.launch_scope_changed`; retrying or cancelling after handoff commits returns `409 conn.launch_handoff_committed`.
-
 ## Push notifications
 
 iOS push notifications for Conn threads that need attention sit behind `orbit.conn.push` (`ORBIT_CONN_PUSH`, off by default). While the switch is off, every push route returns `conn.push_disabled` (404) and `SendConnPushJob` sends nothing.
@@ -397,12 +389,11 @@ All Conn endpoints live under `/api/v1/conn` and are summarized below:
 | `GET/POST /profiles`, `GET/PUT/PATCH /profiles/{profile}/settings` | Profile creation, listing, and settings document management |
 | `GET/POST /environments`, `DELETE /environments/{env}` | T3 server listing, registration, and idempotent host-server unregistration (`conn.environment_is_instance` 409 for container servers) |
 | `GET/POST /environments/{env}/pairings`, `GET /environments/{env}/pairings/{pairing}`, `POST /environments/{env}/pairings/revoke` | Device pairing creation, lookup, and revocation |
-| `GET /environments/{env}/session`, `POST /environments/{env}/sessions/cleanup` | Held session retrieval and stale session cleanup |
+| `GET /environments/{env}/session` | Held session retrieval |
 | `GET /threads`, `POST /environments/{env}/threads` | Thread index reads and recording |
 | `GET/POST /environments/{env}/threads/{thread}/usage` | [Thread usage](#thread-usage) snapshots and family totals |
 | `POST /environments/{env}/attention`, `POST /managed/attention` | Native and managed Conn Server attention event ingestion (behind `ORBIT_CONN_PUSH`) |
 | `GET /projects`, `GET /projects/{project}/branches`, `GET /projects/{project}/instances/check`, `POST /projects/{project}/instances` | Project discovery, branch listing, and clone creation |
-| `GET /instances/{instance}/work`, `POST /instances/{instance}/{complete,destroy,t3-restart}`, `POST /nodes/{node}/t3-restart` | Clone workspace inspection, completion, removal, and T3 restarts |
+| `GET /instances/{instance}/work`, `POST /instances/{instance}/{complete,destroy}` | Clone workspace inspection, completion, and removal |
 | `GET /operations/{operation}`, `POST /operations/{operation}/cancel` | Conn Operation reads and cancellation |
-| `GET/POST /launches`, `GET /launches/{launch}`, `POST /launches/{launch}/{cancel,retry}` | Durable launch lifecycle |
 | `GET /tasks`, `GET /tasks/{task}` | Tasks panel reads |

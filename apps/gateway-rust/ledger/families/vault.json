@@ -129,22 +129,24 @@
         "approved_by": "delegated-parent",
         "blob_sha": "ea814c588b80f445321cdf1011de9b8e041deb1a",
         "path": "apps/gateway-rust/vault-ai-router-design-c89287a0/vault-teardown.mmd",
-        "scope_notes": "Approval recorded for the reviewed chart at this blob. Runtime and proof status are recorded separately.",
+        "scope_notes": "Phase 1 (p1/vault-teardown, #4717): keep-items deletes the setup and ledger in one transaction; the deleting branch purges Orbit's items with the pinned CLI on the Gateway engine worker (vault.teardown.r1). Proof job vault:destroy passed 6/6, and vault:sync 11/11, in a fresh Shark clone at f40643516c. The swamp_proofs entries below cover the retired vault_retention.rs keep-items path.",
         "status": "approved"
       },
       "family": "vault",
       "implementation": {
-        "commit": "65c8af6d2d8ea24ea56646cb69650f5dc89ad83e",
+        "commit": "f40643516c",
         "missing_primitives": [],
         "rust_modules": [
-          "apps/gateway-rust/src/families/core_ops/vault_retention.rs"
+          "apps/gateway-rust/src/families/core_ops/vault_public.rs",
+          "apps/gateway-rust/src/families/core_ops/vault_session.rs",
+          "apps/gateway-rust/src/families/core_ops/vault_worker.rs"
         ],
         "status": "implemented",
         "uses_laravel_rust_012": true,
-        "uses_orbit_nats": true
+        "uses_orbit_nats": false
       },
       "kind": "vault.teardown",
-      "stage": "proven",
+      "stage": "implemented",
       "swamp_proofs": [
         {
           "case_id": "vault-teardown-paired",
@@ -181,5 +183,5 @@
   },
   "owner_instance": "mig-core-ops",
   "schema_version": 1,
-  "updated_at": "2026-12-03T03:07:08.146Z"
+  "updated_at": "2026-12-06T11:10:15Z"
 }

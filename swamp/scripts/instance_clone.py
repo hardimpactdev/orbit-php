@@ -207,21 +207,30 @@ def nic_filters(network_check):
     raise RuntimeError("instance.nic_filters_missing")
 
 
-def unshift_clone_rootfs(container, read, run):
+def unshift_clone_rootfs(container, read, run, folder):
     """Normalize a stopped local copy whose restricted project stripped its on-disk idmap.
 
     Incus retains the source's shifted files on non-idmapped mounts but strips the unsafe
     volatile key during copy. Unshift those files so its first start can apply its own map.
-    Sources using idmapped mounts record [] and need no repair. Never change Incus config.
+    The seed's map describes the copied files even after the default moved to another map.
+    Seeds using idmapped mounts record [] and need no repair. Never change Incus config.
     """
     if read["status"] != "Stopped":
         return False
     try:
         if json.loads(read.get("config", {}).get("volatile.last_state.idmap", "[]")):
             return False
-        source = json.loads(run(["incus", "query", "/1.0/instances/" + urllib.parse.quote(container["clone"]["source"], safe="")
-                                 + "?project=" + urllib.parse.quote(container["project"], safe="")]).stdout)
-        ranges = json.loads(source["config"].get("volatile.last_state.idmap", "[]"))
+        seed_map = folder / "seed-idmap"
+        if seed_map.is_file():
+            ranges = json.loads(seed_map.read_text())
+        else:
+            clone = container["clone"]
+            moved = folder / "seed-commit"
+            snapshot = "seed-" + moved.read_text().strip() if moved.is_file() else clone["snapshot"]
+            seed = json.loads(run(["incus", "query", "/1.0/instances/" + urllib.parse.quote(clone["source"], safe="")
+                                   + "/snapshots/" + urllib.parse.quote(snapshot, safe="")
+                                   + "?project=" + urllib.parse.quote(container["project"], safe="")]).stdout)
+            ranges = json.loads(seed["config"].get("volatile.last_state.idmap", "[]"))
         if not ranges:
             return False
         pool = json.loads(run(["incus", "query", "/1.0/storage-pools/" + urllib.parse.quote(container["root_disk_pool"], safe="")]).stdout)
@@ -852,6 +861,9 @@ def main():
                 if snapshot != clone["snapshot"]:
                     # The later phases start the branch at this seed's commit, which its own repository holds.
                     (folder / "seed-commit").write_text(snapshot[len("seed-"):] + "\n")
+                # Keep the copied seed's on-disk map for the first start and a retry of the same copy.
+                seed = next(row for row in snapshots if row["name"] == snapshot)
+                (folder / "seed-idmap").write_text(seed.get("config", {}).get("volatile.last_state.idmap") or "[]")
                 # A copy of a default with an inner volume copies the volume's snapshot of the same seed name first, then the container
                 # with its disk on the new volume (docs/reference/development-containers.md#the-inner-volume). Every other copy has no
                 # `inner_volume` and runs the container copy alone, as before.
@@ -1269,7 +1281,7 @@ def main():
             branch = files_pool.submit(fetch_branch)
             with timed("idmap"):
                 try:
-                    if unshift_clone_rootfs(container, read, run):
+                    if unshift_clone_rootfs(container, read, run, folder):
                         changes.append("idmap")
                 except Exception:
                     # chown can clear modes/caps before their restore fails. The new

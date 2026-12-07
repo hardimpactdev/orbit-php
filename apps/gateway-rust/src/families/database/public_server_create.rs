@@ -1,10 +1,6 @@
-use std::{
-    collections::BTreeMap,
-    net::{Ipv4Addr, SocketAddr},
-};
+use std::net::{Ipv4Addr, SocketAddr};
 
 use laravel::axum::{
-    Extension,
     body::Bytes,
     extract::ConnectInfo,
     http::{HeaderMap, StatusCode, Uri},
@@ -12,7 +8,6 @@ use laravel::axum::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::{
     server_create::{self, Input, PublishedPort, accepted, invalid, reject, server},
@@ -21,11 +16,8 @@ use super::{
 use crate::{
     activity_http::{self, Answer, gateway_db},
     credential_admission::{self, Operation, Replay, Request},
-    engine, firewall,
-    firewall_ingress::PhpIngress,
-    firewall_notices,
-    public_http::{CommandAudit, PublicInput},
-    swamp_start,
+    engine, firewall, firewall_notices,
+    public_http::PublicInput,
 };
 
 const KIND: &str = "database_server.create";
@@ -33,41 +25,20 @@ const COMMAND: &str = "database:server:create";
 
 pub(super) async fn dispatch(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    legacy: Option<Extension<PhpIngress>>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(legacy) = legacy {
-        return server_create::admit(ConnectInfo(peer), legacy, headers, body).await;
-    }
     let id = activity_http::request_id(&headers);
     let response_id = id.clone();
     laravel::task::spawn(async move {
         let input = match PublicInput::from_http(&headers, &uri, body) {
             Ok(input) => input,
-            Err(answer) => {
-                return CommandAudit::refuse_unparsed(
-                    COMMAND,
-                    &id,
-                    peer,
-                    &laravel::axum::http::Method::POST,
-                    &uri,
-                    answer,
-                )
-                .await;
-            }
-        };
-        let audit = match CommandAudit::start(COMMAND, &id, peer, &uri, &input.fields).await {
-            Ok(audit) => audit,
-            Err(error) => return activity_http::gateway_response(COMMAND, &id, Err(error)),
+            Err((status, data, _)) => return activity_http::respond(status, &id, data),
         };
         let (status, data, _) = prepare(peer, &headers, &input.bytes, &id)
             .await
             .unwrap_or_else(unavailable_error);
-        if audit.finish(None, status.as_u16(), &data).await.is_err() {
-            tracing::error!("Database Server creation Activity completion failed");
-        }
         activity_http::respond(status, &id, data)
     })
     .await
@@ -76,6 +47,8 @@ pub(super) async fn dispatch(
         activity_http::respond(status, &response_id, body)
     })
 }
+
+crate::firewall_notices::activity_command!("database:server:create");
 
 fn unavailable() -> Answer {
     reject(
@@ -248,7 +221,7 @@ impl Definition {
         let old: Option<Value> = process
             .map(|p| serde_json::from_str(&p.runtime_config))
             .transpose()?;
-        let (repo, command, port, mount, directory, probe, password_variable) =
+        let (repo, command, port, target_path, directory, probe, password_variable) =
             match input.driver.as_str() {
                 "redis" => (
                     "valkey/valkey",
@@ -272,7 +245,7 @@ impl Definition {
                     vec!["postgres"],
                     5432,
                     "/var/lib/postgresql",
-                    None,
+                    Some("/var/lib/postgresql"),
                     "pg_isready --host=127.0.0.1 --username=postgres --dbname=postgres",
                     Some("POSTGRES_PASSWORD"),
                 ),
@@ -281,7 +254,7 @@ impl Definition {
                     vec!["mysqld"],
                     3306,
                     "/var/lib/mysql",
-                    None,
+                    Some("/var/lib/mysql"),
                     "mysqladmin --protocol=TCP --host=127.0.0.1 ping --silent",
                     Some("MYSQL_ROOT_PASSWORD"),
                 ),
@@ -293,13 +266,12 @@ impl Definition {
             .unwrap_or_else(|| format!("{repo}:{}", input.tag));
         let volume = old
             .as_ref()
-            .filter(|_| input.driver == "redis")
             .and_then(|value| value["volumes"].as_array())
             .and_then(|volumes| {
                 volumes.iter().find_map(|mount| {
                     mount["source"]
                         .as_str()
-                        .filter(|source| mount["target"] == "/data" && valid_volume(source))
+                        .filter(|source| mount["target"] == target_path && valid_volume(source))
                 })
             })
             .map(str::to_owned)
@@ -316,7 +288,7 @@ impl Definition {
                 ports,
                 volumes: [Mount {
                     source: volume,
-                    target: mount,
+                    target: target_path,
                     read_only: false,
                 }],
             },
@@ -343,7 +315,7 @@ impl Definition {
         let input = format!(
             r#"{{"runtime_config":{config},"working_directory":{directory},"restart_policy":"unless-stopped","node_id":{node},"healthcheck_arguments":{health}}}"#
         );
-        Ok(hex::encode(Sha256::digest(input.as_bytes())))
+        crate::process_admission::digest::spec(input.as_bytes())
     }
 }
 
@@ -467,115 +439,165 @@ pub(crate) async fn commit(
         Ok(ips) => ips,
         Err(answer) => return Ok(answer),
     };
-    if let Err(answer) = swamp_start::ssh_input(&mut tx, input.node_id).await? {
-        return Ok(answer);
+
+    if !server_create::executor_ready(&mut tx, input.node_id, &input.driver).await? {
+        return Ok(super::create::executor_unavailable());
     }
     let now = engine::now();
-    let (server_id, process_id, created, active) =
-        match reserve(&mut tx, &input, &node, &now).await? {
-            Ok(row) => row,
-            Err(answer) => return Ok(answer),
-        };
+    let (server_id, process_id, created, _) = match reserve(&mut tx, &input, &node, &now).await? {
+        Ok(row) => row,
+        Err(answer) => return Ok(answer),
+    };
+    if !created {
+        let encrypted = tx
+            .query("select root_password from database_servers where id=?")
+            .bind(server_id)
+            .scalar::<String>()
+            .await?;
+        if !encrypted.as_deref().is_some_and(|value| {
+            laravel::crypt::decrypt_string(value).is_ok_and(|password| {
+                !password.is_empty() && password.len() <= 1024 && !password.contains('\0')
+            })
+        }) {
+            return Ok(reject(
+                StatusCode::CONFLICT,
+                "database.credentials_unavailable",
+                "The Gateway could not decrypt the database credentials.",
+            ));
+        }
+    }
+    let fence = format!("database_server:{server_id}");
+    if tx.query("select id from operations where lock_key=? or (status in ('queued','running','waiting')
+        and (lock_key in (?,?) or (target_type='database_server' and target_id=?))) limit 1")
+        .bind(&fence).bind(format!("database_user:{server_id}"))
+        .bind(process_id.map(|process| format!("process:{process}")))
+        .bind(server_id).scalar::<i64>().await?.is_some()
+    {
+        return Ok(reject(StatusCode::CONFLICT, "operation.target_busy", "Another Operation owns this target."));
+    }
     let process = if let Some(id) = process_id {
-        tx.query("select name,runtime_config from processes where id=?")
-            .bind(id)
-            .select_one_as::<Process>()
-            .await?
+        tx.query(
+            r"select name,runtime_config from processes where id=? and runtime='docker'
+            and owner_type='App\Models\Node' and owner_id=?",
+        )
+        .bind(id)
+        .bind(input.node_id)
+        .select_one_as::<Process>()
+        .await?
     } else {
         None
     };
-    let mut spec = Definition::new(&input, &ips, process.as_ref())?;
+    if process_id.is_some() && process.is_none() {
+        return Ok(reject(
+            StatusCode::CONFLICT,
+            "process.target_unavailable",
+            "The Database Server Process is unavailable.",
+        ));
+    }
+    let spec = Definition::new(&input, &ips, process.as_ref())?;
     let runtime = serde_json::to_string(&spec.runtime)?;
-    let process_id = if let Some(id) = process_id.filter(|_| process.is_some()) {
-        id
+    let process_id = if let Some(process_id) = process_id {
+        process_id
     } else {
+        if tx.query(r"select id from processes where owner_type='App\Models\Node' and owner_id=? and name=?")
+            .bind(input.node_id).bind(&input.slug).scalar::<i64>().await?.is_some()
+        {
+            return Ok(reject(StatusCode::CONFLICT, "process.name_conflict", "A Process already owns this name on the Node."));
+        }
         tx.query("insert into processes (owner_type,owner_id,name,runtime,working_directory,runtime_config,restart_policy,
             desired_state,status,keep_alive,restart_on_deploy,created_at,updated_at)
             values (?,?,?,'docker',?,?,'unless-stopped','running','provisioning',0,1,?,?) returning id")
             .bind(r"App\Models\Node").bind(input.node_id).bind(&input.slug).bind(spec.directory).bind(&runtime)
-            .bind(&now).bind(&now).insert_returning_id().await?.ok_or_else(|| std::io::Error::other("no database server Process id"))?
+            .bind(&now).bind(&now).insert_returning_id().await?.ok_or_else(server_create::intent_invalid)?
     };
     tx.query("update database_servers set process_id=?,private_endpoints_managed=1,updated_at=? where id=?")
         .bind(process_id).bind(&now).bind(server_id).statement().await?;
-    let old_has_password = process.as_ref().is_some_and(|process| {
-        serde_json::from_str::<Value>(&process.runtime_config).is_ok_and(|config| {
-            config["environment"].as_object().is_some_and(|env| {
-                env.contains_key("POSTGRES_PASSWORD") || env.contains_key("MYSQL_ROOT_PASSWORD")
-            })
-        })
-    });
-    let initialize =
-        spec.password_variable.is_some() && (!active || process.is_none() || old_has_password);
-    let scrub = spec.spec(input.node_id, &runtime)?;
-    let initial = if let Some(variable) = spec.password_variable.filter(|_| initialize) {
-        let sealed = tx
-            .query("select root_password from database_servers where id=?")
-            .bind(server_id)
-            .scalar::<String>()
-            .await?
-            .ok_or_else(|| std::io::Error::other("no protected database server credential"))?;
-        let mut environment = BTreeMap::new();
-        environment.insert(variable, laravel::crypt::decrypt_string(&sealed)?);
-        if input.driver == "pgsql" {
-            environment.insert(
-                "POSTGRES_INITDB_ARGS",
-                "--auth-local=peer --auth-host=scram-sha-256".to_owned(),
-            );
-        }
-        spec.runtime.environment = json!(environment);
-        spec.spec(input.node_id, &serde_json::to_string(&spec.runtime)?)?
-    } else {
-        scrub.clone()
-    };
     let name = process
         .as_ref()
         .map_or(input.slug.as_str(), |process| process.name.as_str());
     if !super::create::valid_slug(name) {
         return Ok(unavailable());
     }
+    let default_open = tx
+        .query("select default_open from database_servers where id=?")
+        .bind(server_id)
+        .scalar::<Option<bool>>()
+        .await?
+        .flatten();
+    if input.driver == "redis" && default_open.is_none() {
+        return Ok(reject(
+            StatusCode::CONFLICT,
+            "database.credentials_unavailable",
+            "Verify the Database Server's default access first.",
+        ));
+    }
     let container = format!("orbit-process-{process_id}-{name}");
-    let volume = (input.driver == "redis").then_some(&spec.runtime.volumes[0].source);
-    let public = json!({"server_id":server_id,"driver":input.driver,"created":created,"process_id":process_id,
-        "container":container,"container_input":{"image":spec.runtime.image,"command":spec.runtime.command,"restart":"unless-stopped",
-        "working_directory":spec.directory,"ports":spec.runtime.ports,"mounts":spec.runtime.volumes,"healthcheck_arguments":spec.health},
-        "spec":initial,"scrub_spec":scrub,"initialize":initialize,"password_variable":spec.password_variable,"volume":volume});
-    let payload = json!({"commands":[],"admission":{"kind":KIND,"input":public},
-        "projection":{"server":{"status":"active","failed_step":null,"error_code":null},"process":{
-            "runtime_config":serde_json::from_str::<Value>(&runtime)?,"working_directory":spec.directory,"restart_policy":"unless-stopped"}}});
-    let sealed = laravel::crypt::encrypt_string(&payload.to_string())?;
-    let intent = tx.query("insert into database_execution_intents(target_type,target_id,node_id,payload,created_at,updated_at)
-        values ('database_server',?,?,?,?,?) returning id").bind(server_id).bind(input.node_id).bind(sealed)
-        .bind(&now).bind(&now).insert_returning_id().await?.ok_or_else(|| std::io::Error::other("no server intent id"))?;
-    let mut public = public;
-    public["intent_id"] = json!(intent);
+    let container_port = match input.driver.as_str() {
+        "redis" => 6379,
+        "pgsql" => 5432,
+        _ => 3306,
+    };
+    let endpoints = ips
+        .iter()
+        .map(|ip| SocketAddr::from((*ip, input.port)))
+        .collect::<Vec<_>>();
+    let volume = json!({"name": spec.runtime.volumes[0].source, "labels": {
+        "orbit.database.server.id": server_id.to_string(),
+        "orbit.database.volume.token": format!("server-{server_id}-process-{process_id}")
+    }});
+    let health_command = spec.health[1].split(' ').collect::<Vec<_>>();
+    let public = json!({
+        "server_id":server_id, "node_id":input.node_id, "driver":input.driver, "process_id":process_id,
+        "created":created, "container":container, "endpoint":endpoints.first(), "default_open":default_open,
+        "container_port":container_port, "password_variable":spec.password_variable,
+        "runtime":serde_json::from_str::<Value>(&runtime)?, "health_arguments":spec.health,
+        "profile": {
+            "name":container, "image":spec.runtime.image, "command":spec.runtime.command,
+            "working_directory":spec.directory, "volume":volume, "volume_target":spec.runtime.volumes[0].target,
+            "ports":{(container_port.to_string()):endpoints}, "health_command":health_command,
+            "labels":{"orbit.managed":"true","orbit.container.kind":"process",
+                "orbit.process.id":process_id.to_string(),"orbit.process.spec":spec.spec(input.node_id, &runtime)?},
+            "database":{"driver":input.driver,"owner_labels":["orbit.managed","orbit.container.kind","orbit.process.id"],
+                "volume_owner_label":"orbit.database.server.id"}
+        }
+    });
     let operation = tx
         .query(
             "insert into operations
         (operation_version,kind,target_type,target_id,node_id,input,state,status,sequence,attempts,
-         triggered_by,request_id,idempotency_key,idempotency_fingerprint,created_at,updated_at)
-        values (1,?,'database_server',?,?,?,'[]','queued',1,0,'operator',?,?,?,?,?) returning id",
+         triggered_by,request_id,idempotency_key,idempotency_fingerprint,lock_key,created_at,updated_at)
+        values (1,?,'database_server',?,?,?,'[]','queued',1,0,'operator',?,?,?,?,?,?) returning id",
         )
-        .bind(KIND)
-        .bind(server_id)
-        .bind(input.node_id)
-        .bind(public.to_string())
-        .bind(id)
+        .bind(KIND).bind(server_id).bind(input.node_id).bind(public.to_string()).bind(id)
         .bind(replay.as_ref().map(|value| value.key.as_str()))
         .bind(replay.as_ref().map(|value| value.fingerprint.as_str()))
-        .bind(&now)
-        .bind(&now)
-        .insert_returning_id()
-        .await?
-        .ok_or_else(|| std::io::Error::other("no database server create Operation"))?;
-    swamp_start::start(
-        &mut tx,
-        operation,
-        input.node_id,
-        Some("operation-database-server-create"),
-    )
-    .await?;
+        .bind(&fence).bind(&now).bind(&now)
+        .insert_returning_id().await?.ok_or_else(server_create::intent_invalid)?;
+    super::engine::record_start(&mut tx, operation, &server_create::ENGINE).await?;
+    let properties = json!({"method":"POST", "path":"api/v1/database-servers",
+        "input":{"slug":input.slug,"node_id":input.node_id,"driver":input.driver,"tag":input.tag,"port":input.port}});
+    let activity = tx.query(r"insert into activity_log (log_name,description,event,properties,request_id,command,
+        caller_node_id,caller_ip,target_node_id,subject_type,subject_id,status,created_at,updated_at)
+        values ('commands',?,'command',?,?,?,?,(select wireguard_ip from nodes where id=?),?,'App\Models\DatabaseServer',?,
+            'running',?,?) returning id")
+        .bind(COMMAND).bind(properties.to_string()).bind(id).bind(COMMAND)
+        .bind(caller).bind(caller).bind(input.node_id).bind(server_id).bind(&now).bind(&now)
+        .insert_returning_id().await?.ok_or_else(server_create::intent_invalid)?;
+    firewall_notices::worker_activity(&mut tx, activity, true).await?;
+    tx.query("update activity_log set status='succeeded',duration_ms=0 where id=?")
+        .bind(activity)
+        .statement()
+        .await?;
+    firewall_notices::worker_activity(&mut tx, activity, false).await?;
     firewall_notices::operation(&mut tx, operation, true, true).await?;
     let data = firewall::operation_data(&mut tx, operation, false).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
+    drop(_writer);
+    if engine::publish_start(operation).await.is_err() {
+        tracing::error!(
+            operation,
+            "Database Server create start publish was not confirmed"
+        );
+    }
     Ok(accepted(data, id))
 }

@@ -1220,6 +1220,29 @@ Deno.test("a step through parent fails beside a hang", async (t) => {
             self.assertIn('only', result.stdout + result.stderr)
 
 
+class PopulationAuditTest(unittest.TestCase):
+    def test_population_check_compares_every_deno_inventory_in_order(self):
+        same = 'swamp/tests/same_test.ts'
+        reordered = 'swamp/tests/order_test.ts'
+        changed = 'swamp/tests/changed_test.ts'
+        python = 'swamp/tests/sample_test.py'
+        inventory = {
+            same: {'cases': ['one']},
+            reordered: {'cases': ['second', 'first']},
+            changed: {'cases': ['removed']},
+            python: {'cases': ['test_example']},
+        }
+        live = {same: ['one'], reordered: ['first', 'second'], changed: ['added']}
+        errors = io.StringIO()
+        with patch.object(units.registry, 'load', return_value=({}, inventory)), \
+                patch.object(units, 'collect', side_effect=lambda file: {'cases': live[file]}) as collect, \
+                contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(units.check_populations(), 1)
+        self.assertCountEqual([call.args[0] for call in collect.call_args_list], live)
+        self.assertIn(f'{units.registry.metadata_path(reordered)}: registered cases differ (order differs)', errors.getvalue())
+        self.assertIn('not stored: ["added"]; not registered: ["removed"]', errors.getvalue())
+
+
 class PopulationTest(unittest.TestCase):
     def preload(self, source, **env):
         with tempfile.TemporaryDirectory() as scratch:

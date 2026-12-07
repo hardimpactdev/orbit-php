@@ -8,6 +8,7 @@ use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
 use SplFileInfo;
+use Symfony\Component\Process\Process;
 
 final readonly class DocumentationRepository
 {
@@ -54,6 +55,11 @@ final readonly class DocumentationRepository
             $contents = file_get_contents($path);
             if ($contents === false) {
                 throw new RuntimeException("Documentation file [{$path}] could not be read.");
+            }
+
+            if ($relativePath === 'reference/verification-cases.mdx' && str_contains($contents, '<!-- proof-table: ')) {
+                $contents = (new Process([base_path('../../bin/docs-proof-tables'), '--docs', $this->docsPath]))
+                    ->mustRun()->getOutput();
             }
 
             $documents['docs/'.$relativePath] = $contents;

@@ -173,15 +173,15 @@ impl Drop for Credential {
 }
 
 /// One attached run: the published endpoint and the init PID Docker reported for it.
-struct Exact<'a> {
-    run: &'a Endpoint,
-    address: SocketAddr,
+pub(crate) struct Exact<'a> {
+    pub(crate) run: &'a Endpoint,
+    pub(crate) address: SocketAddr,
     pid: u32,
-    deadline: Instant,
+    pub(crate) deadline: Instant,
 }
 
 impl<'a> Exact<'a> {
-    fn attach(run: &'a Endpoint, driver: Driver) -> Result<Self, Failure> {
+    pub(crate) fn attach(run: &'a Endpoint, driver: Driver) -> Result<Self, Failure> {
         let address = endpoint(&run.host, run.port)
             .ok_or_else(|| invalid("the database endpoint is not an IPv4 address and port"))?;
         if run.container_port != driver.container_port() {
@@ -201,7 +201,7 @@ impl<'a> Exact<'a> {
     }
 
     /// The run still holds the published endpoint, with the same init process.
-    fn check(&self) -> Result<(), Failure> {
+    pub(crate) fn check(&self) -> Result<(), Failure> {
         if published(self.run, self.address, self.deadline)? == self.pid {
             Ok(())
         } else {
@@ -1000,7 +1000,7 @@ pub(crate) fn auth_refused(error: &sqlx::Error) -> bool {
         .is_some_and(|code| matches!(code.as_ref(), "28P01" | "28000"))
 }
 
-fn within<T>(
+pub(crate) fn within<T>(
     deadline: Instant,
     work: impl Future<Output = Result<T, Failure>>,
 ) -> Result<T, Failure> {
@@ -1016,7 +1016,7 @@ fn within_write<T>(
 }
 
 /// The executor's primitives are synchronous: each action runs its sqlx work on its own current-thread runtime.
-fn run_until<T>(
+pub(crate) fn run_until<T>(
     deadline: Instant,
     work: impl Future<Output = Result<T, Failure>>,
     timed_out: fn() -> Failure,
@@ -1221,6 +1221,10 @@ fn run_unavailable() -> Failure {
 }
 
 // database.destroy reuses this module's exact-run session, identity and owner reads.
+#[path = "sql_user.rs"]
+mod user;
+pub use user::{database_role_ensure, database_role_read};
+
 #[path = "sql_destroy.rs"]
 mod destroy;
 pub use destroy::{database_removal_drop, database_removal_read};
@@ -1228,3 +1232,47 @@ pub use destroy::{database_removal_drop, database_removal_read};
 #[cfg(test)]
 #[path = "sql_create_tests.rs"]
 mod tests;
+
+/// Proves that the exact published PostgreSQL or MySQL endpoint refuses a wrong password and
+/// accepts its built-in administrator credential.
+///
+/// # Errors
+///
+/// The exact run, password requirement or administrator session could not be verified.
+pub fn database_admin_login_read(order: &VerifiedOrder, key: &Path) -> Result<Value, Failure> {
+    let input: LoginInput = database_run::input(order)?;
+    let (admin, database) = match input.driver {
+        Driver::Pgsql => ("postgres", "postgres"),
+        Driver::Mysql => ("root", "mysql"),
+    };
+    if input.run.user != admin || input.database != database {
+        return Err(invalid("the database admin login must use the built-in account"));
+    }
+    let login: Admin = database_run::secret(order, key)?;
+    let password = &login.password;
+    database_run::validate_password(password)?;
+    let probe = probe_password()?;
+    let exact = Exact::attach(&input.run, input.driver)?;
+    within(exact.deadline, async {
+        match Session::open(input.driver, exact.address, admin, &probe, database).await {
+            Ok(session) => {
+                session.close().await;
+                return Err(Failure::new("database.login_unverified", "the server accepted a wrong password"));
+            }
+            Err(error) if !auth_refused(&error) => return Err(connect_failed()),
+            Err(_) => {}
+        }
+        let session = Session::open(input.driver, exact.address, admin, password, database)
+            .await.map_err(|_| connect_failed())?;
+        let (user, current) = whoami(session).await?;
+        let found = match input.driver {
+            Driver::Pgsql => user.as_str(),
+            Driver::Mysql => user.split_once('@').map_or("", |(name, _)| name),
+        };
+        if found != admin || current != database {
+            return Err(connect_failed());
+        }
+        exact.check()?;
+        Ok(json!({"authenticated":true, "id":input.run.id, "started_at":input.run.started_at}))
+    })
+}

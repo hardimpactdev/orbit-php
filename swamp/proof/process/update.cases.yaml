@@ -1,0 +1,2345 @@
+# Product API setup and allowlisted live readbacks for process.update.
+command: process:update
+chart: process/update
+target: app-dev
+sources: [gateway]
+baseline: [operations]
+parallel: 1
+batches:
+  attached-route: {summary: Restore the prepared nested fleet for this Process update case., budget_seconds: 3600}
+  validation-and-omission: {summary: Restore the prepared nested fleet for this Process update case., budget_seconds: 3600}
+  scope: {summary: Restore the prepared nested fleet for this Process update case., budget_seconds: 3600}
+  busy: {summary: Restore the prepared nested fleet for this Process update case., budget_seconds: 3600}
+  missing-executor: {summary: Restore the prepared nested fleet for this Process update case., budget_seconds: 3600}
+  lost-reply-replay: {summary: Restore the prepared nested fleet for this Process update case., budget_seconds: 3600}
+fixtures:
+  attached-process:
+    params: {}
+    steps:
+    - env_host_fixture: {name: procattachment, save: instance}
+    - api:
+        method: POST
+        path: processes
+        body:
+          target_type: node
+          target_id: ${app-dev.id}
+          name: proof-attached
+          runtime: docker
+          start: true
+          command: [httpd, -f, -p, '8080']
+          image: busybox:1.36
+          restart_policy: unless-stopped
+          ports: ['0.0.0.0:18483:8080/tcp']
+        key: prep-attach-1
+        expect:
+          status: 202
+          operation:
+          - {path: status, equals: succeeded}
+        save: {data.target_id: pid}
+    - api:
+        method: POST
+        path: instances/${instance}/node-service-targets
+        body: {process_id: '${pid}', port: 18483, host_env_key: FIXTURE_HOST, port_env_key: FIXTURE_PORT}
+        expect: {status: 200}
+        save: {data.id: target}
+cases:
+- id: systemd-running
+  batch: fresh-fleet
+  covers: [systemd, running, retry]
+  summary: Provision a running systemd Process and capture its invocation.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-active
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-systemd-running-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-active.service
+      expect:
+      - {path: state, equals: active}
+      save: {invocation: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: &id001
+        command: &id002 [/bin/sleep, '3600']
+      key: update-active-argv
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: active}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-active.service
+      expect:
+      - {path: state, equals: active}
+      save: {invocation: updated}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-active-retry
+      save: {data.id: retry}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: active}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - database_facts:
+      operation: ${retry}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-active.service
+      expect:
+      - {path: invocation, equals: '${updated}'}
+      - {path: boot_policy, equals: enabled}
+      different: {invocation: '${old}'}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - path: data[id=${pid}].runtime_config.command
+          equals: *id002
+        - {path: 'data[id=${pid}].desired_state', equals: running}
+        - {path: 'data[id=${pid}].name', equals: proof-active}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: runtime, equals: systemd}
+      - {path: activation_pending, equals: false}
+      - {path: updates, equals: 2}
+- id: systemd-stopped
+  batch: fresh-fleet
+  covers: [systemd, stopped, mcp]
+  summary: Provision a stopped Process with fields the sparse patch must keep.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-stopped
+        runtime: systemd
+        start: false
+        command: [/bin/sleep, infinity]
+        keep_alive: false
+      key: prep-systemd-stopped-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-stopped.service
+      expect:
+      - {path: state, equals: inactive}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - mcp:
+      tool: process-update
+      arguments:
+        process: ${pid}
+        Idempotency-Key: update-stopped-argv
+        command: *id002
+        restart_on_deploy: false
+      is_error: false
+      save: {operation.id: op}
+      expect:
+        json:
+        - {path: operation.kind, equals: process.update}
+        - {path: operation.target_id, equals: '${pid}'}
+        - {path: operation.status, present: true}
+        - {path: poll.tool, equals: operation-show}
+        - {path: poll.after_seconds, present: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: inactive}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-stopped.service
+      expect:
+      - {path: state, equals: inactive}
+      - {path: boot_policy, equals: disabled}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - path: data[id=${pid}].runtime_config.command
+          equals: *id002
+        - {path: 'data[id=${pid}].desired_state', equals: stopped}
+        - {path: 'data[id=${pid}].keep_alive', equals: false}
+        - {path: 'data[id=${pid}].restart_on_deploy', equals: false}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+- id: docker-sparse
+  batch: fresh-fleet
+  covers: [docker, sparse, reuse, named-volume]
+  summary: Provision Docker with a retained named volume, environment and listener.
+  timeout: 1800
+  setup:
+  - process_image_fixture_facts:
+      'on': app-dev
+      images: ['busybox:1.36']
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-docker
+        runtime: docker
+        start: true
+        command: [httpd, -f, -p, '8080']
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        ports: ['0.0.0.0:18483:8080/tcp']
+        volumes:
+        - {source: proof-process-data, target: /data}
+        environment: {PROOF_MODE: before}
+      key: prep-docker-sparse-1
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-docker
+      expect:
+      - {path: state, equals: running}
+      - path: volumes
+        equals: [proof-process-data]
+      save: {id: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: &id003
+        image: busybox:1.36.1
+        command: &id004 [httpd, -f, -p, '8081']
+        environment: {PROOF_MODE: after}
+        ports: &id005 ['0.0.0.0:18484:8081/tcp']
+      key: update-docker-sparse
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: running}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-docker
+      save: {id: replaced}
+      different: {id: '${old}'}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id003
+      key: update-docker-retry
+      save: {data.id: retry}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: running}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - database_facts:
+      operation: ${retry}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-docker
+      expect:
+      - {path: id, equals: '${replaced}'}
+      - path: volumes
+        equals: [proof-process-data]
+      - {path: state, equals: running}
+  - container_facts:
+      'on': app-dev
+      name: orbit-process-${pid}-proof-docker
+      expect:
+      - {path: pinned, equals: true}
+      - {path: env_has, equals: true}
+      - {path: labels.process_id, equals: '${pid}'}
+      - {path: restart_policy, equals: unless-stopped}
+      env_name: PROOF_MODE
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - {path: 'data[id=${pid}].runtime_config.image', equals: 'busybox:1.36.1'}
+        - path: data[id=${pid}].runtime_config.command
+          equals: *id004
+        - path: data[id=${pid}].runtime_config.ports
+          equals: *id005
+        - {path: 'data[id=${pid}].runtime_config.volumes[0].source', equals: proof-process-data}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+- id: systemd-to-docker
+  batch: fresh-fleet
+  covers: [switch, destroy-retired-unit]
+  summary: Provision systemd and capture the runtime before changing to Docker.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-to-docker
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-systemd-to-docker-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-to-docker.service
+      expect:
+      - {path: state, equals: active}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body:
+        runtime: docker
+        image: busybox:1.36
+        command: [sleep, infinity]
+      key: update-switch-docker
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: running}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - unit_facts:
+      'on': app-dev
+      unit: orbit-process-${pid}-proof-to-docker.service
+      marker: X-Orbit-Process-ID=${pid}
+      expect:
+      - {path: load_state, equals: not-found}
+      - {path: file, equals: absent}
+  - container_facts:
+      'on': app-dev
+      name: orbit-process-${pid}-proof-to-docker
+      expect:
+      - {path: pinned, equals: true}
+      - {path: status, equals: running}
+      - {path: labels.process_id, equals: '${pid}'}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: runtime, equals: docker}
+      - {path: retired_runtime, equals: null}
+      - {path: desired_state, equals: running}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+- id: docker-to-systemd
+  batch: fresh-fleet
+  covers: [switch, destroy-retired-container]
+  summary: Provision Docker and capture its ID before changing to systemd.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-to-unit
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+      key: prep-docker-to-systemd-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-to-unit
+      expect:
+      - {path: state, equals: running}
+      save: {id: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body:
+        runtime: systemd
+        image: null
+        command: *id002
+      key: update-switch-unit
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: active}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-to-unit
+      expect:
+      - {path: present, equals: false}
+  - unit_facts:
+      'on': app-dev
+      unit: orbit-process-${pid}-proof-to-unit.service
+      marker: X-Orbit-Process-ID=${pid}
+      expect:
+      - {path: load_state, equals: loaded}
+      - {path: file, equals: present}
+      - {path: marker, equals: true}
+      - {path: active_state, equals: active}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: runtime, equals: systemd}
+      - {path: retired_runtime, equals: null}
+      - {path: activation_pending, equals: false}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+- id: valkey-image-only
+  batch: fresh-fleet
+  covers: [database-server, http-refusal, mcp-refusal]
+  summary: Provision a real Valkey Database-server Process and observe its health-check.
+  timeout: 1800
+  setup:
+  - process_image_fixture_facts:
+      'on': app-dev
+      images: ['valkey/valkey:8.1', 'valkey/valkey:8.0']
+  - api:
+      method: POST
+      path: database-servers
+      body: {slug: proof-valkey, driver: redis, node_id: '${app-dev.id}', tag: '8.1', port: 16379}
+      key: prep-valkey-image-only-1
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - api:
+      method: GET
+      path: database-servers/proof-valkey
+      expect:
+        status: 200
+        json:
+        - {path: data.status, equals: active}
+      save: {data.process_id: pid}
+  - container_facts:
+      'on': app-dev
+      name: orbit-process-${pid}-proof-valkey
+      expect:
+      - {path: pinned, equals: true}
+      save: {image: recorded_image}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-valkey
+      expect:
+      - {path: healthcheck, equals: true}
+      - {path: health, equals: healthy}
+      save: {id: container, image_id: image}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: {image: 'valkey/valkey:8.0'}
+      key: update-valkey-http
+      expect: {status: 409, code: process.required_by_database_server, request: none, request_id: true}
+  - mcp:
+      tool: process-update
+      arguments: {process: '${pid}', Idempotency-Key: update-valkey-mcp, image: 'valkey/valkey:8.0'}
+      is_error: true
+      expect: {code: process.required_by_database_server, request: none}
+  expect:
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-valkey
+      expect:
+      - {path: id, equals: '${container}'}
+      - {path: image_id, equals: '${image}'}
+      - {path: healthcheck, equals: true}
+      - {path: health, equals: healthy}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 0}
+      - {path: runtime, equals: docker}
+      - {path: status, equals: active}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - {path: 'data[id=${pid}].runtime_config.image', equals: '${recorded_image}'}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+      - event: operation.updated
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+- id: attached-route
+  batch: attached-route
+  covers: [attached-service, route, listener-preserved, listener-refusal]
+  summary: Publish the attached service and custom proxy fixture used by the endpoint checks.
+  timeout: 1800
+  setup:
+  - {use: attached-process}
+  - api:
+      method: POST
+      path: routes
+      body: {domain: prep-process-route.orbit, node_id: '${app-dev.id}', process_id: '${pid}'}
+      key: prep-attached-route-1
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: route}
+  - path_facts:
+      'on': app-dev
+      path: /etc/caddy/Caddyfile
+      save: {fingerprint: caddy}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body:
+        command: [sh, -ec, mkdir -p /tmp/proof-site; echo orbit-process-updated > /tmp/proof-site/index.html; exec httpd
+            -f -p 8080 -h /tmp/proof-site]
+      key: update-attached
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: running}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: &id006
+        ports: ['0.0.0.0:18484:8080/tcp']
+      key: update-attached-denied
+      expect: {status: 409, code: process.node_service_endpoint_in_use, request: none, request_id: true}
+  - api:
+      method: DELETE
+      path: instances/${instance}/node-service-targets/${target}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id006
+      key: update-route-denied
+      expect: {status: 409, code: process.route_upstream_changed, request: none, request_id: true}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - http_probe: {from: app-dev, url: 'http://127.0.0.1:18483/', contains: orbit-process-updated}
+  - http_probe: {from: app-dev, url: 'https://prep-process-route.orbit/', contains: orbit-process-updated}
+  - path_facts:
+      'on': app-dev
+      path: /etc/caddy/Caddyfile
+      expect:
+      - {path: fingerprint, equals: '${caddy}'}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - path: data[id=${pid}].runtime_config.ports
+          equals: ['0.0.0.0:18483:8080/tcp']
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 1}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+- id: validation-and-omission
+  batch: validation-and-omission
+  covers: [refusal, validation, omission]
+  summary: Provision options that a sparse patch must preserve.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-validate
+        runtime: docker
+        start: true
+        command: [httpd, -f, -p, '8080']
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        ports: ['0.0.0.0:18483:8080/tcp']
+        volumes:
+        - {source: proof-process-data, target: /data}
+        environment: {PROOF_MODE: before}
+      key: prep-validation-and-omission-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-validate
+      save: {id: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body:
+        command: []
+      key: update-request-invalid
+      expect: {status: 422, code: validation.failed, request: none, request_id: true}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: {runtime: systemd, command: [/bin/sleep, infinity]}
+      key: update-omitted-options
+      expect: {status: 422, code: process.option_invalid, request: none, request_id: true}
+  expect:
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-validate
+      expect:
+      - {path: id, equals: '${old}'}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - {path: 'data[id=${pid}].runtime', equals: docker}
+        - path: data[id=${pid}].runtime_config.ports
+          equals: ['0.0.0.0:18483:8080/tcp']
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 0}
+      - {path: status, equals: active}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+      - event: operation.updated
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+- id: scope
+  batch: scope
+  covers: [refusal, scope]
+  summary: Provision a Process and create the competing fixture caller scope.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-scope
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-scope-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - api:
+      method: DELETE
+      path: nodes/${app-dev.id}/access/${app-prod.id}
+      expect: {status: 200}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-scope.service
+      expect:
+      - {path: state, equals: active}
+      save: {invocation: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-scope
+      expect: {status: 403, code: node_access.required, request: none, request_id: true}
+      as: app-prod
+  expect:
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-scope.service
+      expect:
+      - {path: invocation, equals: '${old}'}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - path: data[id=${pid}].runtime_config.command
+          equals: [/bin/sleep, infinity]
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 0}
+      - {path: status, equals: active}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+      - event: operation.updated
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+- id: busy
+  batch: busy
+  covers: [refusal, fence]
+  summary: Hold a product restart behind the paused executor.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-busy
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-busy-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - service: {'on': app-dev, name: orbit-executor, state: pause}
+  - api:
+      method: POST
+      path: processes/${pid}/restart
+      body: {}
+      key: prep-busy-2
+      expect: {status: 202}
+      save: {data.id: held}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-busy
+      expect: {status: 409, code: operation.target_busy, request: none, request_id: true}
+  - service: {'on': app-dev, name: orbit-executor, state: resume}
+  - api:
+      method: POST
+      path: processes/${pid}/restart
+      body: {}
+      key: prep-busy-2
+      expect:
+        status: 202
+        json: [{path: data.id, equals: '${held}'}]
+        operation: [{path: status, equals: succeeded}]
+  expect:
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 0}
+      - {path: status, equals: active}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - path: data[id=${pid}].runtime_config.command
+          equals: [/bin/sleep, infinity]
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+      - event: operation.updated
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+- id: missing-executor
+  batch: missing-executor
+  covers: [refusal, executor, mcp]
+  summary: Remove host actions after provisioning the Process.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-thin
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-missing-executor-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - executor_families:
+      'on': app-dev
+      without: [host]
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-no-executor
+      expect: {status: 409, code: process.executor_unavailable, request: none, request_id: true}
+  - mcp:
+      tool: process-update
+      arguments:
+        process: ${pid}
+        Idempotency-Key: update-no-executor-mcp
+        command: *id002
+      is_error: true
+      expect: {code: process.executor_unavailable, request: none}
+  expect:
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 0}
+      - {path: status, equals: active}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - path: data[id=${pid}].runtime_config.command
+          equals: [/bin/sleep, infinity]
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+      - event: operation.updated
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+- id: missing-account
+  batch: fresh-fleet
+  covers: [refusal, systemd, account]
+  summary: Refuse a valid but absent systemd account before recording an update.
+  timeout: 600
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-update-account
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-update-missing-account
+      expect:
+        status: 202
+        operation: [{path: status, equals: succeeded}]
+      save: {data.target_id: pid}
+  - process_account_absent: {'on': app-dev, user: proof-update-missing}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-update-account.service
+      expect: [{path: state, equals: active}]
+      save: {invocation: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: {user: proof-update-missing}
+      key: update-missing-account
+      expect: {status: 422, code: process.user_unavailable, request: none, request_id: true}
+  expect:
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-update-account.service
+      expect:
+      - {path: state, equals: active}
+      - {path: invocation, equals: '${old}'}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 0}
+      - {path: status, equals: active}
+  - events:
+      has:
+      - event: activity.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.error_code, equals: process.user_unavailable}
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+      - event: operation.updated
+        where:
+        - {path: data.data.kind, equals: process.update}
+        - {path: data.data.target_id, equals: '${pid}'}
+- id: terminal-timeout
+  batch: fresh-fleet
+  covers: [admitted-failure, systemd, timeout]
+  summary: Expire the queued update and verify that the engine leaves the original invocation active.
+  timeout: 600
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-update-timeout
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-update-terminal-timeout
+      expect:
+        status: 202
+        operation: [{path: status, equals: succeeded}]
+      save: {data.target_id: pid}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-update-timeout.service
+      expect: [{path: state, equals: active}]
+      save: {invocation: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  # Hold dispatch until Reverb subscribes and the fixture can shorten this Operation's deadline.
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-terminal-timeout
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_id, equals: '${pid}'}
+  - process_operation_subscription: {operation: '${op}'}
+  - process_expire_update: {operation: '${op}', process: '${pid}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: status, equals: failed}
+        - {path: error_code, equals: operation.timed_out}
+        - {path: result.error_code, equals: operation.timed_out}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-update-timeout.service
+      expect:
+      - {path: state, equals: active}
+      - {path: invocation, equals: '${old}'}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 1}
+      - {path: latest, equals: '${op}'}
+      - {path: status, equals: failed}
+      - {path: activation_pending, equals: true}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: unknown}
+        - {path: data.data.error_code, equals: operation.timed_out}
+- id: missing-mount
+  batch: fresh-fleet
+  covers: [mount, admitted-failure]
+  summary: Provision a unit and verify the externally missing mount path before updating it.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-mount
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-missing-mount-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - path_facts:
+      'on': app-dev
+      path: /mnt/orbit-proof-missing
+      expect:
+      - {path: type, equals: absent}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-mount.service
+      expect:
+      - {path: state, equals: active}
+      save: {invocation: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  # Keep the start event queued until Reverb acknowledges the private subscription.
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body:
+        required_mount_paths: &id007 [/mnt/orbit-proof-missing]
+      key: update-mount
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: status, equals: failed}
+        - {path: error_code, equals: operation.native_failed}
+        - {path: failed_step, equals: Check required mounts}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-mount.service
+      expect:
+      - {path: invocation, equals: '${old}'}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: activation_pending, equals: true}
+      - {path: status, equals: failed}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - path: data[id=${pid}].runtime_config.required_mount_paths
+          equals: *id007
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: unknown}
+        - {path: data.data.error_code, equals: operation.native_failed}
+- id: foreign-unit
+  batch: fresh-fleet
+  covers: [ownership, foreign-unit]
+  summary: Labelled outside owner removes the unit marker.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-foreign
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-foreign-unit-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - unit_plant: {'on': app-dev, unit: 'orbit-process-${pid}-proof-foreign.service', kind: strip_marker}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-foreign.service
+      expect:
+      - {path: state, equals: active}
+      save: {invocation: old}
+  - events_listen: {operation_kind: process.update}
+  act:
+  # Keep the start event queued until Reverb acknowledges the private subscription.
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-foreign-unit
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+  - process_operation_subscription: {operation: '${op}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${op}
+      expect:
+        status: 200
+        operation:
+        - {path: status, equals: failed}
+        - {path: error_code, equals: process.unit_foreign}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: systemd
+      name: orbit-process-${pid}-proof-foreign.service
+      expect:
+      - {path: invocation, equals: '${old}'}
+  - unit_facts:
+      'on': app-dev
+      unit: orbit-process-${pid}-proof-foreign.service
+      marker: X-Orbit-Process-ID=${pid}
+      expect:
+      - {path: marker, equals: false}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: activation_pending, equals: true}
+      - {path: status, equals: failed}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: unknown}
+        - {path: data.data.error_code, equals: process.unit_foreign}
+- id: foreign-container
+  batch: fresh-fleet
+  covers: [ownership, foreign-container]
+  summary: Labelled outside replacement uses the product container name.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-replaced
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+      key: prep-foreign-container-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - container_plant: {'on': app-dev, name: 'orbit-process-${pid}-proof-replaced', kind: foreign}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-replaced
+      save: {id: foreign}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body:
+        command: [sleep, '3600']
+      key: update-foreign-container
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: failed}
+        - {path: error_code, equals: process.container_foreign}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_runtime_facts:
+      'on': app-dev
+      runtime: docker
+      name: orbit-process-${pid}-proof-replaced
+      expect:
+      - {path: id, equals: '${foreign}'}
+      - {path: state, equals: running}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: status, equals: failed}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: unknown}
+        - {path: data.data.error_code, equals: process.container_foreign}
+- id: incomplete-activation
+  batch: fresh-fleet
+  covers: [retry, failed-activation, same-key-replay]
+  summary: Arm the outside unit-start failure before the update that writes a new unit.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-incomplete
+        runtime: systemd
+        start: true
+        restart_policy: never
+        command: [/bin/sleep, infinity]
+      key: prep-incomplete-activation-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - process_unit_start_fault: {'on': app-dev, process: '${pid}', name: proof-incomplete, action: install}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-incomplete
+      save: {data.id: failed}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: failed}
+        - {path: error_code, equals: operation.native_failed}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: status, equals: failed}
+      - {path: activation_pending, equals: true}
+      - {path: updates, equals: 1}
+  - process_unit_start_fault: {'on': app-dev, process: '${pid}', name: proof-incomplete, action: clear}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-incomplete
+      save: {data.id: replay}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: failed}
+        - {path: error_code, equals: operation.native_failed}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 1}
+      - {path: latest, equals: '${replay}'}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: update-incomplete-recover
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: active}
+  expect:
+  - database_facts:
+      operation: ${failed}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: status, equals: active}
+      - {path: activation_pending, equals: false}
+      - {path: updates, equals: 2}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - path: data[id=${pid}].runtime_config.command
+          equals: *id002
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: failed}
+        - {path: data.data.error_code, equals: operation.native_failed}
+- id: lost-reply-replay
+  batch: lost-reply-replay
+  covers: [idempotency, lost-reply]
+  summary: Replay an argv update after losing its reply, then reject a different command under the same key.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-replay
+        runtime: systemd
+        start: true
+        command: [/bin/sleep, infinity]
+      key: prep-lost-reply-replay-0
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - events_listen: {operation_kind: process.update}
+  - process_unread_reply: {'on': app-dev, process: '${pid}', name: proof-replay, method: PATCH, key: prep-drop-update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *id001
+      key: prep-drop-update
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: active}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: {command: [/bin/sleep, '7200']}
+      key: prep-drop-update
+      expect: {status: 409, code: operation.idempotency_conflict, request: none, request_id: true}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: updates, equals: 1}
+      - {path: latest, equals: '${op}'}
+      - {path: status, equals: active}
+  - api:
+      method: GET
+      path: processes?target_type=node&target_id=${app-dev.id}
+      expect:
+        status: 200
+        json:
+        - path: data[id=${pid}].runtime_config.command
+          equals: *id002
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+- id: env-file-cleanup-legacy
+  batch: fresh-fleet
+  covers: [docker, env-file-cleanup, legacy-digest]
+  summary: Rotate a verified legacy environment file and remove historical digests after activation.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-env-legacy
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        environment: {PROOF_MODE: initial}
+      key: update-env-legacy-create
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      key: update-env-legacy-stage
+      body:
+        environment: {PROOF_MODE: before}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-legacy
+      format: legacy
+      environment: {PROOF_MODE: before}
+      plant_legacy: true
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-legacy, kind: historic-digest}
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: present, equals: true}
+      - {path: digests, equals: 2}
+      - {path: other, equals: 0}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body:
+        environment: {PROOF_MODE: after}
+      key: update-env-legacy-rotate
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: running}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: present, equals: true}
+      - {path: digests, equals: 1}
+      - {path: other, equals: 0}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-legacy
+      format: keyed
+      environment: {PROOF_MODE: after}
+  - container_facts:
+      'on': app-dev
+      name: orbit-process-${pid}-proof-env-legacy
+      expect:
+      - {path: env_has, equals: true}
+      - {path: pinned, equals: true}
+      - {path: status, equals: running}
+      env_name: PROOF_MODE
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+- id: env-file-cleanup-keyed
+  batch: fresh-fleet
+  covers: [docker, env-file-cleanup, keyed-digest]
+  summary: Rotate a verified keyed environment file and remove historical digests after activation.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-env-keyed
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        environment: {PROOF_MODE: initial}
+      key: update-env-keyed-create
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+      save: {data.target_id: pid}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      key: update-env-keyed-stage
+      body:
+        environment: {PROOF_MODE: before}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-keyed
+      format: keyed
+      environment: {PROOF_MODE: before}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-keyed, kind: historic-digest}
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: present, equals: true}
+      - {path: digests, equals: 2}
+      - {path: other, equals: 0}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body:
+        environment: {PROOF_MODE: after}
+      key: update-env-keyed-rotate
+      save: {data.id: op}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_type, equals: process}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.status, present: true}
+        - {path: data.poll_after_seconds, present: true}
+        - {path: data.input.environment, absent: true}
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: error_code, equals: null}
+        - {path: result.ready, equals: true}
+        - {path: result.state, equals: running}
+  expect:
+  - database_facts:
+      operation: ${op}
+      expect:
+      - {path: kind, equals: process.update}
+      - {path: engine_owner, equals: rust}
+      - {path: swamp_run, equals: false}
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: present, equals: true}
+      - {path: digests, equals: 1}
+      - {path: other, equals: 0}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-keyed
+      format: keyed
+      environment: {PROOF_MODE: after}
+  - container_facts:
+      'on': app-dev
+      name: orbit-process-${pid}-proof-env-keyed
+      expect:
+      - {path: env_has, equals: true}
+      - {path: pinned, equals: true}
+      - {path: status, equals: running}
+      env_name: PROOF_MODE
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.data.command, equals: 'process:update'}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+- id: env-file-entry-invalid
+  batch: fresh-fleet
+  covers: [docker, env-file-cleanup, refused-prune, retry]
+  summary: Keep the updated container running when an unexpected file blocks cleanup, then retry after removing the file.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-env-entry-invalid
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        environment: {PROOF_BEFORE: initial}
+      key: prep-env-entry-invalid
+      expect:
+        status: 202
+        operation: [{path: status, equals: succeeded}]
+      save: {data.target_id: pid}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-entry-invalid, kind: unexpected-file}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: &env_entry_update {environment: {PROOF_AFTER: rotated}}
+      key: update-env-entry-invalid
+      save: {data.id: failed}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.input.environment, absent: true}
+  - process_operation_subscription: {operation: '${failed}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${failed}
+      expect:
+        status: 200
+        operation:
+        - {path: status, equals: failed}
+        - {path: error_code, equals: process.env_entry_invalid}
+        - {path: failed_step, equals: Remove old environment files}
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: present, equals: true}
+      - {path: other, equals: 1}
+  - container_facts:
+      'on': app-dev
+      name: orbit-process-${pid}-proof-env-entry-invalid
+      env_name: PROOF_AFTER
+      expect:
+      - {path: status, equals: running}
+      - {path: env_has, equals: true}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-entry-invalid
+      format: keyed
+      environment: {PROOF_AFTER: rotated}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: status, equals: failed}
+      - {path: updates, equals: 1}
+      - {path: latest, equals: '${failed}'}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-entry-invalid, kind: clear-unexpected-file}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *env_entry_update
+      key: update-env-entry-recover
+      save: {data.id: recovered}
+      expect:
+        status: 202
+        request_id: true
+        json: [{path: data.kind, equals: process.update}]
+  - process_operation_subscription: {operation: '${recovered}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${recovered}
+      expect:
+        status: 200
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: result.state, equals: running}
+  expect:
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: digests, equals: 1}
+      - {path: other, equals: 0}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-entry-invalid
+      format: keyed
+      environment: {PROOF_AFTER: rotated}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: status, equals: active}
+      - {path: updates, equals: 2}
+      - {path: latest, equals: '${recovered}'}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${recovered}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${failed}'}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${recovered}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${recovered}'}
+        - {path: data.id, equals: '${recovered}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: failed}
+        - {path: data.data.runtime_status, equals: running}
+        - {path: data.data.error_code, equals: process.env_entry_invalid}
+uncovered: {excluded-placements: 'App-prod, dual-role, Instance, Vite, release and Horizon keep their current paths. Pest
+    covers the routing predicate.'}

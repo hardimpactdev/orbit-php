@@ -32,11 +32,12 @@ struct Address {
 }
 
 impl Address {
-    fn router(self) -> Option<TrackingRouter> {
+    fn router(self, cluster_router: bool) -> Option<TrackingRouter> {
         let wireguard = self.wireguard_ip.filter(|v| !v.is_empty())?;
         let ingress_upstream = self.lan_ip.filter(|v| !v.is_empty()).unwrap_or(wireguard);
         Some(TrackingRouter {
             node: self.id,
+            cluster_router,
             ingress_upstream,
         })
     }
@@ -88,13 +89,30 @@ pub(super) async fn capture(
     route: i64,
     node: i64,
 ) -> laravel::Result<Vec<RouteSite>> {
+    capture_on_node(tx, route, node, false).await
+}
+
+pub(super) async fn capture_confirmed(
+    tx: &mut AnyTransaction<'_>,
+    route: i64,
+    node: i64,
+) -> laravel::Result<Vec<RouteSite>> {
+    capture_on_node(tx, route, node, true).await
+}
+
+async fn capture_on_node(
+    tx: &mut AnyTransaction<'_>,
+    route: i64,
+    node: i64,
+    confirmed: bool,
+) -> laravel::Result<Vec<RouteSite>> {
     let stored = tx.query(
         "select r.id,r.domain,r.sites_published,r.status,r.publication,r.replacement_step,r.node_id,
             r.cluster_id,r.transition_node_id,r.transition_cluster_id,coalesce(c.state='active',0) as cluster_active
          from routes r left join clusters c on c.id=r.cluster_id where r.id=?",
     ).bind(route).select_one_as::<StoredTracking>().await?
         .ok_or_else(|| invalid("caddy.route_catalog_unavailable"))?;
-    if !stored.sites_published || stored.status == "retiring" {
+    if (!stored.sites_published && !confirmed) || stored.status == "retiring" {
         return Ok(Vec::new());
     }
     let upstream = tx.query(
@@ -132,7 +150,7 @@ pub(super) async fn capture(
             false,
         )
         .await?
-        .and_then(Address::router)
+        .and_then(|host| host.router(stored.transition_cluster_id.is_some()))
     {
         secondary.push(previous);
     }
@@ -142,14 +160,15 @@ pub(super) async fn capture(
             .into_iter()
             .map(|role| TrackingRouter {
                 node: role.node,
+                cluster_router: true,
                 ingress_upstream: role.upstream,
             }),
     );
-    let router = router.and_then(Address::router);
+    let router = router.and_then(|host| host.router(stored.cluster_id.is_some()));
     let mut sites = TrackingRoute {
         id: stored.id,
         domain: &stored.domain,
-        sites_published: stored.sites_published,
+        sites_published: stored.sites_published || confirmed,
         retiring: false,
         analytics_upstream: upstream.as_deref(),
         router: router.as_ref(),

@@ -2,7 +2,9 @@
 
 [Chart](gateway-sessions-revoke.mmd) · R1 · blob `3468e5c647d9707287fb502835395ff968065457`
 
-## Approved chart scope
+The phase 1 delivery uses the [signed executor path](/reference/conn#session-cleanup). This record describes the historical PHP and Swamp baseline.
+
+## Original chart scope
 
 Public host cleanup and internal container admissions share the revision and blocking rules. Scope includes current-admin preservation and owed work. Managed target notices are outside this cleanup.
 

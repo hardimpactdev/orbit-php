@@ -84,9 +84,9 @@ final readonly class ExecutorWake
      *
      * @param  array<string, mixed>  $input
      */
-    public function admit(Instance $instance, array $input, ?string $caller, ?string $requestId, string $kind = InstanceWake::Kind): Operation
+    public function admit(Instance $instance, array $input, ?string $caller, ?string $requestId): Operation
     {
-        $operation = app(StartOperationAction::class)->execute($kind, 'instance', $instance->id, $instance->node_id, $input,
+        $operation = app(StartOperationAction::class)->execute(InstanceWake::Kind, 'instance', $instance->id, $instance->node_id, $input,
             $caller, $requestId, lockKey: OperationStore::lockKey('instance', $instance->id), start: false);
         if ($operation->wasRecentlyCreated) {
             $state = [...($operation->state ?? []), self::State => true, self::CompletionState => 'pending'];

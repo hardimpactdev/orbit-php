@@ -76,6 +76,12 @@ fn main() {
         // The executor mode (ADR 0271 N7): the second process of the one agent binary.
         #[cfg(target_os = "linux")]
         Some("execute") => std::process::exit(orbit_executor::main(&arguments[1..])),
+        // The SQLite read helper the executor starts as `<its own binary> sqlite-read`: the same argv for `orbit-agent` and the
+        // legacy `orbit-executor`, so the executor needs not know which binary it runs as.
+        #[cfg(target_os = "linux")]
+        Some(orbit_executor::SQLITE_READ_SUBCOMMAND) => {
+            std::process::exit(orbit_executor::main(&arguments))
+        }
         Some("contract") if arguments.len() == 1 => {
             let contract = orbit_agent::command::registry::contract();
             println!(

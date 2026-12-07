@@ -19,6 +19,7 @@ use App\Models\InstanceRuntime;
 use App\Models\Operation;
 use App\Models\Schedule;
 use App\Support\ValidatedData;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 
 final readonly class ContainerSchedulePower
@@ -102,17 +103,53 @@ final readonly class ContainerSchedulePower
         });
     }
 
+    /** @return Collection<int, Schedule> */
+    public static function sleepSchedules(Instance $instance, InstanceRuntime $runtime): Collection
+    {
+        if ($runtime->power_state === InstanceRuntimePowerState::Stopped) {
+            return new Collection;
+        }
+
+        return Schedule::query()->whereIn('target_type', Instance::morphTypes())->where('target_id', $instance->id)
+            ->where('host_node_id', $instance->node_id)->where('trigger', ScheduleTrigger::Container)->orderBy('id')->get();
+    }
+
+    /**
+     * @param array{project: string, name: string, uuid: string} $guest
+     * @param iterable<int, Schedule> $schedules
+     * @return array<string,array<string,mixed>>
+     */
+    public static function sleepSteps(int $id, array $guest, iterable $schedules, bool $route): array
+    {
+        $steps = [];
+        foreach (self::steps('sleep', $id, $guest['project'], $guest['name'], $schedules, $route, false) as $name => $spec) {
+            if ($name === 'power-transition') {
+                $steps['sleep'] = [...$spec, 'input' => $guest, 'resend_ms' => 90_000,
+                    'power_check' => $route ? 'route' : 'no_web'];
+                continue;
+            }
+            if ($name === 'check-running') {
+                $spec['guest_uuid'] = $guest['uuid'];
+            } else {
+                $spec['input'] = [...ValidatedData::object($spec['input']), 'expect_uuid' => $guest['uuid']];
+                $spec['resend_ms'] = 35_000;
+            }
+            $steps[$name] = $spec;
+        }
+
+        return $steps;
+    }
+
     /** @param array<string,mixed> $input */
-    public function admit(string $action, Instance $instance, InstanceRuntime $runtime, array $input, ?string $caller, ?string $requestId): ?Operation
+    public function admitWake(Instance $instance, InstanceRuntime $runtime, array $input, ?string $caller, ?string $requestId): ?Operation
     {
         $schedules = Schedule::query()->whereIn('target_type', Instance::morphTypes())->where('target_id', $instance->id)
             ->where('host_node_id', $instance->node_id)->where('trigger', ScheduleTrigger::Container)->orderBy('id')->get();
-        if ($schedules->isEmpty() || ($action === 'sleep' && $runtime->power_state === InstanceRuntimePowerState::Stopped)) {
+        if ($schedules->isEmpty()) {
             return null;
         }
         // The signed wake primitive resumes a freeze. Cold boot belongs to the ordinary lifecycle path.
-        if ($action === 'wake' && ($runtime->power_state !== InstanceRuntimePowerState::Stopped
-            || ExecutorPowerIntent::frozenSleep($instance, $runtime) === null)) {
+        if ($runtime->power_state !== InstanceRuntimePowerState::Stopped || ExecutorPowerIntent::frozenSleep($instance, $runtime) === null) {
             return null;
         }
         if (! ExecutorPowerIntent::forInstance($instance, $runtime)) {
@@ -121,9 +158,9 @@ final readonly class ContainerSchedulePower
         if (! $this->receipts->available('schedule.container', $instance->node_id, ['systemd.unit.ensure', 'incus.instance.read'], ['systemd.unit.ensure_at'], owned: true)) {
             throw new ResourceOperationException('schedule.target_unavailable', 'The container Schedule timer worker is unavailable.', 503);
         }
-        $steps = self::steps($action, $instance->id, $runtime->incus_project, $runtime->container_name, $schedules,
+        $steps = self::steps('wake', $instance->id, $runtime->incus_project, $runtime->container_name, $schedules,
             ($input['route'] ?? false) === true, data_get($input, 'container.web_config') !== null);
-        $operation = $this->operations->execute('instance.'.$action, 'instance', $instance->id, $instance->node_id,
+        $operation = $this->operations->execute('instance.wake', 'instance', $instance->id, $instance->node_id,
             [...$input, ExecutorPowerIntent::Managed => true, 'container_schedule_power' => true], $caller, $requestId,
             lockKey: OperationStore::lockKey('instance', $instance->id), start: false);
         $this->receipts->bind($operation, $steps);

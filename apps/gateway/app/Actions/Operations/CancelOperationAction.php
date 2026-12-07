@@ -21,11 +21,9 @@ use App\Domain\Operations\OperationStatus;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Operations\RetiredOperationSettlement;
 use App\Domain\Projects\ProjectRustSettlement;
-use App\Domain\Proof\ProofRunSettlement;
 use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Tasks\TaskCheckBase;
 use App\Domain\Tasks\TaskEnd;
-use App\Jobs\Proof\CancelProofGroup;
 use App\Models\Operation;
 use App\Models\TaskPullRequestMergeQueue;
 use App\Support\ValidatedData;
@@ -43,8 +41,16 @@ final readonly class CancelOperationAction
     {
         DB::transaction(function () use ($operation): void {
             $operation->setRawAttributes(Operation::query()->whereKey($operation->id)->lockForUpdate()->firstOrFail()->getAttributes(), true);
-            abort_if(in_array($operation->kind, OperationKinds::PrivateConnKinds, true), 404);
+            abort_if(in_array($operation->kind, Operation::PrivateHistoricalKinds, true), 404);
             if ($operation->status->terminal() || ProjectRustSettlement::hasCompletedProvider($operation)) {
+                return;
+            }
+            if ($operation->kind === 'database.write' && Engine::owns($operation)) {
+                if ($operation->cancel_requested_at === null) {
+                    $this->store->change($operation, ['cancel_requested_at' => now()]);
+                    DB::afterCommit(static fn () => app(Engine::class)->cancel($operation));
+                }
+
                 return;
             }
             if (ExecutorFence::holds($operation)) {
@@ -95,18 +101,12 @@ final readonly class CancelOperationAction
         });
 
         $operation->refresh();
-        if (RustLocalOperation::owns($operation)) {
+        if (RustLocalOperation::owns($operation) || ($operation->kind === 'database.write' && Engine::owns($operation))) {
             return $operation;
         }
         // A kind that left the registry has no run to stop and no reconciler read: the request ends it here.
         if (! $operation->status->terminal() && RetiredOperationSettlement::retired($operation)) {
             return app(RetiredOperationSettlement::class)->settle($operation);
-        }
-        // A proof owns a task group with a copy for each of its runs; cancelling the proof without the groups would leave the copies running.
-        if ($operation->kind === OperationKinds::ProofRun && $operation->status === OperationStatus::Cancelled) {
-            foreach (ProofRunSettlement::children($operation->id) as $run) {
-                DB::afterCommit(static fn () => CancelProofGroup::dispatch($run->id));
-            }
         }
         // A bound run, or one the Gateway timed out that may still be going: the request is recorded (again, so an earlier request whose
         // forward window has closed cannot swallow it) and the caller gets its answer. Swamp is asked after the response, through the

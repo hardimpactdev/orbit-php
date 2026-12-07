@@ -1,7 +1,7 @@
 id: 5a8bf341-4c45-4816-aa73-3781bf06d779
 name: conn-environment-live-pair
 version: 1
-description: Compare stock Swamp and the Rust engine through public Conn renewal and restart routes on disposable Conn 0.7.0 guests.
+description: Compare Conn session renewal on disposable Conn 0.7.0 guests.
 inputs:
   type: object
   properties:
@@ -27,7 +27,7 @@ jobs:
         task:
           type: assert
           expr: 'steps.run.outputs.stdout.contains("conn_environment_live=passed")'
-          message: Both owners must replace and revoke the same session scopes and settle exactly one restart.
+          message: Both owners must replace and revoke the same session scopes.
           severity: high
   - name: cleanup
     dependsOn: [{job: compare, condition: {type: completed}}]

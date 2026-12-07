@@ -50,6 +50,11 @@ final readonly class HandleOperationIdempotency
             return $next($request);
         }
 
+        $caller = $request->user();
+        $secretVerifier = $start->compareSecretInputs ? app(OperationRequestFingerprint::class)->secretVerifier(
+            $caller instanceof Node ? $caller : null, $route->getName(), $route->parameters(), $request->getContent(), $start,
+        ) : null;
+
         return $this->idempotency->under($kind, $identity['key'], $identity['fingerprint'], function () use ($kind, $next, $request): Response {
             $operation = $this->idempotency->replay($kind);
             if ($operation !== null && $operation->kind === OperationKinds::TasksPrMerge) {
@@ -59,7 +64,7 @@ final readonly class HandleOperationIdempotency
             }
 
             return $operation === null ? $next($request) : $this->response($operation, $request);
-        });
+        }, secretVerifier: $secretVerifier);
     }
 
     /** The deleted Node's access edge is gone. Only its original offline removal caller can replay the saved receipt. */

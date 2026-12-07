@@ -1169,6 +1169,34 @@ it('bounds the admission job by time, so a pass of full Node converges never run
         ->and($job->retryUntil()->getTimestamp())->toBe(now()->addHours(AdmitFleetRollout::RetryHours)->getTimestamp());
 });
 
+it('keeps a publication lease while a converge is still running', function (): void {
+    $store = app(OperationStore::class);
+    $node = $this->nodes['dev'];
+    $running = $store->create('node.converge', 'node', $node, $node, [], null, null);
+
+    expect(fn () => $store->create('node.converge', 'node', $node, $node, [], null, null))
+        ->toThrow(ResourceOperationException::class, 'A Node publication is already running.')
+        ->and(DB::table('fleet_publication_leases')->where('node_id', $node)->value('operation_id'))->toBe($running->id);
+});
+
+it('releases a publication lease when a converge ends without a receipt outcome and admits the next converge', function (string $status, ?string $error): void {
+    $store = app(OperationStore::class);
+    $node = $this->nodes['dev'];
+    $first = $store->create('node.converge', 'node', $node, $node, [], null, null);
+    // A terminal save outside OperationStore::change, with no engine receipt_outcome.
+    $first->update(['status' => $status, 'error_code' => $error, 'lock_key' => null, 'finished_at' => now()]);
+
+    $next = $store->create('node.converge', 'node', $node, $node, [], null, null);
+
+    expect(data_get($first->refresh()->state, 'engine.receipt_outcome'))->toBeNull()
+        ->and(DB::table('fleet_publication_leases')->where('operation_id', $first->id)->exists())->toBeFalse()
+        ->and(DB::table('fleet_publication_leases')->where('node_id', $node)->value('operation_id'))->toBe($next->id);
+})->with([
+    'succeeded' => ['succeeded', null],
+    'failed' => ['failed', 'operation.failed'],
+    'cancelled' => ['cancelled', null],
+]);
+
 it('holds the same publication lease across native rollout, CLI convergence and Node convergence', function (): void {
     $store = app(OperationStore::class);
     $node = $this->nodes['dev'];

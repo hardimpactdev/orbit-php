@@ -33,6 +33,7 @@ use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\SwampNodeFixture;
+use Tests\Support\TaskCheckExecutor;
 use Tests\Support\TaskDoneFixture;
 
 uses(LazilyRefreshDatabase::class);
@@ -41,6 +42,7 @@ const MergeRoundHead = 'cccccccccccccccccccccccccccccccccccccccc';
 const MergeRoundMerged = 'dddddddddddddddddddddddddddddddddddddddd';
 
 beforeEach(function (): void {
+    TaskCheckExecutor::install($this->beforeApplicationDestroyed(...));
     SwampNodeFixture::ensure();
     Queue::fake([StartAdmittedSwampRun::class]);
     app(TaskExtensionState::class)->enable();
@@ -139,12 +141,16 @@ function mergeRoundTurnEnded(Operation $turn, string $state = 'done', OperationS
 function mergeRoundChecked(Task $group, Operation $publish, TaskCheckStatus $status = TaskCheckStatus::Passed): TaskCheck
 {
     $operation = mergeRoundStep($group, $publish, 'check');
+    // A handoff check on the executor first waits for its base sync; that sync has ended before the check can end.
+    if (is_int($sync = $operation->result['base_operation_id'] ?? null)) {
+        mergeRoundEnd(Operation::query()->findOrFail($sync));
+    }
     $check = TaskCheck::query()->findOrFail(ValidatedData::integer($operation->input['check_id']));
     $check->update(['status' => $status, 'pid' => 1, 'process_started' => 'x', 'head_before' => TaskDoneFixture::Commit, 'tree_before' => str_repeat('4', 40),
         'head_after' => MergeRoundMerged, 'tree_after' => str_repeat('5', 40), 'commit_sha' => MergeRoundMerged, 'exit_code' => $status === TaskCheckStatus::Passed ? 0 : 1,
         'finished_at' => now(), 'pr_mode' => $group->pr_mode]);
     mergeRoundEnd($operation, result: ['outcome' => $status === TaskCheckStatus::Passed ? 'passed' : 'failed', 'check_id' => $check->id, 'commit' => MergeRoundMerged,
-        'head' => MergeRoundMerged, 'tree' => str_repeat('5', 40), 'ci' => null]);
+        'head' => MergeRoundMerged, 'tree' => str_repeat('5', 40), 'ci' => null, ...(is_int($sync) ? ['base_operation_id' => $sync] : [])]);
 
     return $check->refresh();
 }

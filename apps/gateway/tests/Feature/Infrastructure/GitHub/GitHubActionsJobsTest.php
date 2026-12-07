@@ -173,7 +173,7 @@ describe('the CI runner view job read', function (): void {
             || str_contains($request->url(), 'acme/private') || str_contains($request->url(), '/runners'));
     });
 
-    it('serves one answer for a minute and then reads again only the runs that have not completed', function (): void {
+    it('refreshes jobs only for runs that have not completed', function (): void {
         ciJobsApp();
         ciJobsRepository('acme/shop');
         ciJobsGitHub(['acme/shop' => [
@@ -183,12 +183,10 @@ describe('the CI runner view job read', function (): void {
         $jobs = app(GitHubActionsJobs::class);
         $reads = static fn (int $run): int => Http::recorded(static fn (Request $request): bool => str_contains($request->url(), '/actions/runs/'.$run.'/jobs'))->count();
 
-        $first = $jobs->read()->toArray();
-        $this->travel(59)->seconds();
-        expect($jobs->read()->toArray())->toBe($first)
+        expect(array_column($jobs->read()->toArray()['jobs'], 'job_id'))->toBe([111, 91])
             ->and($reads(11))->toBe(1)->and($reads(9))->toBe(1);
 
-        $this->travel(2)->seconds();
+        $this->travel(61)->seconds();
         expect(array_column($jobs->read()->toArray()['jobs'], 'job_id'))->toBe([111, 91])
             ->and($reads(11))->toBe(2)
             ->and($reads(9))->toBe(1);

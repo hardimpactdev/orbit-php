@@ -1,0 +1,6 @@
+apps/gateway/app/Actions/Schedules/RunScheduleAction.php schedule:run
+apps/gateway/app/Domain/Schedules/ScheduleOperationAdmission.php schedule:run
+apps/gateway/app/Domain/Schedules/ScheduleRunAuthority.php schedule:run
+swamp/proof/runner/step_ops/schedule_run.py schedule:run
+swamp/proof/schedule/run.cases.yaml schedule:run
+tools/swamp-proof-guest/schedule-callback-facts.php schedule:run

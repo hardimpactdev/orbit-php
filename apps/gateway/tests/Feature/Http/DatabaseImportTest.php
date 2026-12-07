@@ -2,11 +2,8 @@
 
 declare(strict_types=1);
 
-use App\Domain\DatabaseServers\DatabaseImportProjection;
 use App\Domain\Nodes\RoleName;
-use App\Infrastructure\Swamp\SwampCommandStep;
 use App\Infrastructure\Swamp\SwampDispatch;
-use App\Infrastructure\Swamp\SwampSshExecutionInput;
 use App\Models\DatabaseConnection;
 use App\Models\DatabaseExecutionIntent;
 use App\Models\DatabaseServer;
@@ -43,57 +40,19 @@ beforeEach(function (): void {
     ]);
     app()->instance(SwampDispatch::class, new class
     {
-        public function start(Operation $operation): void {}
+        public function start(Operation $operation): never
+        {
+            throw new LogicException('A database import must not start Swamp.');
+        }
     });
 });
 
-it('records the import on the server Node with the password only in the protected intent', function (): void {
-    $response = $this->postJson('/api/v1/database-connections/shop/import', ['file' => IMPORT_FILE])
-        ->assertAccepted()->assertJsonPath('data.kind', 'database.import');
-    $operation = Operation::query()->findOrFail($response->json('data.id'));
-    $intent = DatabaseExecutionIntent::recorded($operation->input['intent_id']);
-    $command = $intent->payload['commands']['database-apply'];
-    $argv = $command['input']['argv'];
+it('refuses import without a Rust route before recording any intent or Operation', function (): void {
+    $this->postJson('/api/v1/database-connections/shop/import', ['file' => IMPORT_FILE])
+        ->assertConflict()->assertJsonPath('error.code', 'database.executor_unavailable');
 
-    expect($operation->node_id)->toBe($this->dbNode->id)
-        ->and($operation->input['file'])->toBe(IMPORT_FILE)
-        ->and($operation->state['swamp_start']['workflow'])->toBe('operation-database-import')
-        ->and($command['protected'])->toBe(['password'])
-        ->and(array_slice($argv, 0, 4))->toBe(['timeout', '3600', 'bash', '-c'])
-        ->and(array_slice($argv, 5))->toBe(['bash', IMPORT_FILE, 'orbit-process-'.$this->server->process_id.'-beast-mysql', 'mysql:8.4', 'mysql', 'shop_owner', 'shop'])
-        ->and(json_encode($argv))->not->toContain(IMPORT_PASSWORD)
-        ->and(json_encode($operation->input))->not->toContain(IMPORT_PASSWORD)
-        ->and(json_encode($operation->result))->not->toContain(IMPORT_PASSWORD)
-        ->and($response->getContent())->not->toContain(IMPORT_PASSWORD);
-
-    // The workflow input holds only vault key names; the value goes Gateway → vault as the password line.
-    app()->instance(SwampSshExecutionInput::class, new class
-    {
-        /** @return array<string, mixed> */
-        public function forNode(Node $node): array
-        {
-            return ['target' => ['node_id' => $node->id, 'user' => $node->user]];
-        }
-    });
-    $copies = [];
-    app()->instance(SwampCommandStep::class, new class($copies)
-    {
-        /** @param array<int, array{string, string, string}> $copies */
-        public function __construct(private array &$copies) {}
-
-        /** @return array{vault: string, key: string} */
-        public function executionCopy(string $vault, string $key, string $value): array
-        {
-            $this->copies[] = [$vault, $key, $value];
-
-            return ['vault' => $vault, 'key' => $key];
-        }
-    });
-    $input = app(DatabaseImportProjection::class)->input($operation->refresh());
-    expect($copies)->toBe([['orbit-control-inputs', 'database-import-intent-'.$intent->id, IMPORT_PASSWORD."\n"]])
-        ->and($input['execution_secrets'])->toBe(['import' => ['vault' => 'orbit-control-inputs', 'key' => 'database-import-intent-'.$intent->id]])
-        ->and($input['intent']['ssh_execution']['target'])->toBe(['node_id' => $this->dbNode->id, 'user' => 'orbit'])
-        ->and(json_encode($input))->not->toContain(IMPORT_PASSWORD);
+    expect(Operation::query()->count())->toBe(0)
+        ->and(DatabaseExecutionIntent::query()->count())->toBe(0);
 });
 
 it('refuses a path outside the rule before recording anything', function (string $file): void {

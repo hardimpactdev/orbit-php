@@ -16,6 +16,12 @@ On a container Instance, a Process whose definition the Project removed answers 
 
 ### Executor path
 
-On the Gateway engine, the stop is the same primitive's order: the unit ends `inactive` and disabled at boot, a container ends `exited`. The same Processes as for a start stay on Swamp, production ones included, so a Horizon stop that waits for its drain never runs here. A failure records `operation.native_failed` as the Swamp flow does. The run holds the Process lock until its terminal receipt. The nested-fleet proof is `swamp/proof/process/start.cases.yaml`. When the Gateway engine does not admit the whole Operation, it runs the Swamp flow above.
+A plain Node-owned systemd unit or Docker container uses the Rust executor to stop. The signed order stops and disables a systemd unit or stops the Docker container by the ID read from the Process’s own container.
+
+Orbit returns `409 process.executor_unavailable` before recording an Operation when the executor cannot run the plan. An open control holds the Process until its terminal receipt. A competing Operation returns `operation.target_busy`.
+
+Instance-owned Processes, dev servers, production Nodes and release targets, and host Horizon units keep their existing control paths.
+
+The standalone fleet proof runs with `python3 swamp/proof/runner/runner.py job process:stop`.
 
 <div className="flow-at" data-chart="process/engine/stop"></div>

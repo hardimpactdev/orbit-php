@@ -73,6 +73,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Sleep;
 use Orbit\Extensions\Conn\Models\ConnEnvironment;
+use Tests\Support\InstancePool;
 use Tests\Support\TimeBudget;
 
 /*
@@ -87,6 +88,7 @@ require_once __DIR__.'/ContainerInstanceHelpers.php';
 
 beforeEach(function (): void {
     Queue::fake();
+    InstancePool::answer();
     Http::preventStrayRequests();
     $swamp = Node::withoutEvents(fn (): Node => Node::query()->create([
         'name' => 'control', 'status' => 'active', 'platform' => 'linux', 'wireguard_ip' => '10.44.0.209', 'public_ssh_host' => '10.44.0.209', 'user' => 'orbit',
@@ -224,21 +226,6 @@ it('ends a clone\'s create at its thread: one transaction records T3 and the bas
         ->and(array_slice($this->reader->calls[0]['arguments'], 4, 3))->toBe(['record', 'orbit-instances', 'instance-'.$instance->id])
         ->and(array_unique(array_column($this->reader->calls, 'level')))->toBe([$base])
         ->and(array_unique(array_column($this->vault->frames, 'level')))->toBe([$base]);
-});
-
-it('leaves a Conn-owned clone at T3 readiness so only the launch fence can admit completion', function (): void {
-    $node = containerDefaultNode();
-    $operation = handoverCreate(handoverDefault($node));
-    $operation->update(['input' => [...$operation->input, 'conn_launch_operation_id' => 301]]);
-
-    app(DevelopmentInstanceCreateProjection::class)->apply($operation, handoverSucceeded($operation));
-
-    $create = $operation->refresh();
-    expect($create->status)->toBe(OperationStatus::Succeeded)
-        ->and($create->result['t3']['environment_id'])->toBe('env-'.$create->target_id)
-        ->and($create->result)->not->toHaveKey('completion_operation_id')
-        ->and(Instance::query()->findOrFail($create->target_id)->status)->toBe(InstanceState::SourceResolved);
-    expect(Operation::query()->where('kind', 'instance.complete')->where('target_id', $create->target_id)->exists())->toBeFalse();
 });
 
 it('admits a plain clone of a nested-fleet default with an inner volume: the copy records its own volume from the default\'s seed', function (): void {
@@ -843,22 +830,6 @@ it('lets a task cancel, a copy destroy and a settle pass an open fleet wait: it 
     expect($fleet->refresh()->status)->toBe(OperationStatus::Running)
         ->and(Operation::query()->exceptFleetWait()->where('target_type', 'instance')->where('target_id', $instance->id)
             ->whereNotIn('status', OperationStatus::terminalValues())->exists())->toBeFalse();
-});
-
-it('starts the fleet beside a Conn launch\'s own completion too', function (): void {
-    config(['orbit.engine.kinds' => ['instance.create'], 'orbit.executor.signing_key' => base64_encode(sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair()))]);
-    $this->bus = fleetBus();
-    app()->instance(MachineBus::class, $this->bus);
-    $create = handoverCreate(handoverDefault(containerDefaultNode(), ProjectType::NodePackage, null, true));
-    $create->forceFill(['input' => [...$create->input, 'conn_launch_operation_id' => 987]])->save();
-    $succeeded = handoverSucceeded($create);
-    $succeeded['result']['fleet_start'] = 'background';
-
-    app(DevelopmentInstanceCreateProjection::class)->apply($create->refresh(), $succeeded);
-
-    $fleet = Operation::query()->where('kind', InstanceFleetOperation::Kind)->sole();
-    expect($create->refresh()->result)->not->toHaveKey('completion_operation_id')
-        ->and([$fleet->target_id, $fleet->status, $fleet->input['create_operation_id']])->toBe([$create->target_id, OperationStatus::Running, $create->id]);
 });
 
 it('ends a wait cancelled before its start without running it', function (): void {

@@ -1,0 +1,3 @@
+swamp/proof/process/stop.cases.yaml                      process:stop
+swamp/workflows/workflow-operation-process-stop.yaml     process:stop
+apps/gateway-rust/src/families/core_ops/process_stop.rs process:stop

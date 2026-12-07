@@ -51,6 +51,8 @@ Address every blocking finding and repeat affected checks before merging.
 
 Pull requests and merge queue runs restore caches saved on `main`. The `gateway-test-caches`, `web-test-caches`, `agent-test-caches` and `agent-release-cache` jobs warm those caches on pushes to `main` and gate no checks.
 
+On hosted Ubuntu jobs, `bin/ci-runner-prerequisites` gives each package mirror a shared deadline for the index update and package download. Once the packages are downloaded, apt installs them offline and dpkg can finish within the job's overall timeout.
+
 The `agent` check-and-lint job has four minutes and the test job has eight. The test job installs nftables and wireguard-tools after the crate tests and runs the firewall's kernel tests as root (`crates/firewall/scripts/netns-tests`). Each test gets separate network, mount and PID namespaces and a 30-second limit.
 
 The two Rust agent caches hold the registry, Git dependencies and compiled dependencies in `apps/agent/target`. The musl release build uses a separate key from lint and tests. Both warm jobs use the same pinned compiler as the checks and clear workspace outputs before saving. After a lockfile change, each build can restore its latest dependencies for the same compiler, OS and architecture.
@@ -65,7 +67,11 @@ Local `bin/ci-units run` timing files (`ci-unit-times.json`) are ignored by Git 
 
 The Docs job removes `GITHUB_TOKEN`, `GH_TOKEN` and `COMPOSER_AUTH` before the impact gate and the Pest suite. The suite runs Composer with a fresh configuration directory.
 
+The docs build renders the [Verification cases tables](/reference/verification-cases#steps) from `docs/proof-tables/<family>-<operation>.json`. Strict Docs lint checks that the generated page matches those files. The impact gate counts a change to an operation file as an update to the reference. The docs site workflow publishes the rendered page at the existing reference path.
+
 ### Full suites gate merges
+
+On every pull request and merge-group run, CI policy compares registered Deno tests with the case lists in `.github/ci/fixtures/`. This step only collects names. When a list is stale, use `bin/ci-units collect --file <path>` to refresh it.
 
 Pull requests run fast unit/static/control checks and selected proofs. The `merge_group` run adds the selected Swamp fixture shards. Every changed PHP project runs its full Pest suite in CI; Test Impact Analysis (`--tia`, `--locally`, `PEST_TIA`) is disabled.
 
@@ -99,13 +105,17 @@ Plans normally use up to 29 shards across both classes, with limits of 20 ordina
 
 For a hosted fixture with a [known capacity gap](/decisions/0262-prove-changed-operations-on-the-pull-request), a resource rename can select just its `mandatory_cases`. The fixture and its shared inputs must differ only in references to the renamed path. If an independently declared `phase_inputs` path changes at the same time, its `mandatory_cases` also run. A change to test behavior, the registered case list, or any other input keeps the normal selection rule.
 
+CI requires the boundary and repeat checks when the fleet tasks, the list of inputs to converge, or the saved boundary change. If the fixture opts in, changes to YAML comments alone do not select it. The command output audit is required when a file under `swamp/ansible/` or in its case table directory changes.
+
 When a task for container hosts changes persistent fixture state, regenerate saved boundaries with `deno run -A swamp/tests/_support/regenerate_host_image_boundaries.ts --write` (`--check` to verify without writing).
 
 ### The proof run job
 
 When `ORBIT_PROOF_ENABLED=true`, `proof-eligibility` and `proof-run` (plus `proof-outside.yml` for forks and `ci-proof-manual.yml` for manual runs) execute `bin/ci-proof-run` against the PR head (`timeout-minutes: 275`, `WAIT=270m`). Same-repository PRs pass the merge base of the target and head. The planner checks every path in the local diff against the head’s selection list. An unmapped path fails planning with `proof.path_unmapped`, even if GitHub omits it from the comparison. For paths still changed, the planner and Gateway retain every valid earlier proof under its current command name. At the 300-file limit they select every cases file. See [The proof CI](/reference/feature-flow#the-proof-ci).
 
-Pull requests into `feat/gateway-rust-migration` select no proof, so both jobs skip: phase 1 proves each operation in its own fresh-clone proof job.
+Pull requests and merge groups for `feat/gateway-rust-migration` suppress legacy CI proof execution. CI still plans the standalone proof cases for the pre-release sweep.
+
+Merge-group CI on the migration branch selects builds and fixtures from the event's base SHA to the queued tree. The Docs gate reads the queued pull request's current body and checks its own changes. Main's merge queue still uses the latest verified delivery baseline.
 
 A base change does not start CI, and a rerun keeps the old base. So a pull request retargeted from `feat/gateway-rust-migration` to `main` keeps a green `Required checks` without a proof. Before it merges, give it a new CI run on its new base: push a new commit, or close and reopen it.
 

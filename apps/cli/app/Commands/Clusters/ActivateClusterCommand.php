@@ -33,7 +33,7 @@ final class ActivateClusterCommand extends ClusterCommand
             return self::FAILURE;
         }
 
-        $cluster = $this->sendWithProgress($connector, new ActivateClusterRequest($clusterId), ClusterResponse::class, ['Activate Cluster', 'Activating Cluster', 'Activated Cluster']);
+        $cluster = $this->sendWithProgress($connector, new ActivateClusterRequest($clusterId), ClusterResponse::class, ['Activate Cluster', 'Converging Cluster Routes, DNS and LAN ingress', 'Activated Cluster']);
 
         if (! $cluster instanceof ClusterResponse) {
             return self::FAILURE;

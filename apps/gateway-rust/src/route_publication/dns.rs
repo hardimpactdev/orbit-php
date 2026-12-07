@@ -300,11 +300,25 @@ pub(crate) async fn read_contributions() -> laravel::Result<Vec<Hostname>> {
 }
 
 /// A site from the caller's stored or prospective Route publication.
+#[derive(Clone, Copy)]
 pub struct Site<'a> {
     pub domain: &'a str,
     pub node: i64,
     pub proxy: bool,
+    pub cluster_router: bool,
     pub secondary: bool,
+}
+
+impl<'a> From<&'a super::caddy::RouteSite> for Site<'a> {
+    fn from(site: &'a super::caddy::RouteSite) -> Self {
+        Self {
+            domain: &site.domain,
+            node: site.node_id,
+            proxy: site.local_http_upstream.is_some() || !site.upstreams.is_empty(),
+            cluster_router: site.cluster_router,
+            secondary: site.secondary,
+        }
+    }
 }
 
 #[derive(laravel::db::FromRow)]
@@ -358,6 +372,15 @@ pub async fn capture(
     tx: &mut AnyTransaction<'_>,
     sites: &[Site<'_>],
     contributions: &[Hostname],
+) -> laravel::Result<Publication> {
+    capture_excluding(tx, sites, contributions, &BTreeSet::new()).await
+}
+
+pub(crate) async fn capture_excluding(
+    tx: &mut AnyTransaction<'_>,
+    sites: &[Site<'_>],
+    contributions: &[Hostname],
+    excluded: &BTreeSet<&str>,
 ) -> laravel::Result<Publication> {
     let nodes = tx
         .query(
@@ -442,7 +465,9 @@ pub async fn capture(
         };
         let mut current: Vec<_> = tld.into_iter().collect();
         let mut retired = Vec::new();
-        for name in names.iter().filter(|name| name.cluster_id == cluster.id) {
+        for name in names.iter().filter(|name| {
+            name.cluster_id == cluster.id && !excluded.contains(name.domain.as_str())
+        }) {
             if name.kind == "custom_proxy" {
                 retired.push(normalize(&name.domain));
             } else {
@@ -452,7 +477,9 @@ pub async fn capture(
         current.extend(
             candidates
                 .iter()
-                .filter(|name| name.cluster_id == cluster.id)
+                .filter(|name| {
+                    name.cluster_id == cluster.id && !excluded.contains(name.domain.as_str())
+                })
                 .map(|name| normalize(&name.domain)),
         );
         retired.retain(|name| !current.contains(name));
@@ -539,13 +566,18 @@ pub async fn capture(
     let selected: BTreeSet<_> = selected.into_values().collect();
     let mut by_domain = BTreeMap::new();
     for site in sites {
-        // Selected Router proxy, selected Router, current proxy, current site, secondary site.
-        let priority = match (selected.contains(&site.node), site.secondary, site.proxy) {
-            (true, _, true) => 0,
-            (true, _, false) => 1,
-            (false, false, true) => 2,
-            (false, false, false) => 3,
-            (false, true, _) => 4,
+        let priority = match (
+            selected.contains(&site.node),
+            site.secondary,
+            site.cluster_router,
+            site.proxy,
+        ) {
+            (true, _, _, true) => 0,
+            (true, _, _, false) => 1,
+            (false, false, true, _) => 2,
+            (false, false, false, true) => 3,
+            (false, false, false, false) => 4,
+            (false, true, _, _) => 5,
         };
         let (rank, address) = by_domain.entry(site.domain).or_insert((u8::MAX, ""));
         if priority < *rank {
@@ -641,24 +673,28 @@ mod parity {
                         domain: "shop.dev.test",
                         node: 3,
                         proxy: false,
+                        cluster_router: false,
                         secondary: false,
                     },
                     Site {
                         domain: "shop.dev.test",
                         node: 2,
                         proxy: true,
+                        cluster_router: true,
                         secondary: false,
                     },
                     Site {
                         domain: "shop.dev.test",
                         node: 5,
                         proxy: true,
+                        cluster_router: true,
                         secondary: true,
                     },
                     Site {
                         domain: "public.example",
                         node: 1,
                         proxy: false,
+                        cluster_router: false,
                         secondary: false,
                     },
                 ];
@@ -668,6 +704,7 @@ mod parity {
                             domain: "stats.example",
                             node: 5,
                             proxy: true,
+                            cluster_router: true,
                             secondary: false,
                         });
                     }

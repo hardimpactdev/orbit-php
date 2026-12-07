@@ -104,10 +104,6 @@ struct Runtime {
 
 /// Capture the removal's container identity from its reservation. The
 /// removal ledger must keep this snapshot when the operation is retried.
-#[allow(
-    dead_code,
-    reason = "The Conn public aliases will call this during admission"
-)]
 pub(crate) async fn container(
     tx: &mut AnyTransaction<'_>,
     instance: i64,
@@ -115,9 +111,8 @@ pub(crate) async fn container(
     let runtime = tx.query(
         "select r.incus_project,r.container_name,r.clone_source_instance_id,r.inner_volume,
             coalesce(r.incus_project='orbit-instances-nested' and i.task_workspace_owner_id is not null
-                and (exists(select 1 from operations o where o.kind='proof.command' and o.target_type='task_group'
-                            and o.target_id=i.task_workspace_owner_id)
-                    or exists(select 1 from proof_warm_copies w where w.task_id=i.task_workspace_owner_id)),0) as ci_hold
+                and exists(select 1 from operations o where o.kind='proof.command' and o.target_type='task_group'
+                           and o.target_id=i.task_workspace_owner_id),0) as ci_hold
          from instance_runtimes r join instances i on i.id=r.instance_id where i.id=?",
     ).bind(instance).select_one_as::<Runtime>().await?;
     Ok(runtime.map(|runtime| identity(instance, runtime)))

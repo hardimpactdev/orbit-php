@@ -154,14 +154,12 @@ pub(super) async fn admit_http(
 
 /// Private-worker admission entrypoint for `conn:instance:create`.
 pub(crate) async fn commit(
-    deadline: super::relay::Deadline,
     request_id: &str,
     caller: i64,
     replay: Option<Replay>,
     project_id: i64,
     body: Vec<u8>,
 ) -> laravel::Result<Answer> {
-    deadline.check()?;
     if project_id <= 0 {
         return Ok(error(
             StatusCode::BAD_REQUEST,
@@ -259,7 +257,7 @@ pub(crate) async fn commit(
         .await?;
         match outcome {
             Ok(answer) => {
-                deadline.commit(tx).await?;
+                crate::credential_admission::commit(tx).await?;
                 answer
             }
             Err(answer) => {

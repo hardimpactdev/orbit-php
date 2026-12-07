@@ -16,7 +16,6 @@
 
 mod activity_http;
 mod activity_list;
-mod analytics_disable_r2;
 mod broadcast_stage;
 mod ci_runners;
 mod credential_admission;
@@ -38,6 +37,7 @@ mod firewall_remove;
 pub mod gateway_config;
 mod gateway_sqlite_file;
 mod gateway_sqlite_write;
+mod github_app;
 mod mcp;
 mod node_work_admission;
 mod operation_show;
@@ -526,12 +526,6 @@ fn main() -> ExitCode {
     let http_host = var("SPIKE_HTTP_HOST", "127.0.0.1");
     let http_port: u16 = var("SPIKE_HTTP_PORT", "18400").parse().unwrap_or(18400);
     let command = std::env::args().nth(1);
-    if let Some(exit) = command
-        .as_deref()
-        .and_then(families::conn_tasks::proof::dispatch)
-    {
-        return exit;
-    }
     let executor_proof_socket =
         std::env::var_os("SPIKE_EXECUTOR_PROOF_SOCKET").filter(|p| !p.is_empty());
     let private_executor_proof =
@@ -543,7 +537,6 @@ fn main() -> ExitCode {
     let activity_socket = std::env::var_os("SPIKE_ACTIVITY_SOCKET");
     let instance_socket = std::env::var_os("SPIKE_INSTANCE_SOCKET");
     let firewall_socket = std::env::var_os("SPIKE_FIREWALL_SOCKET");
-    let analytics_disable_socket = std::env::var_os("SPIKE_ANALYTICS_DISABLE_SOCKET");
     let vault_socket = std::env::var_os("SPIKE_VAULT_SOCKET");
     let conn_socket =
         std::env::var_os("ORBIT_RUST_CONN_OPERATIONS_SOCKET").filter(|path| !path.is_empty());
@@ -566,7 +559,6 @@ fn main() -> ExitCode {
             managed_gateway,
             private_task_cancel,
             private_executor_proof,
-            analytics_disable_socket.is_some(),
             vault_socket.is_some(),
             activity_socket.is_some(),
             firewall_socket.is_some(),
@@ -590,7 +582,6 @@ fn main() -> ExitCode {
     }
     let private_instance = serving && instance_socket.is_some();
     let private_activity = serving && activity_socket.is_some();
-    let private_analytics_disable = serving && analytics_disable_socket.is_some();
     let private_vault = serving && vault_socket.is_some();
     let private_route = serving && route_socket.is_some();
     let private_websocket = serving && websocket_socket.is_some();
@@ -717,22 +708,6 @@ fn main() -> ExitCode {
             config.server.port = http_port;
         })
         .with_services(move |services| {
-            if worker
-                && let (Some(environment), Ok(address), Some(ca)) = (
-                    std::env::var_os("ORBIT_RUST_SWAMP_ENVIRONMENT"),
-                    std::env::var("ORBIT_SWAMP_ADDRESS"),
-                    std::env::var_os("ORBIT_SWAMP_CA_PATH"),
-                )
-            {
-                services.singleton(move |_| {
-                    let transport = orbit_gateway::swamp_vault::VaultTransport::new(
-                        address.clone(),
-                        ca.clone().into(),
-                        environment.clone().into(),
-                    );
-                    async move { Ok::<_, laravel::Error>(transport) }
-                });
-            }
             if let Some(socket) = extension_boot {
                 services.singleton(move |_| {
                     let store = extension_store.clone();
@@ -770,11 +745,15 @@ fn main() -> ExitCode {
             }
             Ok::<(), laravel::Error>(())
         })
+        .with_middleware(move |middleware, _| {
+            if managed_gateway {
+                middleware.append(credential_admission::RelayDeadline);
+            }
+        })
         .with_routing(move |routing, _| {
             if worker {
                 routing.routes(|route| {
                     route.post("/engine/bus", worker_rpc::bus);
-                    route.post("/engine/analytics-disable", analytics_disable_r2::worker);
                     route.post("/engine/event", engine_worker::event);
                     route.post(credential_admission::PATH, credential_admission::admit);
                     route.post(
@@ -820,7 +799,6 @@ fn main() -> ExitCode {
                 });
                 families::register(routing);
                 families::core_ops::register_private_routes(routing);
-                families::core_ops::register_analytics_disable(routing);
                 families::core_ops::register_vault(routing);
                 families::node_tool::register(routing);
                 return;
@@ -866,10 +844,7 @@ fn main() -> ExitCode {
             }
             if private_instance {
                 families::instance_fleet::register(routing);
-                return;
-            }
-            if private_analytics_disable {
-                families::core_ops::register_analytics_disable(routing);
+                families::instance::register(routing);
                 return;
             }
             if private_vault {
@@ -942,7 +917,6 @@ fn main() -> ExitCode {
     if serving
         && let Some(path) = gateway_socket
             .or(executor_proof_socket)
-            .or(analytics_disable_socket)
             .or(vault_socket)
             .or(activity_socket)
             .or(firewall_socket)

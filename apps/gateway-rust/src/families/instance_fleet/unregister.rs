@@ -1,4 +1,4 @@
-//! Route-, Process-, Schedule- and database-free host checkout removal.
+//! Checkout removal and settlement of previously admitted bare checkouts.
 use orbit_nats::machine::{NodeCapabilities, Outcome, Receipt};
 use serde_json::{Value, json};
 
@@ -7,10 +7,12 @@ use super::{
     node_steps::{RESEND, Step, send},
     timestamp,
 };
-use crate::engine::{node_id, node_report, now_ms, request_file};
+use crate::engine::{self, node_id, node_report, now_ms, request_file};
+use crate::families::receipt_plan;
 
 pub(super) const KIND: &str = "instance.unregister";
-const PLAN: &str = "instance.unregister.host";
+const LEGACY_PLAN: &str = "instance.unregister.host";
+pub(crate) const PLAN: &str = "instance.unregister.r1";
 const ENSURE: &str = "file.ensure";
 const READ: &str = "file.read";
 const STEPS: [&str; 3] = ["remove-awake", "remove-cold", "remove-log"];
@@ -71,10 +73,41 @@ fn qualifies(input: &Value, target: i64, node: i64) -> bool {
             .all(|key| empty(&database[*key]))
 }
 
+async fn receipt_plan_bound(id: i64) -> laravel::Result<bool> {
+    let count = gateway_db()?
+        .query(
+            "select count(*) from operations where id=? and kind=? and target_type='instance'
+            and operation_version=1 and json_extract(state,'$.engine.receipt_plan.kind')=?",
+        )
+        .bind(id)
+        .bind(KIND)
+        .bind(KIND)
+        .scalar::<i64>()
+        .await?;
+    Ok(count == Some(1))
+}
+
+async fn advance_owned(id: i64, deadline: bool) -> laravel::Result<()> {
+    if receipt_plan_bound(id).await? {
+        return receipt_plan::advance(id, deadline).await;
+    }
+    advance(id, deadline).await
+}
+
+async fn receipt_owned(node: i64, line: Value) -> laravel::Result<()> {
+    let Some((id, _)) = engine::receipt_step(&line)? else {
+        return Ok(());
+    };
+    if receipt_plan_bound(id).await? {
+        return receipt_plan::on_receipt(node, line).await;
+    }
+    receipt(node, line).await
+}
+
 pub(super) async fn advance(id: i64, deadline: bool) -> laravel::Result<()> {
     let db = gateway_db()?;
     let mut tx = db.begin().await?;
-    let Some((row, input, state)) = load(&mut tx, id, KIND, PLAN).await? else {
+    let Some((row, input, state)) = load(&mut tx, id, KIND, LEGACY_PLAN).await? else {
         return Ok(());
     };
     if !state["engine"]["finished_ms"].is_null() {
@@ -96,7 +129,8 @@ pub(super) async fn advance(id: i64, deadline: bool) -> laravel::Result<()> {
             return Err(incompatible());
         }
         let mut tx = db.begin().await?;
-        let Some((current, _, mut current_state)) = load(&mut tx, id, KIND, PLAN).await? else {
+        let Some((current, _, mut current_state)) = load(&mut tx, id, KIND, LEGACY_PLAN).await?
+        else {
             return Ok(());
         };
         if current.status == "queued"
@@ -191,7 +225,7 @@ pub(super) async fn advance(id: i64, deadline: bool) -> laravel::Result<()> {
         .await?;
         let absent = lines.iter().all(|line| line.as_ref().is_some_and(absence));
         let mut tx = db.begin().await?;
-        let Some((current, _, current_state)) = load(&mut tx, id, KIND, PLAN).await? else {
+        let Some((current, _, current_state)) = load(&mut tx, id, KIND, LEGACY_PLAN).await? else {
             return Ok(());
         };
         if current_state["engine"]["finished_ms"].is_null() {
@@ -285,7 +319,7 @@ pub(super) async fn receipt(node: i64, line: Value) -> laravel::Result<()> {
     }
     let db = gateway_db()?;
     let mut tx = db.begin().await?;
-    let Some((row, _, state)) = load(&mut tx, id, KIND, PLAN).await? else {
+    let Some((row, _, state)) = load(&mut tx, id, KIND, LEGACY_PLAN).await? else {
         return Ok(());
     };
     if receipt.node != node_id(row.node_id)? || !state["engine"]["finished_ms"].is_null() {
@@ -333,9 +367,13 @@ pub(super) async fn receipt(node: i64, line: Value) -> laravel::Result<()> {
 
 crate::families::engine_handler!(crate::families::EngineHandler {
     supports: |kind| kind == KIND,
-    advance: |id, deadline| Box::pin(advance(id, deadline)),
-    on_receipt: |node, line| Box::pin(receipt(node, line)),
+    advance: |id, deadline| Box::pin(advance_owned(id, deadline)),
+    on_receipt: |node, line| Box::pin(receipt_owned(node, line)),
 });
+
+crate::families::local_plan!(PLAN);
+crate::families::local_plan!("instance.unregister.r2");
+crate::firewall_notices::activity_command!("instance:unregister");
 
 #[cfg(test)]
 mod tests {

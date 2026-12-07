@@ -6,16 +6,19 @@ namespace App\Domain\Processes;
 
 use App\Domain\Engine\EngineRun;
 use App\Domain\Metrics\RustMetricsEnableAdmission;
+use App\Domain\Nodes\RoleName;
 use App\Domain\Shared\LifecycleStatus;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Engine\RustReceiptPlan;
 use App\Infrastructure\Engine\UnitStability;
+use App\Infrastructure\Gateway\GatewayHorizon;
 use App\Models\DatabaseServer;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\OperationEngineStep;
 use App\Models\Process;
 use App\Support\ValidatedData;
+use Illuminate\Support\Arr;
 use LogicException;
 use SensitiveParameter;
 use SodiumException;
@@ -23,11 +26,20 @@ use SodiumException;
 /**
  * Selects and binds the signed host-unit steps within ordinary Process admission. `process.create` of a Node-owned systemd
  * unit or Docker container runs only on the executor (docs/cli/process/create.mmd): a Node that cannot run it refuses with
- * 409 `process.executor_unavailable` before anything is recorded. Update and destroy keep their opt-in plans.
+ * 409 `process.executor_unavailable` before anything is recorded. Update and destroy bind their own plans.
  */
 final readonly class RustProcessLifecycle
 {
     public const array Kinds = ['process.create', 'process.destroy', 'process.update'];
+
+    /** The controls that run as receipt plans for a Node's own Process (docs/cli/process/engine/start.mmd). */
+    public const array ControlKinds = ['process.start', 'process.stop', 'process.restart'];
+
+    public const array ContainerControlReadFeatures = [...ProcessControlEngineFlow::ContainerReadFeatures, 'docker.container.read_membership'];
+
+    public const array ContainerConvergeFeatures = [...ProcessControlEngineFlow::ContainerFeatures, 'docker.container.parity_expected_id'];
+
+    public const array ContainerRestartFeatures = [...ProcessControlEngineFlow::ContainerRestartFeatures, 'docker.container.restart_by_id'];
 
     private const int Budget = 20_000;
 
@@ -57,50 +69,14 @@ final readonly class RustProcessLifecycle
     /** @param array<string,mixed> $input
      * @return array<string,array<string,mixed>>
      */
-    public function steps(string $kind, Process $process, array $input, bool $commandUpdate): array
+    public function steps(string $kind, Process $process, array $input): array
     {
-        if ($kind === 'process.create') {
-            return $this->createSteps($process, $input);
-        }
-        if (($kind !== 'process.destroy' && $kind !== 'process.update')
-            || ! in_array($kind, config()->array('orbit.rust_receipt_plans'), true)
-            || $process->owner_type !== Node::class || $process->owner_id !== $input['node_id']
-            || $process->source_definition_id !== null || isset($process->runtime_config['preset'])
-            || $input['runtime'] !== 'systemd' || $input['variant'] !== 'systemd' || $input['on_demand'] !== false
-            || $input['preserve_record'] !== false
-            || isset($input['container']) || isset($input['retired_runtime'])) {
-            return [];
-        }
-        if (! match ($kind) {
-            'process.destroy' => $process->status === LifecycleStatus::Active && $input['desired'] === 'running',
-            'process.update' => $commandUpdate && $input['desired'] === 'running' && $input['activation_pending'] === true
-                && $input['required_mount_paths'] === [],
-        }) {
-            return [];
-        }
-        $node = Node::query()->findOrFail(ValidatedData::integer($input['node_id']));
-        if ($node->platform !== 'linux' || $node->status !== LifecycleStatus::Active || $node->placementEnvironment() !== 'development') {
-            return [];
-        }
-        $features = ['systemd.unit.strict_parity', 'systemd.manager.ensure_files'];
-        $features = [...$features, ...match ($kind) {
-            'process.destroy' => ['systemd.unit.read_runtime', 'systemd.unit.ensure_reset_failed'],
-            'process.update' => ['systemd.manager.ensure_force', 'systemd.unit.ensure_try_restart', 'file.read_root'],
-        }];
-        if (! $this->receipts->available($kind, $node->id, ['file.ensure', 'file.read', 'systemd.manager.ensure', 'systemd.unit.ensure', 'systemd.unit.read'], $features)) {
-            return [];
-        }
-        $unit = ValidatedData::string($input['name']);
-        if ($kind === 'process.destroy') {
-            return self::destroy($unit, $process->id);
-        }
-        $target = $this->targets->forInstallation($process);
-        $material = ValidatedData::object($this->secrets->materialFor($process, $target, $input)->value);
-        if ($material['environment'] !== '# Orbit Process '.$process->id."\n") {
-            return [];
-        }
-
-        return self::install($kind, $unit, $process->id, ValidatedData::string($material['content']));
+        return match (true) {
+            $kind === 'process.create' => $this->createSteps($process, $input),
+            in_array($kind, self::ControlKinds, true) => $this->controlSteps($kind, $process, $input),
+            $kind === RustProcessDestroy::Kind => app(RustProcessDestroy::class)->steps($process, $input),
+            default => [],
+        };
     }
 
     /**
@@ -153,10 +129,117 @@ final readonly class RustProcessLifecycle
             return self::createContainer($name, $process->id, ValidatedData::string($input['spec']), ValidatedData::object($material['definition']), $running, $managed);
         }
         $environment = ValidatedData::string($material['environment']);
-        $sealed = $environment === '# Orbit Process '.$process->id."\n" || $recipient === null ? null : self::sealEnvironment($process->id, $environment, $recipient);
+        $sealed = $environment === '# Orbit Process '.$process->id."\n" || $recipient === null ? null :
+            self::sealEnvironment(ValidatedData::string($material['environment_path']), $environment, $recipient);
         $mounts = array_values(array_map(ValidatedData::string(...), (array) ($input['required_mount_paths'] ?? [])));
 
         return self::create($name, $process->id, ValidatedData::string($material['content']), $running, $mounts, $target->user, $sealed);
+    }
+
+    /**
+     * Whether a start, stop or restart runs on the executor: a Node's own systemd unit or Docker container with no container
+     * placement, Vite plan, preset, Project definition, release layout, production release or on-demand start, and not the
+     * Node's host Horizon unit, whose stop waits for its drain. Instance-owned Processes, dev servers, production and Horizon
+     * keep the Gateway engine or Swamp until their slices move.
+     *
+     * @param  array<string,mixed>  $input
+     */
+    public static function engineControl(Process $process, array $input): bool
+    {
+        $runtime = $input['runtime'] ?? null;
+
+        return $process->owner_type === Node::class && $process->owner_id === ($input['node_id'] ?? null)
+            && in_array($runtime, ['systemd', 'docker'], true) && ($input['variant'] ?? $runtime) === $runtime
+            && $process->runtime->value === $runtime && ($runtime === 'systemd' || is_string($input['image'] ?? null))
+            && ! isset($input['container']) && ! isset($input['vite_plan']) && ($input['vite'] ?? null) === null
+            && ! isset($input['directory']) && ! isset($input['production_control'])
+            && ! isset($process->runtime_config['preset']) && ! $process->isDevServerPreset() && $process->source_definition_id === null
+            && ($input['on_demand'] ?? null) === false
+            && ($runtime === 'docker' || ! GatewayHorizon::runs($process));
+    }
+
+    /**
+     * @param  array<string,mixed>  $input
+     * @return array<string,array<string,mixed>>
+     */
+    private function controlSteps(string $kind, Process $process, array $input): array
+    {
+        if (! self::engineControl($process, $input)) {
+            return [];
+        }
+        // Plain Node restarts change the run only. Existing Node Service and custom proxy attachments keep their endpoint.
+        $restart = $kind === 'process.restart';
+        $node = Node::query()->findOrFail(ValidatedData::integer($input['node_id']));
+        if ($node->placementEnvironment() !== 'development' || ! $node->roles->contains('role', RoleName::AppDev)) {
+            return [];
+        }
+        $unit = $input['runtime'] === 'systemd';
+        [$actions, $features] = match (true) {
+            $restart && $unit => [[ProcessControlEngineFlow::UnitReadAction, ProcessControlEngineFlow::UnitRestartAction],
+                [...ProcessControlEngineFlow::UnitReadFeatures, ...ProcessControlEngineFlow::UnitRestartFeatures]],
+            $restart => [[ProcessControlEngineFlow::ContainerReadAction, ProcessControlEngineFlow::ContainerRestartAction],
+                [...self::ContainerControlReadFeatures, ...self::ContainerRestartFeatures]],
+            $unit => [[ProcessControlEngineFlow::UnitAction], ProcessControlEngineFlow::UnitFeatures],
+            default => [[ProcessControlEngineFlow::ContainerReadAction, ProcessControlEngineFlow::ContainerAction],
+                [...self::ContainerControlReadFeatures, ...self::ContainerConvergeFeatures]],
+        };
+        if ($node->platform !== 'linux' || $node->status !== LifecycleStatus::Active
+            || ! $this->receipts->available($kind, $node->id, $actions, $features, owned: true)) {
+            throw new ResourceOperationException('process.executor_unavailable', "Node [{$node->name}] cannot run the Process control on its executor.", 409);
+        }
+
+        $name = ValidatedData::string($input['name']);
+
+        return $unit ? self::unitControl($kind, $name) : self::containerControl($kind, $name, $process->id);
+    }
+
+    /** @return array<string,array<string,mixed>> */
+    private static function unitControl(string $kind, string $unit): array
+    {
+        if ($kind !== 'process.restart') {
+            $running = $kind === 'process.start';
+
+            return ['converge' => ['action' => ProcessControlEngineFlow::UnitAction, 'input' => [
+                'unit' => $unit, 'enabled' => $running, 'state' => $running ? 'running' : 'stopped', 'budget_ms' => self::Budget,
+                'strict' => true, ...($running ? [] : ['final_stop' => true]),
+            ]]];
+        }
+
+        return [
+            'read' => ['action' => ProcessControlEngineFlow::UnitReadAction, 'input' => [
+                'unit' => $unit, 'budget_ms' => self::Budget, 'replay' => 'first',
+            ], 'receipt_expect' => (object) []],
+            'restart' => ['action' => ProcessControlEngineFlow::UnitRestartAction, 'input' => [
+                'unit' => $unit, 'budget_ms' => self::Budget, 'parity' => true, 'enabled' => true, 'call_ms' => 60_000, 'polls' => 30, 'poll_ms' => 1_000,
+            ], 'input_from' => ['step' => 'read', 'field' => 'invocation_id', 'target' => 'expect_invocation'], 'receipt_expect' => (object) []],
+        ];
+    }
+
+    /**
+     * Read the named container's ownership label and pin its ID. Journal that first receipt so a resend cannot pick up
+     * a replacement. Start, stop and restart act on the checked container, whose configured image may be a tag or digest.
+     *
+     * @return array<string,array<string,mixed>>
+     */
+    private static function containerControl(string $kind, string $name, int $processId): array
+    {
+        $owner = ['orbit.process.id' => (string) $processId];
+        $order = ['parity' => true, 'name' => $name, 'timeout_seconds' => 20];
+        $steps = ['read' => ['action' => ProcessControlEngineFlow::ContainerReadAction, 'input' => [
+            'name' => $name, 'timeout_seconds' => 20, 'replay' => 'first', 'labels' => array_keys($owner),
+        ], 'receipt_expect' => ['labels' => $owner]]];
+        if ($kind === 'process.restart') {
+            $steps['restart'] = ['action' => ProcessControlEngineFlow::ContainerRestartAction, 'input' => [
+                ...$order, 'restart_seconds' => 60,
+            ], 'input_from' => [['step' => 'read', 'field' => 'id', 'target' => 'expect.id'],
+                ['step' => 'read', 'field' => 'started_at', 'target' => 'expect.started_at']], 'receipt_expect' => (object) []];
+        } else {
+            $steps['converge'] = ['action' => ProcessControlEngineFlow::ContainerAction, 'input' => [
+                ...$order, 'state' => $kind === 'process.start' ? 'running' : 'stopped',
+            ], 'input_from' => ['step' => 'read', 'field' => 'id', 'target' => 'expected_id']];
+        }
+
+        return $steps;
     }
 
     /**
@@ -164,17 +247,16 @@ final readonly class RustProcessLifecycle
      *
      * @return array<string,mixed>
      */
-    private static function sealEnvironment(int $id, #[SensitiveParameter] string $environment, string $recipient): array
+    private static function sealEnvironment(string $path, #[SensitiveParameter] string $environment, string $recipient): array
     {
         try {
             $sealed = base64_encode(sodium_crypto_box_seal($environment, $recipient));
         } catch (SodiumException) {
             throw new ResourceOperationException('process.executor_unavailable', 'The Process environment could not be sealed to its Node.', 409);
         }
-        $digest = hash('sha256', $environment);
 
-        return ['path' => '/etc/orbit/processes/'.$id.'/'.$digest.'.env', 'recipient_path' => self::RecipientPath,
-            'owner' => ['user' => 'root', 'group' => 'root', 'mode' => '0600'], 'sealed' => $sealed, 'sha256' => $digest];
+        return ['path' => $path, 'recipient_path' => self::RecipientPath,
+            'owner' => ['user' => 'root', 'group' => 'root', 'mode' => '0600'], 'sealed' => $sealed, 'sha256' => hash('sha256', $environment)];
     }
 
     /**
@@ -283,10 +365,8 @@ final readonly class RustProcessLifecycle
     /** @return array<string,array<string,mixed>> */
     public static function install(string $kind, string $unit, int $id, string $unitBytes): array
     {
-        $updating = $kind === 'process.update';
-        $member = $kind === RustProcessInstallMember::Kind;
-        if (! $updating && ! $member) {
-            throw new LogicException('A signed Process installation kind is required.');
+        if ($kind !== RustProcessInstallMember::Kind) {
+            throw new LogicException('A signed Instance member installation kind is required.');
         }
         $path = '/etc/systemd/system/'.$unit;
         $marker = self::marker($id);
@@ -296,53 +376,16 @@ final readonly class RustProcessLifecycle
             'owner' => ['user' => 'root', 'group' => 'root', 'mode' => '0644'],
         ]];
         $plan['load-unit-file'] = [...self::manager($unit, $marker), 'when' => ['step' => 'publish-unit', 'changed' => true]];
-        $read = ['action' => 'systemd.unit.read', 'input' => ['unit' => $unit, 'budget_ms' => self::Budget]];
-        if ($updating) {
-            $plan['pin-invocation'] = [...$read, 'expect' => ['load_state' => 'loaded'], 'capture' => true];
-        }
-        $policy = ['unit' => $unit, 'enabled' => $updating, 'state' => 'running', 'budget_ms' => self::Budget, 'strict' => true];
-        $plan['apply-unit'] = ['action' => 'systemd.unit.ensure', 'input' => $policy];
-        if (! $member) {
-            $plan['activate-unit-file'] = ['action' => 'systemd.manager.ensure', 'input' => ['reloaded' => true, 'force' => true, 'budget_ms' => self::Budget]];
-        }
-        if ($updating) {
-            $plan['restart-pinned-run'] = ['action' => 'systemd.unit.ensure', 'input' => [
-                'unit' => $unit, 'enabled' => true, 'budget_ms' => self::Budget, 'try_restart' => true,
-            ], 'input_from' => ['step' => 'pin-invocation', 'field' => 'invocation_id', 'target' => 'from_invocation']];
-        }
-        $plan['verify-unit'] = [...$read, 'expect' => [
-            'load_state' => 'loaded', 'active_state' => 'active', 'unit_file_state' => $updating ? 'enabled' : 'disabled',
+        $read = ['unit' => $unit, 'budget_ms' => self::Budget];
+        $plan['apply-unit'] = ['action' => 'systemd.unit.ensure', 'input' => [
+            'unit' => $unit, 'enabled' => false, 'state' => 'running', 'budget_ms' => self::Budget, 'strict' => true,
+        ]];
+        $plan['verify-unit'] = ['action' => 'systemd.unit.read', 'input' => $read, 'expect' => [
+            'load_state' => 'loaded', 'active_state' => 'active', 'unit_file_state' => 'disabled',
         ]];
         $plan['clear-reload-marker'] = self::absent($marker);
 
         return $plan;
-    }
-
-    /** @return array<string,array<string,mixed>> */
-    private static function destroy(string $unit, int $id): array
-    {
-        $path = '/etc/systemd/system/'.$unit;
-        $marker = self::marker($id);
-        $read = ['action' => 'systemd.unit.read', 'input' => ['unit' => $unit, 'budget_ms' => self::Budget, 'runtime' => true]];
-        $unloaded = ['load_state' => 'not-found', 'unit_file_state' => '', 'main_pid' => 0, 'control_pid' => 0, 'control_group' => '', 'job' => ''];
-        $clean = ['active_state' => ['inactive', 'unknown'], 'sub_state' => ['dead', 'unknown']];
-
-        return [
-            'stop-unit' => ['action' => 'systemd.unit.ensure', 'input' => [
-                'unit' => $unit, 'budget_ms' => self::Budget, 'strict' => true, 'enabled' => false, 'state' => 'stopped', 'final_stop' => true,
-            ]],
-            'remove-unit' => self::absent($path),
-            'remove-environment' => self::absent('/etc/orbit/processes/'.$id, recursive: true),
-            'reload-manager' => self::manager($unit, $marker),
-            'read-unloaded-unit' => [...$read, 'expect' => $unloaded, 'capture' => true],
-            'verify-unit-path' => self::readFile($path, ['state' => 'absent']),
-            'verify-boot-link' => self::readFile('/etc/systemd/system/multi-user.target.wants/'.$unit, ['state' => 'absent']),
-            'clear-failed-cache' => ['action' => 'systemd.unit.ensure', 'input' => [
-                'unit' => $unit, 'budget_ms' => self::Budget, 'strict' => true, 'enabled' => false, 'reset_failed' => true,
-            ], 'when' => ['step' => 'read-unloaded-unit', 'expect' => ['active_state' => 'failed', 'sub_state' => 'failed']]],
-            'verify-unloaded-unit' => [...$read, 'expect' => $unloaded, 'expect_one_of' => $clean],
-            'clear-reload-marker' => self::absent($marker),
-        ];
     }
 
     private static function marker(int $id): string
@@ -381,12 +424,19 @@ final readonly class RustProcessLifecycle
         $status = ValidatedData::string($outcome['status']);
         $failed = $status === 'failed';
         $timedOut = ($outcome['timed_out'] ?? false) === true;
-        $failedStep = $failed ? ValidatedData::string($outcome['failed_step']) : null;
+        $failedStep = $failed && ! $timedOut ? ValidatedData::string($outcome['failed_step']) : null;
+        $result = ['result' => Arr::only($outcome, ['state'])];
+        if (in_array($operation->kind, self::ControlKinds, true)) {
+            return self::controlOutcome($operation, $engine, $status, $timedOut, $failedStep) + $result;
+        }
         // A unit file or container that is not this Process's own: the publish or the create refused to replace it.
         $code = $failedStep === null ? null : OperationEngineStep::query()->where('operation_id', $operation->id)->where('name', $failedStep)->value('error_code');
-        $foreign = match ([$failedStep, $code]) {
+        $foreign = $operation->kind === RustProcessDestroy::Kind ? RustProcessDestroy::failureCode(is_string($code) ? $code : null) : match ([$failedStep, $code]) {
             ['publish-unit', 'file.owner_mismatch'] => 'process.unit_foreign',
-            ['create-container', 'docker.container_exists'] => 'process.container_foreign',
+            ['create-container', 'docker.container_exists'], ['retire-container', 'docker.container_exists'] => 'process.container_foreign',
+            ['activate-unit', 'process.unit_foreign'], ['retire-unit', 'process.unit_foreign'] => 'process.unit_foreign',
+            ['activate-unit', 'process.unit_revision_changed'], ['retire-unit', 'process.unit_revision_changed'] => 'process.unit_revision_changed',
+            ['prune-environment', 'process.env_entry_invalid'] => 'process.env_entry_invalid',
             default => null,
         };
 
@@ -394,14 +444,34 @@ final readonly class RustProcessLifecycle
             ...(new EngineRun($operation->id, [], ValidatedData::integer($engine['started_ms']), ValidatedData::integer($engine['finished_ms'])))->times(),
             'status' => $status,
             'error_code' => $timedOut ? 'operation.timed_out' : ($foreign ?? ($failed ? 'operation.native_failed' : null)),
+            ...$result,
             ...($failed && ! $timedOut ? ['failure' => [
-                'failed_step' => self::stepName(ValidatedData::string($outcome['failed_step'])),
+                'failed_step' => self::stepName(ValidatedData::string($outcome['failed_step']), $operation->kind),
                 'stderr_recorded' => false,
             ]] : []),
         ];
     }
 
-    private static function stepName(string $name): string
+    /**
+     * A control's end reads as the Gateway engine's did: a failed step is `operation.native_failed` with the process family's
+     * step and code (ProcessControlEngineFlow::failure); the primitive's own code stays on the engine step.
+     *
+     * @param  array<string,mixed>  $engine
+     * @return array<string,mixed>
+     */
+    private static function controlOutcome(Operation $operation, array $engine, string $status, bool $timedOut, ?string $failedStep): array
+    {
+        $times = (new EngineRun($operation->id, [], ValidatedData::integer($engine['started_ms']), ValidatedData::integer($engine['finished_ms'])))->times();
+        if ($failedStep === null || $timedOut) {
+            return [...$times, 'status' => $status, 'error_code' => $timedOut ? 'operation.timed_out' : null];
+        }
+        $step = OperationEngineStep::query()->where('operation_id', $operation->id)->where('name', $failedStep)->firstOrFail(['action', 'error_code']);
+
+        return [...$times, 'status' => $status, 'error_code' => 'operation.native_failed',
+            'failure' => ProcessControlEngineFlow::failure($operation, $failedStep, $step->action, (string) $step->error_code)];
+    }
+
+    private static function stepName(string $name, string $kind): string
     {
         if (str_starts_with($name, 'check-mount')) {
             return 'Check required mounts';
@@ -414,14 +484,21 @@ final readonly class RustProcessLifecycle
             'pull-image' => 'Pull the image',
             'create-container' => 'Run the container',
             'stop-container' => 'Stop the container',
-            'verify-container' => 'Check the container',
+            'verify-container', 'check-container', 'verify-absent-container' => 'Check the container',
+            'remove-container' => 'Remove the container',
             'publish-unit', 'load-unit-file', 'pin-invocation', 'apply-unit' => 'Apply the unit',
             'activate-unit-file', 'reload-manager', 'clear-reload-marker' => 'Reload systemd',
             'restart-pinned-run' => 'Restart if changed',
             'final-stop', 'stop-unit' => 'Stop the unit',
             'verify-unit', 'verify-unloaded-unit' => 'Check the unit',
+            'activate-unit' => 'Activate the unit',
+            'retire-unit', 'retire-container' => 'Remove the retired runtime',
+            'prune-environment' => $kind === RustProcessDestroy::Kind ? 'Remove the environment' : 'Remove old environment files',
             'remove-unit' => 'Remove the unit',
             'remove-environment' => 'Remove the environment',
+            'check-unit-file' => 'Check ownership of the unit',
+            'check-boot-link' => 'Check ownership of the boot link',
+            'remove-boot-link' => 'Remove the boot link',
             'read-unloaded-unit' => 'Read removed unit state',
             'verify-unit-path' => 'Check unit removal',
             'verify-boot-link' => 'Check boot removal',

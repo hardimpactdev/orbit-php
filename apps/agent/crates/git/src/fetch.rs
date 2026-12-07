@@ -465,7 +465,11 @@ fn mirror_heads(
     let Checked::Url(url, _) = source else {
         return Err(invalid("tracking_heads requires HTTPS"));
     };
-    let (settings, env) = transport(source);
+    let (settings, credential) = transport(source);
+    // Both remote calls below (the first listing of a new repository and the fetch) go through the service's relay, as every
+    // other HTTPS fetch does: a Node that reaches its remote only through that relay can fetch a new repository too.
+    let proxied = proxy_env(system, source, credential);
+    let env = proxied.as_slice();
     let list = || {
         system.bytes(
             CODE,

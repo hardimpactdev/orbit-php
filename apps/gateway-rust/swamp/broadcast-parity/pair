@@ -61,7 +61,7 @@ fi
 
 merge=0
 if [[ $mode == broadcast-project-merge ]]; then merge=1; fi
-if [[ $mode == broadcast-conn-cleanup || $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke ]]; then
+if [[ $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke ]]; then
     conn_fixture="$root/apps/gateway-rust/swamp/conn/session_cleanup/fixture.php"
     project=$(as_gateway env APP_CONFIG_CACHE="$proof/config.php" "$php" "$conn_fixture" setup "$proof/cleanup-fixture.json" "$address")
     cleanup_conn_session() {
@@ -106,7 +106,6 @@ capture_project() {
     local action request key operation body prior_key prior_id path
     local actions=(inspect routine)
     if [[ $merge == 1 ]]; then actions=(merge); fi
-    if [[ $mode == broadcast-conn-cleanup ]]; then actions=(cleanup); fi
     if [[ $mode == broadcast-conn-pairing-create ]]; then actions=(pairing-create); fi
     if [[ $mode == broadcast-conn-pairing-revoke ]]; then actions=(pairing-revoke); fi
     for action in "${actions[@]}"; do
@@ -117,7 +116,6 @@ capture_project() {
             body='{"pull_request":42,"head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}'
             path="/api/v1/projects/$project/pr-merge"
         fi
-        if [[ $action == cleanup ]]; then path="/api/v1/conn/environments/$project/sessions/cleanup"; fi
         if [[ $action == pairing-create ]]; then path="/api/v1/conn/environments/$project/pairings"; fi
         if [[ $action == pairing-revoke ]]; then path="/api/v1/conn/environments/$project/pairings/revoke"; fi
         key=$(cat /proc/sys/kernel/random/uuid)
@@ -138,13 +136,13 @@ capture_project() {
             printf '%s %s\n' "$request" "$prior_id" >>"$capture/project-cross-owner"
         fi
         printf '%s %s\n' "$key" "$operation" >"$replay_file"
-        if [[ $action == merge || $action == cleanup || $action == pairing-revoke ]]; then
+        if [[ $action == merge || $action == pairing-revoke ]]; then
             # Keep admitted rows for cross-owner replay while allowing the next isolated admission.
             as_gateway python3 - "$operation" <<'PYTHON'
 import sqlite3
 import sys
 with sqlite3.connect("/home/orbit/.orbit/gateway.sqlite") as db:
-    changed = db.execute("UPDATE operations SET lock_key = NULL WHERE id = ? AND kind IN ('project.pr_merge', 'conn.gateway_sessions_revoke', 'conn.pairing_revoke') AND status = 'queued'", (int(sys.argv[1]),))
+    changed = db.execute("UPDATE operations SET lock_key = NULL WHERE id = ? AND kind IN ('project.pr_merge', 'conn.pairing_revoke') AND status = 'queued'", (int(sys.argv[1]),))
     assert changed.rowcount == 1
 PYTHON
         fi
@@ -241,7 +239,7 @@ capture_project_leg() {
     install -d -o orbit -g orbit -m 0700 "$capture"
     if [[ $leg == php ]]; then
         cache_config ''
-    elif [[ $mode == broadcast-conn-cleanup || $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke ]]; then
+    elif [[ $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke ]]; then
         cache_config conn
     else
         cache_config project
@@ -262,7 +260,7 @@ capture_project_leg() {
 
 systemctl kill --kill-whom=all --signal=STOP orbit-gateway-horizon.service
 horizon_paused=1
-if [[ $mode == broadcast-conn-cleanup || $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke ]]; then
+if [[ $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke ]]; then
     systemctl kill --kill-whom=all --signal=STOP orbit-gateway-schedule.service
     schedule_paused=1
 fi

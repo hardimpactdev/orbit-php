@@ -54,9 +54,22 @@ struct Input {
     /// The `InvocationID` `try_restart` still has to replace. Required with `try_restart`, and only then.
     #[serde(default)]
     from_invocation: Option<String>,
+    /// Require this Incus incarnation before changing a strict guest unit.
+    #[serde(default)]
+    expect_uuid: Option<String>,
     /// Converge activity without changing how the unit is enabled.
     #[serde(default)]
     preserve_enabled: bool,
+    /// Pin the fragment and drop-ins of the unit a guarded write is allowed to change.
+    #[serde(default)]
+    expected_identity: Option<UnitIdentity>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnitIdentity {
+    fragment_path: String,
+    drop_in_paths: String,
 }
 
 /// The fields the positional form takes: `unit`, `enabled`, `state` and `budget_ms`.
@@ -106,9 +119,13 @@ pub fn unit_ensure(system: &impl System, input: &serde_json::Value) -> Result<u3
 /// `host.input_invalid` for a unit name, budget or field outside the admitted shape, and `unit.ensure_failed` for a failed
 /// change, a unit still in transition when its budget ends, or a read-back that differs. A strict order answers its own codes.
 pub fn unit_ensure_answer(system: &impl System, input: &serde_json::Value) -> Result<Ensured, Failure> {
+    if input.get("guarded_stop").is_some() {
+        return crate::unit_guarded_stop::apply(system, input).map(|changes| Ensured { changes, report: None });
+    }
+
     // `null` is not absence: only an omitted field takes its default. The positional form keeps its four fields, so a
     // new field is only ever named.
-    if ["enabled", "state", "report", "final_stop", "reset_failed", "try_restart", "from_invocation", "preserve_enabled"]
+    if ["enabled", "state", "report", "final_stop", "reset_failed", "try_restart", "from_invocation", "preserve_enabled", "expected_identity"]
         .iter()
         .any(|field| input.get(field).is_some_and(serde_json::Value::is_null))
         || input.as_array().is_some_and(|fields| fields.len() > POSITIONAL)
@@ -117,6 +134,12 @@ pub fn unit_ensure_answer(system: &impl System, input: &serde_json::Value) -> Re
     }
     let (input, at) = crate::at::take(input)?;
     let input: Input = parse(&input)?;
+    if input.expect_uuid.as_ref().is_some_and(|uuid| {
+        at.is_none() || !input.strict || input.try_restart == Some(true)
+            || uuid.len() != 36 || !uuid.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    }) {
+        return Err(invalid("expect_uuid"));
+    }
     if input.preserve_enabled && (!input.strict || input.enabled == Some(true) || (input.state.is_none() && input.reset_failed != Some(true))) {
         return Err(invalid("preserve_enabled requires strict activity or reset"));
     }
@@ -134,6 +157,20 @@ pub fn unit_ensure_answer(system: &impl System, input: &serde_json::Value) -> Re
     }
     if input.from_invocation.is_some() != (input.try_restart == Some(true)) {
         return Err(invalid("try_restart"));
+    }
+    if let Some(identity) = input.expected_identity.as_ref() {
+        let activity = input.state.is_some() && input.try_restart.is_none();
+        let restart = input.state.is_none() && input.try_restart == Some(true);
+        let allowed = match at.as_ref() {
+            Some(at) => at.pinned() && input.strict && activity,
+            None => !input.strict && (input.state == Some(State::Stopped) || restart),
+        };
+        if !allowed || input.enabled != Some(false) || input.report.is_some() || input.final_stop.is_some() || input.preserve_enabled
+            || !identity.fragment_path.starts_with('/') || !bounded(&identity.fragment_path)
+            || identity.drop_in_paths.len() > 4096 || identity.drop_in_paths.contains(['\n', '\r', '\0'])
+        {
+            return Err(invalid("expected_identity"));
+        }
     }
     if input.try_restart == Some(true) {
         if input.strict || input.state.is_some() || input.report.is_some() || input.final_stop.is_some() {
@@ -154,6 +191,22 @@ pub fn unit_ensure_answer(system: &impl System, input: &serde_json::Value) -> Re
         return Err(invalid("state, report and final_stop"));
     };
     plain(system, &input, state)
+}
+
+/// Check the unit source just before taking action. Systemd reads the effective fragment and drop-ins over D-Bus.
+fn check_identity(input: &Input, systemctl: &impl Fn(&[&str]) -> Result<String, String>) -> Result<(), String> {
+    let Some(expected) = &input.expected_identity else { return Ok(()) };
+    let shown = systemctl(&["show", "--property=LoadState,FragmentPath,DropInPaths"])?;
+    let value = |key| shown.lines().find_map(|line| {
+        let (field, value) = line.split_once('=')?;
+        (field == key).then_some(value)
+    });
+    if value("LoadState") != Some("loaded") || value("FragmentPath") != Some(expected.fragment_path.as_str())
+        || value("DropInPaths") != Some(expected.drop_in_paths.as_str())
+    {
+        return Err(format!("{}: effective unit identity changed", input.unit));
+    }
+    Ok(())
 }
 
 /// The non-strict converge: one deadline, `--no-block` starts and stops, and a poll until the unit has settled.
@@ -182,6 +235,7 @@ fn plain(system: &impl System, input: &Input, state: State) -> Result<Ensured, F
     let want_running = state == State::Running;
     let mut changes = 0;
     let (enabled, running, was_failed, loaded) = settled().map_err(failed)?;
+    check_identity(input, &systemctl).map_err(failed)?;
     if input.reset_failed == Some(true) && was_failed {
         // `reset-failed` clears the failed state and does not start the unit.
         systemctl(&["reset-failed"]).map_err(failed)?;
@@ -241,6 +295,14 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
     }
     let commands = UnitCommands { system, input, at };
     commands.require_running()?;
+    if let (Some(at), Some(uuid)) = (at, &input.expect_uuid) {
+        let guest = At::query_local(system, Duration::from_millis(input.budget_ms), &at.info())
+            .ok().and_then(|output| serde_json::from_str::<serde_json::Value>(&output).ok());
+        if !guest.is_some_and(|guest| guest["config"]["volatile.uuid"] == *uuid) {
+            return Err(Failure::new("unit.guest_changed", "the Incus guest no longer has the expected UUID"));
+        }
+    }
+
     let systemctl = |args: &[&str], code| commands.systemctl(args, code);
     let mut changes = 0;
     let mut before = shown(&systemctl, input, at, "unit.apply_failed")?;
@@ -253,6 +315,8 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
         changes += 1;
         before = shown(&systemctl, input, at, "unit.apply_failed")?;
     }
+    check_identity(input, &|args| systemctl(args, "unit.apply_failed").map_err(|error| error.detail))
+        .map_err(|detail| Failure::new("unit.apply_failed", detail))?;
     if input.reset_failed == Some(true) && before.active == "failed" {
         // Clears the failed state of this unit and does not start it.
         systemctl(&["reset-failed"], "unit.apply_failed")?;
@@ -280,13 +344,14 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
     }
     if let Some(active) = active.filter(|active| before.active != *active) {
         // Blocking: systemctl answers once the job has finished, and fails when it failed.
-        systemctl(&[if active == "active" { "start" } else { "stop" }], "unit.apply_failed")?;
+        systemctl(&[if active == "active" { "start" } else { "stop" }], "unit.apply_failed")
+            .map_err(|error| commands.with_process_readback(error))?;
         changes += 1;
     }
     if input.final_stop == Some(true) {
         // A plain stop after the converge, every time, so a unit that came back stops again. It waits for its job, as the
         // converge's stop does, and counts no change.
-        systemctl(&["stop"], "unit.stop_failed")?;
+        systemctl(&["stop"], "unit.stop_failed").map_err(|error| commands.with_process_readback(error))?;
     }
     let after = shown(&systemctl, input, at, "unit.read_failed")?;
     // With no `state`, the activity check below does not run. A requested reset must leave the failed state.
@@ -297,7 +362,7 @@ fn strict(system: &impl System, input: &Input, at: Option<&At>) -> Result<Ensure
         return Err(Failure::new(
             "unit.state_mismatch",
             format!("{}: LoadState={} ActiveState={} SubState={} UnitFileState={}", input.unit, after.load, after.active, after.sub, after.file),
-        ));
+        ).with_runtime_state(Some(&after.active)));
     }
     Ok(Ensured { changes, report: reported(input, changes, &after) })
 }
@@ -388,9 +453,20 @@ struct UnitCommands<'a, S> {
 }
 
 impl<S: System> UnitCommands<'_, S> {
+    fn with_process_readback(&self, error: Failure) -> Failure {
+        if self.at.is_some() || !self.input.unit.ends_with(".service") {
+            return error;
+        }
+        let answer = self.systemctl(&["show", "--property=ActiveState"], "unit.read_failed").ok();
+        error.with_runtime_state(answer.as_deref().and_then(|output| {
+            output.lines().find_map(|line| line.strip_prefix("ActiveState="))
+        }))
+    }
+
     fn run(&self, argv: &[String], code: &'static str) -> Result<crate::Exit, Failure> {
         let limit = Duration::from_millis(self.input.budget_ms);
         match self.at {
+            Some(at) if at.pinned() => at.run_rest(self.system, limit, argv, "/", 8192),
             Some(at) => self.system.run_for(limit, &at.exec(limit, argv)),
             // On the Node the call goes to systemd's D-Bus API; a blocking start, stop or try-restart waits for its job.
             None => self.system.unit_bus().systemctl(argv, limit),
@@ -460,7 +536,9 @@ fn try_restart(system: &impl System, input: &Input, invocation: &str, at: Option
                 format!("{}: LoadState={} ActiveState={} InvocationID={}", input.unit, held.load, held.active, held.invocation),
             ));
         }
-        systemctl(&["try-restart"], "unit.apply_failed")?;
+        check_identity(input, &|args| systemctl(args, "unit.apply_failed").map_err(|error| error.detail))
+            .map_err(|detail| Failure::new("unit.apply_failed", detail))?;
+        systemctl(&["try-restart"], "unit.apply_failed").map_err(|error| commands.with_process_readback(error))?;
         changes += 1;
     }
     let after = read("unit.read_failed")?;
@@ -472,7 +550,7 @@ fn try_restart(system: &impl System, input: &Input, invocation: &str, at: Option
         return Err(Failure::new(
             "unit.state_mismatch",
             format!("{}: LoadState={} ActiveState={} InvocationID={}", input.unit, after.load, after.active, after.invocation),
-        ));
+        ).with_runtime_state(Some(&after.active)));
     }
     Ok(Ensured { changes, report: None })
 }
@@ -629,9 +707,19 @@ pub fn manager_ensure(system: &impl System, input: &serde_json::Value) -> Result
         answered(system.unit_bus().systemctl(&strings(argv), limit).map_err(|error| Failure::new("manager.ensure_failed", error))?)
     };
     if let Some(at) = at {
-        let state = At::query_local(system, limit, &at.state()).map_err(|error| Failure::new("manager.ensure_failed", error))?;
-        at.running(&state).map_err(|error| Failure::new("manager.ensure_failed", error))?;
-        execute(&at.exec_local(limit, &strings(&[SYSTEMCTL, "daemon-reload"])))?;
+        let state = At::query_local(system, limit, &at.state())
+            .map_err(|error| Failure::new("manager.ensure_failed", error))?;
+        at.running(&state)
+            .map_err(|error| Failure::new("manager.ensure_failed", error))?;
+        let argv = strings(&[SYSTEMCTL, "daemon-reload"]);
+        if at.pinned() {
+            answered(
+                at.run_rest(system, limit, &argv, "/", 8192)
+                    .map_err(|error| Failure::new("manager.ensure_failed", error))?,
+            )?;
+        } else {
+            execute(&at.exec_local(limit, &argv))?;
+        }
         return Ok(1);
     }
     if input.force {

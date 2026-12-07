@@ -35,6 +35,7 @@ use App\Models\RouteTarget;
 use App\Models\WebSocketAppTarget;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 final readonly class DevelopmentSiteRepository
 {
@@ -53,6 +54,21 @@ final readonly class DevelopmentSiteRepository
     public function forNode(Node $node): Collection
     {
         return app(RoutePublicationSites::class)->current()?->where('nodeId', $node->id)->values() ?? $this->sites($node);
+    }
+
+    /** @return Collection<int, DevelopmentSite> */
+    public function confirmedTrackingCaddySites(Node $node): Collection
+    {
+        $routes = Route::query()
+            ->whereIn('id', DB::table('analytics_confirmed_caddy')->select('route_id')->where('node_id', $node->id))
+            ->where('sites_published', false)->where('status', '!=', RouteStatus::Retiring)
+            ->orderBy('id')->get();
+
+        return $routes->flatMap(function (Route $route) use ($node): array {
+            $route->sites_published = true;
+
+            return array_values(array_filter($this->routeSites($route), static fn (DevelopmentSite $site): bool => $site->nodeId === $node->id));
+        });
     }
 
     /** Resource paths for preparing an admitted workload, before its site is published. */
@@ -341,7 +357,7 @@ final readonly class DevelopmentSiteRepository
 
         foreach ($targets as $target) {
             if ($hasPublicIngress && $ingress->is($target->node)) {
-                $sites[] = $this->composedPublicSite($target, $route, $ingress);
+                $sites[] = $this->composedPublicSite($target, $route, $ingress, $ingressSharesRouter);
 
                 continue;
             }
@@ -498,6 +514,7 @@ final readonly class DevelopmentSiteRepository
             phpVersion: null,
             domain: $route->domain,
             unavailable: true,
+            clusterRouter: $usesRouterProjection,
         );
     }
 
@@ -639,6 +656,7 @@ final readonly class DevelopmentSiteRepository
             upstreamAddresses: $addresses,
             certificateScope: $domainChange ? "route-{$route->id}-router-hostname-change" : null,
             upstreamSystemRoots: $publicUpstream,
+            clusterRouter: true,
         );
     }
 
@@ -683,6 +701,7 @@ final readonly class DevelopmentSiteRepository
             certificateScope: $domainChange ? "route-{$route->id}-router-hostname-change" : null,
             productionPhpSocket: $localInstance->production_php_socket,
             localUnixUpstream: 'unix//run/orbit/route-'.$route->id.'-local.sock',
+            clusterRouter: true,
         );
     }
 
@@ -697,6 +716,7 @@ final readonly class DevelopmentSiteRepository
             phpVersion: null,
             domain: $route->domain,
             unavailable: true,
+            clusterRouter: true,
         );
     }
 
@@ -705,7 +725,7 @@ final readonly class DevelopmentSiteRepository
         return $this->eligibility->publicEdgeIsLive($route);
     }
 
-    private function composedPublicSite(Instance $instance, Route $route, Node $ingress): DevelopmentSite
+    private function composedPublicSite(Instance $instance, Route $route, Node $ingress, bool $clusterRouter): DevelopmentSite
     {
         $site = $this->instanceSite($instance, $route);
 
@@ -726,6 +746,7 @@ final readonly class DevelopmentSiteRepository
             productionPhpSocket: $site->productionPhpSocket,
             publicListener: true,
             preserveForwardedIdentity: true,
+            clusterRouter: $clusterRouter,
         );
     }
 
@@ -746,6 +767,7 @@ final readonly class DevelopmentSiteRepository
             certificateScope: "route-{$route->id}-ingress",
             publicListener: true,
             preserveForwardedIdentity: true,
+            clusterRouter: true,
         );
     }
 
@@ -837,6 +859,7 @@ final readonly class DevelopmentSiteRepository
                 certificateScope: "route-{$route->id}-ingress",
                 publicListener: true,
                 analyticsUpstream: $upstream,
+                clusterRouter: true,
             )];
         }
 
@@ -856,6 +879,7 @@ final readonly class DevelopmentSiteRepository
             domain: $route->domain,
             analyticsUpstream: $upstream,
             analyticsTrustedProxies: $trusted,
+            clusterRouter: $route->cluster_id !== null,
         )];
 
         if ($ingress instanceof Node) {

@@ -113,7 +113,7 @@ final readonly class TaskStart
     /**
      * Admits one copy for the group from the reads of {@see read()}. Call it in a transaction; a second copy in the same transaction
      * counts the first as live and as an open create on the Node. A task copy goes to the default's Node, within `orbit.tasks.copies_max`.
-     * A proof copy goes to the Node of its free CI place (`$place`, ProofCopies), which counted it already: it reads no copy cap.
+     * A copy given a CI place (`$place`, the CI-places layer that ADR 0277 leaves to a later removal) goes to that Node and reads no copy cap.
      *
      * @param  array{asleep: bool, hosts: array<int, array{ranges: IsolatedIdRanges, containers: list<string>}|null>, agent?: array{digest: string|null}}  $read
      */

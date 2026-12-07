@@ -18,6 +18,12 @@ On a container Instance, a Process whose definition the Project removed answers 
 
 ### Executor path
 
-On the Gateway engine, the start is one signed order on the Process's Node, the strict `systemd.unit.ensure` for a unit or the parity `docker.container.ensure` for a container, of a Node Process or an app-dev Instance Process, on a non-production Node only. It applies the boot policy (disabled for an on-demand Process) and reads the state back. A dev-server Process (`vp-dev`, `vite`), a Process of an Instance outside app-dev, a unit in an Instance container, a Gateway release-container Process, a Node's host Horizon unit, and any Process on an app-prod Node or a Node the Gateway's roles do not place in development stay on Swamp, whatever the Node's agent reports. A failure records `operation.native_failed` as the Swamp flow does; the order's own code stays on its engine step. The run holds the Process lock until its terminal receipt, and another Operation on the Process is refused `operation.target_busy` meanwhile. The nested-fleet proof is `swamp/proof/process/start.cases.yaml`. When the Gateway engine does not admit the whole Operation, it runs the Swamp flow above.
+A plain Node-owned systemd unit or Docker container uses the Rust executor to start. The signed order starts and enables a systemd unit or starts the Docker container by the ID read from the Process’s own container.
+
+Orbit returns `409 process.executor_unavailable` before recording an Operation when the executor cannot run the plan. An open control holds the Process until its terminal receipt. A competing Operation returns `operation.target_busy`.
+
+Instance-owned Processes, dev servers, production Nodes and release targets, and host Horizon units keep their existing control paths.
+
+The standalone fleet proof runs with `python3 swamp/proof/runner/runner.py job process:start`.
 
 <div className="flow-at" data-chart="process/engine/start"></div>

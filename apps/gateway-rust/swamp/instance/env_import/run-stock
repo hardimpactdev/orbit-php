@@ -12,6 +12,24 @@ case "$case_name:$owner" in
     *) exit 2 ;;
 esac
 revision=$(git rev-parse --verify "${MIG_GATEWAY_REVISION:-HEAD}^{commit}")
+source_paths=(apps/gateway packages/php-sdk swamp/.swamp.yaml
+    swamp/workflows/workflow-operation-instance-setup-direct.yaml)
+case "$case_name:$owner" in
+    env_import:php)
+        archived_workflow=swamp/workflows/workflow-operation-instance-env-import.yaml
+        source_paths+=(swamp/extensions/behaviors/operations/instance-env-import)
+        ;;
+    sync_environment:php)
+        archived_workflow=swamp/workflows/workflow-operation-instance-environment.yaml
+        ;;
+esac
+if [[ -n ${archived_workflow:-} ]]; then
+    if ! git cat-file -e "$revision:$archived_workflow"; then
+        printf '%s\n' 'Set MIG_GATEWAY_REVISION to the archived PHP workflow revision.' >&2
+        exit 2
+    fi
+    source_paths+=("$archived_workflow")
+fi
 exec 9>/run/lock/mig-instance-fleet-proof.lock
 flock -w 600 9 || { echo "Timed out waiting for the outer fleet lock" >&2; exit 1; }
 df -P / /srv/inner-pool | awk 'NR > 1 { sub(/%/, "", $5); if ($5 + 0 >= 75) exit 1 }'
@@ -96,7 +114,7 @@ orbit bash -euo pipefail -c '
     swamp workflow validate "$2" --json >../validate.out 2>../validate.err
 ' _ "$base" "$workflow" || { echo 'Swamp initialization or validation failed' >&2; exit 1; }
 orbit mkdir "$base/source"
-git archive "$revision" apps/gateway packages/php-sdk swamp/.swamp.yaml     swamp/workflows/workflow-operation-instance-env-import.yaml     swamp/workflows/workflow-operation-instance-setup-direct.yaml     swamp/workflows/workflow-operation-instance-environment.yaml     swamp/extensions/behaviors/operations/instance-env-import | orbit tar -xf - -C "$base/source"
+git archive "$revision" "${source_paths[@]}" | orbit tar -xf - -C "$base/source"
 if [[ $case_name == php_index ]]; then
     git archive "$revision" swamp |
         orbit tar -xf - -C "$base/source"

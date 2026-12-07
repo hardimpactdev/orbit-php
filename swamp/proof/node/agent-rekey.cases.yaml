@@ -151,7 +151,7 @@ cases:
               on: app-dev
               expect: [{path: disk, equals: pending}, {path: pending, equals: true}, {path: transfer, equals: true}, {path: leaked, equals: false}]
       - act:
-          - cli: {run: [node:converge, "${app-dev.id}", --base, --full], expect: {exit: 0, status: succeeded}}
+          - api: {method: POST, path: "nodes/${app-dev.id}/converge", body: {base: true, full: true}, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
         expect:
           - agent_key:
               on: app-dev
@@ -197,7 +197,7 @@ cases:
               on: app-dev
               expect: [{path: disk, equals: pending}, {path: pending, equals: true}, {path: transfer, equals: true}, {path: leaked, equals: false}]
       - act:
-          - cli: {run: [node:converge, "${app-dev.id}", --base, --full], expect: {exit: 0, status: succeeded}}
+          - api: {method: POST, path: "nodes/${app-dev.id}/converge", body: {base: true, full: true}, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
         expect:
           - agent_key:
               on: app-dev

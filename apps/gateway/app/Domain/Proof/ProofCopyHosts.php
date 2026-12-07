@@ -17,7 +17,6 @@ use App\Models\InstanceRuntime;
 use App\Models\Node;
 use App\Models\NodeRole;
 use App\Models\Operation;
-use App\Models\ProofWarmCopy;
 use App\Support\ValidatedData;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -130,8 +129,9 @@ final readonly class ProofCopyHosts
     }
 
     /**
-     * The live proof copies: each copy in the nested Incus project whose task group a proof run owns (ProofGroup) or the warm pool holds
-     * (ProofWarmPool), also one that is failing or being destroyed. A warm copy holds its place while it waits.
+     * The live proof copies: each copy in the nested Incus project whose task group a proof run owns, also one that is failing or being
+     * destroyed. The Gateway runs no proof since ADR 0277, so this finds only copies of proof runs that a release left behind
+     * (`proof.command` rows settle through RetiredOperationSettlement); the CI-places layer goes in a later removal.
      *
      * @return Builder<Instance>
      */
@@ -139,9 +139,7 @@ final readonly class ProofCopyHosts
     {
         return Instance::query()->whereNotNull('task_workspace_owner_id')
             ->whereHas('runtime', static fn ($runtime) => $runtime->where('incus_project', InstancePlacement::NestedProject))
-            ->where(static fn (Builder $owned): Builder => $owned
-                ->whereIn('task_workspace_owner_id', Operation::query()->select('target_id')->where('kind', ProofGroup::OwnerKind)->where('target_type', 'task_group'))
-                ->orWhereIn('task_workspace_owner_id', ProofWarmCopy::query()->select('task_id')));
+            ->whereIn('task_workspace_owner_id', Operation::query()->select('target_id')->where('kind', 'proof.command')->where('target_type', 'task_group'));
     }
 
     /**

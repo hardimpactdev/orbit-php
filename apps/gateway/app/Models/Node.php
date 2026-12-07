@@ -46,6 +46,7 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
  * @property string|null $ci_hold_digest
  * @property array<string, string>|null $converge_digests
  * @property bool $converge_digests_full
+ * @property array{since?: string, containers?: list<string>}|null $converge_deferral
  * @property array<string, mixed>|null $release_inputs
  * @property bool $ci_nested_hosting
  * @property int|null $tasks_max
@@ -261,6 +262,7 @@ final class Node extends Model
             'settings' => 'array',
             'converge_digests' => 'array',
             'converge_digests_full' => 'boolean',
+            'converge_deferral' => 'array',
             'release_inputs' => 'array',
             'id_ranges' => 'array',
             'reboot_hold' => 'boolean',

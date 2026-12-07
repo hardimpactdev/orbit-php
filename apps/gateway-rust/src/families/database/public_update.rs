@@ -413,6 +413,9 @@ pub(crate) async fn commit(
     {
         return Ok(answer);
     }
+    if super::write::pending(&mut tx, connection).await? {
+        return Ok(super::write::busy());
+    }
     let exists = validation::reference_exists(&mut tx, &fields, "node_id").await?;
     if let Err(answer) = validate(&fields, exists) {
         return Ok(answer);
@@ -568,7 +571,7 @@ pub(crate) async fn commit(
         firewall_notices::operation(&mut tx, operation, false, true).await?;
     }
     let data = firewall::operation_data(&mut tx, operation, false).await?;
-    tx.commit().await?;
+    crate::credential_admission::commit(tx).await?;
     Ok(accepted(data, id))
 }
 

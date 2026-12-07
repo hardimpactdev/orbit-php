@@ -13,6 +13,7 @@ from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / 'bin/ci-runner-prerequisites'
+MIRROR_OPERATIONS = ['update', 'download', 'install']
 
 
 class RunnerPrerequisitesTest(unittest.TestCase):
@@ -40,7 +41,7 @@ import json, os, pathlib, sys
 args = sys.argv[1:]
 source = pathlib.Path(next(a.split('=', 1)[1] for a in args if a.startswith('Dir::Etc::sourcelist=')))
 mirror = 'fallback' if 'https://mirrors.edge.kernel.org/' in source.read_text() else 'primary'
-operation = 'install' if 'install' in args else 'update'
+operation = 'download' if '--download-only' in args else 'install' if 'install' in args else 'update'
 with open(os.environ['FIXTURE_LOG'], 'a') as log:
     log.write(json.dumps({'mirror': mirror, 'operation': operation, 'args': args,
                          'source': source.read_text()}) + '\\n')
@@ -48,13 +49,21 @@ mode = os.environ.get('FIXTURE_' + mirror.upper(), 'ok')
 if mode == 'partial' and operation == 'update':
     # Apt normally returns 0 for partial updates unless strict error mode is set.
     sys.exit(100 if 'APT::Update::Error-Mode=any' in args else 0)
-if mode == 'fail' or (mode == 'install-fail' and operation == 'install'):
+if mode in ('fail', operation + '-fail'):
     sys.exit(100)
 if mode == 'restart-hooks' and operation == 'install' and os.environ.get('NEEDRESTART_SUSPEND') != '1':
-    # The disposable runner must not spend its bounded install restarting unrelated services.
+    # The disposable runner must not restart unrelated services during installation.
     sys.exit(100)
+archives = pathlib.Path(next(a.split('=', 1)[1] for a in args if a.startswith('Dir::Cache::archives=')))
+if operation == 'download':
+    names = ('valkey-server', 'valkey-tools') if args[-1] == 'valkey-server' else (args[-1],)
+    for name in names:
+        (archives / (name + '_9.deb')).write_text('package')
+if operation == 'install':
+    assert '--no-download' in args and any(archives.glob('*.deb'))
 if operation == 'install' and mode != 'no-tools':
-    tools = {'nftables': ['nft'], 'valkey-server': ['valkey-server', 'valkey-cli'], 'wireguard-tools': ['wg']}
+    tools = {'nftables': ['nft'], 'valkey-server': ['valkey-server', 'valkey-cli'], 'wireguard-tools': ['wg'],
+             'dpkg-dev': ['dpkg-scanpackages']}
     for name in tools[args[-1]]:
         path = pathlib.Path(os.environ['FIXTURE_BIN']) / name
         path.write_text('#!/bin/bash\\necho fixture-version\\n')
@@ -86,13 +95,13 @@ if operation == 'install' and mode != 'no-tools':
 
     def test_missing_tools_are_installed_and_verified(self):
         for package, names in (('nftables', ('nft',)), ('valkey-server', ('valkey-server', 'valkey-cli')),
-                               ('wireguard-tools', ('wg',))):
+                               ('wireguard-tools', ('wg',)), ('dpkg-dev', ('dpkg-scanpackages',))):
             with self.subTest(package=package):
                 self.log.unlink(missing_ok=True)
                 result = self.run_helper(package)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual([(c['mirror'], c['operation']) for c in self.apt],
-                                 [('primary', 'update'), ('primary', 'install')])
+                                 [('primary', operation) for operation in MIRROR_OPERATIONS])
                 self.assertIn(f'Verified {package}', result.stdout)
                 for name in names:
                     self.assertTrue((self.bin / name).is_file())
@@ -106,6 +115,7 @@ if operation == 'install' and mode != 'no-tools':
             self.assertIn(' resolute main\n', call['source'])
         self.assertIn('--no-install-recommends', self.apt[-1]['args'])
         self.assertIn('--yes', self.apt[-1]['args'])
+        self.assertIn('--no-download', self.apt[-1]['args'])
 
     def test_a_broken_nft_requires_install(self):
         self.command('nft', 'raise SystemExit(1)\n')
@@ -117,26 +127,27 @@ if operation == 'install' and mode != 'no-tools':
         result = self.run_helper('valkey-server', primary='restart-hooks', fallback='restart-hooks')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([(c['mirror'], c['operation']) for c in self.apt],
-                         [('primary', 'update'), ('primary', 'install')])
+                         [('primary', operation) for operation in MIRROR_OPERATIONS])
 
-    def test_valkey_has_more_time_for_primary_package_configuration(self):
-        result = self.run_helper('valkey-server', primary='install-fail')
+    def test_valkey_has_a_25_second_primary_download_budget(self):
+        result = self.run_helper('valkey-server', primary='download-fail')
         self.assertEqual(result.returncode, 0, result.stderr)
         deadlines = [c['sudo'][:5] for c in self.calls if c.get('sudo', [None, None])[1] == 'python3']
         self.assertEqual(deadlines, [['-n', 'python3', '-', '25', 'valkey-server'],
                                      ['-n', 'python3', '-', '20', 'valkey-server']])
 
-    def test_update_and_install_failures_try_the_known_fallback(self):
-        for mode in ('fail', 'partial', 'install-fail'):
+    def test_update_download_and_install_failures_try_the_known_fallback(self):
+        for mode, failed_operation in (('fail', 'update'), ('partial', 'update'),
+                                       ('download-fail', 'download'), ('install-fail', 'install')):
             with self.subTest(mode=mode):
                 (self.bin / 'nft').unlink(missing_ok=True)
                 self.log.unlink(missing_ok=True)
                 result = self.run_helper(primary=mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 primary = [c['operation'] for c in self.apt if c['mirror'] == 'primary']
-                self.assertEqual(primary, ['update', 'install'] if mode == 'install-fail' else ['update'])
-                self.assertEqual([(c['mirror'], c['operation']) for c in self.apt][-2:],
-                                 [('fallback', 'update'), ('fallback', 'install')])
+                self.assertEqual(primary, MIRROR_OPERATIONS[:MIRROR_OPERATIONS.index(failed_operation) + 1])
+                self.assertEqual([(c['mirror'], c['operation']) for c in self.apt if c['mirror'] == 'fallback'],
+                                 [('fallback', operation) for operation in MIRROR_OPERATIONS])
                 deadlines = [c['sudo'][:4] for c in self.calls if c.get('sudo', [None, None])[1] == 'python3']
                 self.assertEqual(deadlines, [['-n', 'python3', '-', '10'], ['-n', 'python3', '-', '20']])
                 self.assertIn('https://mirrors.edge.kernel.org/ubuntu', self.apt[-1]['source'])
@@ -147,7 +158,7 @@ if operation == 'install' and mode != 'no-tools':
                 print(f'primary {mode}, mocked fallback: {self.elapsed:.3f}s')
 
     def test_all_mirror_failures_and_missing_post_install_tools_fail(self):
-        for mode in ('fail', 'partial', 'install-fail', 'no-tools'):
+        for mode in ('fail', 'partial', 'download-fail', 'install-fail', 'no-tools'):
             with self.subTest(mode=mode):
                 self.log.unlink(missing_ok=True)
                 result = self.run_helper(primary=mode, fallback=mode)
@@ -203,18 +214,17 @@ for name in ('valkey-server', 'valkey-cli'):
         archives = self.cached('fail')
         archives.mkdir()
         (archives / 'stale_1.deb').write_text('stale')
-        self.fresh_packages()
         result = self.run_helper('valkey-server')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Could not supply valkey-server from the cached packages', result.stderr)
-        self.assertEqual([(call['mirror'], call['operation']) for call in self.apt], [('primary', 'update'), ('primary', 'install')])
+        self.assertEqual([(call['mirror'], call['operation']) for call in self.apt],
+                         [('primary', operation) for operation in MIRROR_OPERATIONS])
         # dpkg may have installed a part of the set, so this download is not a whole set: the folder is left alone.
         self.assertEqual([path.name for path in archives.iterdir()], ['stale_1.deb'])
 
     def test_a_download_after_a_failed_mirror_attempt_is_not_kept(self):
         # The first mirror may have installed a part before it failed; the fallback then downloads only the rest.
         archives = self.cached()
-        self.fresh_packages()
         result = self.run_helper('valkey-server', primary='install-fail')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([(call['mirror'], call['operation']) for call in self.apt][-1], ('fallback', 'install'))
@@ -222,7 +232,6 @@ for name in ('valkey-server', 'valkey-cli'):
 
     def test_a_first_install_saves_what_it_downloaded_and_nothing_is_saved_without_the_folder(self):
         archives = self.cached()
-        self.fresh_packages()
         result = self.run_helper('valkey-server')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any('dpkg' in call for call in self.calls))
@@ -236,16 +245,6 @@ for name in ('valkey-server', 'valkey-cli'):
         self.log.unlink()
         self.assertEqual(self.run_helper('valkey-server').returncode, 0)
         self.assertFalse(archives.exists())
-
-    def fresh_packages(self):
-        # The apt stand-in leaves the packages it "downloaded" in the archive folder of its options.
-        body = (self.bin / 'apt-get').read_text()
-        self.command('apt-get', body.split('\n', 1)[1] + '''
-if operation == 'install':
-    target = pathlib.Path(next(a.split('=', 1)[1] for a in args if a.startswith('Dir::Cache::archives=')))
-    for name in ('valkey-server_9.deb', 'valkey-tools_9.deb'):
-        (target / name).write_text('package')
-''')
 
     def test_the_real_clients_job_and_the_job_on_main_share_one_cached_install(self):
         import yaml
@@ -287,26 +286,31 @@ class MirrorDeadlineTest(unittest.TestCase):
     # own fallback on a nonzero guard exit; no test needs to wait for the mirror budgets to expire.
     guard = HELPER.read_text().split("<<'PYTHON'\n", 1)[1].split('\nPYTHON', 1)[0]
 
-    def test_update_and_install_share_each_mirrors_deadline(self):
+    def test_update_and_download_share_each_mirrors_deadline_and_install_runs_offline(self):
         for budget in (10, 20, 25):
             with self.subTest(budget=budget):
                 child = Mock(pid=123)
                 child.wait.return_value = 0
                 with patch.object(sys, 'argv', ['-', str(budget), 'nftables', '-o', 'fixture']), \
                         patch('time.monotonic', side_effect=[100, 100, 104]), \
-                        patch('subprocess.Popen', return_value=child) as start:
+                        patch('subprocess.Popen', return_value=child) as start, \
+                        patch('subprocess.call', return_value=0) as install, \
+                        self.assertRaises(SystemExit) as finished:
                     exec(self.guard, {})
+                self.assertEqual(finished.exception.code, 0)
                 self.assertEqual(start.call_args_list, [
                     call(['apt-get', '-o', 'fixture', 'update'], start_new_session=True),
-                    call(['apt-get', '-o', 'fixture', 'install', '--no-install-recommends', '--yes', 'nftables'],
-                         start_new_session=True)])
+                    call(['apt-get', '-o', 'fixture', '--download-only', 'install',
+                          '--no-install-recommends', '--yes', 'nftables'], start_new_session=True)])
                 self.assertEqual(child.wait.call_args_list, [call(timeout=budget), call(timeout=budget - 4)])
+                install.assert_called_once_with(['apt-get', '-o', 'fixture', '--no-download', 'install',
+                                                 '--no-install-recommends', '--yes', 'nftables'])
 
-    def test_a_stalled_update_or_install_kills_and_reaps_its_group(self):
-        for operation in ('update', 'install'):
+    def test_a_stalled_update_or_download_kills_and_reaps_its_group(self):
+        for operation in ('update', 'download'):
             with self.subTest(operation=operation):
                 child = Mock(pid=123)
-                child.wait.side_effect = ([0] if operation == 'install' else []) + [subprocess.TimeoutExpired('apt-get', 10), 0]
+                child.wait.side_effect = ([0] if operation == 'download' else []) + [subprocess.TimeoutExpired('apt-get', 10), 0]
                 with patch.object(sys, 'argv', ['-', '10', 'nftables']), \
                         patch('time.monotonic', side_effect=[100, 100, 104]), \
                         patch('subprocess.Popen', return_value=child), patch('os.killpg') as kill, \
@@ -318,7 +322,7 @@ class MirrorDeadlineTest(unittest.TestCase):
                 kill.assert_called_once_with(123, signal.SIGKILL)
                 self.assertEqual(child.wait.call_args_list[-1], call())
 
-    def test_an_expired_budget_never_starts_install(self):
+    def test_an_expired_budget_never_starts_the_download(self):
         child = Mock()
         child.wait.return_value = 0
         with patch.object(sys, 'argv', ['-', '10', 'nftables']), \

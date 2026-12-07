@@ -18,7 +18,7 @@ use App\Models\Process;
 use App\Support\ValidatedData;
 use Illuminate\Support\Arr;
 
-/** The public sync plan at admission, and the run inputs with each rendered file as its own vault copy. */
+/** The public sync plan at admission, and the files the engine writes, rendered again at its start. */
 final readonly class NativeInstanceEnvironmentSync
 {
     public function __construct(
@@ -59,7 +59,11 @@ final readonly class NativeInstanceEnvironmentSync
             'runtime' => $context->environment === 'production' && $includeRuntime ? $this->runtime($instance) : null];
     }
 
-    /** @return array{intent:array<string,mixed>,execution_secrets:array<string,array{vault:string,key:string}>} */
+    /** The environment part of a host-release production deploy's Swamp run (`ProductionDeployInput::workflowInput`): each
+     * rendered file as its own vault copy. `instance.sync_environment` itself no longer runs on Swamp.
+     *
+     * @return array{intent:array<string,mixed>,execution_secrets:array<string,array{vault:string,key:string}>}
+     */
     public function inputs(Operation $operation): array
     {
         $plan = ValidatedData::object($operation->input['direct_environment']);
@@ -116,6 +120,15 @@ final readonly class NativeInstanceEnvironmentSync
         return $files;
     }
 
+    /** The private SQL routes a production container's environment names: target, host, port and the listen address.
+     * @param  list<string>|null  $releaseMembers
+     * @return list<array<string,int|string|null>>
+     */
+    public function sqlRoutes(InstanceEnvironmentContext $context, ?array $releaseMembers): array
+    {
+        return $this->render($context, false, $releaseMembers)['sql'];
+    }
+
     /** @param  list<string>|null  $releaseMembers
      * @return array{content:string,keys:list<string>,sql:list<array<string,int|string|null>>,testing:array{content:string,test_database:string}|null}
      */
@@ -163,7 +176,11 @@ final readonly class NativeInstanceEnvironmentSync
      */
     private function runtime(Instance $instance): array
     {
-        $identity = $instance->selected_php_version === null ? null : ProductionPhpRuntimeIdentity::from($instance);
+        // A host PHP runtime exists only once a host release recorded its service, pool and socket. An Instance with none
+        // of them (a production clone before its first deploy, or one that deploys release containers) has no host
+        // runtime to refresh; a partly recorded one is invalid.
+        $unconfigured = $instance->production_php_service === null && $instance->production_php_pool === null && $instance->production_php_socket === null;
+        $identity = $instance->selected_php_version === null || $unconfigured ? null : ProductionPhpRuntimeIdentity::from($instance);
         $processes = [];
         $records = Process::query()->whereIn('owner_type', Instance::morphTypes())->where('owner_id', $instance->id)
             ->where('status', 'active')->where('desired_state', 'running')->where('restart_on_deploy', true)->orderBy('id')->get();

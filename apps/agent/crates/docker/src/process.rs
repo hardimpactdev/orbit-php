@@ -214,8 +214,8 @@ fn env_ok(env: &[String]) -> bool {
         })
 }
 
-fn mounts_body(mounts: &[MountInput]) -> Result<Vec<Value>, Failure> {
-    if mounts.len() > MOST {
+fn mounts_body(mounts: &[MountInput], maximum: usize) -> Result<Vec<Value>, Failure> {
+    if mounts.len() > maximum {
         return Err(invalid("mounts"));
     }
     let mut seen = BTreeSet::new();
@@ -395,29 +395,7 @@ fn start_own(docker: &NodeSystem, id: &str) -> Result<(), Failure> {
 /// `docker.timeout` past the budget; `docker.readback_mismatch` when the container does not read back running with its
 /// labels.
 pub fn container_process_create(input: &Value, env: &[String]) -> Result<Value, Failure> {
-    refuse_nulls(input)?;
-    let input: ProcessInput =
-        serde_json::from_value(input.clone()).map_err(|error| invalid(&error.to_string()))?;
-    target(input.socket.as_deref(), &input.name, input.timeout_seconds)?;
-    if !reference_ok(&input.image)
-        || !argv_ok(&input.command)
-        || input
-            .working_directory
-            .as_deref()
-            .is_some_and(|path| !path_ok(path))
-        || !labels_ok(&input.labels)
-        || input.ports.len() > MOST
-        || !env_ok(env)
-        || input.sealed.as_deref().is_some_and(str::is_empty)
-    {
-        return Err(invalid("process container"));
-    }
-    let mut bindings: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for spec in &input.ports {
-        let (key, binding) = port(spec).ok_or_else(|| invalid("ports"))?;
-        bindings.entry(key).or_default().push(binding);
-    }
-    let mounts = mounts_body(&input.mounts)?;
+    let (input, body) = parse_process(input, env, ProcessLimits::Create)?;
     let docker = system(input.socket.as_deref(), input.timeout_seconds);
     let id = match find(&docker, &input.name)? {
         Some(found) if carries(&found, &input.labels) && found.image == input.image => {
@@ -428,24 +406,6 @@ pub fn container_process_create(input: &Value, env: &[String]) -> Result<Value, 
         }
         Some(_) => return Err(Failure::new("docker.container_exists", input.name.clone())),
         None => {
-            let exposed: BTreeMap<&String, Value> =
-                bindings.keys().map(|key| (key, json!({}))).collect();
-            let mut body = json!({
-                "Image": input.image,
-                "Cmd": input.command,
-                "Env": env,
-                "Labels": input.labels,
-                "ExposedPorts": exposed,
-                "HostConfig": {
-                    "Mounts": mounts,
-                    "PortBindings": bindings,
-                    "RestartPolicy": {"Name": input.restart.name(), "MaximumRetryCount": 0},
-                    "AutoRemove": false,
-                },
-            });
-            if let Some(directory) = &input.working_directory {
-                body["WorkingDir"] = json!(directory);
-            }
             let id = create(&docker, &input.name, &body)?;
             start_own(&docker, &id)?;
             id
@@ -455,10 +415,263 @@ pub fn container_process_create(input: &Value, env: &[String]) -> Result<Value, 
         Some(found)
             if found.id == id && found.status == "running" && carries(&found, &input.labels) =>
         {
-            Ok(json!({"id": found.id, "started_at": found.started_at}))
+            Ok(json!({"id": found.id, "started_at": found.started_at, "status": found.status}))
         }
+        Some(found) if found.id == id && carries(&found, &input.labels) =>
+            Err(Failure::new("docker.readback_mismatch", input.name).with_runtime_state(found.status)),
         _ => Err(Failure::new("docker.readback_mismatch", input.name)),
     }
+}
+
+#[derive(Clone, Copy)]
+enum ProcessLimits {
+    Create,
+    Update,
+}
+
+fn parse_process(
+    input: &Value,
+    env: &[String],
+    limits: ProcessLimits,
+) -> Result<(ProcessInput, Value), Failure> {
+    refuse_nulls(input)?;
+    let input: ProcessInput =
+        serde_json::from_value(input.clone()).map_err(|error| invalid(&error.to_string()))?;
+    target(input.socket.as_deref(), &input.name, input.timeout_seconds)?;
+    let update = matches!(limits, ProcessLimits::Update);
+    let argv_valid = if update {
+        !input.command.is_empty()
+            && input.command.len() <= 64
+            && input
+                .command
+                .iter()
+                .all(|arg| arg.chars().count() <= 4096 && !arg.contains(['\0', '\r', '\n']))
+    } else {
+        argv_ok(&input.command)
+    };
+    let max_bindings = if update { 100 } else { MOST };
+    if !reference_ok(&input.image)
+        || !argv_valid
+        || input
+            .working_directory
+            .as_deref()
+            .is_some_and(|path| !path_ok(path))
+        || !labels_ok(&input.labels)
+        || input.ports.len() > max_bindings
+        || !env_ok(env)
+        || input.sealed.as_deref().is_some_and(str::is_empty)
+    {
+        return Err(invalid("process container"));
+    }
+    let mut bindings: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for spec in &input.ports {
+        let (key, binding) = port(spec).ok_or_else(|| invalid("ports"))?;
+        bindings.entry(key).or_default().push(binding);
+    }
+    let mounts = mounts_body(&input.mounts, max_bindings)?;
+    let body = process_body(&input, env, &bindings, &mounts);
+    Ok((input, body))
+}
+
+fn process_body(
+    input: &ProcessInput,
+    env: &[String],
+    bindings: &BTreeMap<String, Vec<Value>>,
+    mounts: &[Value],
+) -> Value {
+    let exposed: BTreeMap<&String, Value> = bindings.keys().map(|key| (key, json!({}))).collect();
+    let mut body = json!({
+        "Image": input.image,
+        "Cmd": input.command,
+        "Env": env,
+        "Labels": input.labels,
+        "ExposedPorts": exposed,
+        "HostConfig": {
+            "Mounts": mounts,
+            "PortBindings": bindings,
+            "RestartPolicy": {"Name": input.restart.name(), "MaximumRetryCount": 0},
+            "AutoRemove": false,
+        },
+    });
+    if let Some(directory) = &input.working_directory {
+        body["WorkingDir"] = json!(directory);
+    }
+    body
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessRemoval {
+    socket: Option<String>,
+    name: String,
+    owner_label: String,
+    owner_value: String,
+    timeout_seconds: u64,
+}
+
+fn owned_process(
+    docker: &NodeSystem,
+    name: &str,
+    owner: (&str, &str),
+) -> Result<Option<Found>, Failure> {
+    let found = find(docker, name)?;
+    if found
+        .as_ref()
+        .is_some_and(|found| found.labels.get(owner.0).map(String::as_str) != Some(owner.1))
+    {
+        return Err(Failure::new("docker.container_exists", name.to_owned()));
+    }
+    Ok(found)
+}
+
+fn remove_owned(
+    docker: &NodeSystem,
+    name: &str,
+    owner: (&str, &str),
+    id: &str,
+) -> Result<u32, Failure> {
+    let Some(found) = owned_process(docker, name, owner)? else {
+        return Ok(0);
+    };
+    if found.id != id {
+        return Err(Failure::new("docker.container_id_changed", name.to_owned()));
+    }
+    delete(docker, id, Removal::Forced)
+}
+
+/// Remove an owned container at its current immutable ID and preserve its volumes.
+///
+/// # Errors
+///
+/// Refuses a foreign owner, a changed ID, invalid input or a Docker failure.
+pub fn container_process_remove(input: &Value) -> Result<u32, Failure> {
+    let input: ProcessRemoval =
+        serde_json::from_value(input.clone()).map_err(|error| invalid(&error.to_string()))?;
+    target(input.socket.as_deref(), &input.name, input.timeout_seconds)?;
+    if input.owner_value.is_empty() || !label_ok(&input.owner_label, &input.owner_value) {
+        return Err(invalid("owner label"));
+    }
+    let docker = system(input.socket.as_deref(), input.timeout_seconds);
+    let owner = (input.owner_label.as_str(), input.owner_value.as_str());
+    let Some(found) = owned_process(&docker, &input.name, owner)? else {
+        return Ok(0);
+    };
+    let changes = remove_owned(&docker, &input.name, owner, &found.id)?;
+    if find(&docker, &input.name)?.is_some() {
+        return Err(Failure::new("docker.container_id_changed", input.name));
+    }
+    Ok(changes)
+}
+
+/// Converge one Process container. A replacement is pinned by digest, checked before start and
+/// removed by immutable ID only. A matching live container keeps its existing run.
+///
+/// # Errors
+///
+/// Refuses foreign containers, changed IDs, an invalid or mismatched definition and Docker failures.
+pub fn container_process_replace(input: &Value, env: &[String]) -> Result<Value, Failure> {
+    let mut input = input.clone();
+    let running = input
+        .as_object_mut()
+        .and_then(|object| object.remove("running"))
+        .and_then(|value| value.as_bool())
+        .ok_or_else(|| invalid("running"))?;
+    let owner_label = input
+        .as_object_mut()
+        .and_then(|object| object.remove("owner_label"))
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .ok_or_else(|| invalid("owner label"))?;
+    let (input, body) = parse_process(&input, env, ProcessLimits::Update)?;
+    let owner_value = input
+        .labels
+        .get(&owner_label)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid("owner label"))?;
+    let owner = (owner_label.as_str(), owner_value.as_str());
+    let docker = system(input.socket.as_deref(), input.timeout_seconds);
+    let image = docker.request("GET", &format!("/images/{}/json", encode(&input.image)))?;
+    let image_id = image
+        .body
+        .get("Id")
+        .and_then(Value::as_str)
+        .filter(|id| id.strip_prefix("sha256:").is_some_and(immutable_id))
+        .filter(|_| image.status == 200)
+        .ok_or_else(|| Failure::new("docker.image_mismatch", "the pulled digest is unavailable"))?;
+    let matches = |found: &Found| -> Result<bool, Failure> {
+        if found.image != input.image || !carries(found, &input.labels) {
+            return Ok(false);
+        }
+        let inspect = docker.request("GET", &format!("/containers/{}/json", found.id))?;
+        Ok(inspect.status == 200 && replacement_matches(&inspect.body, &body, &found.id, image_id))
+    };
+
+    let id = match owned_process(&docker, &input.name, owner)? {
+        Some(found) if matches(&found)? => found.id,
+        Some(found) => {
+            remove_owned(&docker, &input.name, owner, &found.id)?;
+            create(&docker, &input.name, &body)?
+        }
+        None => create(&docker, &input.name, &body)?,
+    };
+    let read = || -> Result<Found, Failure> {
+        let found = owned_process(&docker, &input.name, owner)?
+            .filter(|found| found.id == id)
+            .ok_or_else(|| Failure::new("docker.container_id_changed", input.name.clone()))?;
+        if !matches(&found)? {
+            return Err(Failure::new("docker.readback_mismatch", input.name.clone()));
+        }
+        Ok(found)
+    };
+    let found = read()?;
+    if running && found.status != "running" {
+        post(&docker, &format!("/containers/{id}/start"))?;
+    } else if !running && matches!(found.status.as_str(), "running" | "restarting") {
+        post(&docker, &format!("/containers/{id}/stop?t=10"))?;
+    }
+    let found = read()?;
+    if (running && found.status != "running")
+        || (!running && !matches!(found.status.as_str(), "created" | "exited"))
+    {
+        return Err(Failure::new("docker.readback_mismatch", input.name).with_runtime_state(found.status));
+    }
+    Ok(json!({"id": found.id, "started_at": found.started_at, "status": found.status}))
+}
+
+fn replacement_matches(inspect: &Value, body: &Value, id: &str, image_id: &str) -> bool {
+    let env = inspect["Config"]["Env"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let wanted_env = body["Env"].as_array().map_or(&[][..], Vec::as_slice);
+    let ports = &inspect["HostConfig"]["PortBindings"];
+    let wanted_ports = &body["HostConfig"]["PortBindings"];
+    let actual_mounts = inspect["HostConfig"]["Mounts"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let wanted_mounts = body["HostConfig"]["Mounts"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    inspect["Id"] == id
+        && inspect["Image"] == image_id
+        && inspect["Config"]["Cmd"] == body["Cmd"]
+        && wanted_env.iter().all(|wanted| env.contains(wanted))
+        && (body["WorkingDir"].is_null() || inspect["Config"]["WorkingDir"] == body["WorkingDir"])
+        && inspect["HostConfig"]["RestartPolicy"]["Name"]
+            == body["HostConfig"]["RestartPolicy"]["Name"]
+        && (ports == wanted_ports
+            || ports.is_null()
+                && wanted_ports
+                    .as_object()
+                    .is_some_and(serde_json::Map::is_empty))
+        && actual_mounts.len() == wanted_mounts.len()
+        && wanted_mounts.iter().all(|wanted| {
+            actual_mounts.iter().any(|actual| {
+                ["Type", "Source", "Target"]
+                    .iter()
+                    .all(|key| actual[key] == wanted[key])
+                    && actual["ReadOnly"].as_bool().unwrap_or(false)
+                        == wanted["ReadOnly"].as_bool().unwrap_or(false)
+            })
+        })
 }
 
 /// Runs one container to completion and answers `{"exit_code"}`; the container is then removed by its ID. Nothing the
@@ -485,7 +698,7 @@ pub fn container_oneshot(input: &Value, env: &[String]) -> Result<Value, Failure
     {
         return Err(invalid("one-shot container"));
     }
-    let mounts = mounts_body(&input.mounts)?;
+    let mounts = mounts_body(&input.mounts, MOST)?;
     let docker = system(input.socket.as_deref(), input.timeout_seconds);
     let id = match find(&docker, &input.name)? {
         Some(found) if carries(&found, &input.labels) => {

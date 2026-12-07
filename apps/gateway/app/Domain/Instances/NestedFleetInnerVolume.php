@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Domain\Instances;
 
+use App\Domain\Shared\ResourceOperationException;
+use App\Infrastructure\Engine\RustReceiptPlan;
 use App\Models\InstanceRuntime;
+use App\Models\Node;
 
 /**
  * The inner volume of a nested-fleet Instance (docs/reference/development-containers.md#the-inner-volume): one custom btrfs volume
@@ -20,8 +23,6 @@ final readonly class NestedFleetInnerVolume
 
     public const string Path = '/srv/inner-pool';
 
-    public const string Size = '30GiB';
-
     /** The inner Incus pool on the volume. */
     public const string InnerPool = 'inner';
 
@@ -33,12 +34,14 @@ final readonly class NestedFleetInnerVolume
      *
      * @var array<string, string>
      */
-    public const array Config = [
+    private const array ZfsConfig = [
         'zfs.block_mode' => 'true',
         'block.filesystem' => 'btrfs',
         'block.mount_options' => 'user_subvol_rm_allowed,discard',
         'security.shifted' => 'true',
     ];
+
+    public function __construct(private RustReceiptPlan $reads) {}
 
     /** The volume's name for a runtime that has one, a nested-fleet default or its copy, from its container name `instance-<id>`. */
     public static function name(string $containerName): string
@@ -47,19 +50,29 @@ final readonly class NestedFleetInnerVolume
     }
 
     /**
-     * The intent's `container.inner_volume`, or null for a runtime without one.
+     * The intent's `container.inner_volume`, using the target Node's current pool driver.
      *
      * @return array{name: string, pool: string, size: string, config: array<string, string>, device: string, path: string,
-     *     inner_pool: array{name: string, source: string}}|null
+     *     inner_pool: array{name: string, source: string}}
      */
-    public static function intent(InstanceRuntime $runtime): ?array
+    public function intent(int $nodeId, string $name): array
     {
-        $name = $runtime->inner_volume;
-        if ($name === null) {
-            return null;
+        $pool = InstanceHostIntent::Pool;
+        $read = $this->reads->read($nodeId, ['pool' => ['incus.pool.read', ['pool' => $pool, 'timeout_ms' => 3_000]]]);
+        $driver = $read['pool']['driver'] ?? null;
+        if (! is_string($driver) || $driver === '') {
+            throw new ResourceOperationException('instance.host_unavailable', "The Node's Incus storage pool [{$pool}] could not be read.", 409);
         }
 
-        return ['name' => $name, 'pool' => InstanceHostIntent::Pool, 'size' => self::Size, 'config' => self::Config,
+        // A Btrfs subvolume already supplies the filesystem. Zero avoids the qgroup limit that a nested Node cannot set.
+        // The fleet Node's Btrfs mount is already ID-mapped. Incus must shift the private volume on disk there.
+        [$size, $config] = match ($driver) {
+            'zfs' => ['30GiB', self::ZfsConfig],
+            'btrfs' => ['0GiB', ['security.shifted' => ContainerNodes::fleetNode(Node::query()->findOrFail($nodeId)) ? 'false' : 'true']],
+            default => throw new ResourceOperationException('instance.pool_driver_unsupported', 'Nested fleet inner volumes require a ZFS or Btrfs Incus pool.', 409),
+        };
+
+        return ['name' => $name, 'pool' => $pool, 'size' => $size, 'config' => $config,
             'device' => self::Device, 'path' => self::Path, 'inner_pool' => ['name' => self::InnerPool, 'source' => self::InnerPoolSource]];
     }
 

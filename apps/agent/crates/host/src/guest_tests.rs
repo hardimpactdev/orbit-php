@@ -1054,3 +1054,33 @@ fn tcp_connect_at_refuses_a_guest_that_shares_the_hosts_network_namespace() {
     assert_eq!(failure.code, "tcp.connect.read_failed");
     assert_eq!(rig.queries(), 3);
 }
+
+#[test]
+fn dotenv_names_match_the_sync_helpers_assignment_rule() {
+    let names = crate::read::dotenv_names(b"A=1\n  export B = 2\n\tC\t=3\n# D=4\nexportE=5\n1F=6\nG\nH =\nA=again\n x y=1\n");
+    assert_eq!(names, ["A", "B", "C", "H", "exportE"]);
+}
+
+#[test]
+fn file_read_dotenv_keys_at_answers_names_owner_and_mode_but_no_value() {
+    let made = Box::new();
+    std::fs::write(made.guest("/srv/.env"), "SECRET=marker-7f3a\nexport APP_URL=x\n").expect("the file");
+    let meta = std::fs::metadata(made.guest("/srv/.env")).expect("the file");
+    made.write("/proc/4242/uid_map", format!("1000 {} 1\n", meta.uid()).as_bytes());
+    made.write("/proc/4242/gid_map", format!("1000 {} 1\n", meta.gid()).as_bytes());
+    let read = |path: &str| file_read(&made, &json!({"path": path, "at": at(), "dotenv_keys": true}))
+        .map(|read| serde_json::to_value(read).expect("JSON")).map_err(|failure| failure.code);
+    let answer = read("/srv/.env").expect("read");
+    assert!(!answer.to_string().contains("marker-7f3a"), "{answer}");
+    assert_eq!(answer, json!({"state": "present", "type": "file", "uid": 1000, "gid": 1000,
+        "mode": format!("{:04o}", meta.mode() & 0o7777), "sha256": crate::sha256(b"SECRET=marker-7f3a\nexport APP_URL=x\n"),
+        "keys": ["APP_URL", "SECRET"]}));
+    assert_eq!(read("/srv/missing"), Ok(json!({"state": "absent"})));
+    std::fs::create_dir(made.guest("/srv/dir")).expect("a folder");
+    std::os::unix::fs::symlink("/srv/.env", made.guest("/srv/linked")).expect("a link");
+    for path in ["/srv/dir", "/srv/linked"] {
+        assert_eq!(read(path), Err("file.read_failed"), "{path}");
+    }
+    assert_eq!(file_read(&made, &json!({"path": "/srv/.env", "dotenv_keys": true})).unwrap_err().code, "host.input_invalid");
+}
+

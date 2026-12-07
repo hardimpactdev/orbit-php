@@ -9,11 +9,11 @@ use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _}
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
-use super::{dotenv_ensure, strings, Exit, System};
+use super::{dotenv_ensure, dotenv_ensure_report, strings, Exit, System};
 use crate::read::STAGED;
 
 const PID: &str = "4242";
@@ -722,6 +722,23 @@ fn a_guest_reference_stays_every_duplicate_is_updated_and_other_bytes_stay() {
         std::fs::read(guest.guest("/app/.env")).expect("env"),
         b"APP_URL=https://$HOST/${NAME}\n"
     );
+}
+
+#[test]
+fn a_literal_preview_keeps_the_access_time_on_the_original_inode() {
+    let guest = Guest::new();
+    guest.file("/app/.env", b"MAIL_MAILER=log\n", 2000, 2750, 0o640);
+    let path = guest.guest("/app/.env");
+    let atime = SystemTime::UNIX_EPOCH + Duration::from_secs(1234);
+    std::fs::File::open(&path).unwrap().set_times(std::fs::FileTimes::new().set_accessed(atime)).unwrap();
+
+    let result = dotenv_ensure_report(&guest, &json!({"path":"/app/.env", "preview":true,
+        "literal_exchange":{"key":"MAIL_MAILER", "replacements":{"MAIL_MAILER=log":"MAIL_MAILER=smtp"}},
+        "at":{"instance":{"project":"copies","name":"copy-1"}},
+    })).unwrap();
+
+    assert_eq!(result["status"], "changed");
+    assert_eq!(std::fs::metadata(path).unwrap().accessed().unwrap(), atime);
 }
 
 #[test]

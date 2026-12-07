@@ -7,7 +7,7 @@ covers:
   - apps/gateway/app/Infrastructure/Nodes/{NodeAgentSshExecutor,NodeAgentFootprint}.php
   - apps/gateway/{app/Infrastructure/AgentCommands/**,database/migrations/2027_01_02_000000_add_agent_failed_pin_to_nodes.php}
   - apps/gateway/app/{Http/Controllers/Api/AgentRealtimeController,Actions/Gateway/BootstrapGatewayAction}.php
-  - {apps/gateway/app/Http/Middleware/RequireNodeAgentSecret.php,swamp/workflows/workflow-operation-node-agent-rekey.yaml}
+  - apps/gateway/app/Http/Middleware/RequireNodeAgentSecret.php
   - apps/gateway/app/{Domain/Nodes/{NodeAgentRekey*,NodeAgentPendingKey,NodeConverge*,RustNodeAgentRekey,RustNodeBaseConverge},Actions/Nodes/StartNodeConvergeAction,Console/Commands/RekeyNodeAgentCommand}.php
   - apps/gateway/{database/migrations/{2026_12_03_000000_allow_cold_recipe_image_rebuilds,2027_01_11_120000_create_node_facts_table,2027_04_03_000003_create_node_agent_rekey_transfers,2027_04_06_000001_add_agent_rekey_pending_key}.php,app/Models/NodeFact.php,app/Data/Nodes/NodeAgentData.php,app/Domain/NodeFacts/**,app/Actions/NodeFacts/**}
 ---
@@ -19,6 +19,8 @@ The agent binary also serves signed executor orders in a separate service mode. 
 The Git capability report includes `git.bundle.from_guest` for bounded guest exports and `git.ref.push_stable_base` for the expected-base read and private credential input. The Gateway checks both before selecting signed Task publication.
 
 The Gateway selects the [receipt-bound Tool and Router plans](/reference/gateway-engine#receipt-bound-tool-and-router-plans) only for Nodes whose executor reports the actions and optional inputs each plan uses. A Conn Server dry run also needs the Node system bus to expose systemd’s loaded service command to the executor. See [the ExecStart read contract](/reference/executor#systemdunitread-and-restart-parity).
+
+[Database Server creation](/reference/database-servers#create-a-server) checks the Node's Docker and host actions and the registered database recipient before it records an Operation.
 
 The executor can check the first rule of a guest nftables output chain and add a local guest account to a supplementary group. It verifies the named account and group's numeric IDs before changing membership. [Action primitives](/reference/executor#action-primitives)
 
@@ -33,6 +35,10 @@ Managed MySQL and PostgreSQL removal requires `database.removal.read` and `datab
 For PostgreSQL reader creation, the host family also reports guarded role creation, credential assignment, ACL reads and grants, and fresh SCRAM login attestation. The executor checks the container PID and start time around these calls and suppresses PostgreSQL statement and parameter logging during credential assignment. [Database actions bound to a container run](/reference/executor#database-actions-bound-to-a-container-run)
 
 Managed PostgreSQL creation also needs the database read and create actions and the ACL restriction action. The executor verifies the inspected container run, cluster identity and resource OIDs before applying database and schema permissions. The Incus family reports the bounded guest service start, read and stop actions for an identified guest generation and systemd invocation. [Executor action contracts](/reference/executor#primitives)
+
+Database reads (`database.read`) require `database.sql.read` from the host family. A managed MySQL or PostgreSQL read also needs a Docker family report that supports journaled container inspection. An external database's read runs on the Gateway Node, and a SQLite read runs as the file's owner in a helper process. The read itself runs outside the journal and keeps no answer on the Node. A Node without them answers `database.executor_unavailable`. [Database reads](/reference/executor#database-reads)
+
+SQL writes require the host family to report `database.sql.write` and `database.sql.write_receipt`. Managed writes also need the Docker family's exact-run inspection. The owner-dropped SQLite helper handles writes on the file's Node. An older executor receives no write order. [Database writes](/reference/executor#database-writes)
 
 Managed PostgreSQL create recovery requires both `postgres.role.create_attempt` and `postgres.database.create_attempt` in the Node capability report. The executor checks the attempt and exact ownership before accepting a prior write as part of the current Operation.
 
@@ -64,6 +70,8 @@ The Incus and Git families follow, each on app-dev Nodes only.
 
 - **Incus instance:** Agent `0.39.0` turns on the [incus family](/reference/executor#the-incus-family) on app-dev Nodes with `incus.instance.ensure`, one Incus instance through the Incus API over its unix socket.
 - **Git primitives:** Agent `0.42.0` turns on the [git family](/reference/executor#the-git-family) with `git.fetch`, `git.checkout`, `git.ref.ensure` and `git.worktree.read` on app-dev Nodes.
+- **Git fetch through the relay:** a first `git.fetch` of a new tracking-heads repository uses the service's HTTPS relay (`HTTPS_PROXY` on the executor unit), like every other HTTPS fetch.
+- **app-prod families:** converge enables `git`, `host` and `route` on app-prod for a production clone's signed plan, beside the `host` and `incus` of `env:import`.
 - **Docker primitives:** Agent `0.42.0` turns on the [docker family](/reference/executor#the-docker-family) with `docker.container.ensure` and `docker.container.restart` on app-dev Nodes.
 - **Strict units:** Agent `0.42.0` adds `strict` to `systemd.unit.ensure` in the [host family](/reference/executor#the-host-family) and reports the `systemd.unit.strict` feature.
 
@@ -99,11 +107,17 @@ Agent `0.16.0` introduces `ufw.ensure_rule` in the [firewall family](/reference/
 
 The first agent release after `0.56.0` adds the [nftables policy](/reference/executor#the-nftables-policy): `firewall.policy.apply`, `firewall.policy.confirm` and `firewall.policy.read`, which load and read one whole nftables table over netlink with a lockout floor, and the boot mode `orbit-agent execute firewall-restore <table> <interface> <port>`. They change nothing on a Node until the Gateway migrates it. On a Node whose `/etc/orbit/firewall-backend` reads `nft`, the executor refuses `ufw.ensure_rule` with `firewall.backend_nft`.
 
+The router profile of `node.base_inventory` adds three read-only netlink actions to the agent: `nft.ruleset.read`, `network.link.read` and `wireguard.device.read` ([Router network reads](/reference/executor#router-network-reads)). They change nothing on a Node, and `wireguard.device.read` zeroes every copy of the kernel's answer, which holds the private keys.
+
 Agent `0.54.0` gives `git.history.read`'s `reachable` query `not_remotes` (feature `git.history.reachable_not_remotes`), `skip` paging with `next_skip` (feature `git.history.reachable_skip`), and `tips_refs` with blob lists for `tips` and `not` (feature `git.history.reachable_sets`). All are in the known git family, so family gates are unchanged.
 
 Agent `0.55.0` gives `incus.instance.read` a `ready` wait (feature `incus.instance.read_ready`) and `incus.instance.read` and `incus.instance.ensure` a `socket_root` (feature `incus.socket_root`); gives `http.probe` `at`, `request`, `prefix` and `body` (features `http.probe.at`, `http.probe.request`, `http.probe.prefix`, `http.probe.body`); gives `file.read` and `systemd.unit` reads and restarts an instance `at` (features `file.read_at`, `systemd.unit.read_at`, `systemd.unit.restart_at`) and restart `reset_failed` (feature `systemd.unit.restart_reset_failed`); and deletes `instance.destroy`, which the Gateway now composes from catalogue primitives. All are in the known incus, host and instance families, so family gates are unchanged.
 
 Agent `0.56.0` makes every git family call with `at` trust the order's own path (`safe.directory=<path>`, never `*`), so `agent` reads a copy whose `.git` another account owns (feature `git.at_safe_directory`), and sets up `git.history.read`, `git.worktree.read` and `git.checkout` inside an instance with fewer `incus exec` calls. Both are in the known git family, so family gates are unchanged.
+
+The next agent delivery gives `laravel.config.cache` a Node form: without `at`, it refreshes a host release's existing cache on the Node as its account, for the production environment sync. The agent reports `laravel.config.cache_node` with the host family.
+
+The same delivery adds two reads for the serving release's environment sync. `file.read` takes `dotenv_keys` with `at` and answers a guest file's key names, never a value (`file.read.guest_dotenv_keys`). `git.worktree.read` takes `tracked` and answers whether Git tracks each named path (`git.worktree.tracked`).
 
 The next agent pin adds the row 2 incus primitives in one batch: `incus.pool.read` and `incus.volume.read`, `config` on `incus.instance.ensure` (feature `incus.instance.ensure_config`), `devices` on `incus.instance.read` (feature `incus.instance.read_devices`) and `take_from` on `incus.volume.ensure` (feature `incus.volume.ensure_take`). All are in the known incus family, so family gates are unchanged.
 
@@ -117,6 +131,8 @@ An executor that supports the dedicated Ingress relocation inputs reports `http.
 
 A Docker-enabled executor that supports guarded removal lists `docker.container.read_presence` and `docker.container.expected_id` in its capability report. The Gateway uses those capabilities to confirm absence and bind deletion to an immutable container ID. See [the Docker family](/reference/executor#the-docker-family).
 
+A Docker-enabled executor reports `docker.container.parity_expected_id` for start and stop by full container ID. It reports `docker.container.restart_by_id` for a restart fenced by the full ID and the observed start time. See [the Docker family](/reference/executor#the-docker-family).
+
 A Node reports `directory.publish_if_absent` when its executor can publish a prepared directory without replacing an occupied destination. [Conditional file contracts](/reference/executor#conditional-files-and-apt-observations)
 
 The `file.executable.version_typed_probe` capability identifies a Node that can check a pinned executable with one of its fixed version probes. [Executable version checks](/reference/executor#conditional-files-and-apt-observations)
@@ -129,7 +145,7 @@ The observer listens on no network port. To build and test the agent workspace, 
 
 Check a Node's report for the action or feature you need. Look for `file.download.ensure` to download a file and verify its digest, or `git.blob.read` to read part of a file at a specific commit. The `file.line.ensure_existing` feature lets you replace a line in a named section after checking the file's digest. The `file.line.ensure_first_key` feature replaces the first matching row or prepends a missing row under the same digest guard.
 
-The `wireguard.link.read` action reports the administrative link state, installed public key, listen port and firewall mark. The `dns.private.query` action reports the private resolver’s response code and authoritative flag alongside the exact-address check. The `machine.kernel.read` action reports the running kernel release. Look for `systemd.unit.ensure_try_restart_at` to try-restart the observed service invocation inside a running guest. [Executor action contracts](/reference/executor#primitives)
+The `wireguard.link.read` action reports the administrative link state, installed public key, listen port and firewall mark. The `dns.private.query` action queries a private resolver over UDP and reports its response code, authoritative flag and exact-address match. An executor that runs the native DNS query advertises `dns.private.query_native`. The `firewall.policy.rules.remove` action checks retained rules and removes exact obsolete input rules on a Node with the native firewall. The `machine.kernel.read` action reports the running kernel release. Look for `systemd.unit.ensure_try_restart_at` to try-restart the observed service invocation inside a running guest. [Executor action contracts](/reference/executor#primitives)
 
 The Instance executor bounds graceful container shutdown and forces a still-running guest off if the grace period expires. Its checkout action waits for guest exec before running Git. [Executor action contracts](/reference/executor#the-incus-family)
 
@@ -258,6 +274,8 @@ The observer tails Instance, Process, or Schedule logs only while an active [liv
 The observer fetches `GET /api/v1/agent/log-streams` (up to 16 active streams) on channel join, on `log-streams.changed`, and every 15 seconds while streaming. If the list cannot be fetched for 60 seconds, all active streams end with `list_unavailable`.
 
 Supported sources are `laravel` (`storage/logs/laravel*.log`, rejecting symlinks and root-owned files), `journal` (`journalctl --unit <unit> --output short-iso --utc` for `orbit-process-*` and `orbit-schedule-*` units), and `docker` (containers matching `orbit-process-{id}-{name}` with `orbit.managed=true`). Lines are redacted with the Gateway's secret patterns before transmission and bounded to 8 KiB per line, 256 KiB initial batch, 32 KiB/s per stream, and 256 KiB/s per agent. The same Node redactor also sanitizes signed removal diagnostics before the executor journals them.
+
+The executor on app-dev runs [Instance sleep](/reference/executor#rust-sleep-and-discard) through signed NATS orders. The Gateway can read one order's result through the executor's signed journal read.
 
 ## Commands
 

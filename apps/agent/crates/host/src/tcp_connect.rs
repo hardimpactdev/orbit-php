@@ -210,16 +210,19 @@ mod tests {
         let socket = TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let destination = socket.local_addr().unwrap();
-        let read = |source| {
+        let read = |source, destination: SocketAddr| {
             tcp_connect_read(
                 &NodeSystem::new("."),
                 &json!({"source":source, "destination":destination, "budget_ms":2000}),
             )
         };
 
-        assert_eq!(read("127.0.0.1").unwrap(), TcpConnect::Refused);
+        assert_eq!(read("127.0.0.1", destination).unwrap(), TcpConnect::Refused);
+        // A link-local IPv6 source requires an interface scope to bind.
         assert_eq!(
-            read("192.0.2.1").unwrap_err().code,
+            read("fe80::1", "[::1]:1".parse().unwrap())
+                .unwrap_err()
+                .code,
             "tcp.connect.source_unavailable"
         );
     }

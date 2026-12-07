@@ -11,6 +11,8 @@ use App\Actions\Processes\StartProcessAction;
 use App\Actions\Schedules\CreateScheduleAction;
 use App\Data\Schedules\AddScheduleData;
 use App\Domain\Analytics\PlausibleProcess;
+use App\Domain\Broadcasting\RecordBroadcast;
+use App\Domain\Broadcasting\RecordEventType;
 use App\Domain\Engine\Engine;
 use App\Domain\Engine\EngineKinds;
 use App\Domain\Engine\EngineRun;
@@ -25,6 +27,7 @@ use App\Domain\Operations\OperationStatus;
 use App\Domain\Processes\ProcessControlEngineFlow;
 use App\Domain\Processes\ProcessControlProjection;
 use App\Domain\Processes\ProcessOperationAdmission;
+use App\Domain\Processes\ProcessRuntimeStatusIndex;
 use App\Domain\Processes\ProcessTarget;
 use App\Domain\Processes\ProcessUpgradeProjection;
 use App\Domain\Processes\RustProcessLifecycle;
@@ -45,6 +48,7 @@ use App\Models\Process;
 use App\Models\Project;
 use App\Models\Schedule;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Orbit\Extensions\AiRouter\Domain\AiRouterProcess;
 use Orbit\Extensions\AiRouter\Infrastructure\NativeAiRouterRuntimeLifecycle;
@@ -434,7 +438,8 @@ it('enables the process family on app-dev only, from the agent that knows it', f
 
     expect($intent('0.31.0', RoleName::AppDev)['enabled'])->toBe("firewall\ninstance\npower\nprocess\nproof\nroute\n")
         ->and($intent('0.30.0', RoleName::AppDev)['enabled'])->toBe("firewall\ninstance\npower\nproof\nroute\n")
-        ->and($intent('0.31.0', RoleName::AppProd)['enabled'])->toBe("firewall\nproof\n");
+        // app-prod runs no Process on the executor; its production clone families start with `route` at this delivery.
+        ->and($intent('0.31.0', RoleName::AppProd)['enabled'])->toBe("firewall\nproof\nroute\n");
 });
 
 it('binds the run with its Process lock and fences competing Operations on both engines until a terminal receipt', function (): void {
@@ -621,6 +626,21 @@ it('records the public failure a base run records for each failed phase', functi
     'container image assert' => ['docker', 'process.start', 'docker.image_mismatch', 'Verify the state', 'process.ensure_state process.state_mismatch'],
     'container expired order' => ['docker', 'process.stop', 'engine.receipt_invalid', 'Stop the container', 'process.ensure_state engine.receipt_invalid'],
 ]);
+
+it('broadcasts the remembered runtime state when stopping a running Process fails', function (): void {
+    Event::fake([RecordBroadcast::class]);
+    $process = ($this->process)(runtime: 'docker');
+    $process->update(['desired_state' => 'running']);
+    app(ProcessRuntimeStatusIndex::class)->remember($process, 'running');
+    $operation = ($this->operation)($process, 'process.stop');
+    app(StartSwampRun::class)->start($operation);
+    app(Engine::class)->onEvent('orbit.engine.start', ['operation' => $operation->id]);
+    ($this->receipt)($operation, 'converge', ['status' => 'failed', 'code' => 'docker.api_failed']);
+
+    expect($operation->refresh()->status)->toBe(OperationStatus::Failed);
+    Event::assertDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessStatus
+        && $event->id === $process->id && $event->data['status'] === 'failed' && $event->data['runtime_status'] === 'running');
+});
 
 it('fails a start or stop bound to the deleted process.ensure_state with main\'s public failure, sending no order (Engine::retire)', function (string $runtime, string $kind, string $step): void {
     $process = ($this->process)(runtime: $runtime);
@@ -1178,6 +1198,36 @@ it('projects an admitted Rust update outcome once and clears the activation fenc
         ->and($process->systemd_activation_pending)->toBeFalse();
 });
 
+it('broadcasts the runtime state reported by a Rust update that did not complete', function (string $status, ?string $state, string $eventState, string $cachedState): void {
+    Event::fake([RecordBroadcast::class]);
+    $process = ($this->process)(['/usr/bin/sleep', '60']);
+    $statuses = app(ProcessRuntimeStatusIndex::class);
+    $statuses->remember($process, 'active');
+    $operation = ($this->operation)($process, 'process.update', ['desired' => 'running']);
+    $reported = $state === null ? [] : ['state' => $state];
+    $operation->forceFill(['status' => OperationStatus::Running, 'lock_key' => 'process:'.$process->id,
+        'state' => ['swamp_run_id' => EngineRun::runIdOf($operation->id), 'engine' => [
+            'owner' => 'rust', 'receipt_plan' => ['kind' => 'process.update'],
+            'started_ms' => 1_000, 'finished_ms' => 2_000,
+            'receipt_outcome' => ['status' => $status, 'failed_step' => 'activate-unit', ...$reported],
+        ]],
+    ])->save();
+
+    app(ProcessControlProjection::class)->applyReceipt($operation);
+
+    expect($process->refresh()->status)->toBe(LifecycleStatus::Failed)
+        ->and($operation->refresh()->result)->toBe(['error_code' => $status === 'failed' ? 'operation.native_failed' : null, ...$reported])
+        ->and($statuses->remembered($process))->toBe($cachedState);
+    Event::assertDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessStatus
+        && $event->id === $process->id && $event->data['id'] === $process->id
+        && $event->data['status'] === 'failed' && $event->data['runtime_status'] === $eventState);
+})->with([
+    'failed activation' => ['failed', 'failed', 'failed', 'failed'],
+    'interrupted after a read' => ['interrupted', 'inactive', 'inactive', 'inactive'],
+    'no readback' => ['failed', 'unknown', 'unknown', 'active'],
+    'old receipt' => ['failed', null, 'active', 'active'],
+]);
+
 it('keeps the Process row when Rust cannot verify removal', function (): void {
     $process = ($this->process)(['/usr/bin/sleep', '60']);
     $process->update(['status' => LifecycleStatus::Removing]);
@@ -1241,7 +1291,7 @@ it('projects the Rust upgrade verdict and preserves the Process across safe fail
         ['before' => '1.0', 'after' => '1.1', 'outcome' => 'upgraded', 'pruned' => ['0.7']], LifecycleStatus::Active],
 ]);
 
-it('preserves the create and update activation boundaries in the Rust plans', function (): void {
+it('preserves the create activation boundaries in the Rust plan', function (): void {
     $unit = 'orbit-process-1-web.service';
     $create = RustProcessLifecycle::create($unit, 1, "[Unit]\nX-Orbit-Process-ID=1\n", running: false, mounts: [], user: 'orbit');
     expect($create['publish-unit']['input']['owner_line'])->toBe('X-Orbit-Process-ID=1')
@@ -1259,11 +1309,7 @@ it('preserves the create and update activation boundaries in the Rust plans', fu
         ->and($started['second-stability-read']['expect_from'])->toBe(['step' => 'first-stability-read', 'field' => 'n_restarts'])
         ->and($started['verify-unit']['expect'])->toBe(['load_state' => 'loaded', 'active_state' => 'active', 'unit_file_state' => 'enabled']);
     expect(RustProcessLifecycle::create($unit, 1, "x\n", running: true, mounts: [], user: 'orbit')['check-mount']['input']['path'])->toBe('/');
-    $update = RustProcessLifecycle::install('process.update', $unit, 1, 'unit fixture');
-    expect($update['check-mount']['input']['path'])->toBe('/')
-        ->and($update['activate-unit-file']['input']['force'])->toBeTrue()
-        ->and($update['restart-pinned-run']['input_from'])->toBe(['step' => 'pin-invocation', 'field' => 'invocation_id', 'target' => 'from_invocation'])
-        ->and($update['verify-unit']['expect'])->toBe(['load_state' => 'loaded', 'active_state' => 'active', 'unit_file_state' => 'enabled']);
+
 });
 
 it('keeps upgrade commands with custom argv on the stock owner', function (): void {

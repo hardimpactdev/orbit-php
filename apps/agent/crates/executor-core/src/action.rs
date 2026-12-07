@@ -67,7 +67,9 @@ macro_rules! actions {
             pub fn replay(self, input: &serde_json::Value) -> Replay {
                 if self == Self::SystemdUnitRestart && (input.get("parity") == Some(&serde_json::Value::Bool(true)) || input.get("expect_invocation").is_some()) {
                     Replay::OncePerOrder
-                } else if matches!(self, Self::SystemdUnitRead | Self::DockerContainerRead) && input.get("replay").and_then(serde_json::Value::as_str) == Some("first") {
+                } else if (matches!(self, Self::SystemdUnitRead | Self::DockerContainerRead)
+                    && input.get("replay").and_then(serde_json::Value::as_str) == Some("first"))
+                    || (self == Self::FileRead && input.get("owned_revision").is_some()) {
                     Replay::First
                 } else if self.at_most_once() {
                     Replay::AtMostOnce
@@ -196,6 +198,8 @@ actions! {
     /// Apply one set of configuration files that share a lock: guard, write, validate, load, and roll back on failure
     /// (ADR 0271 N3). Its target is the Node, so the Node's sets apply one at a time.
     ConfigApply = "config.apply", Host, Node, fenced;
+    /// Revoke selected access on one registered Conn provider without touching the authenticating session.
+    ConnAccessRevoke = "conn.access.revoke", Host, Node, fenced, at_most_once;
     /// Inspect one existing Conn project, recording a witness for its server state and sealing its provider catalogue.
     ConnGuestProjectInspect = "conn.guest_project.inspect", Host, Node, fenced, at_most_once, issues_once;
     /// Issue one session in a local guest, with the credential sealed to the order's recipient. Its target is the Node.
@@ -210,6 +214,8 @@ actions! {
     ConnProjectEnsure = "conn.project.ensure", Host, Node;
     /// Issue one session of a Conn Server, its token sealed to the Gateway (ADR 0271 N3). Its target is the Node.
     ConnSessionIssue = "conn.session.issue", Host, Node, issues_once;
+    /// Verify the built-in administrator login over TCP on one exact database server run.
+    DatabaseAdminLoginRead = "database.admin.login.read", Host, Node, fenced, once_per_order;
     /// Read one dump load that `database.dump.load.start` began: running, its final counts, or lost (database.import).
     DatabaseDumpLoadRead = "database.dump.load.read", Host, Node, read_only;
     /// Open a caller's dump as the Node's SSH user and start loading it as the owner into one empty managed PostgreSQL or
@@ -226,8 +232,20 @@ actions! {
     DatabaseRemovalDrop = "database.removal.drop", Host, Node, fenced, at_most_once;
     /// Classify a connection's owner, users and databases and read what still uses them, on one exact PostgreSQL or MySQL run.
     DatabaseRemovalRead = "database.removal.read", Host, Node, fenced, once_per_order;
+    /// Ensure and independently attest an attempt-tagged SQL user on its exact run (`database_user.create`).
+    DatabaseRoleEnsure = "database.role.ensure", Host, Node, fenced, at_most_once;
+    /// Read live user ownership and replication qualification before accepting a write (`database_user.create`).
+    DatabaseRoleRead = "database.role.read", Host, Node, read_only;
     /// Create the planned databases for their owner and restrict their grants on one exact PostgreSQL or MySQL run.
     DatabaseSchemaCreate = "database.schema.create", Host, Node, fenced, at_most_once;
+    /// Run one bounded read (a caller's query, the table names, the schema or one table's columns) as the connection's user
+    /// inside a READ ONLY transaction on one exact PostgreSQL or MySQL run, and answer its rows as text (database.read). It
+    /// runs outside the journal and the target lock, so no answer is kept on the Node and a resend is a fresh read.
+    DatabaseSqlRead = "database.sql.read", Host, Node, read_only;
+    /// Execute one sealed SQL statement and journal its typed count.
+    DatabaseSqlWrite = "database.sql.write", Host, Node, fenced, at_most_once;
+    /// Check whether an earlier MySQL write's exact session has stopped.
+    DatabaseSqlWriteDrain = "database.sql.write_drain", Host, Node, read_only;
     /// Create a vacant private directory and return its filesystem identity. Its target is the Node.
     DirectoryCreatePrivate = "directory.create.private", Host, Node, fenced, at_most_once;
     /// Remove one directory after matching its filesystem identity. Its target is the Node.
@@ -258,6 +276,10 @@ actions! {
     /// Create and start one Process container at a vacant name from a pinned image, its environment from the sealed box.
     /// Its target is the Node.
     DockerContainerProcessCreate = "docker.container.process.create", Docker, Node, fenced;
+    /// Remove an owned Process container by its full ID, preserving its volumes.
+    DockerContainerProcessRemove = "docker.container.process.remove", Docker, Node, fenced;
+    /// Replace an owned Process container or reuse the verified desired definition from a pinned image.
+    DockerContainerProcessReplace = "docker.container.process.replace", Docker, Node, fenced;
     /// Read one Docker container's run, status and image through the Docker Engine API (ADR 0271 N3). Read-only. Its target
     /// is the Node, because the container may not exist.
     DockerContainerRead = "docker.container.read", Docker, Node, read_only;
@@ -287,6 +309,8 @@ actions! {
     DotenvGuestMerge = "dotenv.guest.merge", Host, Node, fenced;
     /// Inspect a named executable using fixed version and self-update help probes.
     ExecutableInspect = "executable.inspect", Host, Node, read_only;
+    /// Read one published order from this Node's executor journal without taking its target lock.
+    ExecutorJournalRead = "executor.journal.read", Host, Node, read_only;
     /// Publish one file at a vacant name. Its target is the Node.
     FileCreateIfAbsent = "file.create_if_absent", Host, Node, fenced;
     /// Delete one plain file matching a digest. Its target is the Node.
@@ -306,6 +330,8 @@ actions! {
     /// Read the digest, type, owner and mode of one path without following a final link (ADR 0271 N3). Read-only. Its
     /// target is the Node.
     FileRead = "file.read", Host, Node, read_only;
+    /// Publish an immutable private file from signed ciphertext.
+    ProcessEnvironmentEnsure = "file.sealed.digest.ensure", Host, Node, fenced;
     /// Ensure one private file from a sealed order.
     FileSealedEnsure = "file.sealed.ensure", Host, Node, fenced;
     /// Read one regular file’s modification time or authoritative absence.
@@ -352,6 +378,9 @@ actions! {
     GitRefEnsure = "git.ref.ensure", Git, Node, fenced;
     /// Fast-forward one remote Git branch under an expected-head lease.
     GitRefPush = "git.ref.push", Git, Node, fenced;
+    /// Extract one tree of a guest repository into a new folder as the instance's non-root user: `git archive --output`, then
+    /// `tar -x`, with nothing streamed through the executor. Its target is the Node.
+    GitTreeExport = "git.tree.export", Git, Node, fenced;
     /// Read bounded pages of the original directory path bytes of one Git commit.
     GitTreeRead = "git.tree.read", Git, Node, read_only;
     /// Read the HEAD, branch and change counts of one work tree (ADR 0271 N3). Read-only. Its target is the Node.
@@ -362,6 +391,12 @@ actions! {
     /// Rotate one Grafana administrator password on this machine over loopback, both generations sealed to its recipient key:
     /// a change only after a definite refusal of the pending one, then a confirming login. Its target is the Node.
     GrafanaAdminPasswordRotate = "grafana.admin_password.rotate", Host, Node, fenced, at_most_once;
+    /// Stage one folder of a task check inside a verified guest as the check's account: a reflink copy of a base, the copy's
+    /// installed dependency closure and an overlay. Its target is the Node.
+    GuestDirStage = "guest.dir.stage", Host, Node, fenced;
+    /// Write one file of a task check from a content-store blob inside a verified guest as the check's account, with `dd`.
+    /// Its target is the Node.
+    GuestFileWrite = "guest.file.write", Host, Node, fenced;
     /// Read the redacted tail of one task check command's output file, owned by the check's guest account. Its target is the
     /// Node.
     GuestOutputRead = "guest.output.read", Host, Node, read_only;
@@ -502,10 +537,14 @@ actions! {
     MysqlRestore = "mysql.restore", Host, Node, fenced;
     /// Converge one privately owned network namespace pin, with optional identity guarding.
     NetnsEnsure = "netns.ensure", Host, Node, fenced;
+    /// Read one link's kind, MTU, state, addresses and routes over rtnetlink. Read-only. Its target is the Node.
+    NetworkLinkRead = "network.link.read", Host, Node, read_only;
     /// Compare one guest inet chain's base policy and first rule. Its target is the Node.
     NftChainRead = "nft.chain.read", Host, Node, read_only;
     /// Read the anonymous counters of one inet nftables table (ADR 0271 N3). Read-only. Its target is the Node.
     NftCounterRead = "nft.counter.read", Host, Node, read_only;
+    /// Digest the whole `nf_tables` ruleset of every family over netlink. Read-only. Its target is the Node.
+    NftRulesetRead = "nft.ruleset.read", Host, Node, read_only;
     /// Converge one inet nftables table, or delete it (ADR 0271 N3). Its target is the Node.
     NftTableEnsure = "nft.table.ensure", Host, Node, fenced;
     /// Converge one Debian package to one exact version, or to absent (ADR 0271 N3). Its target is the Node.
@@ -562,6 +601,8 @@ actions! {
     PostgresRowUpdate = "postgres.row.update", Host, Node, fenced, once_per_order;
     /// One PostgreSQL schema and its bounded relation inventory.
     PostgresSchemaAclRead = "postgres.schema_acl.read", Host, Node, fenced, once_per_order;
+    /// Prune historical environment files for a Process, with an optional digest to keep.
+    ProcessEnvironmentPrune = "process.environment.prune", Process, Node, fenced;
     /// One shipped executable version as an admitted guest account.
     ProgramVersionRead = "program.version.read", Host, Node, read_only;
     /// Does nothing and reports `done`. Its target is the Node itself.
@@ -605,6 +646,8 @@ actions! {
     SystemdUnitExecutableRead = "systemd.unit.executable.read", Host, Node, read_only;
     /// List failed units from the local system manager within a time and size budget.
     SystemdUnitFailedList = "systemd.unit.failed_list", Host, Node, read_only;
+    /// Guard and converge an owned systemd unit by revision and live invocation, or retire it.
+    ProcessUnitConverge = "systemd.unit.file.converge", Host, Node, fenced;
     /// Read one systemd unit's load, active and boot state and its run's `InvocationID` (ADR 0271 N3). Read-only. Its target
     /// is the Node.
     SystemdUnitRead = "systemd.unit.read", Host, Node, read_only;
@@ -622,6 +665,8 @@ actions! {
     TcpSendQueueRead = "tcp.send_queue.read", Host, Node, read_only;
     /// Make a Route leaf's key once and answer a certificate request for it (ADR 0271). Its target is the Node.
     TlsEnsureCsr = "tls.ensure_csr", Route, Node, fenced;
+    /// Retire an owned TLS leaf scope after its guarded configuration has been withdrawn.
+    TlsLeafRetire = "tls.leaf.retire", Host, Node, fenced;
     /// Converge one ufw rule to its desired state (ADR 0271). Its target is the Node itself, so the Node's firewall
     /// changes run one at a time.
     UfwEnsureRule = "ufw.ensure_rule", Firewall, Node, fenced;
@@ -632,6 +677,8 @@ actions! {
     UserTtyRead = "user.tty.read", Host, Node, read_only;
     /// Exclusively publish a sealed initial Valkey ACL in one dedicated volume.
     ValkeyAclFileCreate = "valkey.acl_file.create", Host, Node, fenced, once_per_order;
+    /// Publish the recorded ACL of one managed Valkey server and reconcile its exact live run.
+    ValkeyAclFileEnsure = "valkey.acl_file.ensure", Host, Node, fenced, once_per_order;
     /// Close and verify passwordless login for the default ACL user of one exact Valkey run.
     ValkeyAclUserEnsure = "valkey.acl_user.ensure", Host, Node, fenced, once_per_order;
     /// Read the database count of one exact Valkey run.
@@ -648,6 +695,8 @@ actions! {
     ViteNodeSelect = "vite.node.select", Host, Node, read_only;
     /// Restore and resume a sleeping Instance container.
     Wake = "wake", Power, Instance;
+    /// Read one `WireGuard` device's public key, port, mark and peers over generic netlink; never a private key.
+    WireguardDeviceRead = "wireguard.device.read", Host, Node, read_only;
     /// Replace the managed split-DNS hook of a local peer under the peer writer lock.
     WireguardDnsHookEnsure = "wireguard.dns_hook.ensure", Host, Node, fenced;
     /// Derive the public key of one `WireGuard` private key file.
@@ -711,8 +760,7 @@ pub enum Family {
     Dns,
     /// Instance containers made from a seed (ADR 0271).
     Instance,
-    /// No action: a Process's start, stop and restart and a Schedule's Node timer compose the host and docker primitives
-    /// (ADR 0271). App-dev's enabled file still names it.
+    /// Process environment files on app-dev Nodes.
     Process,
     /// Host-resource primitives: files, lines of a file, dotenv and JSON keys, access lists, trust, units and their restarts and signals, configuration sets, HTTP probes, file and account reads, accounts, Conn Server sessions, projects and pairing links (ADR 0271 N3).
     Host,
@@ -822,6 +870,7 @@ mod tests {
             Action::DatabaseDumpLoadStart,
             Action::DatabaseOwnerCreate,
             Action::DatabaseRemovalDrop,
+            Action::DatabaseRoleEnsure,
             Action::DatabaseSchemaCreate,
         ] {
             assert_eq!(action.replay(&input), Replay::AtMostOnce, "{action}");

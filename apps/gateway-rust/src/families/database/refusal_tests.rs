@@ -33,10 +33,10 @@ async fn refusal_with_details(
                 wireguard_ip text, lan_ip text, instance_bridge text)",
             "create table node_roles (node_id integer, role text, status text)",
             "create table database_servers (id integer primary key, slug text, driver text, node_id integer,
-                process_id integer, status text, default_open integer, tag text, port integer)",
+                process_id integer, status text, default_open integer, tag text, port integer, root_password text)",
             "create table database_connections (id integer primary key, slug text, driver text, database_server_id integer,
                 node_id integer, database text, host text, port integer, path text, username text, password text,
-                owner_instance_id integer, test_database text, test_processes integer)",
+                owner_instance_id integer, test_database text, test_processes integer, updated_at text)",
             "create table database_connection_targets (database_connection_id integer)",
             "create table processes (id integer primary key, name text, runtime text, runtime_config text)",
             "create table operations (id integer primary key, kind text, target_type text, target_id integer,
@@ -44,7 +44,7 @@ async fn refusal_with_details(
             "insert into nodes (id, name, status, user, platform) values (1,'gateway','active','orbit','linux'),
                 (2,'mac','active','orbit','macos')",
             "insert into node_roles values (1,'gateway','active')",
-            "insert into database_servers values (3,'sql','mysql',1,null,'active',0,'8.4',3306)",
+            "insert into database_servers values (3,'sql','mysql',1,null,'active',0,'8.4',3306,null)",
             "insert into database_connections (id,slug,driver,database_server_id,database,host,port,username)
                 values (4,'shop','mysql',3,'shop','db.internal',3306,'owner'), (5,'local','sqlite',null,null,null,null,null)",
             "insert into database_connection_targets values (4)",
@@ -55,7 +55,7 @@ async fn refusal_with_details(
         let request = serde_json::from_value(json!({
             "request_id": uuid::Uuid::new_v4().to_string(), "caller": 1, "operation": operation
         })).unwrap();
-        let response = credential_admission::admit(Ok(Json(request))).await;
+        let response = credential_admission::admit(Default::default(), Ok(Json(request))).await;
         let actual_status = response.status().as_u16();
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         let expected = json!({"error": {"code": code, "message": message, "details": details}});
@@ -138,7 +138,7 @@ async fn update_sql_server_to_require_password() {
 #[tokio::test]
 async fn destroy_server_with_connections() {
     refusal(
-        json!({"kind":"database_server_destroy","server":3,"slug":"sql"}),
+        json!({"kind":"database_server_destroy","slug":"sql"}),
         409,
         "database.server_in_use",
         "The server still holds databases. Destroy their connections first.",

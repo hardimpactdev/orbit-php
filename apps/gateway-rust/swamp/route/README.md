@@ -23,3 +23,13 @@ incus exec nested-gateway -- runuser -u orbit -- env HOME=/home/orbit SWAMP_API_
 ```
 
 For retargeting, pass `target_set` as the fourth staging argument and run `core-route-target-set-paired` with `--timeout 275`. Use a new bundle name and a new fixture name for each run. These two fixture names accept only lowercase letters and digits. After the run, save sanitized evidence and remove the staged bundle.
+
+## Managed certificate directory ownership
+
+After staging the Route bundle, run the ownership case as `orbit` inside the disposable nested Gateway. Use the same candidate Gateway and agent as the staged bundle.
+
+```sh
+bash /home/orbit/route-proof-59/route/create/account-certificate-ownership /home/orbit/route-proof-59 cert-owner-59
+```
+
+Pass `php` as the third argument to run the same case through the PHP engine. The case uses the ordinary Route API. It starts with a root-owned account certificate tree, creates a Route, and publishes a second certificate through a hostname update. It verifies both sites over TLS, checks the account files and directory modes, and asks the Agent to create a fresh key and signing request as the managed account.

@@ -59,7 +59,7 @@ final class RoutePublicationHolds
      *
      * @var list<string>
      */
-    private const array RunKinds = ['analytics.enable', 'node.remove', 'node.role_relocate', 'node.role_remove', 'cluster.router_set', 'metrics.enable', 'metrics.disable'];
+    private const array RunKinds = ['analytics.enable', 'node.remove', 'node.role_relocate', 'node.role_remove', 'cluster.router_set', 'metrics.enable', 'metrics.disable', 'metrics.exporter_disable'];
 
     /** A timed-out write that Swamp never confirmed stopped gives its Nodes back after this long. */
     private const int UnconfirmedMinutes = 15;
@@ -186,6 +186,14 @@ final class RoutePublicationHolds
         }
 
         return $nodes === [] || (! $this->waitingOverlaps($nodes) && $this->acquire($operation->id, $nodes));
+    }
+
+    /** @param list<int> $nodes */
+    public function holdUnregister(Operation $operation, array $nodes): void
+    {
+        if ($nodes !== [] && ! $this->acquire($operation->id, $nodes)) {
+            throw new ResourceOperationException('route.publication_held', 'Another Route write holds a publication Node.', 409);
+        }
     }
 
     /** @param list<int> $nodes */

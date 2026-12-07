@@ -11,6 +11,7 @@ pub struct TrackingIngress {
 
 pub struct TrackingRouter {
     pub node: i64,
+    pub cluster_router: bool,
     /// Qualified Router address for the Ingress upstream.
     pub ingress_upstream: String,
 }
@@ -71,7 +72,9 @@ impl TrackingRoute<'_> {
         if sites.iter().all(|site| site.public_listener)
             && let Some(router) = self.secondary.iter().find(|router| router.node == node)
         {
-            sites.push(self.proxy(router, upstream));
+            let mut site = self.proxy(router, upstream);
+            site.secondary = true;
+            sites.push(site);
         }
         sites
     }
@@ -81,6 +84,7 @@ impl TrackingRoute<'_> {
             node_id: router.node,
             scope: format!("route-{}-router", self.id),
             domain: self.domain.to_owned(),
+            cluster_router: router.cluster_router,
             analytics_upstream: Some(upstream.to_owned()),
             ..RouteSite::default()
         }
@@ -95,6 +99,7 @@ mod tests {
     fn tracking_projection_keeps_the_old_router_private_and_trusts_only_the_ingress() {
         let router = TrackingRouter {
             node: 1,
+            cluster_router: true,
             ingress_upstream: "192.168.10.1".to_owned(),
         };
         let ingress = TrackingIngress {
@@ -104,6 +109,7 @@ mod tests {
         };
         let old = [TrackingRouter {
             node: 3,
+            cluster_router: true,
             ingress_upstream: "192.168.10.3".to_owned(),
         }];
         let mut tracking = TrackingRoute {
@@ -118,6 +124,7 @@ mod tests {
         };
         let primary = tracking.sites_on(1);
         assert_eq!(primary[0].scope, "route-58-router");
+        assert!(primary[0].cluster_router);
         assert_eq!(
             primary[0].analytics_trusted_proxies,
             ["192.168.10.2", "10.44.0.2"]
@@ -129,6 +136,7 @@ mod tests {
         assert_eq!(edge[0].upstreams, ["192.168.10.1"]);
         let previous = tracking.sites_on(3);
         assert!(!previous[0].public_listener);
+        assert!(previous[0].secondary);
         assert!(previous[0].analytics_trusted_proxies.is_empty());
 
         let shared = TrackingIngress { node: 1, ..ingress };
@@ -137,6 +145,7 @@ mod tests {
         assert_eq!(edge.len(), 1);
         assert_eq!(edge[0].scope, "route-58-ingress");
         assert!(edge[0].public_listener);
+        assert!(edge[0].cluster_router);
         assert_eq!(
             edge[0].analytics_upstream.as_deref(),
             Some("10.44.0.4:8000")

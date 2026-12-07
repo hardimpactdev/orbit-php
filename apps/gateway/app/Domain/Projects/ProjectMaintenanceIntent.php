@@ -5,22 +5,25 @@ declare(strict_types=1);
 namespace App\Domain\Projects;
 
 use App\Actions\Operations\StartOperationAction;
+use App\Domain\Forges\ForgeUrls;
 use App\Domain\GitHub\GitHubRepository;
+use App\Domain\Nodes\NodeAccessAuthorizer;
 use App\Domain\Nodes\SwampNode;
 use App\Domain\Operations\OperationIdempotency;
+use App\Domain\Operations\OperationStore;
 use App\Domain\Shared\ResourceOperationException;
-use App\Domain\Tasks\TaskRustMaintenance;
 use App\Models\Operation;
 use App\Models\Project;
 use App\Models\Task;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 
 /** Captures Gateway state. Native workflows own scanning and schedule selection. */
 final readonly class ProjectMaintenanceIntent
 {
-    public function __construct(private StartOperationAction $start, private OperationIdempotency $idempotency) {}
+    public function __construct(private StartOperationAction $start, private OperationIdempotency $idempotency, private OperationStore $store) {}
 
-    /** `open` asks an inspection to admit its update group; the Schedule always asks. */
+    /** `open` asks an inspection to admit its update group; the Rust plan admits it and the admit-pending sweep provisions it. */
     public function start(Project $project, string $mode, ?string $requestId = null, bool $open = false, bool $manual = false): Operation
     {
         if (! in_array($mode, ['detect', 'routine', 'observe'], true)) {
@@ -69,23 +72,45 @@ final readonly class ProjectMaintenanceIntent
                 ...($kind === 'project.detect' ? ['open' => $open] : ['groups' => $groups->toArray()]),
                 ...($kind === 'project.observe' ? ['pr_urls' => $urls] : []), 'admitted_at' => now()->toIso8601ZuluString(),
             ];
+            if (in_array($kind, ['project.detect', 'project.observe'], true)) {
+                return $this->localPlan($kind, $project->id, $input, $requestId);
+            }
             $node = SwampNode::id();
-            if ($kind === ProjectRustRoutine::Kind && $manual && $requestId !== null && $this->idempotency->key !== null) {
+            if ($manual && $requestId !== null && $this->idempotency->key !== null) {
                 $routine = app(ProjectRustRoutine::class)->admit($project->id, $node, $input, $requestId);
                 if ($routine !== null) {
                     return $routine;
                 }
             }
 
-            $rustProvider = ($kind === 'project.detect' && ! $open
-                || $kind === 'project.observe' && $groups->every(TaskRustMaintenance::selected(...)))
-                && ProjectRustSettlement::enabled($kind);
-            $operation = $this->start->execute($kind, 'project', $project->id, $node, $input, 'project-maintenance', $requestId, start: ! $rustProvider);
-            if ($rustProvider) {
-                app(ProjectRustSettlement::class)->startProvider($operation);
-            }
-
-            return $operation;
+            return $this->start->execute($kind, 'project', $project->id, $node, $input, 'project-maintenance', $requestId);
         });
+    }
+
+    /**
+     * Inspection and observation run in the Gateway's Rust worker. A Gateway that cannot run the plan refuses it with nothing
+     * recorded (docs/reference/projects.md#maintenance).
+     *
+     * @param  array<string, mixed>  $input
+     */
+    private function localPlan(string $kind, int $projectId, array $input, ?string $requestId): Operation
+    {
+        try {
+            $enabled = ProjectRustSettlement::enabled($kind);
+            ForgeUrls::origins();
+        } catch (ResourceOperationException|RuntimeException) {
+            $enabled = false;
+        }
+        $node = app(NodeAccessAuthorizer::class)->activeGatewayId();
+        if (! $enabled || $node === null) {
+            $operation = $kind === 'project.detect' ? 'inspection' : 'observation';
+            throw new ResourceOperationException('project.executor_unavailable', "No Gateway engine worker can run this {$operation} now.", 409);
+        }
+        $operation = $this->store->create($kind, 'project', $projectId, $node, $input, 'project-maintenance', $requestId, prepareNativeStart: false);
+        if ($operation->wasRecentlyCreated) {
+            app(ProjectRustSettlement::class)->bind($operation);
+        }
+
+        return $operation;
     }
 }

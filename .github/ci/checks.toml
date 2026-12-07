@@ -361,6 +361,9 @@ ceiling = 120
 
 [check.proof]
 inputs = [
+  "bin/docs-proof-tables",
+  "docs/proof-tables/**",
+  "docs/reference/verification-cases.mdx",
   "swamp/proof/**",
   "bin/ci-proof-run",
   "tools/swamp-proof-guest/**",

@@ -59,20 +59,12 @@ try {
             file_put_contents("$dir/signing", base64_encode(sodium_crypto_sign_secretkey($keys)));
             file_put_contents("$dir/gateway.pub", base64_encode(sodium_crypto_sign_publickey($keys))."\n");
             file_put_contents("$dir/nats.seed", NatsCredentials::newSeed());
-            if (is_file("$dir/launch.php")) {
-                $recipient = sodium_crypto_box_keypair();
-                file_put_contents("$dir/conn.key", sodium_crypto_box_secretkey($recipient));
-                file_put_contents("$dir/conn-recipients.json", json_encode([2 => base64_encode(sodium_crypto_box_publickey($recipient))], JSON_THROW_ON_ERROR));
-            }
             break;
         case 'seed':
             app(ExtensionStore::class)->set('conn', true);
             [, , , $gatewayIp, $nodeIp, $id, $url] = $argv;
             [, $hostKey] = explode(' ', trim(file_get_contents("$dir/../ssh-host.pub")), 3);
             foreach ([1 => [$gatewayIp, ['gateway', 'vpn']], 2 => [$nodeIp, ['app-dev']], 209 => ['127.0.0.1', ['swamp']]] as $nodeId => [$address, $roles]) {
-                if ($nodeId === 209 && is_file("$dir/../staging-host.pub")) {
-                    [, $hostKey] = explode(' ', trim(file_get_contents("$dir/../staging-host.pub")), 3);
-                }
                 $node = Node::withoutEvents(fn () => Node::query()->forceCreate([
                     'id' => $nodeId, 'name' => "proof-node-$nodeId", 'status' => 'active', 'wireguard_ip' => $address,
                     'public_ssh_host' => $address, 'user' => 'orbit', 'platform' => 'linux', 'architecture' => 'x86_64',
@@ -114,14 +106,6 @@ try {
             break;
         case 'capabilities':
             $bus = app(MachineBus::class);
-            if (is_file("$dir/../launch.php")) {
-                $required = ['conn.guest_project.inspect', 'conn.guest_thread.send', 'conn.guest_thread.read'];
-                check(array_diff($required, $bus->nodeActions(2)) === [], 'executor-launch-actions-missing');
-                $recipients = json_decode(file_get_contents("$dir/../conn-recipients.json"), true, flags: JSON_THROW_ON_ERROR);
-                $fingerprint = hash('sha256', base64_decode($recipients[2], true));
-                check(in_array('conn.guest_thread.recipient.'.$fingerprint, $bus->nodeFeatures(2), true), 'executor-launch-recipient-missing');
-                break;
-            }
             check(in_array('conn.guest_session.issue', $bus->nodeActions(2), true), 'executor-session-missing');
             check(in_array('systemd.unit.read_guest_processes', $bus->nodeFeatures(2), true), 'executor-processes-missing');
             break;
@@ -135,61 +119,39 @@ try {
                 usleep(100_000);
             }
         case 'observe':
-            [, , , $owner, $gateway, $proof] = $argv;
-            if ($proof === 'launch') {
-                require $dir.'/../launch.php';
-                echo json_encode(observeLaunch($gateway, $owner, $argv[6]), JSON_THROW_ON_ERROR)."\n";
-                break;
-            }
+            [, , , $owner, $gateway] = $argv;
             $http = Http::asJson()->acceptJson()->connectTimeout(2)->timeout(20);
             $environment = ConnEnvironment::query()->sole();
             $initialSession = $environment->admin_session;
-            $initialLabel = $environment->label;
             $base = "$gateway/api/v1/conn";
             $client = app(T3ServerClient::class);
             $verdict = ['owner' => $owner];
-            if ($proof !== 'restart') {
-                $reply = $http->post("$base/environments/{$environment->environment_id}/renew");
-                check($reply->status() === 202, 'renew-admission-'.$reply->status().'-'.($reply->json('error.code') ?? 'unknown'));
-                $renewal = settle((int) $reply->json('data.id'), 'conn.environment_renew');
-                for ($attempt = 0; $attempt < 50; $attempt++) {
-                    $cleanup = Operation::query()->where('kind', 'conn.gateway_sessions_revoke')->first();
-                    if ($cleanup instanceof Operation) {
-                        break;
-                    }
-                    usleep(100_000);
+            $reply = $http->post("$base/environments/{$environment->environment_id}/renew");
+            check($reply->status() === 202, 'renew-admission-'.$reply->status().'-'.($reply->json('error.code') ?? 'unknown'));
+            $renewal = settle((int) $reply->json('data.id'), 'conn.environment_renew');
+            for ($attempt = 0; $attempt < 50; $attempt++) {
+                $cleanup = Operation::query()->where('kind', 'conn.gateway_sessions_revoke')->first();
+                if ($cleanup instanceof Operation) {
+                    break;
                 }
-                check($cleanup instanceof Operation, 'cleanup-admission');
-                settle($cleanup->id, 'conn.gateway_sessions_revoke');
-                $environment->refresh();
-                $session = $client->session($environment->url, $environment->admin_session);
-                check($session->token !== $initialSession, 'replacement-session-unchanged');
-                check($session->expiresAt->greaterThan(now()->addYears(9)), 'replacement-session-expiry');
-                check(array_diff(RegisterConnEnvironmentAction::REQUIRED_SCOPES, $session->scopes) === [], 'replacement-session-scopes');
-                $scopes = $session->scopes;
-                sort($scopes);
-                $retired = Http::withToken($initialSession)->get($environment->url.'/api/auth/session');
-                check($retired->json('authenticated') === false, 'retired-session-'.$retired->status());
-                $publicRenewal = $http->get("$base/operations/{$renewal->id}");
-                check($publicRenewal->ok() && ! str_contains($publicRenewal->body(), $session->token), 'renewal-public-redaction');
-                $verdict['renewal'] = ['status' => 'succeeded', 'replacement_authenticated' => true, 'old_credential_revoked' => true,
-                    'redacted_public_result' => true, 'effective_scopes' => $scopes];
-                $operations[] = $renewal;
+                usleep(100_000);
             }
-            if ($proof !== 'renew') {
-                $reply = $http->post("$base/instances/{$environment->instance_id}/t3-restart");
-                check($reply->ok() && $reply->json('data.restarts.0.answer') === 'restarting',
-                    'restart-admission-'.$reply->status().'-'.($reply->json('data.restarts.0.reason') ?? $reply->json('error.code') ?? 'unknown'));
-                $restart = settle((int) $reply->json('data.restarts.0.operation_id'), 'conn.environment_restart');
-                $descriptor = $client->describe($environment->url);
-                check($initialLabel === 'stale.proof' && $descriptor->label === 'conn-environment.proof'
-                    && $descriptor->environmentId === $environment->environment_id, 'restart-descriptor');
-                check(($restart->result['answer'] ?? null) === 'restarted' && is_int($restart->result['window_ms'] ?? null), 'restart-projection');
-                check($http->post("$base/instances/{$environment->instance_id}/t3-restart")->json('data.restarts.0.answer') === 'current', 'restart-repeat');
-                $verdict['restart'] = ['status' => 'succeeded', 'answer' => 'restarted', 'label' => $descriptor->label, 'repeat' => 'current'];
-                $verdict['restart_window_ms'] = $restart->result['window_ms'];
-                $operations[] = $restart;
-            }
+            check($cleanup instanceof Operation, 'cleanup-admission');
+            settle($cleanup->id, 'conn.gateway_sessions_revoke');
+            $environment->refresh();
+            $session = $client->session($environment->url, $environment->admin_session);
+            check($session->token !== $initialSession, 'replacement-session-unchanged');
+            check($session->expiresAt->greaterThan(now()->addYears(9)), 'replacement-session-expiry');
+            check(array_diff(RegisterConnEnvironmentAction::REQUIRED_SCOPES, $session->scopes) === [], 'replacement-session-scopes');
+            $scopes = $session->scopes;
+            sort($scopes);
+            $retired = Http::withToken($initialSession)->get($environment->url.'/api/auth/session');
+            check($retired->json('authenticated') === false, 'retired-session-'.$retired->status());
+            $publicRenewal = $http->get("$base/operations/{$renewal->id}");
+            check($publicRenewal->ok() && ! str_contains($publicRenewal->body(), $session->token), 'renewal-public-redaction');
+            $verdict['renewal'] = ['status' => 'succeeded', 'replacement_authenticated' => true, 'old_credential_revoked' => true,
+                'redacted_public_result' => true, 'effective_scopes' => $scopes];
+            $operations[] = $renewal;
             foreach ($operations as $op) {
                 $engine = $op->state['engine'] ?? [];
                 $runId = $op->state['swamp_run_id'] ?? null;
@@ -197,8 +159,7 @@ try {
                     : Illuminate\Support\Str::isUuid($runId), 'operation-owner');
                 $verdict['operations'][$op->kind] = ['id' => $op->id, 'run_id' => $runId];
                 if ($owner === 'rust') {
-                    $step = $op->kind === 'conn.environment_renew' ? 'issue-session' : 'restart';
-                    $receipt = App\Models\OperationEngineStep::query()->where('operation_id', $op->id)->where('name', $step)->sole();
+                    $receipt = App\Models\OperationEngineStep::query()->where('operation_id', $op->id)->where('name', 'issue-session')->sole();
                     check($receipt->status === 'done' && $receipt->first_order_expires_ms !== null, 'operation-order-receipt');
                     $verdict['operations'][$op->kind]['receipt_action'] = $receipt->action;
                     $verdict['operations'][$op->kind]['receipt_status'] = $receipt->status;

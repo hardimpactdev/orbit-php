@@ -12,6 +12,7 @@ use super::*;
 mod acl_hard_links;
 mod conditional;
 mod json;
+mod process_environment;
 mod identity_network;
 mod transient;
 
@@ -1569,6 +1570,38 @@ fn guarded_sealed_file_read_checks_owner_type_and_whole_file_size() {
 }
 
 #[test]
+fn guarded_removal_reads_only_the_owner_marker_and_removes_only_the_observed_link() {
+    let fake = Fake::new();
+    let (uid, gid) = me();
+    let path = "/etc/orbit-schedule-probe.service";
+    let marker = "X-Orbit-Schedule-ID=registered";
+    let bytes = b"[Unit]\nX-Orbit-Schedule-ID=registered\nprivate text\n";
+    fake.write(path, bytes);
+    let read = json!({"path": path, "owner_line": marker});
+    let facts = serde_json::to_value(file_read(&fake, &read).unwrap()).unwrap();
+    assert_eq!(facts["owner_matches"], true);
+    assert_eq!(facts["sha256"], sha256(bytes));
+    assert!(facts.get("content").is_none());
+
+    fake.write(path, b"X-Orbit-Schedule-ID=registered\nX-Orbit-Schedule-ID=foreign\n");
+    let facts = serde_json::to_value(file_read(&fake, &read).unwrap()).unwrap();
+    assert_eq!(facts["owner_matches"], false);
+
+    let link = "/etc/timer-link";
+    std::os::unix::fs::symlink("foreign.service", fake.path(link)).unwrap();
+    let remove = json!({"path": link, "state": "absent", "from_link": {
+        "sha256": sha256(path.as_bytes()), "uid": uid, "gid": gid
+    }});
+    assert!(file_ensure(&fake, &remove).is_err());
+    assert_eq!(fs::read_link(fake.path(link)).unwrap(), std::path::Path::new("foreign.service"));
+    fs::remove_file(fake.path(link)).unwrap();
+    std::os::unix::fs::symlink(path, fake.path(link)).unwrap();
+    assert_eq!(file_ensure(&fake, &remove).unwrap(), 1);
+    assert_eq!(file_ensure(&fake, &remove).unwrap(), 0);
+    assert!(fake.path(path).is_file());
+}
+
+#[test]
 fn file_read_reports_a_link_and_a_folder_as_themselves() {
     let fake = Fake::new();
     fake.write("/etc/app.conf", b"listen = 9000\n");
@@ -2593,7 +2626,17 @@ impl Fake {
 fn account_read_answers_an_existing_users_ids_primary_group_and_home() {
     let fake = accounts();
     let read = account_read(&fake, &json!({"user": "alice"})).expect("read");
-    assert_eq!(read, Account::Present { user: "alice".to_owned(), uid: 1000, gid: 1000, group: "alice".to_owned(), home: "/home/alice".to_owned() });
+    assert_eq!(
+        read,
+        Account::Present {
+            user: "alice".to_owned(),
+            uid: 1000,
+            gid: 1000,
+            group: "alice".to_owned(),
+            home: "/home/alice".to_owned(),
+            memberships: None
+        }
+    );
     // The answer holds the ids, the group's name and the home, and nothing else: no password and no shadow data.
     assert_eq!(serde_json::to_value(&read).expect("json"), json!({"state": "present", "user": "alice", "uid": 1000, "gid": 1000, "group": "alice", "home": "/home/alice"}));
     // Two fixed getent calls with `--` first; only the checked name and the gid it read are arguments.
@@ -2603,7 +2646,17 @@ fn account_read_answers_an_existing_users_ids_primary_group_and_home() {
 #[test]
 fn account_read_answers_the_home_nss_holds() {
     let fake = accounts();
-    assert_eq!(account_read(&fake, &json!({"user": "www-data"})).expect("read"), Account::Present { user: "www-data".to_owned(), uid: 33, gid: 33, group: "www-data".to_owned(), home: "/var/www".to_owned() });
+    assert_eq!(
+        account_read(&fake, &json!({"user": "www-data"})).expect("read"),
+        Account::Present {
+            user: "www-data".to_owned(),
+            uid: 33,
+            gid: 33,
+            group: "www-data".to_owned(),
+            home: "/var/www".to_owned(),
+            memberships: None
+        }
+    );
 }
 
 #[test]
@@ -2668,7 +2721,17 @@ fn account_read_answers_the_canonical_name_nss_resolves() {
     let fake = accounts();
     fake.answer("passwd", "alice-ad", Some(0), b"alice:x:1000:1000:Alice:/home/alice:/bin/bash\n");
     let read = account_read(&fake, &json!({"user": "alice-ad"})).expect("read");
-    assert_eq!(read, Account::Present { user: "alice".to_owned(), uid: 1000, gid: 1000, group: "alice".to_owned(), home: "/home/alice".to_owned() });
+    assert_eq!(
+        read,
+        Account::Present {
+            user: "alice".to_owned(),
+            uid: 1000,
+            gid: 1000,
+            group: "alice".to_owned(),
+            home: "/home/alice".to_owned(),
+            memberships: None
+        }
+    );
 }
 
 #[test]
@@ -2720,8 +2783,21 @@ fn account_read_repeated_answers_the_same() {
 fn account_read_reads_the_hosts_own_account_database() {
     // The Node's system, through the real getent: root's home is /root, not /home/root.
     let system = NodeSystem::new("/nonexistent");
-    assert_eq!(account_read(&system, &json!({"user": "root"})).expect("root"), Account::Present { user: "root".to_owned(), uid: 0, gid: 0, group: "root".to_owned(), home: "/root".to_owned() });
-    assert_eq!(account_read(&system, &json!({"user": "no-such-user-here"})).expect("absent"), Account::Absent);
+    assert_eq!(
+        account_read(&system, &json!({"user": "root"})).expect("root"),
+        Account::Present {
+            user: "root".to_owned(),
+            uid: 0,
+            gid: 0,
+            group: "root".to_owned(),
+            home: "/root".to_owned(),
+            memberships: None
+        }
+    );
+    assert_eq!(
+        account_read(&system, &json!({"user": "no-such-user-here"})).expect("absent"),
+        Account::Absent
+    );
 }
 
 /// A fake systemd for `systemd.unit.restart` and `systemd.unit.signal`: one unit whose run a restart replaces, a clock the

@@ -137,39 +137,47 @@ pub(crate) fn address(addresses: &Value) -> Option<IpAddr> {
     })
 }
 
+impl Incus {
+    pub(crate) fn at(&self, project: &str, name: &str) -> io::Result<Option<Instance>> {
+        let (status, data) = self.request(
+            "GET",
+            &format!("/1.0/instances/{name}?project={project}&recursion=1"),
+            None,
+            6,
+        )?;
+        if status == 404 {
+            return Ok(None);
+        }
+        if status != 200 {
+            return Err(io::Error::other("Incus target read failed"));
+        }
+        let meta = &data["metadata"];
+        let incarnation = meta["config"]["volatile.uuid"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("missing Incus incarnation"))?;
+        let state = meta["status"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("missing Incus status"))?;
+        let pid = u32::try_from(meta["state"]["pid"].as_u64().unwrap_or(0))
+            .map_err(io::Error::other)?;
+        Ok(Some(Instance {
+            project: project.to_owned(),
+            name: name.to_owned(),
+            status: state.to_ascii_lowercase(),
+            incarnation: incarnation.to_owned(),
+            pid,
+            address: address(&meta["state"]["network"]["eth0"]["addresses"]),
+        }))
+    }
+}
+
 impl Api for Incus {
     fn instance(&self, id: &str) -> io::Result<Option<Instance>> {
+        let name = format!("instance-{id}");
         for project in ["orbit-instances", "orbit-instances-nested"] {
-            let name = format!("instance-{id}");
-            let (status, data) = self.request(
-                "GET",
-                &format!("/1.0/instances/{name}?project={project}&recursion=1"),
-                None,
-                6,
-            )?;
-            if status == 404 {
-                continue;
+            if let Some(instance) = self.at(project, &name)? {
+                return Ok(Some(instance));
             }
-            if status != 200 {
-                return Err(io::Error::other("Incus target read failed"));
-            }
-            let meta = &data["metadata"];
-            let incarnation = meta["config"]["volatile.uuid"]
-                .as_str()
-                .ok_or_else(|| io::Error::other("missing Incus incarnation"))?;
-            let state = meta["status"]
-                .as_str()
-                .ok_or_else(|| io::Error::other("missing Incus status"))?;
-            let pid = u32::try_from(meta["state"]["pid"].as_u64().unwrap_or(0))
-                .map_err(io::Error::other)?;
-            return Ok(Some(Instance {
-                project: project.to_owned(),
-                name,
-                status: state.to_ascii_lowercase(),
-                incarnation: incarnation.to_owned(),
-                pid,
-                address: address(&meta["state"]["network"]["eth0"]["addresses"]),
-            }));
         }
         Ok(None)
     }
@@ -193,7 +201,15 @@ impl Api for Incus {
             .ok_or_else(|| io::Error::other("missing Incus operation"))?;
         let (status, result) = self.request(
             "GET",
-            &format!("{operation}/wait?timeout={}", bounds.wait),
+            &{
+                let (path, query) = operation.split_once('?').unwrap_or((operation, ""));
+                let project = if query.is_empty() {
+                    format!("project={}", instance.project)
+                } else {
+                    query.to_owned()
+                };
+                format!("{path}/wait?{project}&timeout={}", bounds.wait)
+            },
             None,
             bounds.read,
         )?;
@@ -201,5 +217,26 @@ impl Api for Incus {
             return Err(io::Error::other("Incus state change failed"));
         }
         Ok(())
+    }
+}
+
+/// Sleep resolves only the incarnation that the Gateway read on this Node.
+pub(crate) struct BoundIncus<'a> {
+    pub incus: &'a Incus,
+    pub guest: &'a crate::SleepGuest,
+}
+
+impl Api for BoundIncus<'_> {
+    fn instance(&self, _: &str) -> io::Result<Option<Instance>> {
+        let found = self.incus.at(&self.guest.project, &self.guest.name)?;
+        if found.as_ref().map_or(true, |instance| instance.incarnation != self.guest.uuid) {
+            return Err(io::Error::other(crate::SLEEP_TARGET_CHANGED));
+        }
+        Ok(found)
+    }
+
+    fn change(&self, instance: &Instance, action: &str) -> io::Result<()> {
+        self.instance("")?;
+        self.incus.change(instance, action)
     }
 }

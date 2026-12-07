@@ -60,8 +60,17 @@ it('fails a retired Operation at its admission budget and frees its target', fun
         ->and($young->lock_key)->toBe('recipe_pr:9');
 });
 
+it('settles a proof Operation that a release left open, as every retired kind (ADR 0277)', function (string $kind): void {
+    $operation = retiredKindOperation(kind: $kind);
+    $operation->forceFill(['cancel_requested_at' => now()->subHour()])->save();
+
+    passOverRetiredKinds();
+
+    expect($operation->refresh()->status)->toBe(OperationStatus::Cancelled)->and($operation->lock_key)->toBeNull();
+})->with(['proof.run', 'proof.command', 'proof.verify']);
+
 it('leaves an Operation of a registered kind to its own path', function (): void {
-    $operation = retiredKindOperation(kind: 'proof.run');
+    $operation = retiredKindOperation(kind: 'websocket.sync');
     $operation->forceFill(['cancel_requested_at' => now()->subHour()])->save();
 
     passOverRetiredKinds();

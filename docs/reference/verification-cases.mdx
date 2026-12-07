@@ -21,6 +21,7 @@ The proof copy is the trust boundary: candidate code runs inside its disposable,
 - Installs the pinned executor on every nested Node with the same tasks used by Node converge. Every managed Linux Node enables the firewall family, including a Node with no role. Setup verifies the installed and running executor against the pinned digest.
 - Restarts observers, discards stale receipts, and waits up to 18 checks (every 5 seconds) for the nested Gateway to record matching versions, digests, and fresh host facts.
 - Enforces a 330-second hard preparation deadline (`timeout 330`) and a separate 120-second setup budget; failures stop cases as `infrastructure`.
+- Reports the step, host, and exit status or deadline when preparation stops. For a failed Ansible play, the job log and batch verdict keep the first task errors and the full host recap. The batch evidence directory also keeps `fleet-setup.log` with preparation steps, Ansible task and host status, recap rows, and the final outcome. The log keeps at most 64 KiB, dropping the oldest lines if necessary. The runner omits raw task results and command arguments, which can contain credentials.
 - Times each phase: `bus_preflight`, `delivery`, `gateway_play`, `horizon_restart`, `controller`, `collections`, `observers_play`, `discover`, `executor_plan`, `executors_play` and `executors_verify`. `runner.py setup` prints them in a `{"batch", "prepare": {"phases"}}` line, and the job keeps them in each batch's `prepare`.
 
 ### The proof-ready base
@@ -59,7 +60,7 @@ The whole preparation ends with the managed database fixture (`database_fixture`
 2. It adds `RUST_FAMILIES` to the nested Gateway's `ORBIT_RUST_FAMILIES`: `database` and `database_import` (PHP routes the import endpoint through its own family), and `websocket` for the websocket app commands. It restarts the Rust Gateway when the `.env` changed.
 3. It makes the servers `proof-pgsql` and `proof-mysql` on app-dev through `POST /api/v1/database-servers` and follows each Operation to its end.
 
-The servers still ride `database_server.create`'s Swamp workflow until that operation migrates. The stamps cover the `.env`; the job's base check also requires app-dev's recorded recipient and both servers.
+Fixture servers use the Rust-owned `database_server.create` Operation. Its standalone `database:server:create` job covers each engine, executor refusal, replay, retry, and live Valkey ACL repair. The job’s server facts read only safe ownership, runtime and login evidence. The stamps cover the `.env`; the job's base check also requires app-dev's recorded recipient and both servers.
 
 ### The Metrics fixture
 
@@ -81,7 +82,7 @@ The `metrics-exporters` batch of `metrics:exporter:enable` acts on two members o
 1. `metrics_fixture` runs on app-prod, as for `metrics:credentials`, so app-prod's executor runs the `host` and `docker` families.
 2. In the same step, its `converge` list runs `node:converge --base` on app-dev and the gateway Node (`fleet.base_converge`), so both members' executors run the `host` family. One step keeps both inside the batch setup's deadline.
 
-Metrics enable selects both members by their roles, so Swamp installed their exporters before the cases run. The cases run in file order on that one fleet. The nested gateway Node cannot run Docker yet, so it is a member here, not the Metrics Node.
+Metrics enable selects both members by their roles, so Swamp installed their exporters before the cases run. The cases share one fleet. The runner schedules cases that hold the fleet after those that can share it. The foreign drop-in case runs last in this batch. The nested gateway Node is a member here and app-prod is the Metrics Node.
 
 The Metrics Node's rules allow its WireGuard address, so the cases name it as `${app-prod.wg}`: the address the Gateway records for the Node, not its proof-bridge source (`${app-prod.src}`).
 
@@ -95,9 +96,37 @@ The `vault` batch's setup (`vault_fixture` in `fleet.py`) changes nothing that t
 2. It adds `vault` to the nested Gateway's `ORBIT_RUST_FAMILIES` and restarts the Rust Gateway when the `.env` changed. Then it enables the `vault` extension through `POST /api/v1/extensions/vault/enable`.
 3. Case input, someone else's service: Vaultwarden 1.37.5, pinned by image digest, on app-dev's loopback port 18222, with its data in `/var/lib/orbit-proof/vaultwarden`.
 4. It makes the private custom proxy Route `vault-proof.orbit` to that port through `POST /api/v1/routes` and follows its Operation. The Gateway's CA signs the Route's certificate.
-5. Case input: it registers a disposable account with an organization, a collection and an API key through the Route (`tools/swamp-proof-guest/vault-seed.mjs`). The credentials stay in a 0600 file of the nested Gateway's `orbit` user.
+5. Case input: it registers a disposable account with an organization, its collection, a second collection and an API key through the Route (`tools/swamp-proof-guest/vault-seed.mjs`). The credentials stay in a 0600 file of the nested Gateway's `orbit` user.
 
 The batch then stops the nested Gateway's scheduler (`orbit-gateway-schedule.service`). Its minute-scheduled `vault:sync` starts as soon as a setup is configured and would take the Vault lock between cases. `vault.sync` has its own proof.
+
+### The Project inspection fixture
+
+The `detect` batch of `project:maintenance:inspect` runs its setup in each case (`detect_fixture` in `steps.py`). Product paths:
+
+1. It adds `project` to the nested Gateway's `ORBIT_RUST_FAMILIES` and `project.detect` to its `ORBIT_ENGINE_KINDS`, and restarts the Rust Gateway when the `.env` changed.
+2. It points the forge and registry origins at the stub with [`php artisan gateway:forges`](/reference/gateway-environment#set-the-origins). The case's cleanup runs `gateway:forges --reset`.
+3. It turns maintenance on for the fixture Project through `POST /api/v1/projects/900001/maintenance/enable`.
+
+Case inputs, labelled in the cases file:
+
+- **The stub forge and registry** (`forge_stub.py`): GitHub, Packagist and npm on loopback ports 18080 to 18082 inside the nested Gateway. It serves the fixture repository of `swamp/proof/project/detect` at head `a` or `b`, and release set `p2` or `p2_v2`. It logs every request with the credential it carried.
+- **Orbit's GitHub App as the stub knows it:** App 4242, with a key pair made inside the nested Gateway (`tools/swamp-proof-guest/detect-facts.php`). The private key never leaves the guest. The case's cleanup puts the App settings held before back.
+- **The fixture Project:** a row with ID 900001, which the checked-in `projects.json` names with a repository no real Project can match.
+- **The tasks extension switch:** an open inspection creates task groups, which need the tasks extension. Its enable hook needs an AI router, and the proof fleet has none, so `detect_fixture` plants the stored switch instead of calling the API.
+
+`detect_plant` adds the other case inputs: an older registry check, removed App credentials, a Project the policy does not name, or task groups of the fixture Project. `detect_facts` reads the inspection row, the registry facts cache, the Project's top-level groups and the stub's request log.
+
+### The Project observation fixture
+
+The `project:observe` job reuses the Project inspection fixture and its labelled Tasks switch. The loopback forge serves a signed repository's pull request reads and can hold a response while a case changes the live group, settings or findings revision. The hourly tick admits an Operation through its Gateway projector. Cases follow its result over HTTP and check Reverb on the fleet and Operation channels. The capacity cases run the real minute sweep and check the recorded provision, capacity wait or assistance outcome.
+
+
+The groups `detect_plant group` plants stand for groups an earlier run or a person left. They carry Orbit's exact package request for the current inspection: the runner reads the inspection and builds the request with `swamp/proof/project/detect/batch-request.ts`, which runs the kept TypeScript library (`configuredProject` and `batchReceipt`) as the removed Swamp `updates` method did. Deno must be on the runner's machine. The guest helper makes each group with `CreateTaskGroupAction`, so its rows match the ones admission makes.
+
+## Database user creation proof
+
+Run `python3 swamp/proof/runner/runner.py job database:user:create`. The 20 cases check HTTP and MCP replies, Rust-owned Operations, signed actions, SQL grants and login, Gateway records, and Reverb events. Product APIs provision the managed connections and servers. Labelled case inputs exercise foreign PostgreSQL roles and MySQL accounts, failed rotation and grant restoration in both drivers, a tagged replication retry, WAL settings, outstanding server locks and a missing executor recipient.
 
 ## Outer machine and nested Nodes
 
@@ -145,7 +174,7 @@ Each entry in `cases` defines one independent test (no cleanup needed because ba
 | `stages` | No | Sequence of `act`/`expect` pairs for multi-round checks on one long Operation. |
 | `variants` | No | Variable sets producing separate verdicts (`id[variant]`). |
 | `node`, `exclusive` | No | Explicit target Node (overrides `spread`) and `exclusive: true` to force running alone. |
-| `read_only` | No | `true` for no-op/refusal cases (no `setup`/`negative`, `request: none`, read steps only). |
+| `read_only` | No | `true` when a case changes nothing: no setup, no negative, and only reads. A cli, api or mcp call must expect `request: none`. |
 | `fails_on_base`, `fails_today`, `negative` | No | Merge-base replay opt-in, temporary failing-today marker, and negative-test mutation block. |
 | `timeout`, `waits` | No | Per-case timeout in seconds (default `180`) and deferral name from file `waits`. |
 
@@ -159,15 +188,16 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `api` | `setup`, `act`, `expect` | Send one public HTTP request as the fleet operator, without the CLI (`method`, `path` under `/api/v1/`, `body`, `key` for `Idempotency-Key`, `save`). `expect` checks `status`, `code` (`error.code`), `json` assertions on the body, `operation` assertions on the Operation the reply names, followed to its end, and `request: none` (no new Operation). With `as: app-dev`, the request comes from that Node over its WireGuard link instead, so the Gateway sees app-dev as the caller. Only a Node that holds the tested checkout can send it. |
+| `api` | `setup`, `act`, `expect` | Send one public HTTP request (`method`, `path` under `/api/v1/`, `body`, `key` for `Idempotency-Key`, `save`). Set `client: cli` to include the CLI's `X-Orbit-Client` header, or `as: app-dev` to send from a Node with the tested checkout over its WireGuard link. `expect` checks `status`, `code` (`error.code`), `json` body assertions, `operation` terminal assertions, and `request: none` (no new Operation). |
 | `artisan` | `setup`, `act` | Run one `orbit:` Artisan command of the nested Gateway as its managed user, the entry point of an operator-only command such as `orbit:node-agent-rekey`. `expect` checks `exit`, text the `output` must hold, `request: none` and, with `operation`, the Operation the output names (`Operation #<id>`), followed to its end over the public API. `save: {operation: <name>}` binds its id. |
 | `cli` | `setup`, `act` | Run candidate `orbit` (`run`, `forms: [json, human]`, `tty`, `save`, `as`, and `expect`: `exit`, `status`, `code`, `skipped`, `steps`, `request: none`, `human`, `json`). |
-| `events_listen`, `events` | `setup`, `expect` | Join the nested fleet's Reverb as the Gateway's Node and keep every `private-orbit` event from setup on (`tools/swamp-proof-guest/reverb-capture.php`). `events` waits until each `has` entry (an `event` name and `where` assertions on the frame's `data`) matches at least one kept event, up to `seconds` (default 20). Then it requires each `has` entry to match and each `none` entry to match none. A listener that ended (its process exited, or `reverb-capture.php` wrote why to `<capture>.closed`) fails the case as `infrastructure` with that reason, never as a missing event. Match the case's own ids: cases run side by side. |
+| `events_listen`, `events` | `setup`, `expect` | Join the nested fleet's Reverb as the Gateway's Node and keep every `private-orbit` event from setup on (`tools/swamp-proof-guest/reverb-capture.php`). Pass `operation_kind` to also subscribe to each matching Operation's private channel when it is created. `events` waits until each `has` entry (an `event` name and `where` assertions on the frame's `data`) matches at least one kept event, up to `seconds` (default 20). Then it requires each `has` entry to match and each `none` entry to match none. A listener that ended (its process exited, or `reverb-capture.php` wrote why to `<capture>.closed`) fails the case as `infrastructure` with that reason, never as a missing event. Match the case's own ids: cases run side by side. |
 | `executor_families` | `setup` | Restart a Node's executor without some of its families (`on`, `without`) and wait until the Gateway reads its report without `ufw.ensure_rule` (`firewall`) or `database.owner.read` (`host`) when that family is among them. The case's cleanup puts the families back and waits for the actions again. |
-| `executor_key`, `executor_order`, `executor_publish`, `executor_round_trip`, `executor_power`, `executor_lost_result` | `setup`, `act`, `expect` | Provision the proof-only executor key (`executor_key`, runs alone) and exercise signed orders, WebSocket delivery, power ops, and lost-result recovery. |
+| `executor_key`, `executor_order`, `executor_publish`, `executor_round_trip`, `executor_power`, `executor_lost_result` | `setup`, `act`, `expect` | Provision the proof-only executor key (`executor_key`, runs alone) and exercise signed orders, WebSocket delivery, power ops, and lost-result recovery. If `executor_power` receives a `vite_port`, it checks T3 and the Vite client inside the clone before signing. |
 | `fault`, `busy_node` | `setup`, `act` | Inject `ufw` command failures (`fail_after`: every write fails after `count` writes that contain `match`; `count: 0` fails the first write) or hold a firewall write lock (cleaned up on case exit). A `fault` with `phase: role-firewall` appends an invalid port to the database role add’s firewall input on the disposable Gateway. Clearing it restores normal inputs. |
-| `file_text` | `setup`, `expect` | Check that a file on the Node `on` (`path`, absolute) holds each text of `has` and none of `lacks`, as plain substrings. A missing file fails `has` and passes `lacks`. |
-| `mcp` | `act` | Call one MCP tool (`tool`, `arguments`) through `/mcp`. `is_error` checks the tool's `isError`; `expect` reads the API document the tool answered with, as `api` does. |
+| `file_text` | `setup`, `expect` | Check that a file on the Node `on` (`path`, absolute) holds each text of `has` and none of `lacks`, as plain substrings. A missing file fails `has` and passes `lacks`. `absent: true` checks that nothing is at the path. |
+| `mcp` | `act` | Call one MCP tool (`tool`, `arguments`) through `/mcp`. `is_error` checks the tool's `isError`. `expect` checks the returned API document. `rpc_error` asserts fields on a JSON-RPC error before tool execution. |
+| `mcp_list` | `act` | Read the complete MCP tool list. `has` names tools that must appear, and `none` names tools that must be absent. |
 | `probe`, `ufw`, `record`, `doctor`, `unchanged` | `expect` (or any for `probe`) | Check TCP/UDP reachability, numbered UFW rows, list counts (`record`, through the CLI or with `via: api` through the public API), Doctor drift, and baseline stability. |
 | `service`, `package`, `ansible_changes` | `setup`, `act`, `expect` | Check, stop, start, pause or resume a systemd unit (`service`; `pause` and `resume` send SIGSTOP and SIGCONT to every process of the unit; the case's cleanup starts a unit it stopped and resumes a unit it paused), verify an installed package (`package`), or assert zero Ansible changes from saved Operation step artifacts (`ansible_changes`). |
 | `use` | Any | Expand a named `fixture` with parameters. |
@@ -176,106 +206,106 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `analytics_fixture` | `setup` | The analytics role on the Node `on` through product APIs, as an operator assigns it ([analytics](/reference/analytics)): the `database` role, the `plausible-db` owner connection on proof-pgsql, a ClickHouse Process and then the analytics role. Runs alone. |
-| `plausible_facts` | `setup`, `expect` | Read what the analytics Node `on` runs (`docker inspect` and one GET of the health URL): the `plausible` container, a parked `-previous` one, leftover one-shot containers and the health status. `save` binds paths; `expect` checks them. No environment value is read. |
-| `plausible_fault` | `setup`, `act`, `expect` | Labelled case inputs on the analytics Node `on` (`do`): `park_main` (an interrupted earlier update), `stop_clickhouse` and `start_clickhouse` (health fails while the container runs), and `plant_migrate`. Runs alone. |
+<!-- proof-table: analytics-steps -->
+
+### Cluster
+
+| Step | Phase | Purpose |
+| --- | --- | --- |
+<!-- proof-table: cluster-steps -->
 
 ### Conn
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `renew_fixture`, `renew_facts` | `setup`; `setup`, `expect` | conn:environment:renew's fixture and its facts (`tools/swamp-proof-guest/conn_renew.py`). `renew_fixture` makes a disposable Project, its seeded default and one clone on app-dev through the public API with Conn on, so the clone's create registers its container server, and binds `env` (its environment id) and `instance`. It runs alone. `renew_facts` reads the Gateway's row of that server and whether its stored session works at the server (`conn-renew-facts.php` on the nested Gateway; no session leaves the guest), the live `Orbit Gateway` sessions the server lists by subject, and the exec output files app-dev's Incus keeps for the container. `after` adds `ends_later`, `cleanup_seconds` first waits for the cleanup a renewal admits, and `save` keeps fact paths as names. |
+<!-- proof-table: conn-steps -->
 
 ### Database
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `database_facts` | `setup`, `expect` | Read what a managed database server really holds, with the credentials the Gateway stores (`tools/swamp-proof-guest/database-facts.php` on the nested Gateway). With `slug`: the connection's owner, databases and grants, and the owner's own login, which must refuse a wrong password. With `server` and `names`: whether a database or owner of each name exists. With `tables` (a connection slug): the tables and views of its database and each table's row count. With `transient_recipient` (a Node): whether the Gateway records the Node's [transient recipient](/reference/executor#the-transient-recipient-key) (`recorded`), and whether its executor reports that recipient's digest (`reported_recipient`) and the Gateway's catalogue digest (`reported_catalogue`). With `operation` (an id): the Operation's kind, status, engine owner, step actions, step count (`steps`), the plan name of the engine step that failed (`failed_step`) and lock key, read from the Gateway's own record, since the API reply has no state. `expect` takes `json` assertions on those facts. No credential leaves the guest. |
-| `database_plant` | `setup` | Plant a case input that no current product path makes: someone else's database on a fixture server (`server`, `database`), a Database server record on app-dev with no Process (`record`: `slug`, `driver`, `status`), a PostgreSQL connection as the Swamp path recorded it (`legacy`), someone else's role (`role`, with a MySQL `host` on request), an outside change to a role (`alter`), a `CONNECT` grant on someone else's database and its revoke (`grant`, `revoke`), an extra user as the Swamp path made it (`user`), or a Valkey connection record (`valkey`). Label each plant in the cases file as a case input that Orbit made earlier or that someone else made. Operational state, such as keys, env and files, comes only from product paths. |
-| `database_recipient_clear` | `setup` | Case input: the nested Gateway forgets the executor database recipient it records on the Node `on`, as on a Node no converge enrolled ([the database recipient key](/reference/executor#the-database-recipient-key)). The key on the Node stays; the case's cleanup puts the record back. Runs alone. |
-| `dump_file` | `setup` | Caller input: write the dump a caller copies to a Node before `database:import`, as `scp` would. It writes `path` on `on` (default app-dev) as the Node's SSH user, the `user` the Node record shows. `content` is the text, and `gzip: true` compresses it. `owner: root` writes it as root (another user's file). `kind: symlink` (with `target`) and `kind: directory` make those instead. `save` binds the file's size in bytes. It writes no product state. |
+<!-- proof-table: database-steps -->
+
+Run `runner.py job database:server:destroy` to verify removal through Rust. The job checks both HTTP and MCP, the stored Operation owner, the container and volumes, the Gateway records and the Reverb events. It uses public APIs to provision servers and connections.
 
 ### Env
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `env_host_fixture` | `setup` | Plant a labelled case input: a host checkout that `instance:migrate` has not moved yet, which no current product path makes. It plants one Instance row on app-dev through `tools/swamp-proof-guest/env-import-facts.php`, under a Project from the public API. It makes the folder `/home/orbit/proof-env-<hex>-<name>` as the Node user, and with `env` a `.env` that `owner` holds (default the Node user, `root` for a foreign file). `laravel` marks the Instance as Laravel. `save` binds the Instance ID. |
-| `env_prod_fixture` | `setup` | Make a production Instance on app-prod with no release, through the public CLI only: `instance:clone` of the fleet's one active `default` Instance on app-dev. The clone makes the production account, its home and that home's `.env`. `save` binds the new Instance ID. |
-| `env_values` | `expect` | Read what the Gateway stores for `instance` after an import (`env-import-facts.php` `values`): its key names, and the SHA-256 of each value. No value leaves the nested Gateway. `expect` checks the answer. |
+<!-- proof-table: env-steps -->
 
 ### Firewall
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `listener` | `setup` | Start TCP/UDP listeners on free ports (or consecutive `block` ranges). |
-| `ufw_concurrency` | `expect` | Race eight Instance route adds against a sibling delete and check each saved and kernel rule before and after reload. Runs exclusively on a disposable Node. |
-| `firewall_migrate` | `setup` | Move each named Node to Orbit's nftables table through `firewall:migrate` with a short soak. Holds the whole fleet. |
-| `rule` | `setup` | Make a rule through the public API and bind it for `rules`. `sources` names Nodes; the source is then the smallest network that holds their addresses. |
-| `rule_add` | `setup` | Add an operator's own rule by hand to the end of Orbit's nftables table, on an `nft` Node only. |
-| `rule_delete` | `setup`, `negative` | Remove matching rules by hand: from Orbit's nftables table on an `nft` Node, else from UFW. |
-| `rules` | `expect` | The Node's rules hold the given rows in order, each once, and none of `absent`, on either backend. |
-| `ufw_rule`, `ufw_delete` | `setup`, `negative` | Insert or delete test-owned UFW rules directly on a Node. |
+<!-- proof-table: firewall-steps -->
 
 ### Instance
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `clone_create_failed` | `act` | A clone whose create really fails: its default's seed snapshot is renamed away while the engine copies it, so the create fails with its Instance kept for a destroy. The snapshot gets its name back at once. |
-| `clone_fleet` | `act` | instance:fleet on a clone of a nested-fleet default (`name`, `sibling`, `answer`). Not built yet: its fixture needs such a default in the proof fleet, so its cases wait in the `fleet-deferred` batch. |
-| `production_release` | `setup`, `act` | Make a production Instance on app-prod that serves a release, through the public CLI only. It runs `instance:clone` of `candidate` (default: the fleet's one active `default` Instance on app-dev) to app-prod as `name` (default `production`) with `--preview-name=` `preview` (default `preview`), records each of `steps` with `instance:deploy-step:create` (default: one `composer` step, `composer install --no-dev --no-interaction --prefer-dist --no-progress --optimize-autoloader`, 600 s), runs `instance:deploy`, and requires the Instance's Route to answer HTTP 200 on `health` (default `/up`) from app-prod and app-dev, without a proxy. A step is `{name, command}` with optional `timeout` (default 300) and `phase`. A clone copies no dependencies, so a Laravel candidate without the composer step fails its first deploy at `Check the Instance candidate` with `deployment.not_ready`. It binds `<as>.instance`, `<as>.domain`, `<as>.release`, `<as>.commit` and `<as>.home`, and runs alone. A Project has one production Instance on a Node, and a deploy never overwrites the serving commit. So a later use in the same batch binds the existing Instance `name` and its newest succeeded release, read with `instance:deployment:list`, and clones, records and deploys nothing; it still checks the Route. That Instance must be active and serve a release, and another name for the same Project fails. The batch's `base` restore removes the Instance. |
-| `production_route` | `act`, `expect` | Read the Route of the Instance that `production_release` bound as `release` again: HTTP 200 on `health` (default `/up`) from app-prod and app-dev. The nested Gateway's own resolver routes only the VPN domain, so it never reads an app Route. |
+<!-- proof-table: instance-steps -->
 
 ### Metrics
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `grafana_credential` | `setup` | Keep the active Grafana password under the name `save` for a later `grafana_login`. It stays in memory, never in the evidence. |
-| `grafana_down`, `grafana_up` | `setup`; `act` | Case input, an outside fault: stop the Grafana container of the Metrics Node `on` (`grafana_down`, runs alone; the cleanup starts it again), or start it again and wait for its health check (`grafana_up`). |
-| `grafana_login` | `setup`, `expect` | Log in to the Grafana of the Metrics Node `on` from the Gateway Node with a kept `password` or the `current` stored one. `expect: admin` wants HTTP 200, `refused` HTTP 401. The password reaches curl on stdin, never argv or the evidence. |
-| `metrics_fixture` | Batch setup | The [Metrics fixture](#the-metrics-fixture) on `on`. `converge` names more Nodes the fixture base-converges after the role (Metrics exporter members). `enabled: false` stops after the family selection and the recipient enrollment, for the cases of a Gateway without a Metrics role. |
-| `metrics_scrape` | `setup`, `act`, `expect` | Read Prometheus on the Metrics Node `on`: its container's start time and the health of each active target, as described under [the Metrics fixture](#the-metrics-fixture). `save` keeps both under a name; `expect` checks them. |
-| `prometheus_down`, `prometheus_up` | `setup`, `act`; `act` | Case input, an outside fault: stop the Prometheus container of the Metrics Node `on` (`prometheus_down`, runs alone; the cleanup starts it again), or start it again and wait until it answers (`prometheus_up`). |
+<!-- proof-table: metrics-steps -->
 
 ### Node
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `agent_key` | `setup`, `expect` | Compare the agent key of the Node `on` with the Gateway's record (`tools/swamp-proof-guest/agent-key-facts.php`). The facts are `disk` (`current`, `pending`, `other` or `missing`), `pending`, a one-way `pending_tag`, `transfer`, `mode`, the `agent` unit's state, `wireguard_public_key`, `gateway_pub_sha256` and `leaked`, which is true when the key appears in the agent's or executor's journal, in an Operation of the Node or in the Gateway's logs. With `seconds`, it reads again until every assertion holds. No verifier or key reaches the evidence. |
-| `agent_plant` | `setup` | Plant a case input on the Node `on`: `kind: broken_unit` (an outside change that makes `orbit-agent.service` fail at its next start), `kind: crash_loop` (an outside change that makes the agent exit 3 s after each start while systemd restarts it) or `kind: foreign_key` (someone else's key in `/etc/orbit/agent/secret`). |
-| `agent_report`, `node_down` | `setup` | Wait for fresh agent facts, or stop agent + SSH until offline. |
-| `agent_verifier_plant` | `setup` | Plant a case input on the Gateway's record of the Node `on`: the digest of its agent key becomes the pending verifier and a random value the current one, the state a rekey leaves before its key settles. Stop the agent first, or its next login promotes the pending key. The case's cleanup restores the record. |
-| `caddy_validate_fault` | `setup`, `act` | Make `caddy validate` fail on the Node `on`: a `config.apply` of the Caddyfile then fails at its validator and puts the old file back, and the running Caddy keeps serving it. Every other Caddy command runs the real binary. `clear: true` puts the real binary back; so does the case's cleanup. |
-| `node_access_remove`, `ipv6_addresses` | Batch setup | Remove a Node access grant, or assign IPv6 addresses on the proof bridge. |
-| `node_fixture`, `recorded_request` | `setup`, `act` | Seed a recorded Node fixture or send a request through the candidate Gateway HTTP kernel. Runs alone. A `managed` fixture runs no executor, so it has no capability report; `consumer` grants that Node access to it, and `rule` records one active firewall rule on it. |
+<!-- proof-table: node-steps -->
+
+### Checkout unregister
+
+| Step | Where | Checks or prepares |
+| --- | --- | --- |
+<!-- proof-table: unregister-steps -->
+
 
 ### Process
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `container_facts` | `setup`, `expect` | One Docker container on the Node `on`, by its exact `name`: present or absent, its status, image, whether the image is pinned by digest, restart policy and count, Orbit's labels, and whether its environment names `env_name` (names only, never a value). `expect` checks paths of those facts. |
-| `container_plant` | `setup`, `act` | Labelled case input on the Node `on`: `kind: foreign` replaces the Process container `name` with one of the same name and image that carries none of Orbit's labels, so the Process stops owning it. |
-| `path_facts` | `setup`, `expect` | One path on the Node `on`: its type (file, directory or absent), and when present its octal mode and owner. `expect` checks paths of those facts. |
-| `process_compare` | `expect` | Record the timings of the process lane's steps in the evidence. |
-| `unit_facts` | `setup`, `expect` | One systemd unit on the Node `on` as process:create leaves it: its load, active, sub and file state and `User=`, and its file under `/etc/systemd/system` (presence, mode, owner, and the `marker` line X-Orbit-Process-ID). `expect` checks paths of those facts. |
-| `unit_plant` | `setup`, `act` | Labelled case input on the Node `on`: `kind: strip_marker` removes Orbit's X-Orbit-Process-ID line from the unit's file, so the Process stops owning the file. |
+<!-- proof-table: process-steps -->
+
+`swamp/proof/process/destroy.cases.yaml` runs the following cases through the public HTTP or MCP interface. It checks the Rust Operation owner, target state, Process row and Reverb events.
+
+| Destroy case | What it checks |
+| --- | --- |
+<!-- proof-table: process-destroy-cases -->
+
+
+### Project
+
+| Step | Phase | Purpose |
+| --- | --- | --- |
+<!-- proof-table: project-steps -->
+
+### Schedule
+
+| Step | Phase | Purpose |
+| --- | --- | --- |
+<!-- proof-table: schedule-steps -->
 
 ### Vault
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `vault_credentials` | `setup` | Binds the fixture account for the case's requests: `${vault_url}`, `${vault_client_id}`, `${vault_client_secret}`, `${vault_master_password}`, `${vault_organization}` and `${vault_collection}`. The api evidence stores `client_secret` and `master_password` as `[REDACTED]`. |
-| `vault_facts` | `setup`, `expect` | Reads what vault:setup left (`tools/swamp-proof-guest/vault-facts.php` on the nested Gateway): the stored configuration's public fields and whether its secrets are the fixture account's, the verification time, the last error and the count of sealed snapshots. With `operation`, it also reads that Operation's owner, plan and status. With `activity: latest`, it reads the newest vault:setup Activity row. `vault_items` counts the ciphers, and `vault_devices` the devices the account logged in from, in Vaultwarden's own store. `leaks` says where a fixture secret, or a `wrong` text the case sent, appears: the Gateway's tables (apart from its encrypted settings), its journal, the kept Reverb events and its logs. No secret leaves the guests. |
-| `vault_fixture` | Batch setup | The [Vault fixture](#the-vault-fixture). |
+<!-- proof-table: vault-steps -->
 
 ### WebSocket
 
 | Step | Phase | Purpose |
 | --- | --- | --- |
-| `websocket_facts` | `setup`, `expect` | Read what the WebSocket registry holds and whether the nested Reverb serves an app (`tools/swamp-proof-guest/websocket-facts.php` on the nested Gateway). With `registry`: the revision, the app names, the count of registry receipts, and the count of Operations of each kind (`websocket.app_create`, `websocket.app_destroy`, `websocket.app_rotate` and `websocket.sync`). With `app` (a name): whether it is recorded, its secret's length and whether APP_KEY seals it, and its Instances. With `operation` (an id): kind, status, error code and engine owner. With `serving` and `seconds`: waits until the Gateway's no-runtime rule (the websocket role exists and a required runtime reported in the last 15 seconds) answers that value. With `reverb` (a name): joins Reverb with the app's key and subscribes to a private channel signed with its stored secret. With `reverb_key`: joins with a bare key and answers whether Reverb accepted it, or its `pusher:error` code. With `held` (a `websocket_hold` name) and `seconds`: whether that socket is still open, or closed with which close code; after a `4201` close, `old_secret_refused` says whether Reverb refused a subscription signed with the secret the hold read before the rotation. With `env` (`instance`, `app`): whether the Instance's stored `REVERB_*` values match the app, as booleans. `app` also answers the app's public app ID, key and credential generation, and with `since` the `generation_delta`. `serving` takes `within` to wait for a report that recent. `expect` takes `json` assertions; `save` binds values. No secret leaves the guest. |
-| `websocket_hold` | `setup` | Hold a Reverb socket of `app`, subscribed to a private channel signed with its stored secret, until the case ends (`websocket-facts.php` `hold`, in the background on the nested Gateway). `as` names it for `websocket_facts` `held`. The hold keeps the app's secret in memory only. The case's cleanup ends it, on failure too. |
+<!-- proof-table: websocket-steps -->
 
 
 A leased Executor parity fixture can select Rust for one `executor_round_trip` no-op or one `executor_power` sleep. Both legs still need a signed order and an independently observed executor receipt. [The proof Operation](/reference/executor#the-proof-operation)
+
+<!-- proof-table: other-steps -->
 
 ### Signed clone lifecycle
 
@@ -293,19 +323,42 @@ Run `runner.py job route:destroy` for the Route withdrawal. The `route_fixture` 
 
 Run `runner.py job route:create` for a Route with Caddy access rows. Only a host checkout gets them, and Orbit makes no new one. The `access_fixture` step is `route_fixture` with the `route.create` route. It also builds one Laravel tree on the outer host from `laravel_branch`, with `composer install` and `npm install` run, so `vendor/` and `node_modules/` are real. Each `host_route` step unpacks that tree into its own host checkout on app-dev, gives one file of `vendor/` a second name inside it, and adds the checkout's Instance as a fixture row under the fleet's `laravel-app` Project. The row is not marked Laravel, because a Laravel Instance's own Route also rewrites its whole `.env`, which keeps it on Swamp. It then creates the Instance's Route through the public API. `via: swamp` turns the VPN Node's `host` family off, so the whole create runs on Swamp, as main does. `via: engine` keeps it on, so the create runs on the engine, Caddy access included. The create must succeed on its first try. Every name the VPN Node serves must answer unchanged before and after, and the sibling Route, made on Swamp, must answer 200. On the engine, each `posix.acl.ensure` step must settle on a signed output receipt that left out no hard link, and one tree order must change more than 1,024 paths. `access_compare` requires `getfacl -R` of the two checkouts to be identical. The `host_refused_site` step adds a second web root to a host fixture with a bind mount in its tree. Its engine create must refuse with `route.publish_failed` at the Node's site step after every access order ran. The fixture's own web root must answer 200 before the create, after the refusal and at every sample outside the access orders' window, with `getfacl -R` of its tree unchanged. Inside the window the checkout's deny comes before its grants, as on main. The `host_swamp_site` step makes the same web root through Swamp, sampled the same way, so main's answers stand beside the engine's. Cleanup removes each host fixture with `instance:destroy`, which withdraws its Route and deletes its checkout.
 
+Run `runner.py job instance:clone` for production clones on the signed plan. The `prod_clone_fixture` step adopts the copy's running bus, as `clone_fixture` does, and refuses a fleet without one. It adds `instance` to `ORBIT_RUST_FAMILIES` and `instance.clone` to `ORBIT_RUST_RECEIPT_PLANS`, and its cleanup puts the `.env` back.
+
+The fixture makes a Project through the public API: by default a `laravel-app` with web root `src`, or the `project_type` and `root` it names. Its candidate is a fixture row for a host checkout on app-dev, unpacked from a fresh clone of a public repository. Each `prod_clone` step clones that candidate onto app-prod through `POST /instances/{candidate}/clone` and requires `state.engine.owner = rust`.
+
+A successful clone must leave the account, the root-owned marker, the `.env`, the checkout at the result's commit and, with a web root, an active preview that answers 503 "Orbit Route unavailable" over TLS. The `fault: probe` input drops the Gateway's TLS connections to app-prod, so the clone fails after its preview site is written.
+
+`prod_foreign_account` plants an account Orbit did not make, and `prod_clone_refused` turns one executor family off on app-prod; both are labelled case inputs. `prod_preview_withdraw` requires `instance:destroy` to refuse the production Instance and `route:destroy` to remove the failed preview's site and Route. A production Instance is not removable, so each case has its own batch, whose fleet reset removes it.
+
 Run `runner.py job route:update` for a domain change. The `update_fixture` step is `route_fixture` with the `route.update` route. The `route_create_tld` step makes a clone's own Route under a name inside the Node's TLD, which moves no DNS record, and serves a known page behind it; a clone serving `src` writes no `APP_URL`. The `route_update` step moves that Route through the public API, or through the CLI for the clean engine run, and with `dns` to a name outside the TLD, which moves the VPN Node's records. Before, during and after, a sibling Route must keep its DNS answer and its own known page. The old name must answer the target's known page before the update; afterwards it and its staging leaf are gone and the new name answers that page. Two faults hold the Node's publication lock once the side-by-side Caddyfile is written, so the lasting phase's first `config.apply` waits on it. `receipt` stops the engine while that write waits, then drops its receipt. `partial` adds an unrendered Caddyfile line after the lasting phase read the file, so its guarded write refuses after the cutover, then retries the same update forward. `probe` drops the Gateway's TLS connections on the Route Node, so the probe fails before the cutover, then retries. `feature` turns the VPN Node's `host` family off and keeps `dns`. A DNS-moving update also asks the VPN Node for a name under the production suffix (`*.nested-prod`) before and after, and both answers must be the app-prod Node's address. `via: swamp` turns the Route Node's `host` family off. Reads and polls are checked from their Gateway receipts, writes from the Node journal. `update_compare` compares request-to-terminal times of a signed and a Swamp update.
 
 During an open copy turn, use `python3 swamp/proof/runner/runner.py batch fresh-fleet --file swamp/proof/instance/destroy.cases.yaml --evidence PATH` from the same copy. The shapes run the same way as their own batch: `python3 swamp/proof/runner/runner.py batch real-copy-shapes --file swamp/proof/instance/destroy.cases.yaml --evidence PATH`. `orbit proof instance:destroy --group=ID` runs every batch of the file in order, `real-copy-shapes` after `fresh-fleet`, with a fleet reset before each. It runs the same case on the copy's fleet without the outer command's batch reset. Keep the evidence directory for the source and artifact identities, Operation IDs, receipts and timing comparison.
+
+### Unregister a checkout
+
+Run `python3 swamp/proof/runner/runner.py job instance:unregister` in a fresh migration copy at the branch head. The job enables Instance routing and checks Rust ownership on accepted Operations.
+
+| Case | What it checks |
+| --- | --- |
+<!-- proof-table: instance-unregister-cases -->
+
 
 `swamp/proof/task/sync.cases.yaml` proves `task:sync` of a task copy the same way. The `sync_fixture` step is `clone_fixture` with the `tasks.sync` route enabled too. The `sync_copy` step creates a sibling and a clone through the engine, binds the clone to a new external group as its copy, as `task:start` leaves one, and gives it a local branch, staged, unstaged, untracked and stashed work and a stale `origin/<default>`. Each `task_sync` step moves that ref back, posts `tasks/{group}/sync`, and checks that only the ref moved, to the mirror head the result names, with no root-owned file, no credential form in the copy's processes, files or Git configuration or in the Operation record, no base scratch, and the sibling unchanged. Its `receipt` fault drops the fetch receipt; its `held-ref` fault holds the ref's lock so the import fails after the fetch, then retries. The `sync_compare` step compares the signed and Swamp syncs of the same copy.
 
 `swamp/proof/task/cancel.cases.yaml` proves `task:cancel` of a group that owns a copy. The `cancel_fixture` step is `sync_fixture` without the `tasks.sync` route. The `cancel_copy` step starts a new external group with `task:start`. The `task_cancel` step runs the real CLI. Its `held-receipt` fault stops the engine's receipt consumer around the cancel, checks that the cancel runs without a lock beside its unended destroy, and that `operation:cancel` on it and a repeat `task:cancel` name the destroy in human and JSON output; after the consumer starts, each sample reads the CLI's exit and then one atomic Gateway snapshot of the cancel, its destroy and the copy's runtime row: a snapshot that shows the cancel ended must show the destroy succeeded and the record gone, an exit read before a snapshot that shows the cancel unended fails, and only then is the Node's container checked absent. The exit counts as after the end only when a poll after the terminal snapshot still saw the CLI running; otherwise no order is claimed. The CLI's own answer must show the cancel ended. Its `removal` fault holds the copy's inner volume so the destroy fails: the cancel fails with the destroy's code, the group stays bound, and a second cancel with `--discard` succeeds.
 
-`swamp/proof/task/turn.cases.yaml` proves that a run an ended copy turn recorded holds no Node converge. The `stale_fixture` step is `cancel_fixture`, and `stale_copy` starts the copy as `cancel_copy` does. The `cancelled_turn` step records one `tasks.copy_turn` of the group in the nested Gateway. It is cancelled, with its Swamp run ended and the run it recorded. That record is a stand-in: the nested fleet has no AI router, so no turn can run. The `stale_run` step writes an open run and its message into the copy's Conn Server store, on that turn's thread. With `run: abandoned` the run has the recorded ID. With `run: live` it has a new run ID and message ID but the same text, as a resend on the reused thread. The `stale_converge` step puts the copy on the Node's T3 restart list and runs `node:converge --full`. It then reads `t3_restart_deferred`, the restart list and the identity of the copy's server unit. With `expect: restarted`, the unit must have restarted and nothing may be deferred. With `expect: deferred`, the copy must stay deferred and its unit unchanged.
+`swamp/proof/task/turn.cases.yaml` proves that a run an ended copy turn recorded holds no Node converge. The `stale_fixture` step is `cancel_fixture`, and `stale_copy` starts the copy as `cancel_copy` does. The `cancelled_turn` step records one `tasks.copy_turn` of the group in the nested Gateway. It is cancelled, with its Swamp run ended and the run it recorded. That record is a stand-in: the nested fleet has no AI router, so no turn can run. The `stale_run` step writes an open run and its message into the copy's Conn Server store, on that turn's thread. With `run: abandoned` the run has the recorded ID. With `run: live` it has a new run ID and message ID but the same text, as a resend on the reused thread. The `stale_converge` step puts the copy on the Node's T3 restart list and runs `node:converge --full`. It then reads `conn_server_restart_deferred`, the restart list and the identity of the copy's server unit. With `expect: restarted`, the unit must have restarted and nothing may be deferred. With `expect: deferred`, the copy must stay deferred and its unit unchanged.
 
 `swamp/proof/process/start.cases.yaml` proves `process:start`, `process:stop` and the Node-timer `schedule:enable` on the executor the same way: a unit's start and stop and the timer on the `host` family's strict `systemd.unit.ensure`, a container's on the `docker` family's parity `docker.container.ensure`. The `process_fixture` step is `clone_fixture` without a Project, with the `process.start`, `process.stop` and `schedule.enable` routes enabled; it switches the `host`, `process` and `docker` families on and off together on app-dev, and requires the `docker.container.parity` feature while they are on. The `process_create` step makes a host systemd or Docker Process on app-dev through the public `process:create`. Each `process_control` step stops, then starts a Process through the public CLI on the engine or on Swamp, and reads back the unit's `ActiveState`, `UnitFileState` and `LoadState`, or the container's status, image and exact name, with a sibling Process unchanged. The `process_replay` step drops a stop's receipt, or with `verb: start` a start's, and checks that `process:destroy` and the other verb of the Process are refused with `operation.target_busy` until a second send replays the journal with one Node execution. The `process_mismatch` step sets the Process's own container aside, puts a container of another image under its name, and starts it on the engine and on Swamp. Both must fail with the same public failed step and code, the engine's on `docker.image_mismatch`. It then puts the container back and starts it again. The `process_retry` step adds a drop-in whose `ExecStartPre` fails, so a start enables the unit and then fails (`unit.apply_failed`); it records that half-applied state, removes the drop-in, and starts again. Fixture names must be free before each create, and a create counts only when its Operation made a new row. The `process_cleanup` step removes only the Processes and Schedules the case made, and checks that each Schedule's Swamp workflow and command copy are gone and that each fixture timer was stopped and disabled before its files went, with no boot link and no failed unit left. When the copy has no C linker, `clone_fixture` installs `gcc` for the executor build and purges the packages it added. The `host_instance` step adds a host (non-container) app-dev Instance as a fixture row with its own Project and Git checkout; `schedule_create` with `retained` turns the case's own new Schedule into a retained Node timer, and each `schedule_enable` step reads back the timer's `ActiveState`, `UnitFileState` and `NextElapseUSecRealtime`; its `receipt` fault drops the enable receipt. A `process_replay` step with a `parent` also checks that the parent Instance's destroy is fenced. Each `process_refused` step checks that a shape outside the signed contract starts one Operation with no engine step; for a native cron Schedule it also checks that serve now holds the Schedule's cron trigger.
 
-`swamp/proof/process/restart.cases.yaml` proves `process:restart` on the `host` family's `systemd.unit.read` and parity `systemd.unit.restart` and the `docker` family's `docker.container.read` and parity `docker.container.restart`, with the `process` family switched beside them, which holds no action: the lane fails when the Node still reports a deleted process action. The `restart_fixture` step is `process_fixture` with only the `process.restart` route enabled; with the families off, the Node reports none of the restart actions. An engine restart's journal holds only the read and restart primitives: the read is journaled with `replay: first`. Each `process_restart` step restarts a Process through the public CLI on the engine or on Swamp and compares its run before and after: a unit's `InvocationID`, main PID and activation time, or a container's ID, start time and PID. The run must change once and still be the same three seconds after the terminal receipt; the boot policy reads back as admitted, and a sibling keeps its main PID and activation time. The `restart_replay` step drops the restart step's receipt after the Node ran it (a unit gets a drop-in that delays its start, so the engine stops first), checks that `process:destroy`, `process:stop` and another restart are refused with `operation.target_busy`, and requires a second send with one Node execution and the run the first send started. The `restart_lost_read` step drops the read step's receipt after the Node read run A (the executor is paused until the engine stops), then starts run B by hand before the resend. The read's `replay: first` order answers A again, so the restart finds B, answers `already` and restarts nothing; run B is still in place three seconds after the terminal receipt. The `restart_retry` step adds a drop-in whose `ExecStartPre` fails, so a restart fails after its stop (`unit.apply_failed` on the step, main's `Restart the Process` and `process.restart process.apply_failed` in public), then restarts again without it. The `restart_refused` step checks that a Horizon-shaped restart runs on Swamp with no engine step while the family is advertised.
+`swamp/proof/process/restart.cases.yaml` proves `process:restart` on the `host` family's `systemd.unit.read` and parity `systemd.unit.restart` and the `docker` family's `docker.container.read` and parity `docker.container.restart`, with the `process` family switched beside them. The lane fails when the Node still reports a deleted Process action. The `restart_fixture` step is `process_fixture` with only the `process.restart` route enabled; with the families off, the Node reports none of the restart actions. An engine restart's journal holds only the read and restart primitives: the read is journaled with `replay: first`. Each `process_restart` step restarts a Process through the public CLI on the engine or on Swamp and compares its run before and after: a unit's `InvocationID`, main PID and activation time, or a container's ID, start time and PID. The run must change once and still be the same three seconds after the terminal receipt; the boot policy reads back as admitted, and a sibling keeps its main PID and activation time. The `restart_replay` step drops the restart step's receipt after the Node ran it (a unit gets a drop-in that delays its start, so the engine stops first), checks that `process:destroy`, `process:stop` and another restart are refused with `operation.target_busy`, and requires a second send with one Node execution and the run the first send started. The `restart_lost_read` step drops the read step's receipt after the Node read run A (the executor is paused until the engine stops), then starts run B by hand before the resend. The read's `replay: first` order answers A again, so the restart finds B, answers `already` and restarts nothing; run B is still in place three seconds after the terminal receipt. The `restart_retry` step adds a drop-in whose `ExecStartPre` fails, so a restart fails after its stop (`unit.apply_failed` on the step, main's `Restart the Process` and `process.restart process.apply_failed` in public), then restarts again without it. The `restart_refused` step checks that a Horizon-shaped restart runs on Swamp with no engine step while the family is advertised.
+
+Run `runner.py job process:update` to prove the app-dev update over HTTP and MCP. The cases check sparse options, both runtime switches, Database-server ownership refusals, a missing systemd account, preserved listeners, live runtime identity, interrupted activation, and rotation from both legacy SHA-256 and keyed environment filenames. The timeout case expires one admitted update before dispatch and checks the failed Operation and its private Reverb event while the original invocation stays active. The cases inspect Rust ownership and Reverb events. The environment proof reads only entry counts and container variable names.
+
+| Update case | What it checks |
+| --- | --- |
+<!-- proof-table: process-update-cases -->
 
 The case `production-process-stays-on-swamp` in `swamp/proof/process/start.cases.yaml` proves the non-production limit. The `production_fixture` step is `process_fixture` with the `process.start`, `process.stop` and `process.restart` routes enabled. The `prod_executor` step runs the executor on app-prod with the `host` and `process` families on. It requires app-prod's only Gateway role to be `app-prod` and the Node to report every process action. If the fleet's converge already enrolled an executor on app-prod, the step adopts it. That executor must name app-prod, run the batch setup's delivery and, on an adopted bus, trust the Gateway's keys and use its bus URL. The step keeps its settings aside and changes only its `enabled` families. If app-prod has no executor, the step installs the same delivery's. An executor with only part of the enrollment (the relay user, the binary, the unit, and `gateway.pub`, `node` and `enabled`), or one that fails a check, is refused. `process_create` with `node: app-prod` makes the Process there. The `prod_refused` step stops, starts and restarts it through the public CLI. Before each verb it requires app-prod to report the actions and features the engine composes that verb from: `systemd.unit.ensure` with `systemd.unit.strict` and `systemd.unit.strict_parity` for a stop or a start, and `systemd.unit.read` and `systemd.unit.restart` with `systemd.unit.read_replay` and `systemd.unit.restart_parity` for a restart. So only the placement keeps the verb on Swamp. Each Operation must run its Swamp workflow with no engine step, and the unit must follow the verb (a restart on a new `InvocationID`). The cleanup puts back an adopted executor's settings and leaves the executor in place. It removes an executor it installed. In both cases it removes any NATS rule it added for app-prod.
 
@@ -398,3 +451,21 @@ Each batch's setup gives the three nested Nodes that delivery before any case st
 ### Opt into merge-base replay
 
 Set `fails_on_base: true` on a new or changed case that proves behavior absent from the merge base. When replay runs (`runner.py replay`), every eligible flagged case must fail on the merge base with cause `assertion`; a passing or unrun result fails the proof with `CASE@merge-base`. The proof job does not replay yet, so `fails_on_base` currently acts as case metadata ([old paths](/reference/old-paths#the-task-vm-proof-run)).
+
+### Development Instance sleep
+
+Run `runner.py job instance:sleep` on a fresh fleet with the Instance family routed to Rust. The cases use disposable Instances from the public Project and Instance APIs.
+
+| Case | Evidence |
+| --- | --- |
+<!-- proof-table: instance-sleep-cases -->
+
+### Analytics disable
+
+The `instance:analytics:disable` job uses the standalone runner and the real Plausible role from `analytics_fixture`.
+
+| Fixture or input | What the job checks |
+| --- | --- |
+<!-- proof-table: instance-analytics-disable-cases -->
+
+<!-- proof-case-sections -->

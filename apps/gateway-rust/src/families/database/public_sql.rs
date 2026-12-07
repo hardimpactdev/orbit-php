@@ -23,36 +23,39 @@ use super::{
 use crate::{
     activity_http::{self, Answer, gateway_db},
     credential_admission::{self, Operation, Replay, Request},
-    engine, firewall,
+    engine,
     public_http::{CommandAudit, PublicInput, report_failure, unique_json},
 };
 
 const QUERY_ROUTE: &str = "/api/v1/database-connections/{database_connection}/query";
 const IMPORT_ROUTE: &str = "/api/v1/database-connections/{database_connection}/import";
+const INSPECT_ROUTE: &str = "/api/v1/database-connections/{database_connection}/{inspection}";
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Sql {
-    Read { sql: String },
-    Write { sql: String },
-    Import { file: String },
+    Read {
+        sql: String,
+    },
+    Write {
+        sql: String,
+    },
+    Import {
+        file: String,
+    },
+    /// A catalog read: `tables`, `schema`, or `describe` with its table.
+    Inspect {
+        mode: String,
+        table: Option<String>,
+    },
 }
 
 impl Sql {
     fn kind(&self) -> &'static str {
         match self {
-            Self::Read { .. } => "database.read",
+            Self::Read { .. } | Self::Inspect { .. } => "database.read",
             Self::Write { .. } => "database.write",
             Self::Import { .. } => "database.import",
-        }
-    }
-
-    /// The Swamp workflow of a read or write. An import runs on the executor (`import::ENGINE`).
-    fn workflow(&self) -> &'static str {
-        if matches!(self, Self::Write { .. }) {
-            "operation-database-write"
-        } else {
-            "operation-database-read"
         }
     }
 }
@@ -67,7 +70,200 @@ pub(super) fn register(routing: &mut Routing) {
             "/v1/database-connections/{database_connection}/import",
             import,
         );
+        route.get(
+            "/v1/database-connections/{database_connection}/tables",
+            tables,
+        );
+        route.get(
+            "/v1/database-connections/{database_connection}/schema",
+            schema,
+        );
+        route.get(
+            "/v1/database-connections/{database_connection}/describe/{table}",
+            describe,
+        );
     });
+}
+
+async fn tables(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    inspect(peer, slug, headers, "tables", None).await
+}
+
+async fn schema(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    inspect(peer, slug, headers, "schema", None).await
+}
+
+async fn describe(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((slug, table)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    inspect(peer, slug, headers, "describe", Some(table)).await
+}
+
+/// One catalog read through the credential worker, with its Activity row, as the query route does.
+async fn inspect(
+    peer: SocketAddr,
+    slug: String,
+    headers: HeaderMap,
+    mode: &'static str,
+    table: Option<String>,
+) -> Response {
+    let id = activity_http::request_id(&headers);
+    let request_id = id.clone();
+    let command = match mode {
+        "tables" => "database:tables",
+        "schema" => "database:schema",
+        _ => "database:describe",
+    };
+    laravel::task::spawn(async move {
+        let fields = table
+            .as_ref()
+            .map_or_else(|| json!([]), |table| json!({"table": table}));
+        let uri = laravel::axum::http::Uri::from_static("/");
+        let mut audit = match CommandAudit::start(command, &id, peer, &uri, &fields).await {
+            Ok(audit) => audit,
+            Err(error) => {
+                let (status, body, _) = logged_internal(&id, INSPECT_ROUTE, &error);
+                return activity_http::respond(status, &id, body);
+            }
+        };
+        audit.record_input(&fields);
+        let (status, body, _) = match prepare_inspect(peer, slug, &headers, &id, mode, table).await
+        {
+            Ok(answer) => {
+                if answer.0.is_server_error() {
+                    report_failure(&id, INSPECT_ROUTE, answer.0, answer.2, None);
+                }
+                answer
+            }
+            Err(error) => logged_internal(&id, INSPECT_ROUTE, &error),
+        };
+        if audit.finish(None, status.as_u16(), &body).await.is_err() {
+            tracing::error!("Database inspection Activity completion failed");
+        }
+        activity_http::respond(status, &id, body)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        let (status, body, _) = logged_internal(&request_id, INSPECT_ROUTE, &error.into());
+        activity_http::respond(status, &request_id, body)
+    })
+}
+
+/// The table rule of DescribeDatabaseTableRequest: at most 64 characters, a letter or underscore first, then letters,
+/// digits or underscores.
+fn table_errors(table: &str) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    if table.chars().count() > 64 {
+        errors.push("The table field must not be greater than 64 characters.");
+    }
+    if !(table
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && table
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+    {
+        errors.push("The table field format is invalid.");
+    }
+    errors
+}
+
+async fn prepare_inspect(
+    peer: SocketAddr,
+    slug: String,
+    headers: &HeaderMap,
+    id: &str,
+    mode: &'static str,
+    table: Option<String>,
+) -> laravel::Result<Answer> {
+    let caller = match activity_http::active_peer(peer).await? {
+        Ok(caller) => caller,
+        Err(answer) => return Ok(answer),
+    };
+    let Some(connection) = gateway_db()?
+        .query("select id from database_connections where slug=?")
+        .bind(&slug)
+        .scalar::<i64>()
+        .await?
+    else {
+        return Ok(missing());
+    };
+    if let Some(answer) = activity_http::gateway_access(&caller).await? {
+        return Ok(answer);
+    }
+    if let Some(table) = table.as_deref() {
+        let errors = table_errors(table);
+        if !errors.is_empty() {
+            return Ok(super::server_create::invalid_fields(
+                json!({"table": errors}),
+            ));
+        }
+    }
+    let replay = if headers.contains_key("idempotency-key") {
+        let values = headers.get_all("idempotency-key");
+        let Some(key) = values
+            .iter()
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .filter(|key| {
+                values.iter().count() == 1
+                    && (1..=128).contains(&key.len())
+                    && key
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+            })
+        else {
+            return Ok(invalid(
+                "Idempotency-Key",
+                "The Idempotency-Key header must have 1 to 128 characters from A-Z a-z 0-9 . _ : -.",
+            ));
+        };
+        // A catalog read has no body: its mode and table are its input.
+        let input = json!({"mode": mode, "table": table}).to_string();
+        let replay = Replay {
+            key: key.to_owned(),
+            fingerprint: request_fingerprint(connection, input.as_bytes(), None),
+        };
+        let mut tx = gateway_db()?.begin().await?;
+        if let Some(answer) = replay_kind("database.read", &mut tx, &replay, id).await? {
+            return Ok(answer);
+        }
+        Some(replay)
+    } else {
+        None
+    };
+    Ok(credential_admission::send(&Request {
+        request_id: id.to_owned(),
+        caller: caller.id,
+        replay,
+        operation: Operation::DatabaseSql {
+            slug,
+            connection,
+            input: Sql::Inspect {
+                mode: mode.to_owned(),
+                table,
+            },
+        },
+    })
+    .await
+    .unwrap_or_else(|| {
+        reject(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database.gateway_unavailable",
+            "The Gateway could not reach the handler for this family.",
+        )
+    }))
 }
 
 async fn query(
@@ -248,6 +444,10 @@ async fn prepare(
     }))
 }
 
+pub(crate) fn write_worker_unavailable() -> Answer {
+    super::write::unavailable("worker_unavailable")
+}
+
 fn request_write(value: &Value) -> bool {
     value == true
         || value.as_i64() == Some(1)
@@ -307,6 +507,7 @@ fn parse(body: &[u8], import: bool) -> Result<Sql, Answer> {
 
 #[derive(laravel::db::FromRow)]
 struct Target {
+    revision: String,
     driver: String,
     node: Option<i64>,
     server: Option<i64>,
@@ -396,7 +597,7 @@ pub(crate) async fn commit(
     }
     let Some(target) = tx
         .query(
-            r#"select c.driver,c.node_id as node,s.id as server,s.node_id as server_node,
+            r#"select coalesce(c.updated_at,'') as revision,c.driver,c.node_id as node,s.id as server,s.node_id as server_node,
         s.status as server_status,sn.wireguard_ip as server_host,s.port as server_port,c.host,c.port,c."database",c.username,c.password,c.path,
         c.owner_instance_id as owner_instance,
         p.id as process,p.name as process_name,json_extract(p.runtime_config,'$.image') as image
@@ -416,7 +617,7 @@ pub(crate) async fn commit(
     {
         return Ok(answer);
     }
-    let (node, mut public, command) = match &input {
+    match &input {
         Sql::Import { file } => {
             let (node, plan) = match import_intent(&mut tx, &target, connection, file).await? {
                 Ok(plan) => plan,
@@ -425,96 +626,119 @@ pub(crate) async fn commit(
             let (data, operation) =
                 super::import::record(&mut tx, id, replay.as_ref(), connection, node, &plan)
                     .await?;
-            tx.commit().await?;
+            crate::credential_admission::commit(tx).await?;
             drop(writer);
             super::import::publish(operation).await;
-            return Ok(accepted(data, id));
+            Ok(accepted(data, id))
         }
-        Sql::Read { sql } | Sql::Write { sql } => match query_intent(
-            &mut tx,
-            &target,
-            connection,
-            &slug,
-            sql,
-            kind == "database.write",
-        )
-        .await?
-        {
-            Ok(plan) => plan,
-            Err(answer) => return Ok(answer),
-        },
-    };
-    let payload = json!({
-        "commands": {"database-apply": command},
-        "projection": {},
-        "admission": {"kind": kind, "input": public},
-    });
-    let sealed = laravel::crypt::encrypt_string(&payload.to_string())
-        .map_err(|_| std::io::Error::other("database intent encryption failed"))?;
-    let now = engine::now();
-    let intent = tx.query("insert into database_execution_intents (target_type,target_id,node_id,payload,created_at,updated_at)
-        values ('database_connection',?,?,?,?,?) returning id")
-        .bind(connection).bind(node).bind(sealed).bind(&now).bind(&now).insert_returning_id().await?
-        .ok_or_else(|| std::io::Error::other("no database intent id"))?;
-    public["intent_id"] = json!(intent);
-    let operation = tx.query("insert into operations
-        (operation_version,kind,target_type,target_id,node_id,input,state,status,sequence,attempts,
-         triggered_by,request_id,idempotency_key,idempotency_fingerprint,created_at,updated_at)
-        values (1,?,'database_connection',?,?,?,'[]','queued',1,0,'operator',?,?,?,?,?) returning id")
-        .bind(kind).bind(connection).bind(node).bind(public.to_string()).bind(id)
-        .bind(replay.as_ref().map(|value| value.key.as_str()))
-        .bind(replay.as_ref().map(|value| value.fingerprint.as_str()))
-        .bind(&now).bind(&now).insert_returning_id().await?
-        .ok_or_else(|| std::io::Error::other("no database operation id"))?;
-    crate::swamp_start::start(&mut tx, operation, node, Some(input.workflow())).await?;
-    if crate::broadcast_stage::enabled() {
-        tx.query("update operations set state=json_set(state,'$.swamp_start.broadcast','rust') where id=?")
-            .bind(operation).statement().await?;
+        Sql::Read { .. } | Sql::Inspect { .. } => {
+            let (mode, table, sql) = match &input {
+                Sql::Read { sql } => match validate_sql(&target, sql, false) {
+                    Ok(sql) => ("query", None, Some(sql)),
+                    Err(answer) => return Ok(answer),
+                },
+                Sql::Inspect { mode, table } => {
+                    if !matches!(target.driver.as_str(), "sqlite" | "mysql" | "pgsql")
+                        || !matches!(mode.as_str(), "tables" | "schema" | "describe")
+                    {
+                        return Ok(reject(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "database.driver_unsupported",
+                            "The connection does not support this inspection.",
+                        ));
+                    }
+                    (mode.as_str(), table.as_deref(), None)
+                }
+                _ => unreachable!("a read or an inspection"),
+            };
+            let (node, plan) =
+                match read_intent(&mut tx, &target, connection, &slug, mode, table, sql).await? {
+                    Ok(plan) => plan,
+                    Err(answer) => return Ok(answer),
+                };
+            let (data, operation) =
+                super::read::record(&mut tx, id, replay.as_ref(), connection, node, &plan).await?;
+            crate::credential_admission::commit(tx).await?;
+            drop(writer);
+            super::read::publish(operation).await;
+            Ok(accepted(data, id))
+        }
+        Sql::Write { sql } => {
+            let sql = match validate_sql(&target, sql, true) {
+                Ok(sql) => sql,
+                Err(answer) => return Ok(answer),
+            };
+            let (node, mut plan) = match read_intent(
+                &mut tx, &target, connection, &slug, "write", None, None,
+            )
+            .await?
+            {
+                Ok(plan) => plan,
+                Err(answer) => return Ok(answer),
+            };
+            let password = match target.password() {
+                Ok(password) => password,
+                Err(answer) => return Ok(answer),
+            };
+            if let Some(answer) = super::write::held(&mut tx, &plan).await? {
+                return Ok(answer);
+            }
+            if let Some(fields) = plan.as_object_mut() {
+                fields.remove("mode");
+                fields.remove("read");
+                fields.remove("table");
+            }
+            plan["revision"] = json!(target.revision);
+            plan["intent_id"] = json!(
+                seal_input(
+                    &mut tx,
+                    connection,
+                    node,
+                    &json!({"sql":sql,"password":password})
+                )
+                .await?
+            );
+            let (data, operation) =
+                super::write::record(&mut tx, id, replay.as_ref(), connection, node, &plan).await?;
+            crate::credential_admission::commit(tx).await?;
+            drop(writer);
+            if engine::publish_start(operation).await.is_err() {
+                tracing::error!(operation, "Database write start publish was not confirmed");
+            }
+            Ok(accepted(data, id))
+        }
     }
-    crate::firewall_notices::operation(&mut tx, operation, true, true).await?;
-    let data = firewall::operation_data(&mut tx, operation, false).await?;
-    tx.commit().await?;
-    drop(writer);
-    Ok(accepted(data, id))
 }
 
-type Intent = Result<(i64, Value, Value), Answer>;
-
-async fn query_intent(
-    tx: &mut AnyTransaction<'_>,
-    target: &Target,
-    connection: i64,
-    slug: &str,
-    sql: &str,
-    write: bool,
-) -> laravel::Result<Intent> {
+/// The checks a query's SQL passes before anything else, in PHP's order. Answers the trimmed SQL.
+fn validate_sql<'a>(target: &Target, sql: &'a str, write: bool) -> Result<&'a str, Answer> {
     let sql = sql_validation::trim(sql);
     let status = StatusCode::UNPROCESSABLE_ENTITY;
     if sql.is_empty() || sql.len() > 16384 {
-        return Ok(Err(reject(
+        return Err(reject(
             status,
             "validation.failed",
             "SQL statement is required and must be at most 16384 characters.",
-        )));
+        ));
     }
     let (multiple, mutating) = sql_validation::classify(sql);
     if multiple {
-        return Ok(Err(reject(
+        return Err(reject(
             status,
             "database.sql_multiple_statements",
             "Database inspection accepts one SQL statement.",
-        )));
+        ));
     }
     if mutating && !write {
-        return Ok(Err(reject(
+        return Err(reject(
             status,
             "database.write_required",
             "Write SQL requires the write flag.",
-        )));
+        ));
     }
     let driver = target.driver.as_str();
     if !matches!(driver, "sqlite" | "mysql" | "pgsql") {
-        return Ok(Err(reject(
+        return Err(reject(
             status,
             "database.driver_unsupported",
             if write {
@@ -522,84 +746,205 @@ async fn query_intent(
             } else {
                 "The connection does not support this inspection."
             },
-        )));
+        ));
     }
     if !write && !sql_validation::readable(driver, sql) {
-        return Ok(Err(reject(
+        return Err(reject(
             status,
             "database.query_refused",
             "The read calls a statement, verb or function that a read may not use.",
-        )));
+        ));
     }
-    let placement = if driver == "sqlite" {
-        match sqlite_placement(tx, target, slug).await? {
-            Ok(placement) => placement,
-            Err(answer) => return Ok(Err(answer)),
-        }
+    Ok(sql)
+}
+
+fn sql_unavailable(mode: &str, reason: &'static str) -> Answer {
+    if mode == "write" {
+        super::write::unavailable(reason)
     } else {
-        let user = target.username.as_deref().unwrap_or_default();
-        let database = target.database.as_deref().unwrap_or_default();
-        if target.server.is_some() {
-            let container = match target.container() {
-                Ok(value) => value,
-                Err(answer) => return Ok(Err(answer)),
-            };
-            let Some(node) = target.server_node else {
-                return Ok(Err(reject(
-                    status,
-                    "database.node_missing",
-                    "The database execution Node is missing.",
-                )));
-            };
-            (
-                node,
-                json!({"container":container,"user":user,"database":database}),
-            )
-        } else {
-            if !crate::swamp_start::valid_identity(
-                std::env::var("ORBIT_SWAMP_SSH_PUBLIC_KEY")
-                    .unwrap_or_default()
-                    .trim(),
-            ) {
-                return Ok(Err(reject(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "swamp.ssh_identity_unavailable",
-                    "Configure the swamp worker SSH public key before starting native SSH work.",
-                )));
-            }
-            let Some(node) = tx.query("select node_id from node_roles where role='swamp' and status in ('active','provisioning') limit 1")
-                .scalar::<i64>().await? else {
-                return Ok(Err(reject(StatusCode::CONFLICT, "swamp.node_missing", "No Node holds the swamp role.")));
-            };
-            (
-                node,
-                json!({"host":target.host.as_deref().unwrap_or_default(),
-                "port":target.port.unwrap_or(if driver == "pgsql" { 5432 } else { 3306 }),
-                "user":user,"database":database}),
-            )
+        super::read::executor_unavailable(reason)
+    }
+}
+
+/// Where a read runs: the executor of a managed PostgreSQL or MySQL server's Node, of the Gateway Node for a registered
+/// external database, or of a SQLite file's Node. A query's SQL waits encrypted in an execution intent and reaches only the
+/// order's sealed secret.
+async fn read_intent(
+    tx: &mut AnyTransaction<'_>,
+    target: &Target,
+    connection: i64,
+    slug: &str,
+    mode: &str,
+    table: Option<&str>,
+    sql: Option<&str>,
+) -> laravel::Result<Result<(i64, Value), Answer>> {
+    let driver = target.driver.as_str();
+    if driver == "sqlite" {
+        return sqlite_read_intent(tx, target, connection, slug, mode, table, sql).await;
+    }
+    if target.server.is_none() {
+        return external_read_intent(tx, target, connection, mode, table, sql).await;
+    }
+    let container = match target.container() {
+        Ok(container) => container,
+        Err(_) if mode == "write" => {
+            return Ok(Err(super::write::unavailable("endpoint_unavailable")));
         }
-    };
-    let password = match target.password() {
-        Ok(value) => value,
         Err(answer) => return Ok(Err(answer)),
     };
-    let (node, placement) = placement;
-    let mut public =
-        json!({"connection_id":connection,"driver":driver,"connection_node_id":target.node});
-    if !write {
-        public["mode"] = json!("query");
-        public["table"] = Value::Null;
+    let (Some(server), Some(node), Some(process)) =
+        (target.server, target.server_node, target.process)
+    else {
+        return Ok(Err(reject(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "database.node_missing",
+            "The database execution Node is missing.",
+        )));
+    };
+    let user = target.username.as_deref().unwrap_or_default();
+    let database = target.database.as_deref().unwrap_or_default();
+    let (Some(host), Some(port)) = (target.server_host.as_deref(), target.server_port) else {
+        return Ok(Err(sql_unavailable(mode, "endpoint_unavailable")));
+    };
+    if user.is_empty()
+        || database.is_empty()
+        || target
+            .password()
+            .map_or(true, |password| password.is_empty())
+    {
+        return Ok(Err(sql_unavailable(mode, "credentials_unavailable")));
     }
-    let null_marker = uuid::Uuid::new_v4().simple().to_string()[..16].to_owned();
-    Ok(Ok((
-        node,
-        public,
-        json!({
-            "name": if write { "database.write" } else { "database.read" },
-            "input": {"target":placement,"password":password,"sql":sql,"null":null_marker},
-            "protected":["password","sql"]
-        }),
-    )))
+    if mode == "write" {
+        if let Some(answer) =
+            super::write::availability(tx, node, Some(server), driver == "mysql").await?
+        {
+            return Ok(Err(answer));
+        }
+    } else if super::read::executor_ready(tx, server, node)
+        .await?
+        .is_none()
+    {
+        return Ok(Err(super::read::executor_unavailable("missing_capability")));
+    }
+    let mut plan = json!({"connection_id":connection,"driver":driver,"connection_node_id":target.node,
+        "mode":mode,"table":table,"server_id":server,"node_id":node,"process_id":process,"container":container,
+        "host":host,"port":port,"container_port":if driver == "pgsql" { 5432 } else { 3306 },
+        "user":user,"database":database,"read":uuid::Uuid::new_v4().simple().to_string()});
+    if let Some(sql) = sql {
+        plan["intent_id"] = json!(seal_sql(tx, connection, node, sql).await?);
+    }
+    Ok(Ok((node, plan)))
+}
+
+/// A SQLite file is read on its Node, by the executor's helper as the file's owner: the owner and path rule of the read before
+/// (the production Instance's user, the user whose home holds the path, or the Node's user).
+async fn sqlite_read_intent(
+    tx: &mut AnyTransaction<'_>,
+    target: &Target,
+    connection: i64,
+    slug: &str,
+    mode: &str,
+    table: Option<&str>,
+    sql: Option<&str>,
+) -> laravel::Result<Result<(i64, Value), Answer>> {
+    let (node, file) = match sqlite_placement(tx, target, slug).await? {
+        Ok(placement) => placement,
+        Err(answer) => return Ok(Err(answer)),
+    };
+    if mode == "write" {
+        if let Some(answer) = super::write::availability(tx, node, None, false).await? {
+            return Ok(Err(answer));
+        }
+    } else if super::read::node_ready(tx, node).await?.is_none() {
+        return Ok(Err(super::read::executor_unavailable("missing_capability")));
+    }
+    let mut plan = json!({"connection_id":connection,"driver":"sqlite","connection_node_id":target.node,
+        "mode":mode,"table":table,"node_id":node,"file":file,"database":null,
+        "read":uuid::Uuid::new_v4().simple().to_string()});
+    if let Some(sql) = sql {
+        plan["intent_id"] = json!(seal_sql(tx, connection, node, sql).await?);
+    }
+    Ok(Ok((node, plan)))
+}
+
+/// A registered external database is read from the Gateway Node, as the clients on it read it before: its executor connects
+/// to the registered host and port. The Node must hold its database recipient key and report the read action.
+async fn external_read_intent(
+    tx: &mut AnyTransaction<'_>,
+    target: &Target,
+    connection: i64,
+    mode: &str,
+    table: Option<&str>,
+    sql: Option<&str>,
+) -> laravel::Result<Result<(i64, Value), Answer>> {
+    let driver = target.driver.as_str();
+    let user = target.username.as_deref().unwrap_or_default();
+    let database = target.database.as_deref().unwrap_or_default();
+    let host = target.host.as_deref().unwrap_or_default();
+    if user.is_empty() || database.is_empty() || host.is_empty() {
+        return Ok(Err(sql_unavailable(mode, "connection_incomplete")));
+    }
+    if target
+        .password()
+        .map_or(true, |password| password.is_empty())
+    {
+        return Ok(Err(sql_unavailable(mode, "credentials_unavailable")));
+    }
+    let gateway = tx
+        .query("select n.id from nodes n where n.status = 'active' and exists
+            (select 1 from node_roles r where r.node_id = n.id and r.role = 'gateway' and r.status = 'active')
+            order by n.id limit 1")
+        .scalar::<i64>()
+        .await?;
+    let Some(node) = gateway else {
+        return Ok(Err(reject(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "database.node_missing",
+            "The database execution Node is missing.",
+        )));
+    };
+    if mode == "write" {
+        if let Some(answer) = super::write::availability(tx, node, None, driver == "mysql").await? {
+            return Ok(Err(answer));
+        }
+    } else if super::read::node_ready(tx, node).await?.is_none() {
+        return Ok(Err(super::read::executor_unavailable("missing_capability")));
+    }
+    let port = target
+        .port
+        .unwrap_or(if driver == "pgsql" { 5432 } else { 3306 });
+    let mut plan = json!({"connection_id":connection,"driver":driver,"connection_node_id":target.node,
+        "mode":mode,"table":table,"node_id":node,"external":true,"host":host,"port":port,
+        "user":user,"database":database,"read":uuid::Uuid::new_v4().simple().to_string()});
+    if let Some(sql) = sql {
+        plan["intent_id"] = json!(seal_sql(tx, connection, node, sql).await?);
+    }
+    Ok(Ok((node, plan)))
+}
+
+/// Stores a query's SQL encrypted in an execution intent; only the order's sealed secret carries it on.
+async fn seal_sql(
+    tx: &mut AnyTransaction<'_>,
+    connection: i64,
+    node: i64,
+    sql: &str,
+) -> laravel::Result<i64> {
+    seal_input(tx, connection, node, &json!({"sql":sql})).await
+}
+
+async fn seal_input(
+    tx: &mut AnyTransaction<'_>,
+    connection: i64,
+    node: i64,
+    input: &Value,
+) -> laravel::Result<i64> {
+    let sealed = laravel::crypt::encrypt_string(&input.to_string())
+        .map_err(|_| std::io::Error::other("database intent encryption failed"))?;
+    let now = engine::now();
+    Ok(tx.query("insert into database_execution_intents (target_type,target_id,node_id,payload,created_at,updated_at)
+        values ('database_connection',?,?,?,?,?) returning id")
+        .bind(connection).bind(node).bind(sealed).bind(&now).bind(&now).insert_returning_id().await?
+        .ok_or_else(|| std::io::Error::other("no database SQL intent id"))?)
 }
 
 #[derive(laravel::db::FromRow)]
@@ -816,6 +1161,10 @@ fn valid_path(path: &str) -> bool {
 
 // Rust broadcasts the Activity of these commands (firewall_notices::activity_hooks).
 crate::firewall_notices::activity_command!("database:import");
+crate::firewall_notices::activity_command!("database:query");
+crate::firewall_notices::activity_command!("database:tables");
+crate::firewall_notices::activity_command!("database:schema");
+crate::firewall_notices::activity_command!("database:describe");
 
 #[cfg(test)]
 mod tests {

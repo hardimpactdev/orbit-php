@@ -3,18 +3,12 @@ mod gateway;
 mod http;
 #[expect(
     dead_code,
-    reason = "The launch settlement contract is staged until its coordinator registers the handler"
-)]
-mod launch;
-#[expect(
-    dead_code,
     reason = "Managed authority notices are staged until the revocation coordinator calls the publisher"
 )]
 mod notices;
-mod selection;
 pub(super) mod thread_refresh;
 
-use selection::{
+use orbit_executor_core::conn_selection::{
     MAX_ROWS, Pairing, Receipt, RevocationError, Session, link_receipt, select, valid_id,
 };
 

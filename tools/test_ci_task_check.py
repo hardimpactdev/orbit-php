@@ -44,12 +44,11 @@ def pest_plan(jobs, paths, fixtures=()):
 
 
 GATEWAY_PINS = ['apps/gateway/tests/Feature/Domain/Nodes/GatewayRuntimeFilesTest.php',
-                'apps/gateway/tests/Feature/Domain/Proof/ProofRunCopiesTest.php',
                 'apps/gateway/tests/Feature/Extensions/Conn/ConnThreadStartTest.php',
                 'apps/gateway/tests/Feature/Http/CollectionAccessContractTest.php',
                 'apps/gateway/tests/Feature/InstanceNodeServiceTargetsTest.php',
                 'apps/gateway/tests/Feature/NestedFleetHostingTest.php']
-GATEWAY_PIN_NAMES = ('GatewayRuntimeFilesTest, NestedFleetHostingTest, ConnThreadStartTest, ProofRunCopiesTest, '
+GATEWAY_PIN_NAMES = ('GatewayRuntimeFilesTest, NestedFleetHostingTest, ConnThreadStartTest, '
                      'InstanceNodeServiceTargetsTest, CollectionAccessContractTest')
 
 
@@ -57,19 +56,19 @@ class PestSelectionTest(unittest.TestCase):
     def test_a_selected_job_runs_its_changed_tests_and_pin_tests_and_leaves_its_suite_to_ci(self):
         plan = pest_plan({'gateway-tests': True}, [GATEWAY_TEST, 'apps/gateway/app/Domain/Nodes/NodeConfig.php'])
         self.assertEqual(plan['pest apps/gateway'], (sorted([GATEWAY_TEST, *GATEWAY_PINS]), 'run',
-                                                     f'1 changed or mapped, 6 pin test files: {GATEWAY_PIN_NAMES}'))
+                                                     f'1 changed or mapped, 5 pin test files: {GATEWAY_PIN_NAMES}'))
         self.assertEqual(plan['pest apps/gateway suite'], ([], 'skipped', 'CI runs the full suite'))
 
     def test_a_change_to_app_code_alone_runs_the_pin_tests_of_its_selected_job(self):
         plan = pest_plan({'gateway-tests': True}, ['apps/gateway/app/Domain/Nodes/NodeConfig.php'])
         self.assertEqual(plan['pest apps/gateway'], (GATEWAY_PINS, 'run',
-                                                     f'0 changed or mapped, 6 pin test files: {GATEWAY_PIN_NAMES}'))
+                                                     f'0 changed or mapped, 5 pin test files: {GATEWAY_PIN_NAMES}'))
         self.assertEqual(plan['pest apps/cli'], ([], 'not selected', 'CI does not select the cli-tests job'))
 
     def test_a_changed_pin_test_runs_once(self):
         plan = pest_plan({'gateway-tests': True}, [GATEWAY_PINS[0]])
         self.assertEqual(plan['pest apps/gateway'], (GATEWAY_PINS, 'run',
-                                                     f'0 changed or mapped, 6 pin test files: {GATEWAY_PIN_NAMES}'))
+                                                     f'0 changed or mapped, 5 pin test files: {GATEWAY_PIN_NAMES}'))
 
     def test_the_cli_pin_test_comes_with_the_cli_job(self):
         plan = pest_plan({'cli-tests': True}, [])
@@ -124,7 +123,7 @@ class PestSelectionTest(unittest.TestCase):
                     self.assertIn(expected, files)
                 for pin in GATEWAY_PINS:
                     self.assertIn(pin, files)
-                self.assertIn('changed or mapped, 6 pin test files', detail)
+                self.assertIn('changed or mapped, 5 pin test files', detail)
         cli_cases = [
             ('apps/cli/app/Commands/Tasks/CheckTaskGroupCommand.php', []),
             ('apps/cli/app/Commands/Concerns/ReadsTaskAgentOptions.php', []),

@@ -8,11 +8,9 @@ use App\Actions\Operations\ExpireOperationAction;
 use App\Domain\Gateway\GatewayQueue;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationStatus;
-use App\Domain\Proof\ProofChildStarts;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Swamp\StartSwampRun;
 use App\Models\Operation;
-use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Bus;
@@ -52,15 +50,6 @@ final class StartAdmittedSwampRun implements ShouldQueue
             // A retained worker may not ship the new handler. Leave the work for a compatible worker.
             Bus::dispatch((new self($operation->id))->delay(now()->addSeconds(15)));
 
-            return;
-        }
-        $release = app(ProofChildStarts::class)->release($operation);
-        if ($release instanceof CarbonImmutable) {
-            Bus::dispatch((new self($operation->id))->delay($release));
-
-            return;
-        }
-        if (! $release) {
             return;
         }
         $operation = $expire->execute($operation);

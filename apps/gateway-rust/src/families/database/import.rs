@@ -86,6 +86,7 @@ pub(super) static EXTENSION: Extension = Extension {
     poll_step: POLL,
     poll_ms: 2_000,
     verdict,
+    step_record: |_, proof| proof.clone(),
     failure_result,
 };
 
@@ -434,7 +435,8 @@ mod tests {
                 Some(&json!({})),
                 Outcome::Failed {
                     code: RUN_INTERRUPTED.into(),
-                    detail: None
+                    detail: None,
+                    runtime_state: None,
                 }
             )),
             (

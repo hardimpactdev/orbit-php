@@ -17,7 +17,7 @@ mod refusal_tests;
 pub(crate) mod server_close;
 mod server_close_public;
 pub(crate) mod server_create;
-mod server_destroy;
+pub(crate) mod server_destroy;
 mod sql_validation;
 mod update;
 pub(crate) mod user_create;
@@ -29,7 +29,6 @@ pub(super) fn register(routing: &mut Routing) {
     create::register(routing);
     destroy::register(routing);
     public_sql::register(routing);
-    read::register(routing);
     server_close::register(routing);
     server_create::register(routing);
     server_destroy::register(routing);
@@ -96,6 +95,7 @@ async fn bound_definition(id: i64) -> laravel::Result<Option<&'static engine::De
 }
 
 pub(crate) use create::object;
+pub(crate) use write::check_held as check_held_write;
 
 #[cfg(test)]
 mod tests {

@@ -1,6 +1,6 @@
 //! Container clone intent, native provisioning, and model-route status capture.
 
-use std::{collections::BTreeSet, net::Ipv4Addr};
+use std::{collections::BTreeSet, net::Ipv4Addr, time::Duration};
 
 use laravel::{axum::http::StatusCode, db::AnyTransaction};
 use serde_json::{Map, Value, json};
@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     activity_http::{Answer, error},
     families::conn_tasks::conn::public::readiness::instance_recipe,
+    firewall_desired::{fleet_marker_present, is_fleet_node},
 };
 
 const WORKSPACE: &str = "/srv/workspace";
@@ -52,6 +53,72 @@ const FRANKENPHP_TEMPLATE: &str =
     include_str!("../../../../../gateway/resources/instances/frankenphp.Caddyfile");
 const APP_USER_SWAP_TEMPLATE: &str =
     include_str!("../../../../../../swamp/ansible/files/instance-app-user.sh");
+
+async fn pool_driver(node: i64) -> Option<String> {
+    let read = crate::engine::request_read(
+        node,
+        node,
+        "instance-pool",
+        "incus.pool.read",
+        json!({"pool": POOL, "timeout_ms": 3000}),
+    );
+    let line = tokio::time::timeout(Duration::from_secs(4), read)
+        .await
+        .ok()?
+        .ok()??;
+    if line["status"] != "output" {
+        return None;
+    }
+    let pool: Value = serde_json::from_str(line["stdout"].as_str()?).ok()?;
+    pool["driver"].as_str().map(str::to_owned)
+}
+
+fn inner_volume_intent(
+    name: &str,
+    driver: Option<&str>,
+    fleet_node: bool,
+) -> Result<Value, Answer> {
+    let (size, config) = match driver {
+        Some("zfs") => (
+            "30GiB",
+            json!({
+                "zfs.block_mode": "true",
+                "block.filesystem": "btrfs",
+                "block.mount_options": "user_subvol_rm_allowed,discard",
+                "security.shifted": "true",
+            }),
+        ),
+        Some("btrfs") => (
+            "0GiB",
+            json!({"security.shifted": (!fleet_node).to_string()}),
+        ),
+        None | Some("") => {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "instance.host_unavailable",
+                "The Node's Incus storage pool [orbit-instances] could not be read.",
+                json!({}),
+            ));
+        }
+        Some(_) => {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "instance.pool_driver_unsupported",
+                "Nested fleet inner volumes require a ZFS or Btrfs Incus pool.",
+                json!({}),
+            ));
+        }
+    };
+    Ok(json!({
+        "name": name,
+        "pool": POOL,
+        "size": size,
+        "config": config,
+        "device": "inner-pool",
+        "path": "/srv/inner-pool",
+        "inner_pool": {"name": "inner", "source": "/srv/inner-pool/pool"},
+    }))
+}
 
 pub(crate) fn folder_versions(
     unshifted: bool,
@@ -303,6 +370,7 @@ struct CloneRow {
     node_architecture: Option<String>,
     node_wireguard_ip: Option<String>,
     node_instance_bridge: Option<String>,
+    node_public_ssh_host: Option<String>,
     node_public_ssh_port: i64,
     node_settings: Option<String>,
     runtime_incus_project: String,
@@ -345,7 +413,8 @@ pub(crate) async fn build_direct_provisioning(
                     p.repository_url as project_repository_url,p.nested_fleet as project_nested_fleet,
                     n.name as node_name,n.user as node_user,n.platform as node_platform,
                     n.architecture as node_architecture,n.wireguard_ip as node_wireguard_ip,
-                    n.instance_bridge as node_instance_bridge,n.public_ssh_port as node_public_ssh_port,
+                    n.instance_bridge as node_instance_bridge,n.public_ssh_host as node_public_ssh_host,
+                    n.public_ssh_port as node_public_ssh_port,
                     n.settings as node_settings,
                     r.incus_project as runtime_incus_project,r.container_name as runtime_container_name,
                     r.bridge_address as runtime_bridge_address,r.t3_port as runtime_t3_port,
@@ -940,23 +1009,14 @@ async fn build_container_intent(
             );
         }
         if let Some(inner) = &row.runtime_inner_volume {
-            fields.insert(
-                "inner_volume".into(),
-                json!({
-                    "name": inner,
-                    "pool": POOL,
-                    "size": "30GiB",
-                    "config": {
-                        "zfs.block_mode": "true",
-                        "block.filesystem": "btrfs",
-                        "block.mount_options": "user_subvol_rm_allowed,discard",
-                        "security.shifted": "true",
-                    },
-                    "device": "inner-pool",
-                    "path": "/srv/inner-pool",
-                    "inner_pool": {"name": "inner", "source": "/srv/inner-pool/pool"},
-                }),
-            );
+            let driver = pool_driver(row.node_id).await;
+            let fleet_node =
+                is_fleet_node(fleet_marker_present(), row.node_public_ssh_host.as_deref());
+            let intent = match inner_volume_intent(inner, driver.as_deref(), fleet_node) {
+                Ok(intent) => intent,
+                Err(answer) => return Ok(Err(answer)),
+            };
+            fields.insert("inner_volume".into(), intent);
         }
         if let Some(selection) = branch_selection {
             fields.insert("branch_selection".into(), serde_json::to_value(selection)?);
@@ -1333,6 +1393,28 @@ fn trust_module_entry(recipe: &Value) -> laravel::Result<Value> {
     Err(crate::engine::fail("engine.instance_plan_mismatch"))
 }
 
+pub(crate) fn mail_intent(
+    name: &str,
+    project: &str,
+    bridge: &str,
+    endpoint: &MailEndpoint,
+    root: Option<&str>,
+    version: Option<&str>,
+    units: Vec<String>,
+) -> laravel::Result<Value> {
+    let (php, _) = php_runtime_settings(version, &instance_recipe()?);
+    let admitted_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_micros() as u64);
+    Ok(json!({"container":{
+        "name":name,"project":project,"acl":name,"network":NETWORK,"bridge_cidr":bridge,
+        "bridge_admitted_at":admitted_at,"mail":{"host":endpoint.host,"port":endpoint.port,"docker":endpoint.docker},
+        "mail_units":mail_units_for(endpoint),"nested_fleet":project == NESTED_PROJECT,
+        "app_account":{"path":"/usr/local/libexec/orbit-app-user",
+            "content":APP_USER_SWAP_TEMPLATE.replace("@nested-app-guard@", NESTED_APP_GUARD)},
+    }, "mail_refresh":{"application":application_directory(WORKSPACE,root),"php":php,"units":units}}))
+}
+
 fn mail_units_for(endpoint: &MailEndpoint) -> Vec<Value> {
     let mut files = Vec::with_capacity(4);
     for port in [1025_i64, 2525] {
@@ -1510,4 +1592,51 @@ fn quote_env(value: &str) -> String {
             .replace('\n', "\\n")
             .replace('\r', "\\r")
     )
+}
+
+#[cfg(test)]
+mod inner_volume_tests {
+    use super::*;
+
+    #[test]
+    fn clone_inner_volume_uses_the_target_pool_driver() {
+        let zfs = inner_volume_intent("inner-42", Some("zfs"), true).unwrap();
+        assert_eq!(zfs["size"], "30GiB");
+        assert_eq!(
+            zfs["config"],
+            json!({
+                "zfs.block_mode": "true", "block.filesystem": "btrfs",
+                "block.mount_options": "user_subvol_rm_allowed,discard", "security.shifted": "true",
+            })
+        );
+
+        let btrfs = inner_volume_intent("inner-42", Some("btrfs"), false).unwrap();
+        assert_eq!(btrfs["size"], "0GiB");
+        assert_eq!(btrfs["config"], json!({"security.shifted": "true"}));
+        assert_eq!(btrfs["inner_pool"]["source"], "/srv/inner-pool/pool");
+        assert_eq!(
+            inner_volume_intent("inner-42", Some("dir"), false)
+                .unwrap_err()
+                .2,
+            Some("instance.pool_driver_unsupported")
+        );
+        assert_eq!(
+            inner_volume_intent("inner-42", None, false).unwrap_err().2,
+            Some("instance.host_unavailable")
+        );
+    }
+
+    #[test]
+    fn btrfs_copy_shifts_on_disk_only_on_the_nested_app_dev_node() {
+        for (marker, address, shifted) in [
+            (true, Some("10.232.2.12"), "false"),
+            (false, Some("10.232.2.12"), "true"),
+            (true, Some("10.232.2.13"), "true"),
+            (true, None, "true"),
+        ] {
+            let fleet_node = is_fleet_node(marker, address);
+            let volume = inner_volume_intent("inner-42", Some("btrfs"), fleet_node).unwrap();
+            assert_eq!(volume["config"]["security.shifted"], shifted);
+        }
+    }
 }

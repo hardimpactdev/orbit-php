@@ -1,7 +1,6 @@
 order = 1490
 cases = [
   "a copy sync starts: every expression of operation-task-sync-copy resolves against its intent",
-  "a proof run in a copy starts: every expression of operation-proof-run-copy resolves, and each batch child too",
   "a publish starts for a copy: every expression of operation-task-publish resolves",
   "production clone candidate reads resolve for both a checkout and a container default",
   "serve's secret rule: a vault.get expression with any container comparison is refused, has() is not one",

@@ -33,9 +33,6 @@ case ${1:-} in
             -c security.idmap.isolated=true -c limits.memory=256MiB -c "user.orbit.conn-proof=$tag"
         inc config device add "instance-$id" conn-release disk source="$here/release" path=/opt/orbit-agent readonly=true shift=false
         inc config device add "instance-$id" conn-http proxy "listen=tcp:$node_ip:$port" connect=tcp:127.0.0.1:3773
-        if [[ $proof == launch ]]; then
-            inc config device add "instance-$id" conn-runtime disk source=/opt/orbit-runtime path=/opt/orbit-runtime readonly=true shift=false
-        fi
         inc start "instance-$id"
         for _ in {1..120}; do
             ready=$(timeout 2 incus exec --project "$project" "instance-$id" -- systemctl is-system-running 2>/dev/null || true)
@@ -46,25 +43,14 @@ case ${1:-} in
         guest groupadd -g 2750 agent
         guest useradd -m -d /home/agent -u 2750 -g 2750 agent
         workspace=/home/agent
-        arguments=
         conn_port=3773
-        if [[ $proof == launch ]]; then
-            workspace=/srv/workspace
-            guest install -d -o agent -g agent -m 755 "$workspace"
-            if [[ $launch_case == missing-project ]]; then
-                workspace=/home/agent
-            else
-                arguments="--project $workspace"
-            fi
-        fi
-        if [[ $launch_case == lost-reply ]]; then conn_port=3774; fi
         printf 'PRETTY_HOSTNAME=stale.proof\n' | guest tee /etc/machine-info >/dev/null
         guest tee /etc/systemd/system/t3.service >/dev/null <<UNIT
 [Service]
 User=agent
 WorkingDirectory=$workspace
 EnvironmentFile=/etc/machine-info
-ExecStart=$service serve --host 127.0.0.1 --port $conn_port --no-browser --base-dir /home/agent/.t3 --label \${PRETTY_HOSTNAME} $arguments
+ExecStart=$service serve --host 127.0.0.1 --port $conn_port --no-browser --base-dir /home/agent/.t3 --label \${PRETTY_HOSTNAME}
 UNIT
         guest systemctl daemon-reload
         guest systemctl start t3.service
@@ -74,23 +60,6 @@ UNIT
             sleep .2
         done
         test -s "$here/$owner.descriptor"
-        if [[ $launch_case == lost-reply ]]; then
-            guest tee /run/conn-launch-drop-reply.mjs >/dev/null <"$here/drop-reply.mjs"
-            guest runuser -u agent -- /opt/orbit-runtime/current/bin/node -e '
-                const fs = require("node:fs"), file = "/home/agent/.t3/userdata/server-runtime.json";
-                const runtime = JSON.parse(fs.readFileSync(file, "utf8"));
-                if (runtime.origin !== "http://127.0.0.1:3774") process.exit(1);
-                runtime.origin = "http://127.0.0.1:3773";
-                fs.writeFileSync(file, JSON.stringify(runtime), { mode: 0o600 });
-            '
-            guest systemd-run --quiet --unit=conn-launch-drop-reply --uid=agent --gid=agent \
-                /opt/orbit-runtime/current/bin/bun /run/conn-launch-drop-reply.mjs "$owner"
-            for _ in {1..50}; do
-                if guest curl -fsS --max-time 1 http://127.0.0.1:3773/.well-known/t3/environment >/dev/null 2>&1; then break; fi
-                sleep .2
-            done
-            guest curl -fsS --max-time 1 http://127.0.0.1:3773/.well-known/t3/environment >/dev/null
-        fi
         guest runuser -u agent -- env HOME=/home/agent "$service" auth session issue --label 'Orbit Gateway' --ttl 1h --json >"$here/$owner.session"
         printf 'PRETTY_HOSTNAME=conn-environment.proof\n' | guest tee /etc/machine-info >/dev/null
         ;;
@@ -101,10 +70,6 @@ UNIT
     history)
         if [[ $2 == stock ]]; then id=$stock_id; else id=$rust_id; fi
         guest runuser -u agent -- env HOME=/home/agent "$service" auth session list --json
-        ;;
-    dropped)
-        if [[ $2 == stock ]]; then id=$stock_id; else id=$rust_id; fi
-        guest cat /home/agent/conn-launch-drop.log
         ;;
     cleanup)
         for id in "$stock_id" "$rust_id"; do remove_guest; done

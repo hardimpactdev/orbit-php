@@ -168,6 +168,39 @@ fn authorized_key_preserves_options_comments_unmanaged_bytes_and_mode() {
 }
 
 #[test]
+fn authorized_key_absent_removes_every_copy_and_keeps_other_bytes() {
+    let system = Fake::new();
+    let mut blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+    blob.extend([1; 32]);
+    let key = format!("ssh-ed25519 {}", STANDARD.encode(&blob));
+    *blob.last_mut().expect("public key byte") = 2;
+    let other = format!("ssh-ed25519 {} someone else", STANDARD.encode(&blob));
+    let before = format!(
+        "# local entry\n{key} orbit gateway\nfrom=\"10.0.0.1\",no-pty {key} orbit copy\n{other}\n# no trailing newline"
+    );
+    system.write("/authorized_keys", before.as_bytes());
+    let input = json!({
+        "path": "/authorized_keys", "key": format!("{key} any comment"), "state": "absent",
+        "owner": {"user": "self", "group": "self", "mode": "0600"},
+    });
+    assert_eq!(authorized_key_ensure(&system, &input).expect("remove"), 2);
+    assert_eq!(
+        system.read("/authorized_keys"),
+        format!("# local entry\n{other}\n# no trailing newline").as_bytes(),
+        "every other byte stays"
+    );
+    assert_eq!(authorized_key_ensure(&system, &input).expect("repeat"), 0);
+    let missing = json!({
+        "path": "/missing_keys", "key": key, "state": "absent",
+        "owner": {"user": "self", "group": "self", "mode": "0600"},
+    });
+    assert_eq!(authorized_key_ensure(&system, &missing).expect("no file holds no key"), 0);
+    let mut wrong = input;
+    wrong["state"] = json!("removed");
+    assert!(authorized_key_ensure(&system, &wrong).is_err());
+}
+
+#[test]
 fn sealed_file_checks_recipient_expected_revision_and_match_only_output() {
     let system = Fake::new();
     fs::set_permissions(system.root(), fs::Permissions::from_mode(0o700))
@@ -397,65 +430,6 @@ fn platform_and_symlink_evidence_match_only_the_admitted_resource() {
     assert!(symlink_digest_read(&system, &input("/bin/other")).is_err());
     system.write("/bin/release", b"changed");
     assert!(symlink_digest_read(&system, &input("/bin/release")).is_err());
-}
-
-#[test]
-fn private_dns_requires_exact_owner_type_and_answer_and_rejects_public_servers() {
-    let system = Fake::new();
-    let mut query = json!({"server": "100.64.0.2", "name": "site.example", "address": "10.0.0.8"});
-    let answers = |status: &str, flags: &str, records: &str| {
-        system.answers.replace(vec![(
-            "/usr/bin/dig",
-            format!(";; ->>HEADER<<- opcode: QUERY, status: {status}, id: 1\n;; flags: {flags}; QUERY: 1\n{records}"),
-        )]);
-    };
-    let result = |input| {
-        serde_json::to_value(private_dns_query(&system, input).expect("query")).expect("answer")
-    };
-    answers("NOERROR", "qr aa", "SITE.example. IN A 10.0.0.8\n");
-    assert_eq!(
-        result(&query),
-        json!({"matches": true, "rcode": "NOERROR", "authoritative": true})
-    );
-    for records in [
-        "site.example. IN A 10.0.0.8\nsite.example. IN A 10.0.0.9\n",
-        "other.example. IN A 10.0.0.8\n",
-        "site.example. IN A 10.0.0.9\n",
-        "",
-    ] {
-        answers("NOERROR", "qr aa", records);
-        assert_eq!(
-            result(&query),
-            json!({"matches": false, "rcode": "NOERROR", "authoritative": true})
-        );
-    }
-    for flags in ["qr aa", "qr rd ra"] {
-        answers("NXDOMAIN", flags, "");
-        assert_eq!(
-            result(&query),
-            json!({"matches": false, "rcode": "NXDOMAIN", "authoritative": flags == "qr aa"})
-        );
-    }
-    for (status, flags, records) in [
-        (
-            "NXDOMAIN",
-            "qr aa",
-            "site.example. IN CNAME other.example.\n",
-        ),
-        ("NXDOMAIN", "qr aa tc", ""),
-        ("SERVFAIL", "qr", ""),
-        ("REFUSED", "qr", ""),
-    ] {
-        answers(status, flags, records);
-        assert_eq!(
-            private_dns_query(&system, &query).unwrap_err().code,
-            "dns.query_failed"
-        );
-    }
-    let count = system.ran("/usr/bin/dig");
-    query["server"] = json!("8.8.8.8");
-    assert!(private_dns_query(&system, &query).is_err());
-    assert_eq!(system.ran("/usr/bin/dig"), count);
 }
 
 #[test]

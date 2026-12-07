@@ -117,6 +117,20 @@ class RefusalTest(unittest.TestCase):
         self.refused(refusal.replace('act:', 'setup:\n      - ufw_delete: {on: app-dev, to: 80/tcp}\n    act:'), 'read_only case has no setup')
         self.refused(refusal.replace('read_only: true', 'read_only: yes please'), 'read_only is true or false')
 
+    def test_a_read_only_case_accepts_an_api_or_mcp_call_that_records_nothing(self):
+        api = GOOD.replace('- cli: {run: [firewall:allow, "80"], expect: {exit: 0}}',
+                           '- api: {method: DELETE, path: "nodes/${app-dev.id}/roles/database", body: {force: true}, expect: {status: 404, request: none}}')
+        api = api.replace('summary: One case.', 'summary: One case.\n    read_only: true')
+        self.assertTrue(load_text(api).cases[0].read_only)
+        mcp = GOOD.replace('- cli: {run: [firewall:allow, "80"], expect: {exit: 0}}',
+                           '- mcp: {tool: node-role-remove, arguments: {node: 1, role: database}, expect: {request: none}}')
+        mcp = mcp.replace('summary: One case.', 'summary: One case.\n    read_only: true')
+        self.assertTrue(load_text(mcp).cases[0].read_only)
+        writing = GOOD.replace('- cli: {run: [firewall:allow, "80"], expect: {exit: 0}}',
+                               '- api: {method: DELETE, path: "nodes/${app-dev.id}/roles/database", body: {force: true}, expect: {status: 202}}')
+        self.refused(writing.replace('summary: One case.', 'summary: One case.\n    read_only: true'),
+                     'read_only case can change the fleet with its api step')
+
     def test_unknown_step(self):
         self.refused(GOOD.replace('probe:', 'poke:'), 'unknown step poke')
 

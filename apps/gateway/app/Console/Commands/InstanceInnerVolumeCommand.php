@@ -18,8 +18,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Record the inner volume of a nested-fleet default that an operator converted on the Node, or clear it for a rollback
- * (docs/reference/development-containers.md#convert-a-default). The sibling of `gateway:instance-idmap-size`. It reads nothing on the
- * Node: the deployment's start guard reads the volume and the device and requires exactly what the record implies, and the command
+ * (docs/reference/development-containers.md#convert-a-default). The sibling of `gateway:instance-idmap-size`. It reads the pool driver.
+ * The deployment's start guard reads the volume and the device and requires exactly what the record implies, and the command
  * prints those keys so the operator can check the hand steps before that start. The record clears the seed, so no copy takes a
  * one-snapshot seed for a default whose seed is now a pair: clones refuse until the default's next passed deployment takes the pair.
  */
@@ -61,6 +61,11 @@ final class InstanceInnerVolumeCommand extends Command
         if ($runtime->inner_volume === $name) {
             return $this->refuse('instance.inner_volume_unchanged', 'The default records '.($name ?? 'no inner volume').' already; nothing changed.');
         }
+        try {
+            $intent = $name === null ? null : app(NestedFleetInnerVolume::class)->intent($runtime->node_id, $name);
+        } catch (ResourceOperationException $error) {
+            return $this->refuse($error->errorCode, $error->getMessage());
+        }
         // The same row lock as a task copy's admission, so no copy reads the old seed while the record changes.
         $refusal = DB::transaction(static function () use ($instance, $runtime, $name): ?array {
             Instance::query()->whereKey($instance->id)->lockForUpdate()->first();
@@ -86,7 +91,6 @@ final class InstanceInnerVolumeCommand extends Command
             return $this->refuse(...$refusal);
         }
         $recorded = $runtime->fresh() ?? $runtime;
-        $intent = NestedFleetInnerVolume::intent($recorded);
         $this->line(json_encode(['instance_id' => $instance->id, 'inner_volume' => $name, 'from' => $runtime->inner_volume, 'seed_commit' => null,
             // What the start guard of the next start demands (swamp/ansible/instance_nested.py): exactly these devices beside the
             // others, and the volume with exactly these keys.

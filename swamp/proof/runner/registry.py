@@ -6,6 +6,7 @@ yet (None).
 `lock` says how the planner places its case: `global` holds the whole fleet (no other case shares it), `read` changes
 nothing, so readers share a Node; None leaves it to the case's other steps. `names_node` says that the step names the Node it
 works on under `on` or `node`. `expand` names the keys whose list value means one step per item.
+`binds` returns the names a step saves from its arguments, when it supplies placeholders.
 Format: docs/reference/verification-cases.
 
 `spec.py` reads the registry through `table()` and needs no fleet. `table()` imports `steps`, which imports every module
@@ -26,6 +27,7 @@ class Step:
     names_node: bool
     expand: tuple
     function: object
+    binds: object
 
 
 STEPS = {}
@@ -35,7 +37,7 @@ class RegistryError(Exception):
     pass
 
 
-def register(name, function, phases, required=(), optional=(), lock=None, names_node=False, expand=()):
+def register(name, function, phases, required=(), optional=(), lock=None, names_node=False, expand=(), binds=None):
     """Declare one step; `function` None declares a step that is not built yet. A second declaration of a name fails, so two
     modules cannot both own it."""
     if name in STEPS:
@@ -46,14 +48,14 @@ def register(name, function, phases, required=(), optional=(), lock=None, names_
         raise RegistryError(f'step {name}: lock must be one of {LOCKS}')
     if not set(expand) <= set(required) | set(optional):
         raise RegistryError(f'step {name}: expand names keys the step does not take')
-    STEPS[name] = Step(name, phases, frozenset(required), frozenset(optional), lock, bool(names_node), tuple(expand), function)
+    STEPS[name] = Step(name, phases, frozenset(required), frozenset(optional), lock, bool(names_node), tuple(expand), function, binds)
     return function
 
 
-def step(name, phases, required=(), optional=(), lock=None, names_node=False, expand=()):
+def step(name, phases, required=(), optional=(), lock=None, names_node=False, expand=(), binds=None):
     """Decorator form of `register` for a plain step function."""
     def declare(function):
-        return register(name, function, phases, required, optional, lock, names_node, expand)
+        return register(name, function, phases, required, optional, lock, names_node, expand, binds)
     return declare
 
 

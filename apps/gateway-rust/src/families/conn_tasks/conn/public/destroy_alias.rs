@@ -168,14 +168,12 @@ impl DestroyRow {
 }
 
 pub(crate) async fn commit(
-    deadline: super::relay::Deadline,
     request_id: &str,
     caller_id: i64,
     replay: Option<Replay>,
     instance_id: i64,
     acknowledge_unsaved: bool,
 ) -> laravel::Result<Answer> {
-    deadline.check()?;
     let Some(replay) = replay else {
         return Ok(error(
             StatusCode::BAD_REQUEST,
@@ -409,7 +407,7 @@ pub(crate) async fn commit(
     )
     .await?;
     let answer = accepted_operation(&mut tx, op_id, false, request_id).await?;
-    deadline.commit(tx).await?;
+    crate::credential_admission::commit(tx).await?;
 
     if let Some((id, wake)) = wake {
         super::cancel::publish_wake(id, wake).await;

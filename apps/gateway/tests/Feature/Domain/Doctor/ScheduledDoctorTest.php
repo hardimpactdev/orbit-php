@@ -501,15 +501,28 @@ it('reports one monotonic run cost and commits its stored timing with the findin
     Log::spy();
     $node = scheduledDoctorNode();
     scheduledDoctorFacts($node, 'instance.container_endpoint_unresolved');
-    ProblemCollectorState::saving(function (): void {
+    ProblemCollectorState::saving(function (ProblemCollectorState $state): void {
         // A wall-clock jump during the run must not become a multi-year duration.
         test()->travelTo(new DateTimeImmutable('2030-11-12T12:00:00Z'));
+        $observation = $state->observation;
+        if (! is_array($observation)) {
+            return;
+        }
+        // Floor both durations to a whole number of milliseconds. This run then always stores the JSON value whose type the assertions check.
+        foreach (['doctor_duration_ms', 'doctor_write_ms'] as $key) {
+            if (is_int($observation[$key] ?? null) || is_float($observation[$key] ?? null)) {
+                $observation[$key] = (float) floor((float) $observation[$key]);
+            }
+        }
+        $state->observation = $observation;
     });
     app(RunDoctorAction::class)->scheduled();
     $stored = ProblemCollectorState::query()->sole()->observation;
     expect($stored)->toHaveKeys(['doctor_collected_at', 'doctor_duration_ms', 'doctor_write_ms'])
         ->and($stored['doctor_duration_ms'])->toBeFloat()->toBeGreaterThanOrEqual(0)->toBeLessThan(1000)
-        ->and($stored['doctor_write_ms'])->toBeFloat()->toBeGreaterThanOrEqual(0)->toBeLessThanOrEqual($stored['doctor_duration_ms']);
+        ->and(fmod($stored['doctor_duration_ms'], 1.0))->toBe(0.0)
+        ->and($stored['doctor_write_ms'])->toBeFloat()->toBeGreaterThanOrEqual(0)->toBeLessThanOrEqual($stored['doctor_duration_ms'])
+        ->and(fmod($stored['doctor_write_ms'], 1.0))->toBe(0.0);
     $logged = null;
     Log::shouldHaveReceived('info')->once()->with('Doctor collection ran.', Mockery::on(function (array $cost) use (&$logged, $stored): bool {
         $logged = $cost;

@@ -70,10 +70,10 @@ final readonly class StartDevelopmentInstanceCreateAction
      * written, as the database allows an owner only then. Every other create passes none.
      */
     /**
-     * `$proofPlace`: the copy takes a CI place on its Node for a proof run (TaskStart, ProofRunIntent), so its create holds that place
+     * `$proofPlace`: the copy takes a CI place on its Node (the CI-places layer of ADR 0260, which ADR 0277 leaves to a later removal), so its create holds that place
      * first.
      *
-     * A Conn launch wraps only the admission in its fence, after source and branch preflight.
+     * A Conn reservation wraps admission in its fence after source and branch preflight.
      *
      * `$agent`: the digest of the Project's agent instructions as they render now, which a caller in its own transaction read before
      * it (TaskStart::read); null reads it here, before the admission transaction. A clone is admitted only from a seed that holds it.
@@ -82,7 +82,7 @@ final readonly class StartDevelopmentInstanceCreateAction
      * @param  array{digest: string|null}|null  $agent
      */
     public function execute(CreateInstanceData $data, ?string $caller, ?string $requestId, ?Task $taskOwner = null,
-        bool $proofPlace = false, ?int $connLaunchId = null, ?Closure $within = null, ?array $agent = null): Operation
+        bool $proofPlace = false, ?Closure $within = null, ?array $agent = null): Operation
     {
         if (($replay = $this->idempotency->replay('instance.create')) !== null) {
             return $replay;
@@ -104,7 +104,7 @@ final readonly class StartDevelopmentInstanceCreateAction
         $selection = $data->branchSelection === null ? null
             : app(DevelopmentInstanceBranchAdmission::class)->prepare($project, $data->name, $data->branchSelection, $caller);
 
-        $record = fn (): Operation => DB::transaction(function () use ($data, $caller, $requestId, $selection, $observed, $taskOwner, $proofPlace, $connLaunchId, $agentDigest, $agentFolder): Operation {
+        $record = fn (): Operation => DB::transaction(function () use ($data, $caller, $requestId, $selection, $observed, $taskOwner, $proofPlace, $agentDigest, $agentFolder): Operation {
             $project = Project::query()->findOrFail($data->projectId);
             $this->admission->assertSourceAccess($project);
             $node = Node::query()->findOrFail($data->nodeId);
@@ -172,7 +172,6 @@ final readonly class StartDevelopmentInstanceCreateAction
 
             $input = [
                 'instance_id' => $instance->id, 'project_id' => $project->id, 'created' => $created,
-                ...($connLaunchId === null ? [] : ['conn_launch_operation_id' => $connLaunchId]),
                 ...($data->completionDeferred ? ['completion_deferred' => true] : []),
                 'name' => $name, 'name_converted_from' => DefaultInstanceName::convertedFrom($project, $data->name),
                 'root' => $root, 'domain' => $data->domain, 'branch_override' => $data->branch,

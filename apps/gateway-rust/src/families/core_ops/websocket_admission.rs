@@ -643,7 +643,7 @@ async fn admit(
     }
     match record(&mut tx, change, request, fingerprint).await? {
         Ok((data, false)) => {
-            tx.commit().await?;
+            crate::credential_admission::commit(tx).await?;
             Ok(Ok(data))
         }
         Ok((data, true)) => {

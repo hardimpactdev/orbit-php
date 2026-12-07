@@ -2,7 +2,6 @@
 title: "Swamp command steps"
 description: "The shared execution-copy and terminal-output contract for native command steps."
 covers:
-  - apps/gateway/app/Domain/Proof/direct-operations.php
   - apps/gateway/app/Infrastructure/Swamp/{StartSwampRun,SwampCommandStep,SwampVaultExecutionCopy,SwampRunSubscriber,NativeRunResult,NativeStepFailure,SwampConnection,SwampDispatch,SwampTerminalReadUnavailable,SwampTerminalOutputUnavailable}.php
   - apps/gateway/app/Jobs/Operations/ReconcileSwampOperations.php
   - apps/gateway/app/Providers/Domains/OperationsServiceProvider.php
@@ -18,6 +17,8 @@ A migrated Schedule log read uses `scheduleInspection` to read the fixed `Read P
 Migrated Schedule log reads use the native vault key: `nckrtl-process-command-assets-<model UUID>-inspection-inspection-inspection-<request UUID>-value`. The three `inspection` segments name the method, the resource spec and the resource instance prefix. The Gateway's grant in `swamp/config/gateway-workflow-grants.json` allows `write` and `read` on this family in `orbit-control-inputs`; both UUIDs have five hexadecimal groups of lengths 8, 4, 4, 4 and 12. The reader accepts only a key for its own request. A normal release renders and reloads the grant through its Swamp-load child; no manual serve restart is needed.
 
 Recorded reads such as [`node:metrics`](/cli/node/metrics) do not use command steps. The Gateway reads its saved observation and agent state without creating an Operation, starting a workflow, or asking Swamp to collect a fresh sample.
+
+Database Server creation uses the [signed executor plan](/reference/gateway-engine#managed-database-server-provisioning). The Gateway refuses pending legacy create starts before submitting a Swamp run.
 
 Reconciliation checks recorded engine ownership before it selects a native result. [Operations that only store an exporter preference](/reference/gateway-engine#preference-only-metrics-exporter-operations-in-the-development-spike) recover a pending engine start without reading workflow history.
 
@@ -116,7 +117,7 @@ For a task publish with added docs waiver lines, the read workflow first finishe
 
 A `completed` event can carry a failed run status. Native `interrupted` remains `interrupted`; it is a terminal non-success status. Serve never continues it at boot, because every workflow sets `autoContinue: false` ([rule 6 of the Swamp shape guide](https://github.com/hardimpactdev/orbit/blob/main/swamp/docs/swamp-shape.md)). A failed or cancelled run can have no selected output because the step was skipped. A failed or interrupted run with an empty result, or a selected JSON outcome of `succeeded`, projects `{"error_code":"operation.native_failed"}`. A cleanup failure therefore fails the Operation even when the selected action succeeded. Cancellation keeps any selected evidence, or an empty result when none was recorded.
 
-A projection that implements `DirectOperationChildProjection` can also record its declared workflow when it ends inside a parent. A kind whose own projection records only its own runs declares a separate `child_projection` instead: `proof.verify` records each batch of a `proof.command` through `ProofBatchProjection`. A `proof.command` in a copy runs its alternate workflow `operation-proof-run-copy`; its batches record the same way.
+A projection that implements `DirectOperationChildProjection` can also record its declared workflow when it ends inside a parent. A kind whose own projection records only its own runs declares a separate `child_projection` instead.
 
 The same shared reader finds children through recorded ancestry, bounded to 60 runs and four levels, then reads their fixed terminal selectors. It applies children in completion order under a short parent row lock and records their run IDs to suppress duplicates. An ended run of a workflow that nothing declares is recorded too, so the next pass does not read it again. Parent identity and held thread IDs constrain task turn evidence. Cancelled children supply no new transcript. No family adds a history reader.
 
@@ -198,8 +199,6 @@ The pass also binds each handoff check whose child sync another worker ended ([T
 A pass also reads the [receipt-only kinds](/reference/operations#swamp-execution) (`conn.environment_renew`), which have no Swamp run. For them it enforces only the engine budget, and it publishes again a start or an order that was lost between the commit and its publish.
 
 Each pass also ends a [task copy's cancel](/reference/tasks#cancel-a-stuck-task) that waits for a copy destroy which has ended, when the worker that recorded that end did not end the cancel, as during a release's worker handover. A succeeded destroy then also cancels the task.
-
-Each pass also keeps the warm proof copy pool (it goes with the proof Operations, [ADR 0277](/decisions/0277-run-proofs-as-standalone-jobs-and-retire-the-proof-operations)): it replaces the warm copies of an older seed and refills the pool. A warm copy uses no command step of its own.
 
 Each pass checks every open Operation of a direct kind, held timeouts, unsettled migrate timeouts and recent unconfirmed timeout cancels.
 

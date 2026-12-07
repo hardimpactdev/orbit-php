@@ -13,10 +13,10 @@ use App\Domain\Instances\Power\InstanceAgentActivity;
 use App\Domain\Instances\Power\InstanceSleep;
 use App\Domain\Instances\Power\NodeFileTimes;
 use App\Domain\Nodes\RoleName;
-use App\Domain\Operations\DirectOperation;
 use App\Domain\Operations\OperationStore;
 use App\Domain\Projects\ProjectType;
 use App\Infrastructure\Instances\AgentNodeFileTimes;
+use App\Models\AgentThread;
 use App\Models\Instance;
 use App\Models\InstanceNodeServiceTarget;
 use App\Models\InstanceRuntime;
@@ -28,7 +28,9 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Tests\Support\InstanceSleepFixture;
 use Orbit\Extensions\Conn\Domain\ConnAgentActivity;
+use Tests\Support\InstancePool;
 
 uses(LazilyRefreshDatabase::class);
 require_once __DIR__.'/ContainerInstanceHelpers.php';
@@ -36,6 +38,7 @@ require_once __DIR__.'/ContainerInstanceHelpers.php';
 const IdleWindow = 3_600;
 
 beforeEach(function (): void {
+    InstanceSleepFixture::install();
     Queue::fake();
     Http::preventStrayRequests();
     $this->now = CarbonImmutable::parse('2026-11-14 12:00:00');
@@ -83,7 +86,12 @@ afterEach(fn () => CarbonImmutable::setTestNow());
 /** A running development clone whose access log is `$logAge` seconds old (null: no log) and whose watch began `$watchAge` seconds ago (null: never). */
 function idleClone(object $test, string $name, ?int $logAge = 7_200, bool $taskOwned = false, ?int $watchAge = 7_200): Instance
 {
-    $owner = $taskOwned ? Task::query()->forceCreate(['project_id' => $test->project->id, 'title' => 'task', 'brief' => 'Fixture task.', 'status' => 'running'])->id : null;
+    $owner = null;
+    if ($taskOwned) {
+        $owner = Task::query()->forceCreate(['project_id' => $test->project->id, 'title' => 'task', 'brief' => 'Fixture task.', 'status' => 'running'])->id;
+        AgentThread::query()->create(['task_group_id' => $owner, 'role' => 'implementer', 'driver' => 't3', 'runtime_key' => 'task:'.$owner,
+            'external_id' => 'session-'.$owner, 'state' => 'working', 'observed_at' => $test->now]);
+    }
     $clone = Instance::query()->forceCreate(['node_id' => $test->node->id, 'project_id' => $test->project->id, 'name' => $name, 'task_workspace_owner_id' => $owner,
         'checkout_path' => '/workspace/'.$name, 'root' => 'public', 'status' => 'active', 'first_setup_pending' => false, 'source_is_laravel' => true]);
     app(InstanceContainer::class)->reserve($clone, $test->node, $test->default)->update(['power_state' => 'running',
@@ -130,10 +138,8 @@ it('puts an idle clone to sleep as an Operation that names the sweep and says T3
         ->and($sleep->triggered_by)->toBe(ContainerIdleSweep::TriggeredBy)
         ->and(collect($decisions)->firstWhere('instanceId', $clone->id)->operationId)->toBe($sleep->id);
 
-    $sleep->forceFill(['status' => 'running', 'state' => ['swamp_run_id' => 'idle-proof']])->save();
-    $done = app(DirectOperation::class)->projection($sleep)->apply($sleep->refresh(), ['status' => 'succeeded', 'run_id' => 'idle-proof',
-        'started_at' => now()->toIso8601String(), 'finished_at' => now()->toIso8601String(), 'result' => ['sleep' => 'frozen']]);
-    expect($done->result)->toBe(['power_state' => 'stopped', 't3_turn' => 'idle', 'sleep' => 'frozen']);
+    $done = InstanceSleepFixture::settle($sleep, ['sleep' => 'frozen']);
+    expect($done->result)->toMatchArray(['power_state' => 'stopped', 't3_turn' => 'idle', 'sleep' => 'frozen']);
 });
 
 it('changes nothing in a dry run, and lists every container Instance with its reason', function (): void {
@@ -389,10 +395,8 @@ it('puts an idle default to sleep by the clone rule, without reading T3, and say
         ->and($decision->t3)->toBeNull()
         ->and($decision->t3Server)->toBeFalse();
 
-    $sleep->forceFill(['status' => 'running', 'state' => ['swamp_run_id' => 'idle-default']])->save();
-    $done = app(DirectOperation::class)->projection($sleep)->apply($sleep->refresh(), ['status' => 'succeeded', 'run_id' => 'idle-default',
-        'started_at' => now()->toIso8601String(), 'finished_at' => now()->toIso8601String(), 'result' => ['sleep' => 'frozen', 'swap_subtree' => 0]]);
-    expect($done->result)->toBe(['power_state' => 'stopped', 't3_turn' => 'no_server', 'sleep' => 'frozen', 'swap_subtree' => 0]);
+    $done = InstanceSleepFixture::settle($sleep, ['sleep' => 'frozen', 'swap_subtree' => 0]);
+    expect($done->result)->toMatchArray(['power_state' => 'stopped', 't3_turn' => 'no_server', 'sleep' => 'frozen', 'swap_subtree' => 0]);
 });
 
 it('keeps a default awake by the same data rules as a clone', function (string $case, string $reason): void {
@@ -411,6 +415,7 @@ it('keeps a default awake by the same data rules as a clone', function (string $
 })->with([['http', 'http_active'], ['keep_alive', 'keep_alive'], ['node_service', 'node_service'], ['unwatched', 'watch_starting']]);
 
 it('puts a nested-fleet default and a nested-fleet clone to sleep by the same rule', function (): void {
+    InstancePool::answer(keepOtherReads: true);
     // A nested-fleet Project's runtimes are placed in the nested Incus project at their reservation.
     $this->default->runtime()->delete();
     $this->default->delete();

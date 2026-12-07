@@ -34,6 +34,14 @@ const PROJECT_REFUSED: &str = "_/$?&+\"'`*";
 #[serde(deny_unknown_fields)]
 pub(crate) struct At {
     instance: Instance,
+    identity: Option<Identity>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Identity {
+    uuid: String,
+    last_used_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -57,7 +65,13 @@ impl Nested {
     /// Whether the names are names Incus admits and both paths are plain: absolute, no empty, `.` or `..` component, and
     /// within the file system's bounds.
     pub(crate) fn valid(&self) -> bool {
-        At { instance: self.instance.clone() }.valid() && crate::bounded(&self.socket_root) && crate::bounded(&self.socket)
+        At {
+            instance: self.instance.clone(),
+            identity: None,
+        }
+        .valid()
+            && crate::bounded(&self.socket_root)
+            && crate::bounded(&self.socket)
     }
 
     /// The inner Incus, its root opened once without following its final component.
@@ -174,7 +188,13 @@ pub(crate) fn seconds(limit: std::time::Duration) -> String {
 
 impl At {
     pub(crate) fn named(project: &str, name: &str) -> Self {
-        Self { instance: Instance { project: project.to_owned(), name: name.to_owned() } }
+        Self {
+            instance: Instance {
+                project: project.to_owned(),
+                name: name.to_owned(),
+            },
+            identity: None,
+        }
     }
 
     /// `incus --project <project> exec --disable-stdin <instance> -- /usr/bin/env -i /usr/bin/timeout <limit> <argv…>`: the
@@ -183,6 +203,53 @@ impl At {
     pub(crate) fn exec(&self, limit: std::time::Duration, argv: &[String]) -> Vec<String> {
         let head = [INCUS, "--project", &self.instance.project, "exec", "--disable-stdin", &self.instance.name, "--", ENV, "-i", TIMEOUT];
         head.iter().map(|part| (*part).to_owned()).chain([seconds(limit)]).chain(argv.iter().cloned()).collect()
+    }
+
+    pub(crate) fn pinned(&self) -> bool {
+        self.identity.is_some()
+    }
+
+    pub(crate) fn matches_identity(&self, info: &Value) -> bool {
+        self.identity.as_ref().is_none_or(|identity| {
+            info["config"]["volatile.uuid"] == identity.uuid
+                && info["last_used_at"] == identity.last_used_at
+        })
+    }
+
+    /// Run fixed argv by the local Incus exec API as guest root, after checking the admitted guest identity.
+    pub(crate) fn run_rest(
+        &self,
+        system: &impl System,
+        limit: std::time::Duration,
+        argv: &[String],
+        cwd: &str,
+        max_output: usize,
+    ) -> Result<crate::Exit, String> {
+        let began = std::time::Instant::now();
+        let remaining = || {
+            limit
+                .checked_sub(began.elapsed())
+                .ok_or_else(|| "the guest command timed out".to_owned())
+        };
+        let info = Self::query_local(system, remaining()?, &self.info())?;
+        let info: Value = serde_json::from_str(&info).map_err(|error| error.to_string())?;
+        if info["type"] != "container"
+            || info["status"] != "Running"
+            || !self.matches_identity(&info)
+        {
+            return Err("the admitted guest is no longer running".to_owned());
+        }
+        let command = orbit_executor_incus::LocalCommand {
+            argv,
+            uid: 0,
+            gid: 0,
+            cwd,
+            stdin: None,
+            max_output,
+        };
+        system
+            .local_incus()
+            .exec(self.project(), self.name(), &command, remaining()?)
     }
 
     /// Runs a fixed primitive as a numeric guest account with no inherited working directory or environment.
@@ -266,7 +333,18 @@ impl At {
 
     /// Whether the project and instance names are names Incus admits, and can travel as one argument each.
     pub(crate) fn valid(&self) -> bool {
-        instance_name(&self.instance.name) && project_name(&self.instance.project) && !self.instance.project.contains('\0')
+        instance_name(&self.instance.name)
+            && project_name(&self.instance.project)
+            && self.identity.as_ref().is_none_or(|identity| {
+                identity.uuid.len() == 36
+                    && identity
+                        .uuid
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                    && identity.last_used_at.len() <= 40
+                    && chrono::DateTime::parse_from_rfc3339(&identity.last_used_at).is_ok()
+            })
+            && !self.instance.project.contains('\0')
     }
 
     /// `incus --project <project> file <args…>`.

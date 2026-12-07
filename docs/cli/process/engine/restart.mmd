@@ -1,6 +1,4 @@
 sequenceDiagram
-  %% process.restart on the Gateway engine: a read and a restart on catalogue primitives, `systemd.unit.read` and `systemd.unit.restart` in its parity form for a unit, `docker.container.read` and `docker.container.restart` in its parity form for a container, a restart that runs at most once per Operation even when a receipt is lost (ADR 0267, ADR 0271 row 5; ProcessControlEngineFlow). Proved on a nested fleet by swamp/proof/process/restart.cases.yaml.
-  %% A restart is not a desired state. The read pins the run it replaces (systemd's InvocationID, a random ID per run, or Docker's container ID and StartedAt); the restart order carries that run and the primitive journals a note before it calls the runtime. A changed run proves a restart happened; a note without a verified new run proves nothing, so the step never restarts on that replay and reports the outcome unresolved.
   %% status: built
   %% command: process:restart
   %% kind: process.restart
@@ -9,72 +7,26 @@ sequenceDiagram
   %% lane GW icon=gateway pill=intent tone=blue
   %% lane EN icon=workflow pill=engine tone=purple
   %% lane N icon=server pill=executor tone=amber
-  participant CLI as CLI / MCP<br/>orbit · MCP tools
+  participant CLI as Caller<br/>CLI · MCP · API
   participant GW as Gateway<br/>Laravel API
-  participant EN as Engine<br/>Gateway and NATS
-  participant N as Target Node<br/>executor
-  CLI->>GW: process:restart 417
-  Note over GW: Validate, record the task<br/>Process 417: provisioning
-  %%> Same admission as process/restart.mmd
-  opt drain-waiting, Vite or release plan
-    Note over GW: Refuse the engine<br/>EngineUnsupported
-    %%> - a restart stops first, so the drain-waiting Processes of process/engine/stop.mmd refuse here too, whatever their placement: a host Horizon unit (`GatewayHorizon::runs`, long-drain stop directives) and Gateway release-container Processes
-    %%> - dev-server Processes (`vp-dev`, `vite`, Vite plans), Processes of an Instance outside app-dev (release layouts), and Instance-container Processes, as for process/engine/start.mmd
-    %%> - Processes on a Node not placed in development (app-prod, both app roles or neither, no Node row) and `production_control` intents, from the Gateway's own Node roles, as for process/engine/start.mmd
-    %%> - decided at admission, before any order; the whole Operation takes the Swamp branch below
-  end
-  alt the engine admits the whole Operation
-    %%> Admission, one decision per Operation (EngineKinds::routes):
-    %%> - `process.restart` is in `ORBIT_ENGINE_KINDS`
-    %%> - a unit: the Node reports `systemd.unit.read` and `systemd.unit.restart` in `$KV.NODES`, and the features `systemd.unit.read_replay` and `systemd.unit.restart_parity`
-    %%> - a container: the Node reports `docker.container.read` and `docker.container.restart`, and the features `docker.container.read_replay` and `docker.container.restart_parity`
-    %%> - a Node that lacks any of them takes the Swamp branch; the process family's restart actions are deleted
-    %%> - the flow accepts the plan shape; a part it does not cover throws `EngineUnsupported` before any order
-    Note over GW: Bind steps, take the lock<br/>commit, publish the start
-    %%> - the step rows and the Operation lock commit in one transaction before the start event; an Operation never moves between engines after this
-    %%> - a step bound before the release to the deleted `process.read_instance` or `process.restart` fails at `Engine::retire` before any order: a read as its runtime's read failed on main (`process.read_failed` for a unit, `process.container_missing` for a container), a restart as `process.apply_failed`, and the failure reads as a base run's for that phase
-    GW-->>CLI: 202 Accepted<br/>task ID
-    EN->>N: Read the run in place<br/>unit or container read
-    %%> Step `read`, with `replay: first`: it changes nothing, and the executor journals its first answer, success or failure, and answers it to every send of the step. A unit's `{"load_state", "active_state", "unit_file_state", "invocation_id"}` (`budget_ms` 20000 per `systemctl show`; the unit must be loaded; the InvocationID is empty while stopped); a container's `{"id", "started_at", "status", "image"}` by its exact name (`timeout_seconds` 20)
-    %%> Its receipt output is the step's evidence; the restart step's input is built from that recorded output on every send, so a resend carries the same pinned run
-    %%> A lost read receipt: the resend answers the journaled first read, never a run that started after it; the restart then finds another run and answers `already`, as the deleted `process.read_instance` did
-    N-->>EN: Evidence<br/>output: the run
-    EN->>N: Restart if unchanged<br/>parity restart, once
-    %%> Step `restart`, `parity: true`, under the Process's target lock
-    %%> - a unit: `enabled` (the admitted boot policy, disabled on demand), `expect_invocation`, `budget_ms` 20000, `call_ms` 60000, `polls` 30, `poll_ms` 1000; it first applies the boot policy when it differs, as Swamp's `Set boot policy` does on every run, then reads the run again
-    %%> - a container: `image`, `expect` (`id`, `started_at`), `timeout_seconds` 20, `restart_seconds` 60; no `t`, so Docker waits the container's own stop timeout
-    %%> - only when the run equals the pinned one, and the order has no note, does it journal and sync a note, then run a blocking `systemctl restart` (Docker: `POST /containers/<name>/restart`)
-    %%> Run changed before any note (the unit restarted by itself since the read, or the Node rebooted): no restart; the receipt says `restarted: already` with the new run
-    N-->>EN: New run<br/>active · new InvocationID
-    %%> Settle: up to 30 reads, 1 s apart, while the pinned run is still in place, no run has started yet, or the new run is still changing state (`activating`, `reloading`, `deactivating`; Docker `restarting`, `created`); it never restarts again while it waits
-    %%> Verified: a new run, and a unit loaded, `active` and at its boot policy, or a container `running` with its admitted image; else `unit.state_mismatch` / `docker.readback_mismatch` / `docker.image_mismatch`, or `*.restart_unverified` while the pinned run is still in place
-    %%> The answer: a unit's `{"invocation_id", "restarted"}`, a container's `{"restarted", "id", "started_at"}`, `restarted` being `now`, `already` or `recovered`; the Gateway accepts any member order
-    opt the receipt is lost
-      EN->>N: Resend the same step<br/>fresh nonce · same step ID
-      %%> `done` in the journal: the stored result with `repeat: true`; nothing runs again
-      %%> An open order with its note (the executor died, or the Node rebooted, after the note), on a resend or on the executor's startup replay: it never restarts again; it settles for a verified new run, then reports `recovered`, else fails `unit.restart_unresolved` / `docker.restart_unresolved`
-      %%> An open order without a note never reached the restart: it runs as a fresh order
-      %%> No record of the step: the first send never ran (an expired order left `executor.order_expired`), so the compare and restart run as above
-      %%> Resends stop at the journal's replay window (`Engine::withinReplayWindow`): past it the Gateway sends nothing more, and Process 417 stays fenced by the Operation lock, awaiting a matching terminal receipt
-      N-->>EN: Stored or recovered<br/>never a second restart
-    end
-    alt every step verified
-      EN->>GW: Record Process active<br/>status · restarted
-      %%> - the kind's own projection records the result, the same rows a Swamp run records
-    else a step fails
-      EN--xGW: Failed step<br/>error_code · redacted detail
-      %%> - a deterministic refusal is a terminal receipt too; the journal keeps it and a resend repeats it
-      Note over GW: Mark the Process failed<br/>desired state unchanged
-      %%> - a failed `read` changed nothing; a failed `restart` left the unit as systemd reports it, and the retry is a new Operation with a fresh read
-      %%> - the Operation records `operation.native_failed` and the detail the process family's run recorded, `process.read_instance <code>` or `process.restart <code>`, with the family's code for the primitive's; the primitive's own code stays on the engine step
-      %%> - the failed step is the Swamp step the phase stands for: a failed `read`, and a restart's `unit.boot_failed`, are `Set boot policy` (a container's read: `Restart the container`); a restart's read before the restart, its note, the restart itself, a missing unit or container, and an unresolved earlier attempt are `Restart the Process` / `Restart the container`; a read after the restart is `Check the unit` / `Check the container`; a new run not ready, or no new run, is `Verify the state`
-    end
-  else the engine does not admit it
-    Note over GW: Start the Swamp run<br/>operation-process-control
-    %%> - the kind is not enabled, a Node lacks an action or a feature, `$KV.NODES` is unreadable, or the flow throws `EngineUnsupported`: the whole Operation runs operation-process-control (process/restart.mmd)
-    %%> - no step of it runs on the engine; an Operation never splits across engines
-  end
-  loop every 2 s until terminal
-    CLI->>GW: operation:show TASK
-    GW-->>CLI: status + result
+  participant EN as Rust worker<br/>Receipt plan
+  participant N as Target Node<br/>Executor
+  CLI->>GW: process:restart PROCESS
+  Note over GW: Check admission<br/>Executor capabilities
+  alt executor can run the Node Process plan
+    Note over GW: Bind plan and Process lock<br/>Commit the Operation
+    GW-->>CLI: 202 Accepted<br/>Operation ID
+    GW->>EN: Publish the start
+    EN->>N: Read the current run
+    %%> The executor journals the first answer, including the unit invocation ID or the container ID and start time.
+    N-->>EN: Signed run evidence
+    EN->>N: Restart the recorded run
+    %%> Docker restarts by the recorded container ID. A resend keeps the same target and step. Node Service and custom proxy attachments keep their endpoints.
+    N-->>EN: Signed terminal receipt
+    EN-->>GW: Record the plan result
+    %%> The Gateway projects the Process state and sends its events. A primitive failure records operation.native_failed with the Process failure detail.
+    GW-->>CLI: Operation result
+  else executor cannot run the Node Process plan
+    GW-->>CLI: 409 Conflict<br/>process.executor_unavailable
+    %%> No Operation or Process change is recorded.
   end

@@ -7,6 +7,7 @@ use App\Domain\Engine\RustLocalOperation;
 use App\Domain\Extensions\ExtensionStore;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\OperationStatus;
+use App\Infrastructure\Swamp\SwampCommandStep;
 use App\Jobs\Operations\StartAdmittedSwampRun;
 use App\Models\Node;
 use App\Models\Operation;
@@ -22,13 +23,41 @@ use Tests\Support\MigratedDatabaseCopy;
 
 uses(LazilyRefreshDatabase::class);
 
+it('refuses PHP setup without the Rust plan before recording anything or staging a copy', function (): void {
+    $gateway = Node::withoutEvents(fn (): Node => Node::query()->create([
+        'name' => 'gateway', 'platform' => 'linux', 'status' => 'active', 'wireguard_ip' => '10.44.0.2',
+        'public_ssh_host' => '10.44.0.2', 'user' => 'orbit',
+    ]));
+    $gateway->roles()->create(['role' => RoleName::Gateway, 'status' => 'active']);
+    app(ExtensionStore::class)->set('vault', true);
+    config(['orbit.rust_vault_cli' => '']);
+    Bus::fake();
+    app()->instance(SwampCommandStep::class, new class
+    {
+        public function executionCopy(): never
+        {
+            throw new LogicException('Vault setup must not stage a Swamp execution copy.');
+        }
+    });
+    $settings = Setting::query()->count();
+
+    $this->withServerVariables(['REMOTE_ADDR' => $gateway->wireguard_ip])->putJson('/api/v1/vault', [
+        'url' => 'https://vault.orbit', 'client_id' => 'fixture-client', 'client_secret' => 'fixture-client-secret',
+        'master_password' => 'fixture-master-password', 'organization' => 'Organization', 'collection' => 'Collection',
+    ])->assertConflict()->assertJsonPath('error.code', 'vault.executor_unavailable');
+
+    $this->assertDatabaseCount('operations', 0);
+    $this->assertDatabaseCount('settings', $settings);
+    Bus::assertNotDispatched(StartAdmittedSwampRun::class);
+});
+
 it('retains the encrypted Vault setup snapshot and lock until its effects settle', function (OperationStatus $terminal): void {
     $database = tempnam(sys_get_temp_dir(), 'orbit-gateway-test-vault-');
     if ($database === false) {
         throw new RuntimeException('Could not create the SQLite fixture database.');
     }
     MigratedDatabaseCopy::write($database);
-    config(['database.connections.sqlite.database' => $database, 'orbit.rust_vault_cli' => '/bin/true', 'orbit.rust_engine_socket' => '/test/engine.sock']);
+    config(['database.connections.sqlite.database' => $database, 'orbit.rust_vault_cli' => PHP_BINARY, 'orbit.rust_engine_socket' => '/test/engine.sock']);
     DB::purge('sqlite');
     $this->beforeApplicationDestroyed(static function () use ($database): void {
         DB::purge('sqlite');

@@ -50,7 +50,7 @@ final readonly class ProcessControlProjection implements DirectOperationProjecti
         }
 
         if (in_array($kind, ['process.create', 'process.update'], true)) {
-            $installation = Arr::only($intent, ['process_id', 'agent_sha256', 'runtime', 'name', 'desired', 'on_demand', 'directory', 'content_hash', 'activation_pending', 'spec', 'account_user', 'required_mount_paths']);
+            $installation = Arr::only($intent, ['process_id', 'agent_sha256', 'runtime', 'name', 'desired', 'on_demand', 'directory', 'content_hash', 'activation_pending', 'spec', 'account_user', 'required_mount_paths', 'keyed_runtime_digest']);
             $installation['retired'] = isset($intent['retired_runtime'])
                 ? ['runtime' => $intent['retired_runtime'], 'name' => $intent['retired_name']] : null;
 
@@ -77,7 +77,9 @@ final readonly class ProcessControlProjection implements DirectOperationProjecti
             : null;
         $result = match ($status) {
             OperationStatus::Succeeded => ['ready' => true, ...($operation->kind === 'process.destroy' ? [] : ['state' => $state])],
-            OperationStatus::Failed, OperationStatus::Interrupted => ['error_code' => $code],
+            OperationStatus::Failed, OperationStatus::Interrupted => [
+                'error_code' => $code, ...Arr::only((array) ($data['result'] ?? []), ['state']),
+            ],
             default => [],
         };
 

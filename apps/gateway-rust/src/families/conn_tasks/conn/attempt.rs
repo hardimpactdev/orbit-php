@@ -11,7 +11,6 @@ pub(super) enum Effect {
     HoldLink,
     HoldRedeem,
     Revoke,
-    Cleanup,
 }
 
 impl Effect {
@@ -20,7 +19,6 @@ impl Effect {
             Self::Pairing => "conn.pairing_create",
             Self::HoldLink | Self::HoldRedeem => "conn.session_hold",
             Self::Revoke => "conn.pairing_revoke",
-            Self::Cleanup => "conn.gateway_sessions_revoke",
         }
     }
 
@@ -30,16 +28,13 @@ impl Effect {
             Self::HoldLink => "hold_link",
             Self::HoldRedeem => "hold_redeem",
             Self::Revoke => "revoke",
-            Self::Cleanup => "cleanup",
         }
     }
 
     fn budget(self) -> Duration {
         match self {
             // The session and link batches run in parallel, with eight requests each.
-            Self::Revoke | Self::Cleanup => {
-                Duration::from_secs(20 + (super::MAX_ROWS.div_ceil(8) as u64) * 10)
-            }
+            Self::Revoke => Duration::from_secs(20 + (super::MAX_ROWS.div_ceil(8) as u64) * 10),
             _ => Duration::from_secs(15),
         }
     }
@@ -48,7 +43,7 @@ impl Effect {
         match self {
             Self::Pairing => "conn.pairing_outcome_unknown",
             Self::HoldLink | Self::HoldRedeem => "conn.session_outcome_unknown",
-            Self::Revoke | Self::Cleanup => "conn.revocation_failed",
+            Self::Revoke => "conn.revocation_failed",
         }
     }
 }
@@ -252,13 +247,6 @@ fn matches_admission(effect: Effect, row: &Operation, admitted: &Value, request:
                 && selectors.as_ref() == request["pairings"].as_array()
                 && intent["links"] == request["links"]
         }
-        Effect::Cleanup => {
-            row.target_type == "conn_environment"
-                && admitted["conn_environment_id"] == row.target_id
-                && admitted["cleanup_version"] == request["revision"]
-                && intent["revision"] == request["revision"]
-                && intent["labels"] == request["labels"]
-        }
     }
 }
 
@@ -316,7 +304,6 @@ pub(super) async fn terminal(id: i64, run: &str) -> Result<Value, StatusCode> {
         "conn.session_hold" if !attempts["hold_redeem"].is_null() => Effect::HoldRedeem,
         "conn.session_hold" => Effect::HoldLink,
         "conn.pairing_revoke" => Effect::Revoke,
-        "conn.gateway_sessions_revoke" => Effect::Cleanup,
         _ => return Err(StatusCode::CONFLICT),
     };
     let attempt = &attempts[effect.key()];
@@ -374,7 +361,6 @@ fn terminal_error(effect: Effect, receipt: &Value) -> Result<Option<&str>, Statu
         Effect::HoldLink => return Err(StatusCode::CONFLICT),
         Effect::Pairing if receipt["backend"] == "issued" => None,
         Effect::HoldRedeem if receipt["backend"] == "held" => None,
-        Effect::Cleanup if receipt["backend"] == "revoked" => None,
         Effect::Revoke => {
             let sessions = &receipt["session_receipt"];
             let links = &receipt["link_receipt"];
@@ -397,13 +383,20 @@ fn terminal_error(effect: Effect, receipt: &Value) -> Result<Option<&str>, Statu
 /// A repeated acknowledgement has the same result.
 pub(super) async fn retire(id: i64, run: &str) -> Result<(), StatusCode> {
     let db = crate::activity_http::gateway_db().map_err(unavailable)?;
-    let changed = db.query("update operations set state = json_remove(state,
+    let changed = db
+        .query(
+            "update operations set state = json_remove(state,
         '$.engine.conn_admin_snapshot', '$.engine.conn_attempts')
         where id = ? and json_extract(state, '$.swamp_run_id') = ?
         and json_extract(state, '$.engine.owner') = 'rust'
-        and kind in ('conn.pairing_create', 'conn.session_hold', 'conn.pairing_revoke', 'conn.gateway_sessions_revoke')
-        and status in ('succeeded', 'failed', 'cancelled', 'interrupted')")
-        .bind(id).bind(run).statement().await.map_err(unavailable)?;
+        and kind in ('conn.pairing_create', 'conn.session_hold', 'conn.pairing_revoke')
+        and status in ('succeeded', 'failed', 'cancelled', 'interrupted')",
+        )
+        .bind(id)
+        .bind(run)
+        .statement()
+        .await
+        .map_err(unavailable)?;
     if changed.rows_affected() != 1 {
         return Err(StatusCode::CONFLICT);
     }
@@ -467,30 +460,30 @@ mod tests {
                 .statement().await.unwrap();
 
             let snapshot = crypt::encrypt_string("fixture-admin").unwrap();
-            let input = json!({"conn_environment_id": 7, "cleanup_version": 2,
-                "intent": {"url": "http://127.0.0.1:1", "revision": 2, "labels": ["Orbit Gateway"]}});
-            let request = json!({"revision": 2, "labels": ["Orbit Gateway"],
+            let input = json!({"conn_environment_id": 7, "subject_node_id": 2,
+                "intent": {"url": "http://127.0.0.1:1", "pairings": [], "links": ["link"]}});
+            let request = json!({"pairings": [], "links": ["link"],
                 "server": {"url": "http://127.0.0.1:1", "admin_session": "fixture-admin"}});
             let state = json!({"swamp_run_id": "engine-42",
                 "engine": {"owner": "rust", "conn_admin_snapshot": snapshot}});
-            db.query("insert into operations values (42, 'conn.gateway_sessions_revoke',
-                'conn_environment', 7, 'running', ?, ?, null, null)")
+            db.query("insert into operations values (42, 'conn.pairing_revoke',
+                'conn_pairing_node', 2, 'running', ?, ?, null, null)")
                 .bind(input.to_string()).bind(state.to_string()).statement().await.unwrap();
 
             db.query("update operations set cancel_requested_at = '2026-12-02' where id = 42")
                 .statement().await.unwrap();
             let cancelled = terminal(42, "engine-42").await.unwrap();
             assert_eq!(cancelled["status"], "cancelled");
-            assert_eq!(execute(42, "engine-42", Effect::Cleanup, &request, || async {
+            assert_eq!(execute(42, "engine-42", Effect::Revoke, &request, || async {
                 panic!("cancelled attempt reached provider")
             }).await, Err(StatusCode::CONFLICT));
             db.query("update operations set cancel_requested_at = null where id = 42")
                 .statement().await.unwrap();
 
             let calls = AtomicUsize::new(0);
-            let result = json!({"backend": "revoked", "revoked_sessions": 1});
+            let result = json!({"session_receipt": {"valid": true, "revoked": 1}, "link_receipt": {"valid": true}});
             for run in ["another-run", "engine-42", "engine-42"] {
-                let observed = execute(42, run, Effect::Cleanup, &request, || {
+                let observed = execute(42, run, Effect::Revoke, &request, || {
                     calls.fetch_add(1, Ordering::SeqCst);
                     std::future::ready(result.clone())
                 }).await;
@@ -507,19 +500,19 @@ mod tests {
             assert!(decision["started_at"].is_string());
             assert_eq!(terminal(42, "another-run").await, Err(StatusCode::CONFLICT));
             let mut changed = request.clone();
-            changed["revision"] = json!(3);
-            assert_eq!(execute(42, "engine-42", Effect::Cleanup, &changed, || async {
-                panic!("another revision reached provider")
+            changed["links"] = json!(["another-link"]);
+            assert_eq!(execute(42, "engine-42", Effect::Revoke, &changed, || async {
+                panic!("another link reached provider")
             }).await, Err(StatusCode::CONFLICT));
 
             assert_eq!(retire(42, "engine-42").await, Err(StatusCode::CONFLICT));
             db.query("update operations set state = json_set(
-                json_remove(state, '$.engine.conn_attempts.cleanup.receipt'),
-                '$.engine.conn_attempts.cleanup.expires_ms', 1)").statement().await.unwrap();
-            let observed = execute(42, "engine-42", Effect::Cleanup, &request, || async {
+                json_remove(state, '$.engine.conn_attempts.revoke.receipt'),
+                '$.engine.conn_attempts.revoke.expires_ms', 1)").statement().await.unwrap();
+            let observed = execute(42, "engine-42", Effect::Revoke, &request, || async {
                 panic!("lost attempt reached provider")
             }).await.unwrap();
-            assert_eq!(observed["error_code"], Effect::Cleanup.unknown());
+            assert_eq!(observed["error_code"], Effect::Revoke.unknown());
 
             let decision = terminal(42, "engine-42").await.unwrap();
             assert_eq!(decision["status"], "failed");

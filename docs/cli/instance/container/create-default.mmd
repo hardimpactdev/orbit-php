@@ -38,7 +38,8 @@ sequenceDiagram
   %%> - the agent folder is mounted too, so its clones have it; nothing in the default runs from it
   %%> - right after the first start and the private names: the presented machine name in `/etc/hostname`, `/etc/machine-info` and the `127.0.1.1` line of `/etc/hosts` through the file API, then the kernel hostname at once with `hostname -F`, the one path that sets it live; nothing runs in the container yet
   %%> Nested fleet volume (a new nested-fleet default only; its runtime records `inner_volume`):
-  %%> - before `incus init`: the custom volume `inner-<id>` on `orbit-instances` in the nested project, if absent: `zfs.block_mode=true`, `block.filesystem=btrfs`, `block.mount_options=user_subvol_rm_allowed,discard`, `security.shifted=true`, size 30GiB; Incus makes a sparse zvol and formats it btrfs
+  %%> - before admission records the create, read the target Node's `orbit-instances` driver. An unreadable pool refuses with `instance.host_unavailable`. Drivers other than ZFS and Btrfs refuse with `instance.pool_driver_unsupported`
+  %%> - before `incus init`, create the custom volume `inner-<id>` in the nested project if absent. For ZFS, use `zfs.block_mode=true`, `block.filesystem=btrfs`, `block.mount_options=user_subvol_rm_allowed,discard`, `security.shifted=true` and `size=30GiB`. For Btrfs, use `size=0GiB` for a native subvolume without a separate quota. Use `security.shifted=false` on the nested fleet's App Dev Node and `security.shifted=true` on other Btrfs Nodes
   %%> - before the first start: the disk device `inner-pool` at `/srv/inner-pool`; the start guard checks the device and the volume's keys
   %%> - after the start: the inner Incus gets the pool `inner`, `btrfs source=/srv/inner-pool/pool`, if absent
   %%> - a nested-fleet default without the record (the first one, made before the volume) keeps its directory pool; nothing here runs for it

@@ -71,7 +71,7 @@ final readonly class ConnRenewalSweep
         // A cleanup that waited for a pairing on the old session runs once that pairing has ended.
         foreach (ConnEnvironment::query()->whereNotNull('instance_id')->whereColumn('cleanup_version', '>', 'cleanup_completed_version')->get() as $environment) {
             try {
-                $this->cleanups->execute($environment, Node::query()->findOrFail($environment->node_id));
+                $this->cleanups->execute($environment, Node::query()->findOrFail($environment->node_id), deferred: true);
             } catch (ResourceOperationException $error) {
                 Log::info('conn.cleanup_deferred', ['environment_id' => $environment->environment_id, 'error_code' => $error->errorCode]);
             }

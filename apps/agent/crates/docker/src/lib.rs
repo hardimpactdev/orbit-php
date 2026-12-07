@@ -33,14 +33,15 @@ mod volume;
 mod tests;
 
 pub use api::NodeSystem;
-pub use configured::{container_configured_create, container_configured_health};
+pub use configured::{container_configured_create, container_configured_health, database_acl_restart, database_acl_volume};
 pub use container::{
-    container_ensure, container_read, container_read_presence, container_restart, container_signal, Attempt,
+    container_ensure, container_read, container_read_owned, container_read_presence, container_restart, container_signal, Attempt,
     Container, Restart,
 };
 pub use image::image_ensure;
 pub use process::{
-    container_oneshot, container_owned_read, container_process_create, container_rename, container_sweep,
+    container_oneshot, container_owned_read, container_process_create, container_process_remove, container_process_replace,
+    container_rename, container_sweep,
 };
 pub use promtool::promtool_validate;
 pub use pull::image_pull;
@@ -53,6 +54,8 @@ pub struct Failure {
     pub code: &'static str,
     /// What the executor logs, such as Docker's own message. Never sent to the Gateway.
     pub detail: String,
+    /// The public state of the container after a readback, when available.
+    pub runtime_state: Option<String>,
 }
 
 impl Failure {
@@ -60,7 +63,13 @@ impl Failure {
         Self {
             code,
             detail: detail.into(),
+            runtime_state: None,
         }
+    }
+
+    pub(crate) fn with_runtime_state(mut self, state: String) -> Self {
+        self.runtime_state = Some(state);
+        self
     }
 }
 
@@ -70,15 +79,20 @@ impl Failure {
 #[must_use]
 pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
     &[
+        (7, "docker.container.configured.create", &["docker.container.configured_database"]),
         (7, "docker.promtool.validate", &["docker.promtool.validate_rules"]),
         // `docker.container.ensure` takes `parity` and its `image`: the container branch of `process.ensure_state`.
-        (7, "docker.container.ensure", &["docker.container.parity"]),
+        (
+            7,
+            "docker.container.ensure",
+            &["docker.container.parity", "docker.container.parity_expected_id"],
+        ),
         // `docker.container.restart` takes `parity` and its `image`, `expect` and `restart_seconds`: the container branch of
         // `process.restart`.
         (
             7,
             "docker.container.restart",
-            &["docker.container.restart_parity"],
+            &["docker.container.restart_parity", "docker.container.restart_by_id"],
         ),
         // `docker.container.read` takes `replay: "first"`, as `systemd.unit.read` does.
         (7, "docker.container.read", &["docker.container.read_replay"]),
@@ -99,7 +113,7 @@ pub fn features() -> &'static [(u8, &'static str, &'static [&'static str])] {
         (
             7,
             "docker.container.read",
-            &["docker.container.read_presence"],
+            &["docker.container.read_presence", "docker.container.read_owner_labels"],
         ),
         // `docker.container.read` takes `labels`: the named labels, and the networks the container is attached to.
         (

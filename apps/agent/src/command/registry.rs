@@ -458,16 +458,15 @@ mod tests {
         let calls = std::sync::atomic::AtomicUsize::new(0);
         for (index, lock) in ["keyed-target", "keyed-resource"].iter().enumerate() {
             let key = format!("op-42.lock-{index}");
+            // Retries get a fresh deadline and keep the original receipt identity.
+            let created_at = time::OffsetDateTime::now_utc().unix_timestamp();
             let ctx = || {
                 Context::new(
                     Platform::Linux,
                     std::time::Instant::now() + Duration::from_millis(350),
                 )
                 .with_effect_masks(vec![])
-                .with_effect_identity(
-                    "11111111-1111-4111-8111-111111111111".into(),
-                    time::OffsetDateTime::now_utc().unix_timestamp(),
-                )
+                .with_effect_identity("11111111-1111-4111-8111-111111111111".into(), created_at)
             };
             let attempt = |context: &Context| {
                 with_locks::<Keyed>(json!({}), context, resource_locks, |_| {
@@ -494,8 +493,17 @@ mod tests {
                 "unknown"
             );
             drop(held);
-            assert!(matches!(attempt(&ctx()), Outcome::Ok(_)));
-            assert!(matches!(attempt(&ctx()), Outcome::Ok(_)));
+            let expected = Outcome::Ok(json!({"ran":true}));
+            assert_eq!(
+                attempt(&ctx()),
+                expected,
+                "first attempt after releasing {lock}"
+            );
+            assert_eq!(
+                attempt(&ctx()),
+                expected,
+                "receipt replay after releasing {lock}"
+            );
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), index + 1);
         }
         std::fs::remove_dir_all(receipt_directory).unwrap();

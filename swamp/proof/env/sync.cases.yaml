@@ -1,0 +1,271 @@
+# The cases of env:sync for a host checkout and a production home (PR-A of the phase-1 migration; the serving release
+# container is PR-B). Format: docs/reference/verification-cases.
+# They assert outcomes and events only: the HTTP reply, the Operation result and who ran it (the Rust engine, no Swamp run),
+# and what the Node holds at the file afterwards: its owner, group, mode and key names (`env_file`), never a value.
+#
+# Placements:
+# - Host checkout: case input, labelled "host checkout not yet migrated by instance:migrate". Orbit makes no new host
+#   (non-container) Instance, so `env_host_fixture` plants one row with its own folder and `.env` on app-dev.
+# - Production home: product path. `env_prod_fixture` runs instance:clone of app-dev's default onto app-prod, with no release.
+# - Serving release: product path. `production_release` clones the default onto app-prod, records the composer deploy
+#   step and deploys; its release container serves the Instance. A second use in the batch binds the same release.
+# Each case stores its configuration through the public API (env:import or env:update) before it syncs. A planted checkout
+# has no agent key report, so each sync passes `force`, which skips only the unmanaged-key check.
+command: env:sync
+chart: env/sync
+target: app-dev
+sources: [gateway]
+baseline: [operations]
+parallel: 1
+
+batches:
+  env-sync:
+    summary: >-
+      As fresh-fleet. The cases plant labelled host checkouts on app-dev and clone app-dev's default onto app-prod through
+      instance:clone, so they run one after another.
+    # The production clone took 71 s in a migration clone; x 1.5 plus the reset and setup bounds, rounded up.
+    budget_seconds: 3000
+  env-sync-release:
+    summary: >-
+      As fresh-fleet, apart from env-sync: a production Instance on app-prod that serves a release (production_release). Each
+      case binds the same release; its cases run one after another.
+    # The production clone and deploy took about 2 minutes; x 1.5 plus the reset and setup bounds, rounded up.
+    budget_seconds: 2400
+
+uncovered:
+  "case:host-release-runtime": "A host release's runtime refresh (the config cache in `current` as the account, the PHP-FPM SIGUSR2 reload, the restart of each running Process). No product path makes a host release any more: a production deploy makes a release container. The Gateway test RustHostEnvironmentSyncTest covers the bound steps and their order, and the executor's laravel_cache node tests cover the Node config cache."
+  "case:testing-file": "`.env.testing` needs a host checkout that owns a MySQL or PostgreSQL database, which no fixture makes for a planted checkout. RustHostEnvironmentSyncTest covers its write, group and check steps, and its settled testing_status."
+  "case:root-account": "A root execution user needs a Node whose SSH user is root. RustHostEnvironmentSyncTest covers the root-owned write and the missing group made with assign."
+  "case:release-config-cache-failed": "A config cache that fails inside the serving release after the .env was written. No product path makes artisan config:cache fail on a healthy release. The planner's Rust tests and RustHostEnvironmentSyncTest cover it: the Operation fails env.runtime_refresh_failed, and its result names the written and unwritten files (nothing is rolled back)."
+  "case:release-switch-during-sync": "A release switch between the sync's before and after selection reads, which no product path can time. The planner's Rust tests cover a release that changed: the sync fails deployment.live_control_unavailable."
+  "case:release-several-folders": "A release whose routes serve more than one application folder; production_release makes one. The planner's Rust tests cover two folders, each checked before the first write."
+  "case:release-testing-file": "`.env.testing` in the serving release needs an owned MySQL or PostgreSQL database. The planner's Rust tests cover the tracked check and the testing write."
+
+cases:
+
+  - id: host-checkout-sync
+    batch: env-sync
+    covers: [main, succeeded]
+    timeout: 600
+    summary: "A host checkout's .env is rendered from stored configuration and written 0640 with group orbit-env through the executor; a second sync finds it compliant. Rust ran each Operation without Swamp."
+    setup:
+      - env_host_fixture: {name: sync, save: plain, env: "PROOF_ONE=one\nPROOF_TWO=two\n"}
+      - api: {method: POST, path: "instances/${plain}/environment/import", body: {}, expect: {status: 202, operation: [{path: status, equals: succeeded}]}}
+      - api: {method: PUT, path: "instances/${plain}/environment/PROOF_THREE", body: {value: three}, expect: {status: 200}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "instances/${plain}/environment/sync"
+          body: {force: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: instance.sync_environment}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: error_code, equals: null}
+              - {path: result.environment_changed, equals: true}
+              - {path: result.key_count, equals: 3}
+              - {path: result.runtime_refresh, equals: skipped_development}
+      - api:
+          method: POST
+          path: "instances/${plain}/environment/sync"
+          body: {force: true}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: result.environment_changed, equals: false}
+              - {path: result.changed, equals: false}
+    expect:
+      - env_file:
+          path: "${plain.path}/.env"
+          expect:
+            - {path: type, equals: regular file}
+            - {path: owner, equals: orbit}
+            - {path: group, equals: orbit-env}
+            - {path: mode, equals: "0640"}
+            - {path: keys, equals: [PROOF_ONE, PROOF_THREE, PROOF_TWO]}
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: kind, equals: instance.sync_environment}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: foreign-owned-file-refused
+    batch: env-sync
+    covers: [refused]
+    summary: "A .env that another account (root) owns is refused with 409 env.file_unsafe before anything is recorded, and the file stays as it was."
+    setup:
+      - env_host_fixture: {name: foreign, save: instance, owner: root, env: "KEEP=me\n"}
+      - api: {method: PUT, path: "instances/${instance}/environment/PROOF_ONE", body: {value: one}, expect: {status: 200}}
+    act:
+      - api:
+          method: POST
+          path: "instances/${instance}/environment/sync"
+          body: {force: true}
+          expect: {status: 409, code: env.file_unsafe, request: none}
+    expect:
+      - env_file:
+          path: "${instance.path}/.env"
+          expect:
+            - {path: owner, equals: root}
+            - {path: keys, equals: [KEEP]}
+
+  - id: executor-unavailable-refused
+    batch: env-sync
+    covers: [refused]
+    summary: "A Node whose executor reports no host actions answers 409 env.executor_unavailable; nothing is recorded and no file is written."
+    setup:
+      - env_host_fixture: {name: noexec, save: instance}
+      - api: {method: PUT, path: "instances/${instance}/environment/PROOF_ONE", body: {value: one}, expect: {status: 200}}
+      - executor_families: {on: app-dev, without: [host]}
+    act:
+      - api:
+          method: POST
+          path: "instances/${instance}/environment/sync"
+          body: {force: true}
+          expect: {status: 409, code: env.executor_unavailable, request: none}
+    expect:
+      - env_file:
+          path: "${instance.path}/.env"
+          expect:
+            - {path: state, equals: absent}
+
+  - id: production-home-sync
+    batch: env-sync
+    covers: [main, succeeded]
+    timeout: 1500
+    summary: "A production Instance with no release (product instance:clone onto app-prod) gets its home's .env rendered from stored configuration, written 0640 with group orbit-env through the executor."
+    setup:
+      - env_prod_fixture: {save: prod}
+      - api: {method: PUT, path: "instances/${prod}/environment/PROOF_SYNC", body: {value: synced}, expect: {status: 200}}
+    act:
+      - api:
+          method: POST
+          path: "instances/${prod}/environment/sync"
+          body: {force: true}
+          save: {data.id: op}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: error_code, equals: null}
+    expect:
+      - env_file:
+          on: app-prod
+          path: "${prod.home}/.env"
+          expect:
+            - {path: group, equals: orbit-env}
+            - {path: mode, equals: "0640"}
+            - {path: has.PROOF_SYNC, equals: true}
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+
+  - id: release-sync
+    batch: env-sync-release
+    covers: [main, succeeded]
+    timeout: 1800
+    summary: "The serving release's .env is checked (keys, files, the release and its container) before the engine writes it as the orbit account, re-caches config, restarts the web unit and checks the release again. No Swamp run."
+    setup:
+      - production_release: {as: prod}
+      - api: {method: PUT, path: "instances/${prod.instance}/environment/PROOF_SYNC", body: {value: synced}, expect: {status: 200}}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "instances/${prod.instance}/environment/sync"
+          body: {}
+          save: {data.id: op}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: instance.sync_environment}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: error_code, equals: null}
+              - {path: result.environment_changed, equals: true}
+              - {path: result.runtime_refresh, equals: refreshed}
+              - {path: result.written, equals: [/srv/workspace/current/.env]}
+    expect:
+      - release_env_facts:
+          release: prod
+          expect:
+            - {path: owner, equals: orbit}
+            - {path: mode, equals: "0600"}
+            - {path: has.PROOF_SYNC, equals: true}
+      - production_route: {release: prod}
+      - database_facts:
+          operation: "${op}"
+          expect:
+            - {path: kind, equals: instance.sync_environment}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: release-unmanaged-key-refused
+    batch: env-sync-release
+    covers: [refused, succeeded]
+    timeout: 1800
+    summary: "A key someone wrote into the serving release's .env by hand makes the sync fail env.sync_would_drop_keys before anything is written; with force it replaces the file."
+    setup:
+      - production_release: {as: prod}
+      - release_env_plant: {release: prod, line: MINE_ONLY=1}
+      - api: {method: PUT, path: "instances/${prod.instance}/environment/PROOF_TWO", body: {value: two}, expect: {status: 200}}
+    act:
+      - api:
+          method: POST
+          path: "instances/${prod.instance}/environment/sync"
+          body: {}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: failed}
+              - {path: error_code, equals: env.sync_would_drop_keys}
+              - {path: result.written, equals: []}
+      - api:
+          method: POST
+          path: "instances/${prod.instance}/environment/sync"
+          body: {force: true}
+          expect:
+            status: 202
+            operation:
+              - {path: status, equals: succeeded}
+    expect:
+      - release_env_facts:
+          release: prod
+          expect:
+            - {path: has.MINE_ONLY, absent: true}
+            - {path: has.PROOF_TWO, equals: true}
+
+  - id: release-executor-unavailable-refused
+    batch: env-sync-release
+    covers: [refused]
+    timeout: 1800
+    summary: "An app-prod executor without the git family cannot check the release's .env.testing, so the serving-release sync answers 409 env.executor_unavailable with nothing recorded."
+    setup:
+      - production_release: {as: prod}
+      - executor_families: {on: app-prod, without: [git]}
+    act:
+      - api:
+          method: POST
+          path: "instances/${prod.instance}/environment/sync"
+          body: {}
+          expect: {status: 409, code: env.executor_unavailable, request: none}
+
+    expect:
+      - release_env_facts:
+          release: prod
+          expect:
+            - {path: owner, equals: orbit}

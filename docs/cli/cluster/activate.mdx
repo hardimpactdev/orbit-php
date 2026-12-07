@@ -14,7 +14,7 @@ orbit cluster:activate <cluster> [--json]
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--json` | off | Print the final task as JSON. |
+| `--json` | off | Print the Cluster as JSON. |
 
 ```bash
 orbit cluster:activate 3
@@ -22,11 +22,13 @@ orbit cluster:activate 3
 
 In a terminal, an omitted Cluster is chosen from an interactive list. A noninteractive or `--json` call that omits it is refused with `cluster.id_invalid` and sends no request.
 
-Activation is the routing cutover. Orbit first checks the whole change: a Cluster with a TLD needs exactly one active Router and no non-member Node that owns the TLD, and every affected Route must keep a valid domain, scope and target. One refusal leaves every Route in place. Then Orbit opens the LAN ingress rules and moves every affected Route to the Cluster scope, with generated domains in the Cluster TLD when the Cluster has one and on the Node TLDs otherwise. Custom proxy Routes keep their Node scope. An active public Route that the change would move is refused with `route.reconciliation_required`. Then private DNS selects the Router for Cluster names, and a last step prunes the rules and DNS selection the Cluster does not need. The cutover is the point where the Gateway records the new state: the Cluster active and the new domains and scopes in force. The CLI shows one progress indicator while the task runs, then prints the Cluster by its name with the task and request IDs.
+Activation opens the Router's LAN ingress and moves affected private Routes into Cluster scope. Generated domains use the Cluster TLD when it has one. Explicit domains keep their names, and custom proxy Routes keep Node scope. A TLD-bearing Cluster needs an active Router and must own a TLD free of outside Node conflicts. Orbit checks every affected Route before moving it.
 
-Activating a Cluster that is active, with no unfinished change, succeeds with `Skipped — already active (cluster.state_unchanged)` and changes nothing. The same command after a failure past the cutover is not skipped: it finishes the work.
+The Gateway budgets 55 seconds for activation. It returns HTTP 200 with the Cluster after convergence. The CLI shows progress during the request, and the MCP tool `cluster-activate` returns the same Cluster. The PHP SDK returns a `ClusterResponse`.
 
-A failure before the cutover leaves the Cluster inactive and every Route as it was. A failure after it leaves the Cluster active, and the same command finishes the withdrawal and the prune. Finished steps stay; there is no rollback. After you fix the cause, run the same command again. See [Change a TLD, Cluster state, or Cluster membership](/reference/routes#change-a-tld-cluster-state-or-cluster-membership).
+If the Gateway returns HTTP 504 `cluster.activation_timeout`, repeat the same command or request. The Gateway keeps completed Route checkpoints and checks the live managed rules, DNS and Caddy state again. A matching Caddy publication that already finished is reused. Old Route placements keep serving through private DNS grace. The retry uses the stored DNS move time so the grace period can finish across requests.
+
+The Cluster stays inactive until its Routes serve their intended placements. A timeout after that cutover can leave the Cluster active while obsolete DNS selection or LAN rules await cleanup. Repeating activation finishes that cleanup even when the Cluster already shows active. See [Route reconciliation](/reference/routes#change-a-tld-cluster-state-or-cluster-membership).
 
 ## Errors
 
@@ -37,6 +39,7 @@ A failure before the cutover leaves the Cluster inactive and every Route as it w
 | `route.router_required` | The Cluster has no TLD, has affected Routes and no active Router. |
 | `cluster.tld_conflict` | A Node outside the Cluster already owns the Cluster TLD. |
 | `input.cancelled` | You cancelled the Cluster list. |
+| `cluster.activation_timeout` | The Gateway reached its activation deadline. Repeat the same request to finish convergence. |
 | `cluster.router_busy` | Another Cluster change holds the Cluster for more than 30 seconds. Retry after it finishes. |
 | `route.reconciliation_required` | An active public Route would change its domain or scope. |
 | `route.domain_change_conflict` | An affected Route already has another domain change in progress. |

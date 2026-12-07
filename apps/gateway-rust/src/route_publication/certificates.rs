@@ -3,11 +3,36 @@ use std::{collections::BTreeSet, path::Path, sync::LazyLock, time::Duration};
 
 use laravel::db::AnyTransaction;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::route_engine::{invalid, openssl, valid_domain};
 
 const ROOT_UNAVAILABLE: &str = "certificate.signer_unavailable";
+
+/// Ensure each directory explicitly: `file.ensure` creates implicit parents as root.
+pub(crate) const ACCOUNT_LEAF_DIRECTORIES: [&str; 5] =
+    ["orbitdir", "certdir", "scopedir", "versions", "folder"];
+
+pub(crate) fn account_leaf_directory(
+    step: &str,
+    home: &str,
+    scope: &str,
+    target: &str,
+    user: &str,
+    group: &str,
+) -> laravel::Result<Value> {
+    let orbit = format!("{}/.orbit", home.trim_end_matches('/'));
+    let (path, mode) = match step {
+        "orbitdir" => (orbit, "0755"),
+        "certdir" => (format!("{orbit}/certificates"), "0755"),
+        "scopedir" => (format!("{orbit}/certificates/{scope}"), "0755"),
+        "versions" => (format!("{orbit}/certificates/{scope}/versions"), "0700"),
+        "folder" => (format!("{orbit}/certificates/{scope}/{target}"), "0700"),
+        _ => return Err(invalid("route.step_unknown")),
+    };
+    Ok(json!({"state":"directory","path":path,"owner":{"user":user,"group":group,"mode":mode}}))
+}
 
 pub struct PublicRoot {
     pub(super) pem: String,

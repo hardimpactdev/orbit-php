@@ -6,7 +6,6 @@ namespace App\Actions\Tasks;
 
 use App\Data\Tasks\UpdateTaskGroupData;
 use App\Domain\Instances\InstanceContainer;
-use App\Domain\Proof\ProofGroup;
 use App\Domain\RoutedClients\RoutedAgentClients;
 use App\Domain\Shared\ResourceOperationException;
 use App\Domain\Tasks\TaskAgent;
@@ -15,7 +14,6 @@ use App\Domain\Tasks\TaskExecutionLock;
 use App\Domain\Tasks\TaskGroupGuard;
 use App\Domain\Tasks\TaskGroupStatus;
 use App\Domain\Tasks\TaskInstanceWorkspace;
-use App\Domain\Tasks\TaskMode;
 use App\Domain\Tasks\TaskNodeCapacity;
 use App\Domain\Tasks\TaskPrModeChoice;
 use App\Domain\Tasks\TaskStatusMoves;
@@ -24,8 +22,6 @@ use App\Models\Activity;
 use App\Models\Instance;
 use App\Models\InstanceRuntime;
 use App\Models\Node;
-use App\Models\Operation;
-use App\Models\ProofWarmCopy;
 use App\Models\Task;
 use Closure;
 use Illuminate\Support\Collection;
@@ -93,9 +89,6 @@ final readonly class UpdateTaskGroupAction
                 $locked->pr_mode = $data->prMode;
             }
             if ($data->mode !== null) {
-                if ($data->mode === TaskMode::Automatic && self::isProofOwned($locked)) {
-                    throw new ResourceOperationException('tasks.proof_mode_locked', 'Proof tasks must remain in manual mode.', 409);
-                }
                 $locked->mode = $data->mode;
             }
             $switched = [];
@@ -203,15 +196,5 @@ final readonly class UpdateTaskGroupAction
     {
         [$ownDeliverables, $subtasks] = TaskBriefContract::fromRows($rows);
         TaskGroupGuard::leavesBacklog($brief, $ownDeliverables, $subtasks);
-    }
-
-    private static function isProofOwned(Task $group): bool
-    {
-        return ProofWarmCopy::query()->where('task_id', $group->id)->exists()
-            || Operation::query()
-                ->where('kind', ProofGroup::OwnerKind)
-                ->where('target_type', 'task_group')
-                ->where('target_id', $group->id)
-                ->exists();
     }
 }

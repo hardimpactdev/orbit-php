@@ -1558,7 +1558,60 @@ contexts:
     release_volume_names: [base-1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e, seed-40bccaf5d4a88a6ae702b75cd2ae5d56f76e8cac]
     release_volume_snapshots:
       stdout: '[{"name":"inner-41/base-1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e","description":"","config":{},"content_type":"filesystem","created_at":"2026-11-15T09:12:41.20381912Z","expires_at":"0001-01-01T00:00:00Z"},{"name":"inner-41/seed-40bccaf5d4a88a6ae702b75cd2ae5d56f76e8cac","description":"","config":{},"content_type":"filesystem","created_at":"2026-11-15T09:12:41.20381912Z","expires_at":"0001-01-01T00:00:00Z"}]'
+  # The executor's X25519 key commands (tasks/node-executor.yml): `printf '%s %s\n' "$made" "$public"`, the public key in base64.
+  executor-key-made:
+    executor_database_key: {rc: 0, stdout: "1 vb5mGKH3wFT8b4vC0gD3Wl2r1eG5cN0w8Yt7m2aQ1Ww=\n"}
+    executor_transient_key: {rc: 0, stdout: "1 vb5mGKH3wFT8b4vC0gD3Wl2r1eG5cN0w8Yt7m2aQ1Ww=\n"}
+  executor-key-kept:
+    executor_database_key: {rc: 0, stdout: "0 Pq3yZ0n0Yv1x9tH8wB2cD4eF6gH8iJ0kL2mN4oP6qR8=\n"}
+    executor_transient_key: {rc: 0, stdout: "0 Pq3yZ0n0Yv1x9tH8wB2cD4eF6gH8iJ0kL2mN4oP6qR8=\n"}
+  executor-key-truncated:
+    executor_database_key: {rc: 0, stdout: "0 vb5mGKH3wFT8b4vC0gD3Wl2r1eG5cN0w8Yt7m2aQ1W=\n"}
+    executor_transient_key: {rc: 0, stdout: "0 vb5mGKH3wFT8b4vC0gD3Wl2r1eG5cN0w8Yt7m2aQ1W=\n"}
+  executor-key-missing:
+    executor_database_key: {rc: 0, stdout: "0\n"}
+    executor_transient_key: {rc: 0, stdout: "0\n"}
 cases:
+- file: tasks/node-executor.yml
+  task: "Require the database recipient's public key"
+  field: ansible.builtin.assert.that
+  context: executor-key-made
+  expected: true
+- file: tasks/node-executor.yml
+  task: "Require the database recipient's public key"
+  field: ansible.builtin.assert.that
+  context: executor-key-kept
+  expected: true
+- file: tasks/node-executor.yml
+  task: "Require the database recipient's public key"
+  field: ansible.builtin.assert.that
+  context: executor-key-truncated
+  expected: false
+- file: tasks/node-executor.yml
+  task: "Require the database recipient's public key"
+  field: ansible.builtin.assert.that
+  context: executor-key-missing
+  expected: false
+- file: tasks/node-executor.yml
+  task: "Require the transient recipient's public key"
+  field: ansible.builtin.assert.that
+  context: executor-key-made
+  expected: true
+- file: tasks/node-executor.yml
+  task: "Require the transient recipient's public key"
+  field: ansible.builtin.assert.that
+  context: executor-key-kept
+  expected: true
+- file: tasks/node-executor.yml
+  task: "Require the transient recipient's public key"
+  field: ansible.builtin.assert.that
+  context: executor-key-truncated
+  expected: false
+- file: tasks/node-executor.yml
+  task: "Require the transient recipient's public key"
+  field: ansible.builtin.assert.that
+  context: executor-key-missing
+  expected: false
 - file: tasks/conn-server-linux.yml
   task: Name the unit's health address
   field: ansible.builtin.set_fact.linux_health_url
@@ -3359,16 +3412,16 @@ non_command_output:
   reason: Validates the admitted start commit of the copy, not command output.
 - file: tasks/task-instance-workspace-phase.yml
   task: Validate the recorded workspace target
-  field: ansible.builtin.assert.that[15]
-  reason: Validates the admitted commit ids that the group's publishes pushed, for the content read of a copy's base, not command output.
+  field: ansible.builtin.assert.that[7]
+  reason: Validates the admitted worker environment path (relative, no `..`), not command output.
 - file: tasks/task-instance-workspace-phase.yml
   task: Validate the recorded workspace target
   field: ansible.builtin.assert.that[16]
   reason: Validates the admitted approved commit, or empty, for the content read of a copy's base, not command output.
 - file: tasks/task-instance-workspace-phase.yml
   task: Validate the recorded workspace target
-  field: ansible.builtin.assert.that[18]
-  reason: Validates the admitted start commit of a publication's copy check, not command output.
+  field: ansible.builtin.assert.that[8]
+  reason: Validates the admitted proposed PR body path, not command output.
 - file: tasks/task-instance-workspace-phase.yml
   task: Count the commits the copy lacks
   field: ansible.builtin.command.argv
@@ -3541,10 +3594,6 @@ non_command_output:
   task: Write the failure
   field: vars.failure_code
   reason: Maps Ansible failure metadata to a public error code; does not parse command output.
-- file: conn-environment-restart.yml
-  task: Write the failure
-  field: ansible.builtin.copy.content
-  reason: Maps Ansible failure metadata to a public error code; does not parse command output.
 - file: instance-server-switch.yml
   task: Write the failure
   field: ansible.builtin.copy.content
@@ -3615,19 +3664,3 @@ non_command_output:
   field: vars.inner_debs
   reason: Builds package paths in the build container from the admitted recipe; does not parse command output.
 
-- file: conn-launch.yml
-  task: Validate the admitted launch target
-  field: ansible.builtin.assert.that[1]
-  reason: Validates the admitted Incus project.
-- file: conn-launch.yml
-  task: Validate the admitted launch target
-  field: ansible.builtin.assert.that[3]
-  reason: Validates the admitted runtime's server program.
-- file: conn-launch.yml
-  task: Validate the admitted launch target
-  field: ansible.builtin.assert.that[4]
-  reason: Validates the admitted Conn environment ID.
-- file: conn-launch.yml
-  task: Validate the admitted launch target
-  field: ansible.builtin.assert.that[5]
-  reason: Validates the admitted provider ID.

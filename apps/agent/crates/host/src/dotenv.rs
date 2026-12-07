@@ -14,6 +14,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -63,6 +64,9 @@ struct ParityInput {
     path: String,
     content: Option<BlobRef>,
     literal_exchange: Option<LiteralExchange>,
+    #[serde(default)]
+    preview: bool,
+    from_sha256: Option<String>,
 }
 
 #[derive(Default, Serialize)]
@@ -177,20 +181,13 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
             Ok(Pair { key, value })
         }).collect::<Result<Vec<_>, _>>()
     }).transpose()?;
-    if let Some(exchange) = &input.literal_exchange {
-        if !KEY.is_match(&exchange.key) || !(1..=8).contains(&exchange.replacements.len())
-            || exchange.replacements.iter().any(|(old, new)| {
-                old == new || [old, new].into_iter().any(|line| {
-                    line.len() > 256 || line.contains(['\n', '\r', '\0'])
-                        || !line.strip_prefix(&exchange.key).is_some_and(|tail| tail.starts_with('='))
-                })
-            })
-        {
-            return Err(invalid("literal dotenv exchange"));
-        }
-    }
-
-    let failed = || Failure::new("env.configuration_invalid", "cannot safely edit the named guest dotenv file");
+    let revision = literal_revision(&input)?;
+    let failed = || {
+        Failure::new(
+            "env.configuration_invalid",
+            "cannot safely edit the named guest dotenv file",
+        )
+    };
     let query = |argv: &[String]| At::query_local(system, std::time::Duration::from_secs(10), argv);
     let guest = at.guest_with(system, query).map_err(|_| failed())?;
     let still = || at.still_with(&guest, query).map_err(|_| failed());
@@ -198,6 +195,9 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
     let entry = guest
         .entry_across_mounts(&input.path)
         .map_err(|_| failed())?;
+    if revision.is_some() && entry.is_none() {
+        return Err(failed());
+    }
     let regular = if let Some(entry) = entry {
         let stat = rustix::fs::fstat(&entry).map_err(|_| failed())?;
         rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
@@ -210,12 +210,20 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
         };
     };
     if !regular {
+        if revision.is_some() {
+            return Err(failed());
+        }
         still()?;
         return if input.literal_exchange.is_some() { Ok(json!({"status": "left_as_written", "lines": []})) } else { Err(failed()) };
     }
     let folder = guest.folder(parent).map_err(|_| failed())?.ok_or_else(failed)?;
-    let held = hold(system, &guest, &folder, leaf, &input.path).map_err(|_| failed())?;
-    let (content, report) = if let Some(pairs) = pairs {
+    let read_flags = if input.literal_exchange.is_some() { OFlags::NOATIME } else { OFlags::empty() };
+    let held = hold(system, &guest, &folder, leaf, &input.path, read_flags).map_err(|_| failed())?;
+    let before = (input.preview || revision.is_some()).then(|| crate::sha256(&held.bytes));
+    if revision.is_some_and(|expected| before.as_deref() != Some(expected)) {
+        return Err(failed());
+    }
+    let (content, mut report) = if let Some(pairs) = pairs {
         let mut changes = KeyChanges::default();
         let content = edited_keys(&held.bytes, &pairs, &mut changes)
             .map_err(|detail| Failure::new("env.configuration_invalid", detail))?;
@@ -225,6 +233,12 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
         let literal = input.literal_exchange.as_ref().ok_or_else(failed)?;
         literal_edit(&held.bytes, literal)
     };
+    if input.preview {
+        report["before_sha256"] = json!(before);
+        report["after_sha256"] = json!(crate::sha256(content.as_deref().unwrap_or(&held.bytes)));
+        still()?;
+        return Ok(report);
+    }
     if let Some(content) = content {
         let name = crate::guest::temporary(leaf);
         still()?;
@@ -238,6 +252,30 @@ pub fn dotenv_ensure_report(system: &impl System, raw: &Value) -> Result<Value, 
     }
     still()?;
     Ok(report)
+}
+
+fn literal_revision(input: &ParityInput) -> Result<Option<&str>, Failure> {
+    let revision = input.from_sha256.as_deref();
+    if let Some(exchange) = &input.literal_exchange {
+        if !KEY.is_match(&exchange.key) || !(1..=8).contains(&exchange.replacements.len())
+            || exchange.replacements.iter().any(|(old, new)| {
+                old == new || [old, new].into_iter().any(|line| {
+                    line.len() > 256 || line.contains(['\n', '\r', '\0'])
+                        || !line.strip_prefix(&exchange.key).is_some_and(|tail| tail.starts_with('='))
+                })
+            })
+        {
+            return Err(invalid("literal dotenv exchange"));
+        }
+    }
+
+    if (input.preview || revision.is_some()) && input.literal_exchange.is_none()
+        || input.preview && revision.is_some()
+        || revision.is_some_and(|digest| !crate::DIGEST.is_match(digest))
+    {
+        return Err(invalid("literal exchange preview or revision"));
+    }
+    Ok(revision)
 }
 
 /// The file on the Node.
@@ -274,7 +312,7 @@ fn dotenv_at(system: &impl System, input: &Input, at: &At) -> Result<u32, Failur
         .folder(parent)
         .map_err(failed)?
         .ok_or_else(|| failed(not_own(&input.path)))?;
-    let held = hold(system, &guest, &folder, leaf, &input.path).map_err(failed)?;
+    let held = hold(system, &guest, &folder, leaf, &input.path, OFlags::empty()).map_err(failed)?;
     let owner = crate::account::user_in(system, at, &input.user)
         .map_err(failed)?
         .ok_or_else(|| failed(not_own(&input.path)))?;
@@ -327,8 +365,9 @@ fn hold(
     folder: &OwnedFd,
     leaf: &str,
     path: &str,
+    read_flags: OFlags,
 ) -> Result<Held, String> {
-    let Some(opened) = opened(folder, leaf)? else {
+    let Some(opened) = crate::guest::open_regular_with_flags(folder, leaf, crate::read::STAGED, read_flags)? else {
         return Err(not_own(path));
     };
     let attributes = attributes(system, opened.file.as_fd())?;

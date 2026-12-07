@@ -19,7 +19,6 @@ use App\Domain\Instances\InstanceRemovalKind;
 use App\Domain\Instances\InstanceRemovalStatus;
 use App\Domain\Instances\InstanceSourceLayout;
 use App\Domain\Instances\InstanceState;
-use App\Domain\Instances\RustInstanceAdmission;
 use App\Domain\Instances\RustInstanceDestroy;
 use App\Domain\Nodes\Storage\CheckoutRemovalBoundary;
 use App\Domain\Nodes\Storage\ManagedCheckoutOverlap;
@@ -159,11 +158,6 @@ final readonly class StartInstanceDestroyAction
         }
         $input['run_budget_seconds'] = $this->budget($input);
 
-        if ($kind === StartInstanceUnregisterAction::Kind
-            && ($rust = app(RustInstanceAdmission::class)->unregister($instance, $input, $caller, $requestId)) !== null) {
-            return $rust;
-        }
-
         if ($kind === InstanceDestroyEngineFlow::Kind && app(RustInstanceDestroy::class)->requested($input)) {
             $input['rust_destroy'] = RustInstanceDestroy::Plan;
         }
@@ -177,7 +171,7 @@ final readonly class StartInstanceDestroyAction
     }
 
     /** A copy's sync holds the Instance from its admission until it ends: no removal is admitted beside it, on either engine. */
-    private static function refuseWhileSyncHolds(Instance $instance): void
+    public static function refuseWhileSyncHolds(Instance $instance): void
     {
         if (Operation::query()->where('kind', TaskSyncEngineFlow::Kind)->whereNotIn('status', OperationStatus::terminalValues())
             ->where('lock_key', OperationStore::lockKey('instance', $instance->id))->exists()) {

@@ -8,7 +8,7 @@ cases = [
   "test_real_incus_missing_delete_contract_and_first_run",
   "test_cleanup_rejects_every_other_delete_error_without_exposing_content",
   "test_atomic_replacement_preserves_distinct_acl_and_user_xattr",
-  "test_workflow_reports_failed_tasks_to_stderr_and_keeps_content_private",
+  "test_shared_mail_task_keeps_content_private",
   "test_real_ansible_step_refreshes_only_changed_file_and_skips_conflict",
   "test_failed_transfer_preserves_file_and_returns_only_a_code",
   "test_interruption_after_staging_cleans_the_fixed_name_even_with_stopped_guest",
@@ -22,7 +22,6 @@ cost = 58
 slices = false
 inputs = [
   "swamp/ansible/library/orbit_migrate_env.py",
-  "swamp/workflows/workflow-operation-instance-mail-update.yaml",
   "swamp/workflows/workflow-operation-instance-migrate.yaml",
   "swamp/ansible/instance_mail_line.py",
   "swamp/ansible/tasks/instance-mail-line.yml",
@@ -44,6 +43,6 @@ inputs = [
 "test_real_incus_missing_delete_contract_and_first_run" = 2
 "test_cleanup_rejects_every_other_delete_error_without_exposing_content" = 2
 "test_atomic_replacement_preserves_distinct_acl_and_user_xattr" = 2
-"test_workflow_reports_failed_tasks_to_stderr_and_keeps_content_private" = 1
+"test_shared_mail_task_keeps_content_private" = 1
 "test_migrate_orders_advisory_mail_after_copy_and_before_application_start" = 1
 "test_the_config_clear_runs_as_app_with_its_groups" = 1

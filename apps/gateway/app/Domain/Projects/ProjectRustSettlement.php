@@ -87,19 +87,23 @@ final readonly class ProjectRustSettlement
         }
         $state['swamp_run_id'] = EngineRun::runIdOf($operation->id);
         $operation->state = $state;
-        $budget = OperationRunBudgets::seconds($operation);
+        $budget = $operation->kind === 'project.observe' ? 900 : OperationRunBudgets::seconds($operation);
         $started = $operation->started_at ?? $operation->created_at ?? throw new LogicException('A Project plan requires a persisted admission timestamp.');
+        $deadline = (int) $started->getPreciseTimestamp(3) + $budget * 1000;
         $state['engine'] = [
             'owner' => 'rust',
             'local_plan' => $operation->kind,
             'start_pending' => true,
             'budget_seconds' => $budget,
-            'deadline_ms' => (int) $started->getPreciseTimestamp(3) + $budget * 1000,
+            'deadline_ms' => $deadline,
             ...$provider,
         ];
         $this->store->change($operation, ['state' => $state]);
-        DB::afterCommit(function () use ($operation): void {
+        DB::afterCommit(function () use ($operation, $deadline): void {
             try {
+                if (in_array($operation->kind, ['project.detect', 'project.observe'], true)) {
+                    $this->bus->scheduleDeadline($operation->id, substr($operation->kind, strlen('project.')), 1, $deadline + 1000);
+                }
                 $this->bus->publishStart($operation->id);
             } catch (Throwable $exception) {
                 report($exception);

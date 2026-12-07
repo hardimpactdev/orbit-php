@@ -13,6 +13,7 @@ use App\Actions\Clusters\ShowClusterAction;
 use App\Actions\Clusters\UpdateClusterAction;
 use App\Data\Clusters\ClusterData;
 use App\Data\Clusters\UpdateClusterData;
+use App\Domain\Clusters\ClusterActivationTimeout;
 use App\Domain\Clusters\ClusterState;
 use App\Http\Authorization\RequiresNodeAccess;
 use App\Http\Authorization\ServingNode;
@@ -20,10 +21,12 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Clusters\ClusterDestructiveRequest;
 use App\Http\Requests\Clusters\StoreClusterRequest;
 use App\Http\Requests\Clusters\UpdateClusterRequest;
+use App\Infrastructure\Processes\CommandDeadline;
 use App\Models\Cluster;
 use App\Models\Node;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Throwable;
 
 final class ClustersController extends Controller
 {
@@ -79,7 +82,20 @@ final class ClustersController extends Controller
     #[RequiresNodeAccess(ServingNode::ClusterOwning)]
     public function activate(Request $request, Cluster $cluster, UpdateClusterAction $action): JsonResponse
     {
-        return $this->state($request, $cluster, $action, ClusterState::Active);
+        try {
+            $active = $action->activate($cluster);
+        } catch (Throwable $exception) {
+            if (app(CommandDeadline::class)->causedTimeout($exception)) {
+                throw new ClusterActivationTimeout($exception);
+            }
+
+            throw $exception;
+        }
+
+        return response()->json([
+            'data' => ClusterData::fromModel($active)->toArray(),
+            'meta' => $this->meta($request),
+        ]);
     }
 
     #[RequiresNodeAccess(ServingNode::ClusterOwning)]
