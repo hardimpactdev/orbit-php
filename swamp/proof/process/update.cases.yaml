@@ -2143,5 +2143,160 @@ cases:
         - {path: channel, equals: private-orbit}
         - {path: data.id, equals: '${pid}'}
         - {path: data.data.status, equals: active}
+- id: env-file-entry-invalid
+  batch: fresh-fleet
+  covers: [docker, env-file-cleanup, refused-prune, retry]
+  summary: Keep the updated container running when an unexpected file blocks cleanup, then retry after removing the file.
+  timeout: 1800
+  setup:
+  - api:
+      method: POST
+      path: processes
+      body:
+        target_type: node
+        target_id: ${app-dev.id}
+        name: proof-env-entry-invalid
+        runtime: docker
+        start: true
+        command: [sleep, infinity]
+        image: busybox:1.36
+        restart_policy: unless-stopped
+        environment: {PROOF_BEFORE: initial}
+      key: prep-env-entry-invalid
+      expect:
+        status: 202
+        operation: [{path: status, equals: succeeded}]
+      save: {data.target_id: pid}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-entry-invalid, kind: unexpected-file}
+  - events_listen: {operation_kind: process.update}
+  act:
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: &env_entry_update {environment: {PROOF_AFTER: rotated}}
+      key: update-env-entry-invalid
+      save: {data.id: failed}
+      expect:
+        status: 202
+        request_id: true
+        json:
+        - {path: data.kind, equals: process.update}
+        - {path: data.target_id, equals: '${pid}'}
+        - {path: data.input.environment, absent: true}
+  - process_operation_subscription: {operation: '${failed}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${failed}
+      expect:
+        status: 200
+        operation:
+        - {path: status, equals: failed}
+        - {path: error_code, equals: process.env_entry_invalid}
+        - {path: failed_step, equals: Remove old environment files}
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: present, equals: true}
+      - {path: other, equals: 1}
+  - container_facts:
+      'on': app-dev
+      name: orbit-process-${pid}-proof-env-entry-invalid
+      env_name: PROOF_AFTER
+      expect:
+      - {path: status, equals: running}
+      - {path: env_has, equals: true}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-entry-invalid
+      format: keyed
+      environment: {PROOF_AFTER: rotated}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: status, equals: failed}
+      - {path: updates, equals: 1}
+      - {path: latest, equals: '${failed}'}
+  - process_env_plant: {'on': app-dev, process: '${pid}', name: proof-env-entry-invalid, kind: clear-unexpected-file}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: pause}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: *env_entry_update
+      key: update-env-entry-recover
+      save: {data.id: recovered}
+      expect:
+        status: 202
+        request_id: true
+        json: [{path: data.kind, equals: process.update}]
+  - process_operation_subscription: {operation: '${recovered}'}
+  - service: {'on': gateway, name: orbit-gateway-engine.service, state: resume}
+  - api:
+      method: GET
+      path: operations/${recovered}
+      expect:
+        status: 200
+        operation:
+        - {path: status, equals: succeeded}
+        - {path: result.state, equals: running}
+  expect:
+  - process_env_facts:
+      'on': app-dev
+      process: ${pid}
+      expect:
+      - {path: digests, equals: 1}
+      - {path: other, equals: 0}
+  - process_env_compatibility:
+      'on': app-dev
+      process: ${pid}
+      name: proof-env-entry-invalid
+      format: keyed
+      environment: {PROOF_AFTER: rotated}
+  - process_update_facts:
+      process: ${pid}
+      expect:
+      - {path: status, equals: active}
+      - {path: updates, equals: 2}
+      - {path: latest, equals: '${recovered}'}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${recovered}'}
+        - {path: data.data.kind, equals: process.update}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${failed}'}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.status, equals: failed}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${recovered}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${recovered}'}
+        - {path: data.id, equals: '${recovered}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: process.status
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${pid}'}
+        - {path: data.data.status, equals: active}
 uncovered: {excluded-placements: 'App-prod, dual-role, Instance, Vite, release and Horizon keep their current paths. Pest
     covers the routing predicate.'}

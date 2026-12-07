@@ -1949,7 +1949,7 @@ def unit_plant(run, args):
 
 # process:create's Process containers: `container_facts` reads one by name (labels and environment names only, never a value);
 # `container_plant` replaces it with an unlabelled one (a labelled case input). `path_facts` reads one path's type, mode and owner.
-@registry.step('container_facts', ('setup', 'expect'), {'on', 'name'}, {'expect', 'env_name', 'spec', 'save'})
+@registry.step('container_facts', ('setup', 'act', 'expect'), {'on', 'name'}, {'expect', 'env_name', 'spec', 'save'})
 def container_facts(run, args):
     """One Docker container on a Node, by its exact name: `container` (present or absent), and when present its `status`, the
     `id`, `image` it was made from, `pinned` (that image is `repository@sha256:`), `restart_policy`, `restarts`, Orbit's labels under

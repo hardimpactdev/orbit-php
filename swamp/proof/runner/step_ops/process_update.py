@@ -235,7 +235,7 @@ finally:
 """
 
 
-@registry.step('process_env_compatibility', ('setup', 'expect'),
+@registry.step('process_env_compatibility', ('setup', 'act', 'expect'),
                {'on', 'process', 'name', 'format', 'environment'},
                {'plant_legacy'}, names_node=True)
 def process_env_compatibility(run, args):

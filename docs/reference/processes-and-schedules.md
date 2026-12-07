@@ -176,9 +176,9 @@ A Gateway release container runs the Gateway's scheduler as a systemd timer that
 
 The process family's own actions (`process.ensure_state`, `process.read_instance`, `process.restart`) are deleted. A step an Operation bound to one before that release fails without an order, and the Operation records the failure a base run recorded for that phase.
 
-A plain Node-owned systemd or Docker Process, stopped or started, is always created by signed executor steps on any active Linux Node. A unit file carries `X-Orbit-Process-ID=<id>`, and the create refuses a unit file without that line (`process.unit_foreign`). A container carries `orbit.managed` and `orbit.process.id`, and the create refuses another container at its name (`process.container_foreign`). A Docker image is pulled by its tag and pinned to the digest the pull answers. A managed environment is sealed to the Node; a container's never touches the host's disk. A Node whose executor cannot run the steps refuses the create with `process.executor_unavailable` (409). Instance-owned creates keep the native workflow ([process:create](/cli/process/create)).
+A plain Node-owned systemd or Docker Process, stopped or started, is always created by signed executor steps on any active Linux Node. A unit file carries `X-Orbit-Process-ID=<id>`, and the create refuses a unit file without that line (`process.unit_foreign`). A container carries `orbit.managed` and `orbit.process.id`, and the create refuses another container at its name (`process.container_foreign`).
 
-The development Gateway can select signed executor steps for removal of an active and running Node-owned unit. [Process lifecycle receipt plans](/reference/gateway-engine#process-lifecycle-receipt-plans)
+A Docker image is pulled by its tag and pinned to the digest the pull answers. A managed environment is sealed to the Node. Docker creation passes it directly to the container. A Node whose executor cannot run the steps refuses the create with `process.executor_unavailable` (409). Instance-owned creates keep the native workflow ([process:create](/cli/process/create)).
 
 ### Update in place
 
@@ -186,7 +186,9 @@ The development Gateway can select signed executor steps for removal of an activ
 
 Plain Node-owned systemd and Docker Processes on app-dev use signed Rust executor orders. If the Node lacks the plan, actions, or recipient key it needs, Orbit returns `409 process.executor_unavailable` before recording the update. Serving-Gateway release units, host Horizon, Instance-owned Processes, and Vite Processes keep their existing execution paths. Direct Database-server Process updates return `409 process.required_by_database_server`. [Database-server Process ownership](/reference/database-servers#update-a-valkey-servers-image)
 
-A stopped Process stays stopped. For Docker, Orbit checks the existing container's owner and immutable ID, verifies the replacement's image digest and bindings, and keeps named volumes. An older Docker Process gets the current keyed spec label on its next update. After verifying the updated runtime, Orbit prunes old environment digest files in its directory. An unexpected entry fails cleanup without following links.
+A stopped Process stays stopped. For Docker, Orbit checks the existing container's owner and immutable ID, verifies the replacement's image digest and bindings, and keeps named volumes. An older Docker Process gets the current keyed spec label on its next update.
+
+A Docker update writes a managed environment to a root-owned `0600` file at `/etc/orbit/processes/{id}/{digest}.env`. The filename uses a keyed digest. After verifying the updated runtime, Orbit keeps the active file and prunes old environment digest files without following links. An unexpected entry stays in place and the Operation fails with `process.env_entry_invalid`. The container retains its verified runtime state. Remove the unexpected entry and retry with a fresh idempotency key.
 
 Ordinary systemd Processes also accept `required_mount_paths` (up to 64 unique normalized absolute paths), rendered as a `RequiresMountsFor=` directive and checked for existence before activation.
 
