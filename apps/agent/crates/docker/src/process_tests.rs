@@ -347,7 +347,7 @@ fn process_create_makes_and_starts_one_labelled_container_and_answers_its_run() 
     assert_eq!(held.status, "running");
     assert_eq!(
         answer,
-        json!({"id": held.id, "started_at": "2026-12-06T00:00:00.1Z"})
+        json!({"id": held.id, "started_at": "2026-12-06T00:00:00.1Z", "status": "running"})
     );
     assert_eq!(held.body["Env"], json!(env));
     assert_eq!(held.body["Cmd"], json!(["/entrypoint.sh", "run"]));

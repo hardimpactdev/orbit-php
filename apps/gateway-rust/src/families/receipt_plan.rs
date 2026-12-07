@@ -136,6 +136,76 @@ fn evidence(spec: &Value, stdout: &str) -> bool {
         })
 }
 
+fn process_operation(kind: &str) -> bool {
+    matches!(
+        kind,
+        "process.create"
+            | "process.update"
+            | "process.start"
+            | "process.stop"
+            | "process.restart"
+            | "process.upgrade"
+            | "process.destroy"
+    )
+}
+
+fn runtime_state(action: &str, data: &Value) -> Option<&'static str> {
+    let (field, allowed): (_, &[_]) = match action {
+        "systemd.unit.read"
+        | "systemd.unit.ensure"
+        | "systemd.unit.restart"
+        | "systemd.unit.file.converge" => (
+            "active_state",
+            &[
+                "active",
+                "inactive",
+                "failed",
+                "activating",
+                "deactivating",
+                "reloading",
+                "maintenance",
+                "refreshing",
+                "unknown",
+            ],
+        ),
+        "docker.container.read"
+        | "docker.container.ensure"
+        | "docker.container.restart"
+        | "docker.container.process.create"
+        | "docker.container.process.replace" => (
+            "status",
+            &[
+                "created",
+                "running",
+                "paused",
+                "restarting",
+                "removing",
+                "exited",
+                "dead",
+                "absent",
+                "unknown",
+            ],
+        ),
+        _ => return None,
+    };
+    let state = data["runtime_state"]
+        .as_str()
+        .or_else(|| data[field].as_str())?;
+    allowed.iter().copied().find(|value| *value == state)
+}
+
+fn last_process_state(steps: &[StepRow]) -> &'static str {
+    steps
+        .iter()
+        .rev()
+        .filter(|step| !step.name.starts_with("retire-"))
+        .find_map(|step| {
+            let data = serde_json::from_str(step.output.as_deref()?).ok()?;
+            runtime_state(&step.action, &data)
+        })
+        .unwrap_or("unknown")
+}
+
 fn counter(value: &Value, chain: &Value, rule: &Value) -> Option<u64> {
     let chain = chain.as_str()?;
     let rule = rule.as_u64()?;
@@ -1133,6 +1203,8 @@ async fn advance_with_transport(
                         .then(|| finalize::probe_deadline(&steps, &step))
                         .flatten();
                     let external = project_script(&row.kind, &step);
+                    let process_runtime =
+                        process_operation(&row.kind) && !step.name.starts_with("retire-");
                     let context = (restore
                         || cloning
                         || creating
@@ -1152,6 +1224,7 @@ async fn advance_with_transport(
                             retained_release: row.kind == release::KIND,
                             finalize_probe,
                             project_script: external,
+                            process_runtime,
                         },
                         plan["fence"].as_str().map(str::to_owned),
                         local.then_some((row, steps)),
@@ -1244,6 +1317,12 @@ async fn advance_with_transport(
                     });
                     if let Some(code) = planner_error {
                         state["engine"]["receipt_outcome"]["error_code"] = json!(code);
+                    }
+                    if process_operation(&row.kind)
+                        && state["engine"]["receipt_outcome"]["status"] != "succeeded"
+                    {
+                        state["engine"]["receipt_outcome"]["state"] =
+                            json!(last_process_state(&steps));
                     }
                     if cloning && state["engine"]["receipt_outcome"]["status"] == "succeeded" {
                         let input: Value =
@@ -1494,6 +1573,7 @@ struct ReadContext {
     retained_release: bool,
     finalize_probe: Option<i64>,
     project_script: bool,
+    process_runtime: bool,
 }
 
 async fn read(
@@ -1508,6 +1588,7 @@ async fn read(
         retained_release,
         finalize_probe,
         project_script,
+        process_runtime,
     } = context;
     // A `poll_while` read observes again until its answer no longer matches, within the step's budget.
     let polling = !spec["poll_while"].is_null();
@@ -1709,6 +1790,15 @@ async fn read(
                 })
             }
             Ok(Some(line))
+                if process_runtime
+                    && matches!(
+                        step.action.as_str(),
+                        "systemd.unit.read" | "docker.container.read"
+                    ) =>
+            {
+                Some(process_read_result(&step.action, spec, &line))
+            }
+            Ok(Some(line))
                 if line["status"] == "output"
                     && line["stdout"].as_str().is_some_and(|s| {
                         if retained_release && spec["expect"].as_array().is_some_and(Vec::is_empty)
@@ -1843,6 +1933,28 @@ fn read_result(spec: &Value, line: &Value) -> receipt_bound::Receipt {
     }
     receipt_bound::Receipt::Failed {
         code: "engine.evidence_mismatch".into(),
+    }
+}
+
+fn process_read_result(action: &str, spec: &Value, line: &Value) -> receipt_bound::Receipt {
+    let stdout = line["stdout"]
+        .as_str()
+        .filter(|_| line["status"] == "output");
+    let observed = stdout
+        .and_then(|stdout| serde_json::from_str(stdout).ok())
+        .and_then(|data| runtime_state(action, &data))
+        .map(|state| json!({"runtime_state": state}).to_string());
+    if let Some(stdout) = stdout.filter(|stdout| evidence(spec, stdout)) {
+        return receipt_bound::Receipt::Done(if spec["capture"] == true {
+            stdout.to_owned()
+        } else {
+            observed.unwrap_or_default()
+        });
+    }
+    let code = "engine.evidence_mismatch".into();
+    match observed {
+        Some(output) => receipt_bound::Receipt::FailedObserved { code, output },
+        None => receipt_bound::Receipt::Failed { code },
     }
 }
 
@@ -2105,6 +2217,11 @@ async fn apply_journal(
                 steps[index].error_code = Some(code.clone());
                 "failed"
             }
+            receipt_bound::Receipt::FailedObserved { code, output } => {
+                steps[index].error_code = Some(code.clone());
+                steps[index].output = Some(output.clone());
+                "failed"
+            }
         }
         .into();
         receipt_bound::record(tx, &step, receipt).await?;
@@ -2168,6 +2285,53 @@ mod tests {
 
     async fn unexpected_schedule(_: i64, _: &str, _: i64, _: i64) -> laravel::Result<()> {
         panic!("unexpected deadline")
+    }
+
+    #[tokio::test]
+    async fn failed_process_activation_settles_with_its_readback_or_unknown() -> laravel::Result<()>
+    {
+        for observed in [Some("failed"), None] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            test_app(&file).scope(async || {
+                let action = "systemd.unit.file.converge";
+                admit_test_plan("process.update", json!({"action":action,"input":{},"receipt_expect":{}})).await?;
+                let db = gateway_db()?;
+                db.query("update operations set status='running'").statement().await?;
+                db.query("update operation_engine_steps set status='sent',sends=1,first_order_expires_ms=?")
+                    .bind(engine::now_ms() + 60_000).statement().await?;
+                let mut receipt = json!({"operation":"1:check","action":action,"target":"1",
+                    "status":"failed","code":"unit.apply_failed"});
+                if let Some(observed) = observed {
+                    receipt["runtime_state"] = json!(observed);
+                }
+                on_receipt(1, receipt).await?;
+                let (step, state) = current_plan().await?;
+                assert_eq!(step.error_code.as_deref(), Some("unit.apply_failed"));
+                assert_eq!(state["engine"]["receipt_outcome"]["status"], "failed");
+                assert_eq!(state["engine"]["receipt_outcome"]["state"], observed.unwrap_or("unknown"));
+                Ok::<_, laravel::Error>(())
+            }).await?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_process_readback_keeps_its_state_without_accepting_the_evidence() {
+        let action = "systemd.unit.read";
+        let spec = json!({"expect":{"active_state":"active"}});
+        let reply = json!({"status":"output","stdout":r#"{"active_state":"inactive"}"#});
+        let receipt_bound::Receipt::FailedObserved { code, output } =
+            process_read_result(action, &spec, &reply)
+        else {
+            panic!("the state check must fail with its observed state");
+        };
+        assert_eq!(code, "engine.evidence_mismatch");
+        let mut read = step(2, "verify-unit", Some(&output));
+        read.action = action.into();
+        read.status = "failed".into();
+        let mut previous = step(1, "apply-unit", Some(r#"{"active_state":"active"}"#));
+        previous.action = "systemd.unit.file.converge".into();
+        assert_eq!(last_process_state(&[previous, read]), "inactive");
     }
 
     /// A dynamic `tasks.check` run that stopped after `stage` failed: its planner appended the recovery `recover`, which is

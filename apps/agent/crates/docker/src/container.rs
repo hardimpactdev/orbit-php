@@ -562,7 +562,7 @@ fn ensure_parity(input: &Value) -> Result<u32, Failure> {
                 "{}: State.Status={}, not {want}",
                 input.name, after.state.status
             ),
-        ));
+        ).with_runtime_state(after.state.status));
     }
     if let Some(image) = input
         .image
@@ -575,7 +575,7 @@ fn ensure_parity(input: &Value) -> Result<u32, Failure> {
                 "{}: Config.Image={}, not {image}",
                 input.name, after.config.image
             ),
-        ));
+        ).with_runtime_state(after.state.status));
     }
     Ok(changes)
 }
@@ -806,13 +806,13 @@ fn restart_parity(
         return Err(Failure::new(
             code,
             format!("the expected run {pinned} is still in place: {detail}"),
-        ));
+        ).with_runtime_state(after.status));
     }
     if after.status != "running" {
-        return Err(Failure::new("docker.readback_mismatch", detail));
+        return Err(Failure::new("docker.readback_mismatch", detail).with_runtime_state(after.status));
     }
     if image.is_some_and(|image| after.image != image) {
-        return Err(Failure::new("docker.image_mismatch", detail));
+        return Err(Failure::new("docker.image_mismatch", detail).with_runtime_state(after.status));
     }
     Ok(Restart {
         restarted,
@@ -914,12 +914,12 @@ pub fn container_read_owned(input: &Value) -> Result<Value, Failure> {
     input["labels"] = serde_json::json!(labels.keys().collect::<Vec<_>>());
     input["presence"] = Value::Bool(true);
     let Some(found) = container_read_presence(&input)? else {
-        return Ok(serde_json::json!({"state": "absent", "id": ""}));
+        return Ok(serde_json::json!({"state": "absent", "id": "", "status": "absent"}));
     };
     if found.labels.as_ref() != Some(&labels) || !immutable_id(&found.id) {
         return Err(Failure::new("docker.container_owner_mismatch", "container ownership differs"));
     }
-    Ok(serde_json::json!({"state": "present", "id": found.id}))
+    Ok(serde_json::json!({"state": "present", "id": found.id, "status": found.status}))
 }
 
 /// One read of a container's run by its exact name, within its own `timeout` seconds, as the process family's

@@ -444,6 +444,23 @@ fn strict_answers_one_code_per_phase() {
 }
 
 #[test]
+fn failed_process_start_returns_its_readback_when_available() {
+    let order = strict(&json!({"unit": "orbit-process-7-web.service", "state": "running"}));
+    for (state, expected) in [(Some("failed"), Some("failed")), (None, None)] {
+        let units = Units::new("loaded", "inactive", "enabled");
+        units.fail.borrow_mut().push("start");
+        if let Some(state) = state {
+            units.back.borrow_mut().push(("ActiveState", state));
+        } else {
+            units.fail_reads_after.set(Some(1));
+        }
+        let error = unit_ensure_answer(&units, &order).expect_err("the start failed");
+        assert_eq!(error.code, "unit.apply_failed");
+        assert_eq!(error.runtime_state.as_deref(), expected);
+    }
+}
+
+#[test]
 fn strict_requires_every_property_on_both_reads() {
     for property in ["LoadState", "ActiveState", "SubState", "UnitFileState"] {
         // A first read that leaves one out fails before the load state counts, as the process family's read did.

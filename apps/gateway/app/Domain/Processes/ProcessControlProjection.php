@@ -77,7 +77,9 @@ final readonly class ProcessControlProjection implements DirectOperationProjecti
             : null;
         $result = match ($status) {
             OperationStatus::Succeeded => ['ready' => true, ...($operation->kind === 'process.destroy' ? [] : ['state' => $state])],
-            OperationStatus::Failed, OperationStatus::Interrupted => ['error_code' => $code],
+            OperationStatus::Failed, OperationStatus::Interrupted => [
+                'error_code' => $code, ...Arr::only((array) ($data['result'] ?? []), ['state']),
+            ],
             default => [],
         };
 

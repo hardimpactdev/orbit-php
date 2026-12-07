@@ -241,7 +241,7 @@ fn activate(
         || !private_file::unchanged(&entry.path, &published.meta)
         || after["active_state"] != if running { "active" } else { "inactive" }
     {
-        return Err(conflict());
+        return Err(conflict().with_runtime_state(after["active_state"].as_str()));
     }
     let (uid, gid) = system.root_ids();
     fs::ensure(
@@ -253,8 +253,8 @@ fn activate(
             mode: 0o600,
         },
     )
-    .map_err(|_| failed())?;
-    Ok(json!({"invocation_id": after["invocation_id"]}))
+    .map_err(|_| failed().with_runtime_state(after["active_state"].as_str()))?;
+    Ok(json!({"invocation_id": after["invocation_id"], "active_state": after["active_state"]}))
 }
 
 fn activation(revision: &str, unit: &Value) -> Vec<u8> {

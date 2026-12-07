@@ -32,9 +32,8 @@ interface ProcessRuntimeStatusIndex
     public function observations(Collection $processes): array;
 
     /**
-     * Keeps a status the Gateway just observed on the Node after it started, stopped, or
-     * restarted a Process, so a list does not report an older reading until the index's own
-     * source has caught up.
+     * Keeps a runtime state observed during a Process Operation so lists can show it
+     * while the index's own source catches up.
      */
     public function remember(Process $process, string $status): void;
 

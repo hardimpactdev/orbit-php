@@ -204,7 +204,7 @@ Competing Process mutations return `operation.target_busy` (409). Competing Inst
 
 ### Process runtime state
 
-`desired_state` is stored intent (`running` or `stopped`), whereas `runtime_status` is an observation from the [runtime status index](/reference/metrics#process-runtime-status) (or a direct container read for container Instances).
+`desired_state` stores the requested state (`running` or `stopped`). List reads get `runtime_status` from the [runtime status index](/reference/metrics#process-runtime-status) or a direct read for container Instances. A failed or interrupted Operation's [`process.status` event](/reference/events#process) reports what its run observed. Orbit keeps a known observation in the index while fresh metrics catch up.
 
 For a systemd Process desired `running`, Doctor reports `process.crash_loop` drift when the unit is in `activating` / `auto-restart` or its `NRestarts` count increases during inspection. A stopped non-`keep_alive` Process on a sleeping development Instance is not reported as drift while its hibernation awake marker is absent.
 

@@ -131,7 +131,7 @@ Process events track Process definitions and control actions:
 | `process.status` | Orbit reports a Process lifecycle change or records a Process failure | `ProcessData` |
 | `process.deleted` | A Process is removed | `{ id, name }` |
 
-`process.status` includes the stored status, desired state, and `runtime_status`. If a failed Operation reports no runtime state, Orbit uses the most recent state still in the cache or reports `unknown`. An unsuccessful create reports `failed` through `process.status`, even for a new Process. An unsuccessful destroy reports `removing`. Subsequent runtime changes arrive on [Node agent channels](#node-agent-channels).
+`process.status` includes the stored status, desired state, and `runtime_status`. A failed or interrupted Process Operation reports the last runtime state observed in that run, or `unknown` when the run observed none. Older receipts that omit runtime state use the cached state while it is available. An unsuccessful create reports `failed` through `process.status`, even for a new Process. An unsuccessful destroy reports `removing`. Subsequent runtime changes arrive on [Node agent channels](#node-agent-channels).
 
 ### Process usage
 

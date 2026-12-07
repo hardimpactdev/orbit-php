@@ -54,6 +54,8 @@ pub struct Failure {
     pub code: &'static str,
     /// What the executor logs, such as Docker's own message. Never sent to the Gateway.
     pub detail: String,
+    /// The public state of the container after a readback, when available.
+    pub runtime_state: Option<String>,
 }
 
 impl Failure {
@@ -61,7 +63,13 @@ impl Failure {
         Self {
             code,
             detail: detail.into(),
+            runtime_state: None,
         }
+    }
+
+    pub(crate) fn with_runtime_state(mut self, state: String) -> Self {
+        self.runtime_state = Some(state);
+        self
     }
 }
 

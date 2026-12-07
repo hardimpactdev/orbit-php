@@ -385,7 +385,7 @@ pub fn unit_restart(system: &impl System, input: &serde_json::Value, attempt: At
             .to_string());
         }
         if new && now.active == "failed" {
-            return Err(failed(format!("{} failed after its restart", input.unit)));
+            return Err(failed(format!("{} failed after its restart", input.unit)).with_runtime_state(Some(&now.active)));
         }
         if unit.left().is_zero() {
             break;

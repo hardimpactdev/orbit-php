@@ -23,12 +23,10 @@ use App\Domain\Engine\StepSpec;
 use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Nodes\NodeExecutorInput;
 use App\Domain\Nodes\RoleName;
-use App\Domain\Operations\OperationOutcome;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Processes\ProcessControlEngineFlow;
 use App\Domain\Processes\ProcessControlProjection;
 use App\Domain\Processes\ProcessOperationAdmission;
-use App\Domain\Processes\ProcessOperationCompletion;
 use App\Domain\Processes\ProcessRuntimeStatusIndex;
 use App\Domain\Processes\ProcessTarget;
 use App\Domain\Processes\ProcessUpgradeProjection;
@@ -1200,19 +1198,35 @@ it('projects an admitted Rust update outcome once and clears the activation fenc
         ->and($process->systemd_activation_pending)->toBeFalse();
 });
 
-it('broadcasts a failed update with the runtime state reported by its outcome', function (): void {
+it('broadcasts the runtime state reported by a Rust update that did not complete', function (string $status, ?string $state, string $eventState, string $cachedState): void {
     Event::fake([RecordBroadcast::class]);
     $process = ($this->process)(['/usr/bin/sleep', '60']);
-    $outcome = OperationOutcome::failed('operation.native_failed', ['state' => 'active']);
+    $statuses = app(ProcessRuntimeStatusIndex::class);
+    $statuses->remember($process, 'active');
+    $operation = ($this->operation)($process, 'process.update', ['desired' => 'running']);
+    $reported = $state === null ? [] : ['state' => $state];
+    $operation->forceFill(['status' => OperationStatus::Running, 'lock_key' => 'process:'.$process->id,
+        'state' => ['swamp_run_id' => EngineRun::runIdOf($operation->id), 'engine' => [
+            'owner' => 'rust', 'receipt_plan' => ['kind' => 'process.update'],
+            'started_ms' => 1_000, 'finished_ms' => 2_000,
+            'receipt_outcome' => ['status' => $status, 'failed_step' => 'activate-unit', ...$reported],
+        ]],
+    ])->save();
 
-    app(ProcessOperationCompletion::class)->completeRecordedUpdate($process, [], $outcome);
+    app(ProcessControlProjection::class)->applyReceipt($operation);
 
-    expect($process->refresh()->status)->toBe(LifecycleStatus::Failed);
+    expect($process->refresh()->status)->toBe(LifecycleStatus::Failed)
+        ->and($operation->refresh()->result)->toBe(['error_code' => $status === 'failed' ? 'operation.native_failed' : null, ...$reported])
+        ->and($statuses->remembered($process))->toBe($cachedState);
     Event::assertDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessStatus
         && $event->id === $process->id && $event->data['id'] === $process->id
-        && $event->data['status'] === 'failed' && $event->data['error_code'] === 'operation.native_failed'
-        && $event->data['runtime_status'] === 'active');
-});
+        && $event->data['status'] === 'failed' && $event->data['runtime_status'] === $eventState);
+})->with([
+    'failed activation' => ['failed', 'failed', 'failed', 'failed'],
+    'interrupted after a read' => ['interrupted', 'inactive', 'inactive', 'inactive'],
+    'no readback' => ['failed', 'unknown', 'unknown', 'active'],
+    'old receipt' => ['failed', null, 'active', 'active'],
+]);
 
 it('keeps the Process row when Rust cannot verify removal', function (): void {
     $process = ($this->process)(['/usr/bin/sleep', '60']);

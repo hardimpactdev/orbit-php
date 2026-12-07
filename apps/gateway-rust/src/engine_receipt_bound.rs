@@ -225,6 +225,7 @@ pub(crate) async fn fail_unpublished(step: &StepRow) -> laravel::Result<bool> {
 pub(crate) enum Receipt {
     Done(String),
     Failed { code: String },
+    FailedObserved { code: String, output: String },
 }
 
 pub(crate) fn result(
@@ -273,7 +274,20 @@ pub(crate) fn result(
         Outcome::Output { stdout } if success == "output" && evidence(&stdout) => {
             Some(Receipt::Done(stdout))
         }
-        Outcome::Failed { code, .. } => failure(&code),
+        Outcome::Failed {
+            code,
+            runtime_state,
+            ..
+        } => {
+            let failed = failure(&code)?;
+            match (failed, runtime_state) {
+                (Receipt::Failed { code }, Some(state)) => Some(Receipt::FailedObserved {
+                    code,
+                    output: json!({"runtime_state": bounded(&state, 32)}).to_string(),
+                }),
+                (failed, _) => Some(failed),
+            }
+        }
         Outcome::Output { .. } | Outcome::Done | Outcome::Applied { .. } => {
             failure("engine.receipt_invalid")
         }
@@ -327,6 +341,15 @@ pub(crate) async fn record(
                 step.id,
                 "status='failed', done_ms=?, error_code=?",
                 vec![json!(now_ms()), json!(code)],
+            )
+            .await
+        }
+        Receipt::FailedObserved { code, output } => {
+            step_update(
+                tx,
+                step.id,
+                "status='failed', done_ms=?, error_code=?, output=?",
+                vec![json!(now_ms()), json!(code), json!(output)],
             )
             .await
         }

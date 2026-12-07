@@ -469,30 +469,21 @@ fn restart_answers_one_code_per_phase_before_the_restart() {
         ),
         "unit.apply_failed"
     );
-    assert_eq!(
-        code(
-            vec![
-                shown("loaded", "active", "enabled"),
-                shown("loaded", "active", "enabled"),
-                id(A),
-                verb("restart", Answer::Fails)
-            ],
-            Attempt::Fresh
-        ),
-        "unit.apply_failed"
-    );
-    assert_eq!(
-        code(
-            vec![
-                shown("loaded", "active", "enabled"),
-                shown("loaded", "active", "enabled"),
-                id(A),
-                verb("restart", Answer::Late)
-            ],
-            Attempt::Fresh
-        ),
-        "unit.apply_failed"
-    );
+    for (answer, readback, runtime_state) in [
+        (Answer::Fails, shown("loaded", "failed", "enabled"), Some("failed")),
+        (Answer::Late, (SHOW, Answer::Fails), None),
+    ] {
+        let script = Script::new(vec![
+            shown("loaded", "active", "enabled"),
+            shown("loaded", "active", "enabled"),
+            id(A),
+            verb("restart", answer),
+            readback,
+        ]);
+        let failure = restart(&script, &order(A), Attempt::Fresh).expect_err("restart failed");
+        assert_eq!(failure.code, "unit.apply_failed");
+        assert_eq!(failure.runtime_state.as_deref(), runtime_state);
+    }
 }
 
 #[test]

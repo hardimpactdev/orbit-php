@@ -97,7 +97,7 @@ Process lists resolve `runtime_status` in priority order:
 3. Prometheus fallback (cached 10 seconds), falling back to SSH if Prometheus is unreachable.
 4. For [container Processes](/reference/development-containers#processes), one batched `incus exec` SSH call per Node (4-second budget) returns `runtime_status`, `observed_at`, and `runtime_error_code`.
 
-A failed Process Operation can use the cached state in its event without refreshing the cache. [Process events](/reference/events#process)
+A failed Process Operation reports the runtime state its own run observed, or `unknown` when the run observed none, and refreshes the cache when the state is known. Only a result from before this change falls back to the cached state. [Process events](/reference/events#process)
 
 On a container Gateway, Horizon and scheduler Process status reads the serving release's unit and verifies its revision. Sampled status is not a health check; [Doctor](/cli/doctor/doctor#what-each-family-checks) detects `process.crash_loop` directly on the Node.
 

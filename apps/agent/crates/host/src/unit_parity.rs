@@ -618,7 +618,11 @@ pub(crate) fn restart(
             parity.call_ms,
             &["restart"],
             "unit.apply_failed",
-        )?;
+        )
+        .map_err(|error| {
+            let readback = show(system, None, unit, budget_ms, "unit.read_failed").ok();
+            error.with_runtime_state(readback.as_ref().map(|state| state.active.as_str()))
+        })?;
         "now"
     };
     // An empty invocation is no run yet: the wait goes on for it.
@@ -645,7 +649,7 @@ pub(crate) fn restart(
     }
     let (shown, id, ready, _) = run;
     if !new(&id) {
-        return Err(if restarted == "recovered" {
+        return Err((if restarted == "recovered" {
             Failure::new(
                 "unit.restart_unresolved",
                 format!(
@@ -661,13 +665,13 @@ pub(crate) fn restart(
                     describe(unit, &shown, &id)
                 ),
             )
-        });
+        }).with_runtime_state(Some(&shown.active)));
     }
     if !ready {
         return Err(Failure::new(
             "unit.state_mismatch",
             describe(unit, &shown, &id),
-        ));
+        ).with_runtime_state(Some(&shown.active)));
     }
     Ok(serde_json::json!({"invocation_id": id, "restarted": restarted}).to_string())
 }
