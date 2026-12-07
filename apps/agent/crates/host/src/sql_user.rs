@@ -30,6 +30,7 @@ struct Grants {
     recorded_read_only: Option<bool>,
 }
 
+#[derive(Clone, Copy)]
 enum GrantMode {
     Reader,
     Writer,
