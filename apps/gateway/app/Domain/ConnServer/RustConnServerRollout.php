@@ -17,28 +17,49 @@ final readonly class RustConnServerRollout
 
     public function __construct(private RustReceiptPlan $worker) {}
 
-    /** @param array<int, ConnServerNodeIntent> $nodes
-     * @return array<string,array<string,mixed>>|null
-     */
-    public function plan(ConnServerRelease $release, array $nodes): ?array
+    /** @param array<int, ConnServerNodeIntent> $nodes */
+    public static function eligible(ConnServerRelease $release, array $nodes): bool
     {
+        if ($nodes === []) {
+            return false;
+        }
         $pin = $release->linux;
         $version = $release->version;
         $host = parse_url($pin->location, PHP_URL_HOST);
         if (! is_string($host) || preg_match('~\Ahttps://(?:[A-Za-z0-9-]+\.)+[A-Za-z]+/[^\s]+\z~D', $pin->location) !== 1
             || preg_match('/\A[0-9][0-9A-Za-z.+-]{0,80}\z/D', $version) !== 1) {
-            return null;
+            return false;
         }
         $qualified = config()->array('orbit.rust_conn_server_rollout_nodes');
+
+        return array_all($nodes, static function (array $member) use ($qualified): bool {
+            $server = $member['server'];
+
+            return in_array((string) $member['node_id'], $qualified, true)
+                && isset($member['tool_id'])
+                && $server['platform'] === 'linux'
+                && preg_match('~\A(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+/current\z~D', $server['path']) === 1
+                && preg_match('/\A[A-Za-z0-9_.-]+\.service\z/D', $server['service']) === 1;
+        });
+    }
+
+    /** @param array<int, ConnServerNodeIntent> $nodes
+     * @return array<string,array<string,mixed>>|null
+     */
+    public function plan(ConnServerRelease $release, array $nodes): ?array
+    {
+        if (! self::eligible($release, $nodes)) {
+            return null;
+        }
+        $pin = $release->linux;
+        $version = $release->version;
+        $host = parse_url($pin->location, PHP_URL_HOST);
         $steps = [];
         foreach ($nodes as $member) {
             $id = $member['node_id'];
             $server = $member['server'];
-            if (! in_array((string) $id, $qualified, true) || ! isset($member['tool_id']) || $server['platform'] !== 'linux'
-                || preg_match('~\A(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+/current\z~D', $server['path']) !== 1
-                || preg_match('/\A[A-Za-z0-9_.-]+\.service\z/D', $server['service']) !== 1
-                || ! $this->worker->available(ConnServerRollout::Kind, $id, self::Actions,
-                    ['file.download.ensure_expected_digest', 'http.probe.body', 'http.probe.expect'])) {
+            if (! $this->worker->available(ConnServerRollout::Kind, $id, self::Actions,
+                ['file.download.ensure_expected_digest', 'http.probe.body', 'http.probe.expect'])) {
                 return null;
             }
 
