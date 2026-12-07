@@ -32,4 +32,4 @@ After staging the Route bundle, run the ownership case as `orbit` inside the dis
 bash /home/orbit/route-proof-59/route/create/account-certificate-ownership /home/orbit/route-proof-59 cert-owner-59
 ```
 
-The case uses the ordinary Route API with the Rust listener. It starts with a root-owned account certificate tree, creates a Route, and publishes a second certificate through a hostname update. It verifies both sites over TLS, checks the account files and directory modes, and asks the Agent to create a fresh key and signing request as the managed account.
+Pass `php` as the third argument to run the same case through the PHP engine. The case uses the ordinary Route API. It starts with a root-owned account certificate tree, creates a Route, and publishes a second certificate through a hostname update. It verifies both sites over TLS, checks the account files and directory modes, and asks the Agent to create a fresh key and signing request as the managed account.

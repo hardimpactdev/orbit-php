@@ -107,7 +107,9 @@ When a task for container hosts changes persistent fixture state, regenerate sav
 
 When `ORBIT_PROOF_ENABLED=true`, `proof-eligibility` and `proof-run` (plus `proof-outside.yml` for forks and `ci-proof-manual.yml` for manual runs) execute `bin/ci-proof-run` against the PR head (`timeout-minutes: 275`, `WAIT=270m`). Same-repository PRs pass the merge base of the target and head. The planner checks every path in the local diff against the head’s selection list. An unmapped path fails planning with `proof.path_unmapped`, even if GitHub omits it from the comparison. For paths still changed, the planner and Gateway retain every valid earlier proof under its current command name. At the 300-file limit they select every cases file. See [The proof CI](/reference/feature-flow#the-proof-ci).
 
-Pull requests into `feat/gateway-rust-migration` select no proof, so both jobs skip: phase 1 proves each operation in its own fresh-clone proof job.
+Pull requests and merge groups for `feat/gateway-rust-migration` suppress legacy CI proof execution. CI still plans the standalone proof cases for the pre-release sweep.
+
+Merge-group CI on the migration branch selects builds and fixtures from the event's base SHA to the queued tree. The Docs gate reads the queued pull request's current body and checks its own changes. Main's merge queue still uses the latest verified delivery baseline.
 
 A base change does not start CI, and a rerun keeps the old base. So a pull request retargeted from `feat/gateway-rust-migration` to `main` keeps a green `Required checks` without a proof. Before it merges, give it a new CI run on its new base: push a new commit, or close and reopen it.
 

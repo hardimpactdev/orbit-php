@@ -67,7 +67,7 @@ final readonly class OperationBroadcaster
 
     private function broadcast(Operation $operation, RecordEventType $type, string $channel = 'orbit'): void
     {
-        if (in_array($operation->kind, OperationKinds::PrivateConnKinds, true)) {
+        if (in_array($operation->kind, Operation::PrivateHistoricalKinds, true)) {
             return;
         }
         $notice = self::notice($operation);

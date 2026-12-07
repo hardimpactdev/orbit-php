@@ -114,7 +114,7 @@ final readonly class ExpireOperationAction
 
     /**
      * Frees the target of a timed-out Operation after `HoldMinutes` without proof that its run ended: a run that was asked to cancel an
-     * hour ago and still has no terminal is lost, and a lost run must not hold its target for ever. Conn launch children and peer configuration
+     * hour ago and still has no terminal is lost, and a lost run must not hold its target for ever. Peer configuration
      * writers keep their holds until native settlement confirms the run stopped.
      * Returns how many it freed.
      */
@@ -123,11 +123,11 @@ final readonly class ExpireOperationAction
         $freed = 0;
         $stale = Operation::query()->where('status', OperationStatus::Failed)->where('error_code', 'operation.timed_out')->whereNotNull('lock_key')
             ->where(static fn ($query) => $query->whereNotIn('kind', PeerConfigurationFence::Kinds)->orWhereJsonLength('input->peer_configuration_nodes', 0))
-            ->whereNull('state->conn_launch_owner')->where('finished_at', '<', now()->subMinutes(self::HoldMinutes))->pluck('id');
+            ->where('finished_at', '<', now()->subMinutes(self::HoldMinutes))->pluck('id');
         foreach ($stale as $id) {
             DB::transaction(function () use ($id, &$freed): void {
                 $current = Operation::query()->lockForUpdate()->whereKey($id)->firstOrFail();
-                if (! self::awaitsSettlement($current) || (in_array($current->kind, PeerConfigurationFence::Kinds, true) && ($current->input['peer_configuration_nodes'] ?? null) !== []) || isset($current->state['conn_launch_owner'])) {
+                if (! self::awaitsSettlement($current) || (in_array($current->kind, PeerConfigurationFence::Kinds, true) && ($current->input['peer_configuration_nodes'] ?? null) !== [])) {
                     return;
                 }
                 $timeout = $current->state['native_timeout'] ?? [];

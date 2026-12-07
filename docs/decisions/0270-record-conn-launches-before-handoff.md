@@ -10,7 +10,9 @@ The Gateway owns launch identity, progress and the cancellation decision. Swamp 
 
 ## Status
 
-In progress.
+Withdrawn on 2026-12-03.
+
+Conn kept starting threads through [reservations and Instance admission](/reference/conn#reserve-a-clone). Durable launches had zero Operations in the preceding 30 days and no Conn client adoption. The Gateway removed the five launch routes, the three launch kinds and the intent table. The upgrade fails open launch work and retains Operation history.
 
 Principle: [One way, one name](/mission#principles). Reuse native admission, reconciliation, teardown and the stock T3 launch command rather than adding a second machine runner or thread store.
 
@@ -39,5 +41,5 @@ Record an encrypted private request and a caller-scoped admission before returni
 
 - Components: apps/gateway
 - ADRs: none.
-- Detail: [Durable launches](/reference/conn#durable-launches-v1), [record coordination](/reference/operations#record-coordination-and-native-children), and [Conn launch transport](/reference/development-containers#conn-launch-transport).
+- Detail: [Reserve a clone](/reference/conn#reserve-a-clone).
 - Verify: stock T3 lost-response baseline, focused Gateway and Swamp tests, and the task copy's nested-fleet proof before publication.

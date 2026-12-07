@@ -1,0 +1,691 @@
+# Standalone outcome and event proof. Product APIs make each managed fixture.
+# Foreign roles and one-shot login triggers are labelled case inputs.
+command: database:user:create
+chart: database/user-create
+target: app-dev
+sources:
+- gateway
+parallel: 1
+cases:
+- id: pgsql-reader
+  batch: fresh-fleet
+  covers:
+  - main
+  summary: Make a real pgsql connection and prove its additional reader login.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-pgsql-reader, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_facts: {connection: proof-dbuc-pgsql-reader, username: proof_pgsql_reader, mode: arm-login-delay}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-pgsql-reader, username: proof_pgsql_reader, http: 202, read_only: true, status: succeeded,
+      key: dbuc-pgsql-reader, save: op}
+  expect:
+  - database_user_case_facts: {connection: proof-dbuc-pgsql-reader, username: proof_pgsql_reader, mode: check-login-delay}
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-pgsql-reader, username: proof_pgsql_reader, roles: 1,
+      user: true, operation: '${op}', read_only: true, replication: false, tag: true}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: 'private-operation.${op}'}
+        - {path: data.id, equals: '${op}'}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+  timeout: 260
+- id: pgsql-writer
+  batch: fresh-fleet
+  covers: []
+  summary: Make a real pgsql connection and prove its additional writer login.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-pgsql-writer, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-pgsql-writer, username: proof_pgsql_writer, http: 202, read_only: false, status: succeeded,
+      key: dbuc-pgsql-writer, save: op}
+  expect:
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-pgsql-writer, username: proof_pgsql_writer, roles: 1,
+      user: true, operation: '${op}', read_only: false, replication: false, tag: true}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+  timeout: 260
+- id: mysql-reader
+  batch: fresh-fleet
+  covers: []
+  summary: Make a real mysql connection and prove its additional reader login.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-mysql-reader, server: proof-mysql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-mysql-reader, username: proof_mysql_reader, http: 202, read_only: true, status: succeeded,
+      key: dbuc-mysql-reader, save: op}
+  expect:
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-mysql-reader, username: proof_mysql_reader, roles: 1,
+      user: true, operation: '${op}', read_only: true}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+  timeout: 260
+- id: mysql-writer
+  batch: fresh-fleet
+  covers:
+  - main
+  summary: Create and rotate a real MySQL writer. Only the new credential can log in, with database-scoped grants.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-mysql-writer, server: proof-mysql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-mysql-writer, username: proof_mysql_writer, http: 202, read_only: false, status: succeeded,
+      key: dbuc-mysql-writer, save: first, credential: first}
+  - database_user_case_facts: {connection: proof-dbuc-mysql-writer, username: proof_mysql_writer, mode: verify-login, roles: 1,
+      user: true, operation: '${first}', credential: first, read_only: false, save_user: recorded_user}
+  - database_user_case_api: {connection: proof-dbuc-mysql-writer, username: proof_mysql_writer, http: 202, status: succeeded, key: dbuc-mysql-writer-rotate,
+      save: op}
+  expect:
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-mysql-writer, username: proof_mysql_writer, roles: 1,
+      user: true, operation: '${op}', read_only: false, old: first, same_user: '${recorded_user}'}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+  timeout: 380
+- id: rotate
+  batch: fresh-fleet
+  covers: []
+  summary: A failed PostgreSQL rotation restores the old verifier. A later successful rotation replaces the credential and grants
+    in the same row.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-rotate, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_api: {connection: proof-dbuc-rotate, username: proof_rotate, http: 202, credential: first, status: succeeded}
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-rotate, username: proof_rotate, roles: 1, user: true,
+      credential: first, save_user: recorded_user, read_only: false}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_facts: {connection: proof-dbuc-rotate, username: proof_rotate, mode: arm-login-fault}
+  - database_user_case_api: {connection: proof-dbuc-rotate, username: proof_rotate, http: 202, status: failed, code: database.user_login_failed,
+      key: dbuc-rotate-fail, credential: rejected, save: failed}
+  - database_user_case_facts: {connection: proof-dbuc-rotate, username: proof_rotate, mode: clear-rotation-fault, roles: 1, user: true,
+      same_user: '${recorded_user}'}
+  - database_user_case_facts: {connection: proof-dbuc-rotate, username: proof_rotate, mode: verify-login, roles: 1, user: true,
+      credential: first, old: rejected}
+  - database_user_case_api: {connection: proof-dbuc-rotate, username: proof_rotate, http: 202, read_only: true, status: succeeded,
+      key: dbuc-rotate, save: op}
+  expect:
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-rotate, username: proof_rotate, roles: 1, user: true,
+      old: first, operation: '${op}', read_only: true, replication: false, same_user: '${recorded_user}'}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.status, equals: failed}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${failed_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${failed_request}'}
+  timeout: 380
+- id: retry-after-login-failure
+  batch: fresh-fleet
+  covers: []
+  summary: A one-shot PostgreSQL login trigger refuses the new user after the real ensure.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-login-fault, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_facts: {connection: proof-dbuc-login-fault, username: proof_login_fault_user, mode: arm-login-fault}
+  - database_user_case_api: {connection: proof-dbuc-login-fault, username: proof_login_fault_user, http: 202, status: failed, code: database.user_login_failed,
+      key: dbuc-failed, save: failed}
+  - database_user_case_facts: {connection: proof-dbuc-login-fault, username: proof_login_fault_user, mode: check-login-fault, roles: 1,
+      user: false, operation: '${failed}', tag: true, save_attempt: attempt}
+  - database_user_case_api: {connection: proof-dbuc-login-fault, username: proof_login_fault_user, http: 202, status: succeeded,
+      key: dbuc-retry, save: op}
+  expect:
+  - database_user_case_facts: {connection: proof-dbuc-login-fault, username: proof_login_fault_user, mode: verify-login, roles: 1,
+      user: true, operation: '${op}', tag: true, same_attempt: '${attempt}', read_only: false, replication: false}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${failed}'}
+        - {path: data.data.status, equals: failed}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${failed_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${failed_request}'}
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+  timeout: 380
+- id: replication
+  batch: fresh-fleet
+  covers: []
+  summary: A dedicated PostgreSQL server runs with real logical WAL.
+  setup:
+  - api:
+      method: POST
+      path: database-servers
+      body: {slug: proof-dbuc-wal, node_id: '${app-dev.id}', driver: pgsql, tag: '18', port: 25439}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_facts: {mode: set-logical, server: proof-dbuc-wal, wal: logical}
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-replication, server: proof-dbuc-wal}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-replication, username: proof_replicator, http: 202, replication: true, status: succeeded,
+      key: dbuc-replication, save: op}
+  expect:
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-replication, username: proof_replicator, roles: 1, user: true,
+      operation: '${op}', read_only: true, replication: true, tag: true}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: succeeded}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+  timeout: 260
+- id: wal-not-logical
+  batch: fresh-fleet
+  covers: []
+  summary: The unmodified PostgreSQL server keeps replica WAL.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-wal-replica, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_facts: {mode: wal, connection: proof-dbuc-wal-replica, wal: replica}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-wal-replica, username: proof_wal_denied, http: 202, replication: true, status: failed,
+      code: database.wal_level_not_logical, key: dbuc-wal-not-logical, save: op}
+  expect:
+  - database_user_case_facts: {mode: inspect, connection: proof-dbuc-wal-replica, username: proof_wal_denied, roles: 0, user: false,
+      operation: '${op}'}
+  - events:
+      has:
+      - event: operation.created
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+      - event: operation.updated
+        where:
+        - {path: channel, equals: private-orbit}
+        - {path: data.id, equals: '${op}'}
+        - {path: data.data.status, equals: failed}
+      - event: activity.created
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+      - event: activity.updated
+        where:
+        - {path: data.data.command, equals: 'database:user:create'}
+        - {path: data.data.request_id, equals: '${op_request}'}
+  timeout: 260
+- id: reserved
+  batch: fresh-fleet
+  covers: []
+  summary: Use a real managed connection and request an admin login.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-reserved, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-reserved, username: postgres, http: 422, code: database.user_reserved, request: none}
+  - database_user_case_api: {connection: proof-dbuc-reserved, username: invalid-name, http: 422, code: validation.failed, request: none}
+  expect:
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: owner-name
+  batch: fresh-fleet
+  covers: []
+  summary: Bind the live connection owner's product username.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-owner, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-owner, username: connection-owner, http: 409, code: database.name_conflict,
+      request: none}
+  expect:
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: other-connection
+  batch: fresh-fleet
+  covers: []
+  summary: Two managed connections share a server and only the first owns the named user.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-first, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-second, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_api: {connection: proof-dbuc-first, username: proof_cross_connection, http: 202, status: succeeded}
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-first, username: proof_cross_connection, roles: 1, user: true}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-second, username: proof_cross_connection, http: 409, code: database.name_conflict,
+      request: none}
+  expect:
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-first, username: proof_cross_connection, roles: 1, user: true}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: foreign-live-role
+  batch: fresh-fleet
+  covers: []
+  summary: A labelled outside role with a working copy of the requested password still belongs to someone else.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-foreign, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_facts: {connection: proof-dbuc-foreign, username: proof_foreign_login, mode: plant-foreign}
+  - database_user_case_facts: {mode: inspect, connection: proof-dbuc-foreign, username: proof_foreign_login, roles: 1, user: false}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-foreign, username: proof_foreign_login, http: 409, code: database.name_conflict,
+      request: none}
+  expect:
+  - database_user_case_facts: {connection: proof-dbuc-foreign, username: proof_foreign_login, mode: verify-foreign, roles: 1, user: false}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: valkey
+  batch: fresh-fleet
+  covers: []
+  summary: Create the Valkey server and plant the labelled historical Valkey connection.
+  setup:
+  - api:
+      method: POST
+      path: database-servers
+      body: {slug: proof-dbuc-valkey, node_id: '${app-dev.id}', driver: redis, tag: '8.1', port: 26409}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_plant:
+      valkey: {server: proof-dbuc-valkey, slug: proof-dbuc-valkey-connection}
+  - api:
+      method: GET
+      path: database-connections/proof-dbuc-valkey-connection
+      expect: {status: 200}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-valkey-connection, username: proof_reader, http: 422, code: database.driver_unsupported,
+      request: none}
+  expect:
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: external
+  batch: fresh-fleet
+  covers: []
+  summary: Register a real outside PostgreSQL database through the external connection API.
+  setup:
+  - database_user_external_fixture: {}
+  - api:
+      method: GET
+      path: database-connections/proof-dbuc-external
+      expect: {status: 200}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-external, username: proof_reader, http: 422, code: database.server_required,
+      request: none}
+  expect:
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: unfinished-removal
+  batch: database-user-held-removal
+  covers: []
+  summary: A labelled queued database destroy holds this server.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-removal, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_facts: {mode: lock, connection: proof-dbuc-removal, kind: database.destroy}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-removal, username: proof_reader, http: 409, code: database.server_in_use, request: none}
+  expect:
+  - database_user_case_facts: {mode: inspect, connection: proof-dbuc-removal, username: proof_reader, roles: 0, user: false}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: pending-busy
+  batch: database-user-held-create
+  covers: []
+  summary: Hold the real user-create target with a labelled queued operation.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-pending, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_facts: {mode: lock, connection: proof-dbuc-pending, kind: database_user.create}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-pending, username: proof_reader, http: 409, code: operation.target_busy, request: none}
+  expect:
+  - database_user_case_facts: {mode: inspect, connection: proof-dbuc-pending, username: proof_reader, roles: 0, user: false}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: executor-unavailable
+  batch: fresh-fleet
+  covers: []
+  summary: Remove and later restore the product-enrolled recipient.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-no-recipient, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_recipient_clear: {'on': app-dev}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-no-recipient, username: proof_reader, http: 409, code: database.executor_unavailable,
+      request: none}
+  - database_user_case_api: {connection: proof-dbuc-no-recipient, username: proof_reader, http: 200, code: database.executor_unavailable,
+      request: none, mcp: true}
+  expect:
+  - database_user_case_facts: {mode: inspect, connection: proof-dbuc-no-recipient, username: proof_reader, roles: 0, user: false}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.data.kind, equals: database_user.create}
+  timeout: 260
+- id: idempotency-replay
+  batch: fresh-fleet
+  covers: []
+  summary: Replay a keyed login and refuse a change to the request under the same key.
+  setup:
+  - api:
+      method: POST
+      path: database-connections
+      body: {slug: proof-dbuc-replay, server: proof-pgsql}
+      expect:
+        status: 202
+        operation:
+        - {path: status, equals: succeeded}
+  - database_user_case_api: {connection: proof-dbuc-replay, username: proof_user_replay, http: 202, key: proof-dbuc-key, status: succeeded,
+      save: op}
+  - events_listen: {operation_kind: database_user.create}
+  act:
+  - database_user_case_api: {connection: proof-dbuc-replay, username: proof_user_replay, http: 202, key: proof-dbuc-key, replay: true,
+      request: none}
+  - database_user_case_api: {connection: proof-dbuc-replay, username: proof_user_replay, http: 409, key: proof-dbuc-key,
+      read_only: true, code: operation.idempotency_conflict, request: none}
+  - mcp_list:
+      has:
+      - database-user-create
+      none: []
+  expect:
+  - database_user_case_facts: {mode: verify-login, connection: proof-dbuc-replay, username: proof_user_replay, roles: 1, user: true,
+      operation: '${op}', tag: true}
+  - events:
+      has: []
+      none:
+      - event: operation.created
+        where:
+        - {path: data.id, equals: '${op}'}
+  timeout: 260
+batches:
+  database-user-held-removal: {summary: Isolate the deliberately unresolved database removal from subsequent creates.}
+  database-user-held-create: {summary: Isolate the deliberately queued user-create fence from subsequent managed connection fixtures.}
+rust_families:
+- database_user
+baseline:
+- operations

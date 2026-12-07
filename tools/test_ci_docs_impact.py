@@ -35,7 +35,7 @@ class DocsImpactPolicyTest(unittest.TestCase):
         self.assertEqual(CI['jobs']['docs']['permissions'], {'contents': 'read', 'pull-requests': 'read'})
         self.assertEqual(step['env']['GH_TOKEN'], '${{ github.token }}')
         self.assertEqual(step['env']['PR_HEAD'], '${{ github.event.pull_request.head.sha }}')
-        self.assertEqual(step['env']['DOCS_IMPACT_BASE'], "${{ needs.changes.outputs.delivery_base || 'HEAD^1' }}")
+        self.assertEqual(step['env']['DOCS_IMPACT_BASE'], "${{ (github.event_name != 'merge_group' || github.event.merge_group.base_ref == 'refs/heads/main') && needs.changes.outputs.delivery_base || 'HEAD^1' }}")
         self.assertEqual(step['env']['QUEUE_REF'], '${{ github.event.merge_group.head_ref }}')
         self.assertLess(next(i for i, s in enumerate(steps) if 'bin/build-api' in s.get('run', '')), steps.index(step))
         for body, code, api_failure, moved in ((None, 0, False, False), ('Docs-unaffected: docs/a.md: $(touch injected); `touch injected`', 1, False, False), ('valid', 1, True, False), ('valid', 1, False, True)):
@@ -74,11 +74,18 @@ class DocsImpactPolicyTest(unittest.TestCase):
     def test_the_merge_queue_run_reads_the_body_of_the_queued_pull_request_again(self):
         # A waiver removed after the pull request's own green run must not merge: the queue run reads the live body.
         step = next(step for step in CI['jobs']['docs']['steps'] if 'bin/docs-impact --gate' in step.get('run', ''))
+        main = 'refs/heads/main'
+        migration = 'refs/heads/feat/gateway-rust-migration'
         queue = 'refs/heads/gh-readonly-queue/main/pr-123-' + 'a' * 40
-        for ref, body, code, reads in ((queue, 'Docs-unaffected: docs/a.md: reason', 0, True), (queue, '', 1, True),
-                                       ('refs/heads/gh-readonly-queue/release/pr-123-' + 'a' * 40, 'valid', 1, False),
-                                       ('refs/heads/main', 'valid', 1, False), ('', 'valid', 1, False)):
-            with self.subTest(ref=ref, body=body), tempfile.TemporaryDirectory() as directory:
+        phase1_queue = queue.replace('/main/', '/feat/gateway-rust-migration/')
+        for target, ref, body, code, reads in (
+                (main, queue, 'Docs-unaffected: docs/a.md: reason', 0, True),
+                (main, queue, '', 1, True),
+                (migration, phase1_queue, 'valid', 0, True),
+                (migration, queue, 'valid', 1, False),
+                (main, 'refs/heads/main', 'valid', 1, False),
+                (main, '', 'valid', 1, False)):
+            with self.subTest(target=target, ref=ref, body=body), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / 'bin').mkdir()
                 # The live head differs from the event: a merge group has no pull request head to compare.
@@ -96,7 +103,7 @@ class DocsImpactPolicyTest(unittest.TestCase):
                 command.chmod(0o755)
                 result = subprocess.run(['bash', '-e', '-c', step['run']], cwd=root,
                                         env={'RUNNER_TEMP': directory, 'GH_REPO': 'owner/repo', 'PR_NUMBER': '', 'PR_HEAD': '',
-                                             'QUEUE_REF': ref, 'DOCS_IMPACT_BASE': 'b' * 40,
+                                             'QUEUE_REF': ref, 'QUEUE_TARGET': target, 'DOCS_IMPACT_BASE': 'b' * 40,
                                              'PATH': str(root / 'bin') + os.pathsep + os.environ['PATH']},
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, code, result.stderr)

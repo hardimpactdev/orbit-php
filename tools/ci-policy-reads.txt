@@ -148,7 +148,6 @@ swamp/tests/ansible_apt_missing_test.py
 swamp/tests/ansible_artifact_test.py
 swamp/tests/ansible_ci_bridge_read_test.ts
 swamp/tests/ansible_command_output_test.py
-swamp/tests/ansible_conn_launch_test.ts
 swamp/tests/ansible_executor_power_relay_test.ts
 swamp/tests/ansible_firewall_test.py
 swamp/tests/ansible_gateway_dns_test.ts

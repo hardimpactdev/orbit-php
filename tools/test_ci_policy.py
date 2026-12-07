@@ -1,7 +1,9 @@
 """Required checks: every selected job, and a selected proof, gates the result."""
 import json
+import os
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -206,6 +208,30 @@ class RequiredGateTest(unittest.TestCase):
             self.assertIn("github.event_name == 'merge_group'", workflow['jobs']['swamp']['secrets'][name])
         for source in [caller, SOURCE]:
             self.assertIn('github.event.pull_request.base.sha || github.event.before', source)
+
+    def test_migration_queue_plans_from_its_event_base(self):
+        import yaml
+        workflow = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
+        changes = workflow['jobs']['changes']
+        plan = next(step for step in changes['steps'] if step.get('id') == 'plan')
+        base = 'a' * 40
+        head = 'b' * 40
+        target = 'refs/heads/feat/gateway-rust-migration'
+        self.assertEqual(plan['env']['QUEUE_TARGET'], '${{ github.event.merge_group.base_ref }}')
+        self.assertIn(f"github.event.merge_group.base_ref == '{target}'", changes['outputs']['proof_run'])
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'outputs'
+            result = subprocess.run(
+                ['bash', '-e', '-c', 'python3() { printf "%s\\n" "$@"; }; \n' + plan['run']],
+                env={**os.environ, 'BASE': 'HEAD^', 'HEAD': head, 'MAIN': 'false',
+                     'QUEUE_BASE': base, 'QUEUE_TARGET': target, 'GITHUB_EVENT_NAME': 'merge_group',
+                     'GITHUB_OUTPUT': str(output)},
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(output.read_text(), f'delivery_base={base}\n')
+            self.assertEqual(result.stdout.splitlines()[1:7],
+                             ['bin/ci-build-plan', '--base', base, '--head', head, '--merge-group'])
+            self.assertNotIn('ci-tree-receipt', result.stdout)
 
     def test_main_promotes_the_verified_web_artifact_from_the_merge_queue_run(self):
         import yaml

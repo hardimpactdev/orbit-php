@@ -61,11 +61,11 @@ final class DatabaseServersController extends Controller
     }
 
     #[StartsOperation('database_server.close')]
-    public function update(UpdateDatabaseServerRequest $request, string $databaseServer, CloseDatabaseServerAction $action): JsonResponse
+    public function update(UpdateDatabaseServerRequest $request, string $databaseServer, CloseDatabaseServerAction $action): never
     {
         $server = DatabaseServer::query()->where('slug', $databaseServer)->firstOrFail();
 
-        return response()->json(['data' => OperationData::fromModel($action->execute($server))->toArray(), 'meta' => $this->meta($request)], 202);
+        $action->execute($server);
     }
 
     #[StartsOperation('database_server.destroy')]

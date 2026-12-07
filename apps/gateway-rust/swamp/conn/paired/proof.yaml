@@ -30,8 +30,8 @@ jobs:
         task:
           type: assert
           expr: >-
-            steps["run-paired-contracts"].outputs.stdout.contains("stock_suites=5") &&
-            steps["run-paired-contracts"].outputs.stdout.contains("rust_contracts=3") &&
+            steps["run-paired-contracts"].outputs.stdout.contains("stock_suites=4") &&
+            steps["run-paired-contracts"].outputs.stdout.contains("rust_contracts=2") &&
             steps["run-paired-contracts"].outputs.stdout.contains("leftovers=0")
           message: The five stock fixtures and the three Rust contract tests passed and the run fixture was removed.
           severity: high

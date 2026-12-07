@@ -132,6 +132,27 @@ pub(crate) fn secret<T: DeserializeOwned>(
     order: &VerifiedOrder,
     path: &Path,
 ) -> Result<T, Failure> {
+    open_order_secret(order, path, "sealed", |value| {
+        value.as_str().map(|value| zeroize::Zeroizing::new(value.as_bytes().to_vec()))
+    })
+}
+
+/// Open sealed private content supplied only to the current executor action.
+pub(crate) fn private_secret<T: DeserializeOwned>(
+    order: &VerifiedOrder,
+    path: &Path,
+) -> Result<T, Failure> {
+    open_order_secret(order, path, "private_secret", |value| {
+        crate::NodeSystem::private_order_blob(value.pointer("/blob/sha256")?.as_str()?)
+    })
+}
+
+fn open_order_secret<T: DeserializeOwned>(
+    order: &VerifiedOrder,
+    path: &Path,
+    field: &str,
+    content: impl FnOnce(&Value) -> Option<zeroize::Zeroizing<Vec<u8>>>,
+) -> Result<T, Failure> {
     let unavailable = || {
         Failure::new(
             "database.recipient_unavailable",
@@ -158,8 +179,11 @@ pub(crate) fn secret<T: DeserializeOwned>(
     let mut bound_input = order.input().clone();
     let ciphertext = bound_input
         .as_object_mut()
-        .and_then(|object| object.remove("sealed"))
+        .and_then(|object| object.remove(field))
+        .and_then(|value| content(&value))
         .ok_or_else(|| invalid("a sealed database input is required"))?;
+    let ciphertext = std::str::from_utf8(&ciphertext)
+        .map_err(|_| invalid("a sealed database input is required"))?;
     let binding = json!({
         "action": order.action().name(),
         "operation": order.operation().as_str(),
@@ -167,7 +191,7 @@ pub(crate) fn secret<T: DeserializeOwned>(
         "nonce": order.nonce().to_string(),
         "input": bound_input,
     });
-    open_bound(key, ciphertext.as_str().unwrap_or_default(), &binding)
+    open_bound(key, ciphertext, &binding)
 }
 
 /// The environment of a Docker Process container from the order's sealed box, `{"environment": {"KEY": "value"}}`, opened

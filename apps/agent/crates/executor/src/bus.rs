@@ -529,6 +529,7 @@ fn private_blob_field(action: orbit_executor_core::action::Action, input: &serde
     match action {
         Action::FileEnsure if input["state"] == "account_file" => Some("/content/blob/sha256"),
         Action::DotenvEnsure if input.get("content").is_some() => Some("/content/blob/sha256"),
+        Action::DatabaseRoleEnsure => Some("/private_secret/blob/sha256"),
         Action::DotenvGuestMerge => Some("/content/blob/sha256"),
         Action::JsonEnsure if input["stopped"] == true && input.get("private_keys").is_some() => {
             Some("/private_keys/blob/sha256")
@@ -806,6 +807,7 @@ mod tests {
             "account.ensure_assigned",
             "account.ensure_guest_member",
             "account.read_group",
+            "valkey.acl_user.ensure_verify_closed",
             "laravel.config.cache_node",
             "archive.pack.checkout",
             "archive.pack.source_identity",
@@ -868,6 +870,7 @@ mod tests {
             "postgres.role.create_attempt",
             "postgres.database.create_attempt",
             "database.owner.create_attempt",
+            "database.role.ensure_attempt",
             "database.schema.create_attempt",
             "postgres.database.guard_create_binding",
             "postgres.role.drop_create_binding",
