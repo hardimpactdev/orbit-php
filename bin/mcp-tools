@@ -21,19 +21,38 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 OPENAPI = ROOT / 'docs/openapi.json'
 OUTPUT = ROOT / 'apps/gateway/resources/mcp/tools.json'
 
-# Machine callbacks and browser pages, not operator actions: Pusher channel signatures, the Node agent's Reverb
-# discovery, watch list, and log stream list, live log streams that need a Reverb socket, Caddy forward-auth, the Prometheus scrape of the task insights totals, the wake page a browser receives, the completion report a Node's schedule timer
-# posts, the OpenAPI document a client generates from, and the two pages that carry a GitHub App registration through the operator's browser.
+# Machine callbacks, forwarder-only endpoints, and browser pages, not operator actions: direct Swamp/worker callbacks
+# (operation-direct-*), container and task-copy forwarder endpoints that require a container or copy bearer key
+# (github-token, copy-*), Pusher channel signatures, the Node agent's secret-authenticated endpoints (Reverb discovery,
+# watch list, facts, and log stream list), live log streams that need a Reverb socket, Caddy forward-auth, the
+# Prometheus scrape of the task insights totals, the wake page a browser receives, the completion report a Node's
+# schedule timer posts, the OpenAPI document a client generates from, and the two pages that carry a GitHub App
+# registration through the operator's browser.
 EXCLUDED = {
+    'operation-direct-certificate-sign',
     'operation-direct-executor-sign',
     'operation-direct-failure',
+    'operation-direct-github-token',
+    'operation-direct-primitive',
     'operation-direct-private-material',
+    'operation-direct-process-install-member',
+    'operation-direct-result',
+    'operation-direct-route-hold',
+    'operation-direct-route-release',
     'operation-direct-secret-output',
+    'operation-direct-seed-hold',
+    'operation-direct-show',
+    'github-token',
+    'copy-whoami',
+    'copy-pull-request',
+    'copy-handoff',
     'project-dependency-read-token',
     'task-agent-stream',
     'realtime-auth',
     'agent-realtime',
     'agent-realtime-auth',
+    'agent-watch',
+    'agent-facts',
     'agent-log-streams',
     'websocket-registry-snapshot',
     'websocket-runtime-boot',
