@@ -69,11 +69,11 @@ final class DatabaseServersController extends Controller
     }
 
     #[StartsOperation('database_server.destroy')]
-    public function destroy(Request $request, string $databaseServer, DestroyDatabaseServerAction $action): JsonResponse
+    public function destroy(string $databaseServer, DestroyDatabaseServerAction $action): never
     {
         $server = DatabaseServer::query()->where('slug', $databaseServer)->firstOrFail();
 
-        return response()->json(['data' => OperationData::fromModel($action->execute($server))->toArray(), 'meta' => $this->meta($request)], 202);
+        $action->execute($server);
     }
 
     /** @return array{request_id: string} */

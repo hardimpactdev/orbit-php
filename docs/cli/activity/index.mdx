@@ -66,6 +66,8 @@ Instance sleep and clone record Activity after their admission responses. If a N
 
 Database Server create records Activity with an admitted Operation. An executor refusal or an idempotent replay adds no create Activity.
 
+Database server removal records Activity after a new admission. An admission refusal or a replay with the same idempotency key writes no removal Activity. [Remove a server](/reference/database-servers#remove-a-server)
+
 Database user creation records Activity after the admission check. A `database.executor_unavailable` refusal leaves no Activity. [Create a database user](/cli/database/user-create)
 
 ## Interrupted requests
