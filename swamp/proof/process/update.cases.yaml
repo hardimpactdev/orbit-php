@@ -697,6 +697,12 @@ cases:
         json:
         - {path: data.status, equals: active}
       save: {data.process_id: pid}
+  - container_facts:
+      'on': app-dev
+      name: orbit-process-${pid}-proof-valkey
+      expect:
+      - {path: pinned, equals: true}
+      save: {image: recorded_image}
   - process_runtime_facts:
       'on': app-dev
       runtime: docker
@@ -740,7 +746,7 @@ cases:
       expect:
         status: 200
         json:
-        - {path: 'data[id=${pid}].runtime_config.image', equals: 'valkey/valkey:8.1'}
+        - {path: 'data[id=${pid}].runtime_config.image', equals: '${recorded_image}'}
   - events:
       has: []
       none:
@@ -1623,7 +1629,7 @@ cases:
 - id: lost-reply-replay
   batch: lost-reply-replay
   covers: [idempotency, lost-reply]
-  summary: Submit an argv update, discard its reply and replay the key.
+  summary: Replay an argv update after losing its reply, then reject a different command under the same key.
   timeout: 1800
   setup:
   - api:
@@ -1666,6 +1672,12 @@ cases:
         - {path: error_code, equals: null}
         - {path: result.ready, equals: true}
         - {path: result.state, equals: active}
+  - api:
+      method: PATCH
+      path: processes/${pid}
+      body: {command: [/bin/sleep, '7200']}
+      key: prep-drop-update
+      expect: {status: 409, code: operation.idempotency_conflict, request: none, request_id: true}
   expect:
   - database_facts:
       operation: ${op}
