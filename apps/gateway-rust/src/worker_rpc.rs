@@ -43,9 +43,6 @@ pub(crate) enum BusRequest {
     Start {
         operation: i64,
     },
-    LaunchControl {
-        operation: i64,
-    },
     Cancel {
         operation: i64,
         native: bool,
@@ -95,11 +92,6 @@ impl BusRequest {
             Self::Start { operation } if operation > 0 => (
                 ENGINE_START,
                 format!("start-{operation}"),
-                json!({"operation": operation}),
-            ),
-            Self::LaunchControl { operation } if operation > 0 => (
-                ENGINE_START,
-                format!("conn-launch-control-{operation}-{}", uuid::Uuid::new_v4()),
                 json!({"operation": operation}),
             ),
             Self::Cancel {

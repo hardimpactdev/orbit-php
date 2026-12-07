@@ -67,6 +67,8 @@ final readonly class RecordCommandActivity
 {
     public const int READ_SAMPLE_SECONDS = 60;
 
+    private const array DeferredInstanceAdmission = ['instance:sleep', 'instance:clone', 'instance:unregister'];
+
     /** @param iterable<ActivityInputRedaction> $redactions */
     public function __construct(
         private CommandDeadline $deadline,
@@ -153,9 +155,24 @@ final readonly class RecordCommandActivity
             return $response;
         }
 
-        // An unselected database create refuses before admitting work or recording Activity.
-        if ($request->routeIs('database:server:create')) {
+        // An unselected Database server create or close refuses before recording Activity.
+        if ($request->routeIs('database:server:create', 'database:server:update')) {
             return $next($request);
+        }
+
+        if ($request->routeIs('database:user:create')) {
+            // The PHP fallback only validates or refuses. Wait for its result before recording an Activity.
+            try {
+                $this->deadline->cap(Config::float('orbit.command_timeout', 570.0));
+
+                return $next($request);
+            } catch (Throwable $exception) {
+                if (! $exception instanceof ResourceOperationException || $exception->errorCode !== 'database.executor_unavailable') {
+                    $this->fail($this->start($request), $request, $exception, $startedAt);
+                }
+
+                throw $exception;
+            }
         }
 
         $activity = $this->start($request);
@@ -246,8 +263,9 @@ final readonly class RecordCommandActivity
     {
         $attributes = [...$this->attributes($request), 'status' => 'running'];
 
-        // A read is written once, when it ends, and only if it fails or is the sampled one.
-        if ($this->isRead($request) || in_array($attributes['command'], ['instance:sleep', 'instance:unregister'], true)) {
+        // Writes that can refuse executor admission record Activity after the response.
+        // Reads are also written at the end, and only if they fail or are sampled.
+        if ($this->isRead($request) || in_array($attributes['command'], self::DeferredInstanceAdmission, true)) {
             return new Activity([...$attributes, 'created_at' => Carbon::now()]);
         }
 
@@ -391,7 +409,7 @@ final readonly class RecordCommandActivity
         }
 
         return match ($command) {
-            'instance:sleep' => $code === 'instance.executor_unavailable',
+            'instance:sleep', 'instance:clone' => $code === 'instance.executor_unavailable',
             'instance:unregister' => in_array($code, ['instance.executor_unavailable', 'instance.remove_refused',
                 'route.publication_held', 'owned_revision_conflict'], true),
             default => false,

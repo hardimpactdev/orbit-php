@@ -1,7 +1,7 @@
 id: 20cdc8a5-cbfd-4d12-8d70-0a6fb403e6aa
 name: gateway-conn-held-broadcast-parity
 version: 1
-description: Compare Conn held-session, cancellation and HTTP launch admission with their Reverb behavior, then switch back to PHP.
+description: Compare Conn held-session and cancellation with their Reverb behavior, then switch back to PHP.
 jobs:
   - name: compare
     steps:
@@ -22,9 +22,6 @@ jobs:
             steps.capture.outputs.stdout.contains("conn-held-admission-reverb=matched") &&
             steps.capture.outputs.stdout.contains("conn-held-switchback=matched") &&
             steps.capture.outputs.stdout.contains("conn-cancel-reverb-switchback=matched") &&
-            steps.capture.outputs.stdout.contains("conn-launch-http-switchback-and-reverb-silence=matched") &&
-            steps.capture.outputs.stdout.contains("conn-launch-cancel-http-switchback-and-reverb-silence=matched") &&
-            steps.capture.outputs.stdout.contains("conn-launch-retry-http-switchback-and-reverb-silence=matched") &&
             steps.capture.outputs.stdout.contains("conn-held-backend-outage=matched") &&
             steps.capture.outputs.stdout.contains("conn-held-credential-read=rust") &&
             steps.capture.outputs.stdout.contains("conn-held-credential-read=php")

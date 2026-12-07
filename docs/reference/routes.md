@@ -232,7 +232,7 @@ Private DNS points at the workload Node, where Caddy terminates Orbit CA TLS and
 
 #### Caddy access
 
-Development TLS leaves live under `/etc/caddy/orbit-certificates/<scope>` (`root:caddy`, mode `0750`). On the Rust publication path, Route create and update repair the managed account directory tree under `~/.orbit/certificates` before copying a leaf. The account owns its copy, and its key and certificate files use mode `0600`. For host checkouts, the Node agent updates ACLs as the managed user. It denies the checkout and `.git` first, grants read on the web root and Laravel public storage target, and grants traverse on parent directories while preserving masks so `0600` `.env` files stay private. Saved ACL snapshots live under `/var/tmp` and restore automatically on failure (`instance.caddy_access_failed` / `instance.caddy_access_recovery_failed`).
+Development TLS leaves live under `/etc/caddy/orbit-certificates/<scope>` (`root:caddy`, mode `0750`). Route create and update on either engine repair the managed account directory tree under `~/.orbit/certificates` before copying a leaf. The account owns its copy, and its key and certificate files use mode `0600`. For host checkouts, the Node agent updates ACLs as the managed user. It denies the checkout and `.git` first, grants read on the web root and Laravel public storage target, and grants traverse on parent directories while preserving masks so `0600` `.env` files stay private. Saved ACL snapshots live under `/var/tmp` and restore automatically on failure (`instance.caddy_access_failed` / `instance.caddy_access_recovery_failed`).
 
 ### Cluster scope
 

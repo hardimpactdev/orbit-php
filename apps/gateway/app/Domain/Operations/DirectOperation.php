@@ -207,10 +207,6 @@ final readonly class DirectOperation
     /** @return array<string,int> The native child charts this exact parent can still start or observe. */
     public function childVersions(string $kind, int $version): array
     {
-        if ($version === 1 && isset(OperationKinds::CoordinatorChildren[$kind])) {
-            return OperationKinds::CoordinatorChildren[$kind];
-        }
-
         return $this->definition($kind, $version)['child_versions'] ?? [];
     }
 
@@ -219,8 +215,7 @@ final readonly class DirectOperation
     {
         $version = OperationVersions::pinned($parent);
         $pins = $parent->child_versions;
-        // The earlier v1 Gateway wrote [] for Conn launches before it knew their fixed children.
-        if ($pins === null || ($pins === [] && $parent->kind === OperationKinds::ConnLaunch && $version === 1)) {
+        if ($pins === null) {
             return $this->childVersions($parent->kind, $version);
         }
 
@@ -230,7 +225,7 @@ final readonly class DirectOperation
     /** @return array<string,array<int,array<string,int>>> */
     public function dependencyGraph(): array
     {
-        $graph = array_map(static fn (array $children): array => [1 => $children], OperationKinds::CoordinatorChildren);
+        $graph = [];
         foreach ($this->versions as $kind => $declarations) {
             foreach ($declarations as $version => $declaration) {
                 if (($declaration['child_versions'] ?? []) !== []) {

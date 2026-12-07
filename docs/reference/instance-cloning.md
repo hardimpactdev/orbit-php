@@ -51,7 +51,7 @@ Orbit validates candidate and destination rules before reserving any record:
 | `instance.removal_conflict` | 409 | Target Instance is currently being removed. |
 | `instance.clone_database_slug_taken` | 409 | Derived SQLite connection slug is already owned by another Instance. |
 | `instance.clone_account_conflict` | Operation | The production account exists without this target's ownership marker (run failure, nothing changed). |
-| `instance.executor_unavailable` | 409 | A Node of the clone cannot run its signed plan, or the candidate does not answer the source profile read; nothing is recorded. |
+| `instance.executor_unavailable` | 409 | A Node of the clone cannot run its signed plan, or the candidate does not answer the source profile read. No Operation, Activity or resource is recorded. |
 | `route.tld_required` | 409 | Destination Node has no TLD for a web-serving Project. |
 | `route.domain_conflict` | 409 | Another Route already owns the preview domain. |
 | `operation.kind_unavailable` | 409 / 503 | Unsupported placement (active Cluster on a web Project, non-default container, nested-fleet Project, or candidate with attached databases). |
@@ -74,7 +74,11 @@ When `sqlite_source_path` is provided on a host-checkout candidate, Orbit takes 
 
 ### Processes and Schedules
 
-Orbit copies the Project's production Process and Schedule definitions at admission and installs them enabled but stopped. The first deployment starts them.
+Orbit copies the Project's production Process and Schedule definitions at admission and installs them disabled and stopped. The first deployment enables and starts them as configured. The Schedule service is static and starts through its timer.
+
+On the Rust plan, Orbit checks every member before it writes any member file. It can write an absent unit or replace an inactive, disabled unit with the matching Process or Schedule ID marker. The Process env directory at `/etc/orbit/processes/<id>/` must be absent or a root-owned directory with mode `0700`. A symlink or an ownership conflict fails the Operation with `instance.clone_member_conflict` and leaves all members untouched. Orbit writes new Process env files with keyed digest names, owned by root with mode `0600`. Orbit also recognizes older files whose names use a plain SHA-256 digest.
+
+After installation, Orbit checks each unit’s boot and active state. A mismatch fails the Operation with `instance.clone_member_state_mismatch`. A failed preview leaves its installed units disabled and stopped and settles the member records with the clone's error. On retry, Orbit can rewrite its own stopped unit from a changed Process definition, retaining the Process ID.
 
 ### Preview Route
 

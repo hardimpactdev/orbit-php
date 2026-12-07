@@ -1,0 +1,469 @@
+command: database:server:update
+chart: database/server-update
+target: app-dev
+sources: [gateway]
+parallel: 1
+rust_families: [database_server]
+
+cases:
+  - id: close-open
+    batch: fresh-fleet
+    covers: []
+    timeout: 175
+    summary: Close a historical passwordless default and verify idempotent replay and conflict.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-open, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26401}
+          key: proof-dbcl-open-create
+          expect: &succeeded {status: 202, operation: [{path: status, equals: succeeded}]}
+      - server_close_fixture: {slug: proof-dbcl-open, mode: adopt-open}
+      - api: {method: GET, path: database-servers/proof-dbcl-open, expect: &open {status: 200, json: [{path: data.default_open, equals: true}]}}
+      - server_close_fixture: {slug: proof-dbcl-open, mode: verify-open}
+      - server_close_runtime: {slug: proof-dbcl-open, mode: before}
+      - events_listen: &listen {operation_kind: database_server.close}
+    act:
+      # Hold the executor until the listener joins the new Operation's private channel.
+      - service: &pause_executor {on: app-dev, name: orbit-executor.service, state: pause}
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-open
+          body: &require {require_password: true}
+          key: proof-dbcl-close-open
+          save: {data.id: close}
+          expect: &close_admitted
+            status: 202
+            json: [{path: data.kind, equals: database_server.close}]
+      - process_operation_subscription: &close_subscription {operation: "${close}"}
+      - service: &resume_executor {on: app-dev, name: orbit-executor.service, state: resume}
+      - api: &close_succeeded
+          method: GET
+          path: operations/${close}
+          expect: {status: 200, operation: [{path: status, equals: succeeded}, {path: result.default_open, equals: false}]}
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-open
+          body: *require
+          key: proof-dbcl-close-open
+          expect: {status: 202, json: [{path: data.id, equals: "${close}"}], operation: [{path: status, equals: succeeded}], request: none}
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-open
+          # A recorded key is checked before body validation on the public route.
+          body: {require_password: false}
+          key: proof-dbcl-close-open
+          expect: {status: 409, code: operation.idempotency_conflict, request: none}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-open, expect: &closed {status: 200, json: [{path: data.default_open, equals: false}]}}
+      - server_close_fixture: {slug: proof-dbcl-open, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-open, mode: closed}
+      - database_facts: &rust_close
+          operation: "${close}"
+          expect:
+            - {path: kind, equals: database_server.close}
+            - {path: engine_owner, equals: rust}
+            - {path: swamp_run, equals: false}
+            - {path: actions, equals: [docker.container.read, valkey.acl_user.ensure, valkey.endpoint.read]}
+      - events: &success_events
+          has:
+            - {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${close}"}]}
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${close}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${close}"}, {path: data.id, equals: "${close}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: activity.created, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:update"}]}
+            - {event: activity.updated, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:update"}]}
+
+  - id: already-closed
+    batch: fresh-fleet
+    covers: []
+    timeout: 175
+    summary: A normal product-created Valkey server starts closed.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-closed, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26402}
+          key: proof-dbcl-closed-create
+          expect: *succeeded
+      - api: {method: GET, path: database-servers/proof-dbcl-closed, expect: *closed}
+      - server_close_fixture: {slug: proof-dbcl-closed, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-closed, mode: before}
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-drift, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26408}
+          key: proof-dbcl-drift-create
+          expect: *succeeded
+      - server_close_runtime: {slug: proof-dbcl-drift, mode: drift}
+      - events_listen: *listen
+    act:
+      - service: *pause_executor
+      - mcp:
+          tool: database-server-update
+          arguments: {database_server: proof-dbcl-closed, require_password: true, Idempotency-Key: proof-dbcl-closed-mcp}
+          is_error: false
+          save: {operation.id: close}
+          expect:
+            json: [{path: operation.kind, equals: database_server.close}]
+      - process_operation_subscription: *close_subscription
+      - service: *resume_executor
+      - api: *close_succeeded
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-drift
+          body: *require
+          key: proof-dbcl-drift-repair
+          save: {data.id: repair}
+          expect:
+            <<: *close_admitted
+            operation: [{path: status, equals: succeeded}, {path: result.default_open, equals: false}]
+    expect:
+      - server_close_runtime: {slug: proof-dbcl-drift, mode: repaired}
+      - server_close_fixture: {slug: proof-dbcl-drift, mode: verify-closed}
+      - server_close_fixture: {slug: proof-dbcl-closed, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-closed, mode: unchanged}
+      - api: {method: GET, path: database-servers/proof-dbcl-closed, expect: *closed}
+      - database_facts: *rust_close
+      - events: *success_events
+
+  - id: already-closed-with-default-client
+    batch: fresh-fleet
+    covers: []
+    timeout: 175
+    summary: Close a historical open server through the product route and hold a real authenticated client through recheck.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-held, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26403}
+          key: proof-dbcl-held-create
+          expect: *succeeded
+      - server_close_fixture: {slug: proof-dbcl-held, mode: adopt-open}
+      - api: {method: PATCH, path: database-servers/proof-dbcl-held, body: *require, key: proof-dbcl-held-first-close, expect: *succeeded}
+      - api: {method: GET, path: database-servers/proof-dbcl-held, expect: *closed}
+      - server_close_runtime: {slug: proof-dbcl-held, mode: before}
+      - server_close_hold_default: {slug: proof-dbcl-held, access: closed}
+      - events_listen: *listen
+    act:
+      - service: *pause_executor
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-held
+          body: *require
+          key: proof-dbcl-held-close
+          save: {data.id: close}
+          expect: *close_admitted
+      - process_operation_subscription: *close_subscription
+      - service: *resume_executor
+      - api: *close_succeeded
+    expect:
+      - server_close_default_survives: {}
+      - server_close_fixture: {slug: proof-dbcl-held, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-held, mode: unchanged}
+      - api: {method: GET, path: database-servers/proof-dbcl-held, expect: *closed}
+      - database_facts: *rust_close
+      - events: *success_events
+
+  - id: other-default-client
+    batch: fresh-fleet
+    covers: []
+    timeout: 175
+    summary: A live default client holds the open server and the base refuses to close it.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-blocked, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26404}
+          key: proof-dbcl-blocked-create
+          expect: *succeeded
+      - server_close_fixture: {slug: proof-dbcl-blocked, mode: adopt-open}
+      - server_close_runtime: {slug: proof-dbcl-blocked, mode: before}
+      - server_close_hold_default: {slug: proof-dbcl-blocked, access: open}
+      - events_listen: *listen
+    act:
+      - service: *pause_executor
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-blocked
+          body: *require
+          key: proof-dbcl-blocked-close
+          save: {data.id: close}
+          expect: *close_admitted
+      - process_operation_subscription: *close_subscription
+      - service: *resume_executor
+      - api:
+          method: GET
+          path: operations/${close}
+          expect: {status: 200, operation: [{path: status, equals: failed}, {path: error_code, equals: database.server_in_use}]}
+    expect:
+      - server_close_default_survives: {}
+      - api: {method: GET, path: database-servers/proof-dbcl-blocked, expect: *open}
+      - server_close_fixture: {slug: proof-dbcl-blocked, mode: verify-open}
+      - server_close_runtime: {slug: proof-dbcl-blocked, mode: open}
+      - database_facts:
+          operation: "${close}"
+          expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]
+      - events: &failed_events
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${close}"}]}
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${close}"}, {path: data.data.status, equals: failed}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${close}"}, {path: data.id, equals: "${close}"}, {path: data.data.status, equals: failed}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "database:server:update"}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "database:server:update"}]}
+
+  - id: connection-without-password
+    batch: fresh-fleet
+    covers: []
+    summary: A labelled legacy connection holds a null password on a real open server.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-legacy, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26405}
+          key: proof-dbcl-legacy-create
+          expect: *succeeded
+      - server_close_fixture: {slug: proof-dbcl-legacy, mode: adopt-open}
+      - server_close_fixture: {slug: proof-dbcl-legacy, mode: legacy-connection}
+      - api: {method: GET, path: database-connections/proof-dbcl-legacy-client, expect: {status: 200, json: [{path: data.has_password, equals: false}]}}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-legacy, body: *require, expect: {status: 409, code: database.server_in_use, request: none}}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-legacy, expect: *open}
+      - api: {method: GET, path: database-connections/proof-dbcl-legacy-client, expect: {status: 200, json: [{path: data.has_password, equals: false}]}}
+      - events: &refusal_events
+          has: []
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: database_server.close}]}
+            - {event: operation.updated, where: [{path: data.data.kind, equals: database_server.close}]}
+            - {event: activity.created, where: [{path: data.data.command, equals: "database:server:update"}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "database:server:update"}]}
+
+  - id: mysql-server
+    batch: fresh-fleet
+    covers: []
+    summary: Use the active managed MySQL server supplied by fleet preparation.
+    setup:
+      - api: {method: GET, path: database-servers/proof-mysql, expect: {status: 200, json: [{path: data.driver, equals: mysql}, {path: data.status, equals: active}]}}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-mysql, body: *require, expect: {status: 422, code: database.driver_unsupported, request: none}}
+    expect:
+      - api: {method: GET, path: database-servers/proof-mysql, expect: {status: 200, json: [{path: data.status, equals: active}]}}
+      - database_facts:
+          server: proof-mysql
+          names: [proof_dbcl_mysql]
+          expect: [{path: names.proof_dbcl_mysql.database, equals: false}]
+      - events: *refusal_events
+
+  - id: inactive
+    batch: fresh-fleet
+    covers: []
+    summary: Plant an inactive historical Valkey record.
+    setup:
+      - database_plant: {record: {slug: proof-dbcl-inactive, driver: redis, status: failed}}
+      - api: {method: GET, path: database-servers/proof-dbcl-inactive, expect: {status: 200, json: [{path: data.status, equals: failed}]}}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-inactive, body: *require, expect: {status: 409, code: database.server_inactive, request: none}}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-inactive, expect: {status: 200, json: [{path: data.status, equals: failed}]}}
+      - events: *refusal_events
+
+  - id: bad-body-missing-server
+    batch: fresh-fleet
+    covers: []
+    summary: Confirm validation takes precedence over lookup for a known-absent slug.
+    setup:
+      - api: {method: GET, path: database-servers/proof-dbcl-missing, expect: {status: 404}}
+      - events_listen: *listen
+    act:
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-missing
+          body: {require_password: false}
+          expect:
+            status: 422
+            code: validation.failed
+            request: none
+            json: [{path: "error.details.require_password[0]", equals: "The require_password field must be true."}]
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-missing
+          body: {}
+          expect: {status: 422, code: validation.failed, request: none, json: [{path: "error.details.require_password[0]", equals: "The require password field is required."}]}
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-missing
+          body: *require
+          key: "invalid key"
+          expect: {status: 422, code: validation.failed, request: none, json: [{path: "error.details.Idempotency-Key[0]", present: true}]}
+      - api: {method: PATCH, path: database-servers/proof-dbcl-missing, body: *require, expect: {status: 404, code: http.404, request: none}}
+    expect:
+      - events: *refusal_events
+
+  - id: executor-unavailable
+    batch: fresh-fleet
+    covers: []
+    timeout: 175
+    summary: Temporarily clear the app-dev recipient after a real Valkey provision.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-no-key, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26406}
+          key: proof-dbcl-no-key-create
+          expect: *succeeded
+      - server_close_runtime: {slug: proof-dbcl-no-key, mode: before}
+      - database_recipient_clear: {on: app-dev}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-no-key, body: *require, expect: {status: 409, code: database.executor_unavailable, request: none}}
+      - mcp:
+          tool: database-server-update
+          arguments: {database_server: proof-dbcl-no-key, require_password: true, Idempotency-Key: proof-dbcl-no-key-mcp}
+          is_error: true
+          expect: {code: database.executor_unavailable, request: none, json: [{path: status, equals: 409}]}
+      - cli:
+          run: ["database:server:update", proof-dbcl-no-key, "--require-password", "--idempotency-key=proof-dbcl-no-key-cli"]
+          expect: {exit: 1, code: database.executor_unavailable, request: none}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-no-key, expect: *closed}
+      - server_close_fixture: {slug: proof-dbcl-no-key, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-no-key, mode: unchanged}
+      - events: *refusal_events
+
+  - id: target-busy
+    batch: fresh-fleet
+    covers: []
+    summary: Establish an open create holding the Process fence without depending on the new close admission.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-busy, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26407}
+          key: proof-dbcl-busy-create
+          expect: *succeeded
+      - api: {method: GET, path: database-servers/proof-dbcl-busy, save: {data.id: server}, expect: *closed}
+      - server_close_runtime: {slug: proof-dbcl-busy, mode: before}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: pause}
+      - server_close_fixture: {slug: proof-dbcl-busy, mode: hold-fence}
+      - api: {method: GET, path: "operations?kind=database_server.create&target_type=database_server&target_id=${server}", expect: {status: 200, json: [{path: "data[0].status", equals: queued}]}}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-busy, body: *require, expect: {status: 409, code: operation.target_busy, request: none}}
+    expect:
+      - api: {method: GET, path: "operations?kind=database_server.create&target_type=database_server&target_id=${server}", expect: {status: 200, json: [{path: "data[0].status", equals: queued}]}}
+      - api: {method: GET, path: database-servers/proof-dbcl-busy, expect: *closed}
+      - server_close_fixture: {slug: proof-dbcl-busy, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-busy, mode: unchanged}
+      - events: *refusal_events
+
+  - id: credentials-unavailable
+    batch: fresh-fleet
+    covers: []
+    summary: An unreadable historical admin credential refuses close before it records work.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-bad-credential, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26409}
+          key: proof-dbcl-bad-credential-create
+          expect: *succeeded
+      - server_close_runtime: {slug: proof-dbcl-bad-credential, mode: before}
+      - server_close_fixture: {slug: proof-dbcl-bad-credential, mode: invalid-admin-credential}
+      - events_listen: *listen
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-bad-credential, body: *require, expect: {status: 409, code: database.credentials_unavailable, request: none}}
+    expect:
+      - server_close_runtime: {slug: proof-dbcl-bad-credential, mode: unchanged}
+      - events: *refusal_events
+
+  - id: executor-command-failed
+    batch: fresh-fleet
+    covers: []
+    timeout: 175
+    summary: A labelled live ACL fault denies the CONFIG command on the owned open server.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-command-failed, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26410}
+          key: proof-dbcl-command-failed-create
+          expect: *succeeded
+      - server_close_fixture: {slug: proof-dbcl-command-failed, mode: adopt-open}
+      - server_close_fixture: {slug: proof-dbcl-command-failed, mode: deny-config}
+      - server_close_runtime: {slug: proof-dbcl-command-failed, mode: before}
+      - events_listen: *listen
+    act:
+      - service: *pause_executor
+      - api:
+          method: PATCH
+          path: database-servers/proof-dbcl-command-failed
+          body: *require
+          key: proof-dbcl-command-failed-close
+          save: {data.id: close}
+          expect: *close_admitted
+      - process_operation_subscription: *close_subscription
+      - service: *resume_executor
+      - api:
+          method: GET
+          path: operations/${close}
+          expect: {status: 200, operation: [{path: status, equals: failed}, {path: error_code, equals: database.server_command_failed}]}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-command-failed, expect: *open}
+      - server_close_fixture: {slug: proof-dbcl-command-failed, mode: verify-open}
+      - server_close_runtime: {slug: proof-dbcl-command-failed, mode: open}
+      - database_facts:
+          operation: "${close}"
+          expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}]
+      - events: *failed_events
+
+  - id: worker-unavailable
+    batch: fresh-fleet
+    covers: []
+    timeout: 175
+    summary: The public close route refuses when its credential admission worker cannot answer.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-worker-down, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26411}
+          key: proof-dbcl-worker-down-create
+          expect: *succeeded
+      - server_close_runtime: {slug: proof-dbcl-worker-down, mode: before}
+      - events_listen: *listen
+      - server_close_worker_unavailable: {}
+    act:
+      - api: {method: PATCH, path: database-servers/proof-dbcl-worker-down, body: *require, expect: {status: 503, code: database_server.gateway_unavailable, request: none}}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-worker-down, expect: *closed}
+      - server_close_fixture: {slug: proof-dbcl-worker-down, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-worker-down, mode: unchanged}
+      - events: *refusal_events
+
+  - id: node-access-required
+    batch: fresh-fleet
+    covers: []
+    summary: The app-dev caller has no Gateway access grant in the proof fleet.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbcl-denied, node_id: "${app-dev.id}", driver: redis, tag: "8.1", port: 26412}
+          key: proof-dbcl-denied-create
+          expect: *succeeded
+      - server_close_runtime: {slug: proof-dbcl-denied, mode: before}
+      - events_listen: *listen
+    act:
+      - api:
+          as: app-dev
+          method: PATCH
+          path: database-servers/proof-dbcl-denied
+          body: *require
+          expect: {status: 403, code: node_access.required, request: none}
+    expect:
+      - api: {method: GET, path: database-servers/proof-dbcl-denied, expect: *closed}
+      - server_close_fixture: {slug: proof-dbcl-denied, mode: verify-closed}
+      - server_close_runtime: {slug: proof-dbcl-denied, mode: unchanged}
+      - events: *refusal_events

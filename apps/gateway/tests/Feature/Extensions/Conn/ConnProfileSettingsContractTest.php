@@ -17,7 +17,6 @@ use Orbit\Extensions\Conn\Domain\ConnProfileSections;
 use Orbit\Extensions\Conn\Http\Requests\ConnProfileSettingsRules;
 use Orbit\Extensions\Conn\Http\Requests\ReplaceConnProfileSettingsRequest;
 use Orbit\Extensions\Conn\Models\ConnEnvironment;
-use Orbit\Extensions\Conn\Models\ConnLaunchIntent;
 use Orbit\Extensions\Conn\Models\ConnPairing;
 use Orbit\Extensions\Conn\Models\ConnProfile;
 use Orbit\Extensions\Conn\Models\ConnProfileBinding;
@@ -401,7 +400,6 @@ describe('sidebarHiddenThreads', function (): void {
             ->and(ConnEnvironment::query()->orderBy('id')->get()->toArray())->toBe($environments)
             ->and(ConnPairing::query()->count())->toBe(0)
             ->and(ConnThread::query()->count())->toBe(0)
-            ->and(ConnLaunchIntent::query()->count())->toBe(0)
             ->and(array_column(hidden_call($this->phone, 'GET', 'environments')->assertOk()->json('data'), 'environment_id'))->toBe(['env-beast']);
 
         hidden_patch_sections($this->desktop, ['attachedThreads' => ['version' => 0, 'value' => hidden_value([['env-beast', 'thread-1'], ['env-mini', 'thread-4']])]])->assertOk();

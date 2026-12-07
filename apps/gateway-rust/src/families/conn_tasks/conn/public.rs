@@ -5,7 +5,6 @@ pub(crate) mod create_alias;
 pub(crate) mod destroy_alias;
 pub(crate) mod development_unit;
 mod held_session;
-pub(crate) mod launch;
 mod pairing;
 mod provider;
 pub(crate) mod readiness;
@@ -27,15 +26,6 @@ pub(in crate::families::conn_tasks) fn register(routing: &mut laravel::routing::
         route.post(
             "/v1/conn/instances/{instance_id}/destroy",
             async |parts, body| relay::Command::Destroy.handle(parts, body).await,
-        );
-        route.post("/v1/conn/launches", launch::create);
-        route.post(
-            "/v1/conn/launches/{operation_id}/cancel",
-            launch::control::cancel,
-        );
-        route.post(
-            "/v1/conn/launches/{operation_id}/retry",
-            launch::control::retry,
         );
         route.post(
             "/v1/conn/environments/{environment}/sessions/cleanup",

@@ -372,6 +372,33 @@ impl NodeSystem {
         Ok(self.exact_running(id, started_at)?.state.pid)
     }
 
+    /// Restart the exact running container and return the start time of its new run.
+    ///
+    /// # Errors
+    ///
+    /// The run changed, the restart failed, or Docker did not report the same ID with a new start time.
+    pub fn restart_exact_running(&self, id: &str, started_at: &str) -> Result<String, Failure> {
+        self.exact_running(id, started_at)?;
+        let path = format!("/containers/{id}");
+        let answer = self.request("POST", &format!("{path}/restart"))?;
+        let (_, found) = self.read_fields::<ExactContainer>(&format!("{path}/json"))?;
+        found
+            .filter(|found| {
+                answer.status == 204
+                    && found.id == id
+                    && found.state.status == "running"
+                    && !found.state.started_at.is_empty()
+                    && found.state.started_at != started_at
+            })
+            .map(|found| found.state.started_at)
+            .ok_or_else(|| {
+                Failure::new(
+                    "docker.restart_unverified",
+                    "the exact container restart could not be verified",
+                )
+            })
+    }
+
     /// Returns the single IPv4 endpoint and init PID of the exact running container.
     ///
     /// # Errors

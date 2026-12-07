@@ -167,10 +167,10 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `ca.trust.ensure` | One certificate in a trust store | Built | The trust steps of `route.publish_site` and `instance.prepare` |
 | `cgroup.busy.read` | Whether one cgroup path has a live member process, read only: busy, idle or absent | Built | Partial. A restart still needs the main PID, allowed workers, terminals and a readable child-cgroup layout. |
 | `config.apply` | One set of configuration files that share a lock | Built | `dns.publish_records`; the Caddy and PHP-FPM parts of `route.publish_site` and `route.withdraw_site` |
-| `conn.guest_project.inspect` | One existing Conn project and provider catalogue in a verified local Incus guest | Built ([contract](#the-conn-server-primitives)) | Workspace preparation of `conn.launch_inspect` |
+| `conn.guest_project.inspect` | One existing Conn project and provider catalogue in a verified local Incus guest | Built ([contract](#the-conn-server-primitives)) | No Gateway caller |
 | `conn.guest_session.issue` | One Conn Server or T3 session in a verified local Incus guest | Built ([contract](#the-conn-server-primitives)) | The local session issue of `conn.environment_renew` |
-| `conn.guest_thread.read` | The acceptance of one exact first message in a verified guest Conn thread | Built ([contract](#the-conn-server-primitives)) | Acceptance recovery for `conn.launch_dispatch` |
-| `conn.guest_thread.send` | Submit one first message to a verified guest Conn thread | Built ([contract](#the-conn-server-primitives)) | First-message submission for `conn.launch_dispatch` |
+| `conn.guest_thread.read` | The acceptance of one exact first message in a verified guest Conn thread | Built ([contract](#the-conn-server-primitives)) | No Gateway caller |
+| `conn.guest_thread.send` | Submit one first message to a verified guest Conn thread | Built ([contract](#the-conn-server-primitives)) | No Gateway caller |
 | `conn.pairing.issue` | One pairing link of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
 | `conn.project.ensure` | One project of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
 | `conn.session.issue` | One session of a Conn Server | Built ([contract](#the-conn-server-primitives)) | `instance.t3`, whose T3 names go with it |
@@ -182,6 +182,8 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `database.owner.read` | The server identity and whether one owner and its planned databases are free on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The name guard of the `operation-database-create` batch |
 | `database.removal.drop` | The databases and users a removal read found Orbit's, dropped by OID behind a journaled connection fence (PostgreSQL) or after a fresh check in the same session (MySQL) | Built ([contract](#managed-database-removal)) | The fence, drop, check and restore batches of the `operation-database-destroy` workflow |
 | `database.removal.read` | The classification of one connection's owner, extra users and databases, and what still uses them, on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-removal)) | The blocker query of the `operation-database-destroy` drop batch |
+| `database.role.ensure` | Ensure an owned SQL login and verify it on the exact PostgreSQL or MySQL run | Built ([contract](#managed-database-users)) | The apply and login checks of the database user batch |
+| `database.role.read` | Read ownership of one live SQL login and PostgreSQL WAL qualification | Built ([contract](#managed-database-users)) | The role and WAL guards of the database user batch |
 | `database.schema.create` | The planned databases of one owner and their grants on one exact PostgreSQL or MySQL run | Built ([contract](#managed-database-creation)) | The database and grant part of the `operation-database-create` batch |
 | `database.sql.read` | One bounded read as the connection's user, answered as text: a managed or external server's `READ ONLY` transaction, or a SQLite file opened read only | Built ([contract](#database-reads)) | `database.read` (query, tables, schema, describe) |
 | `database.sql.write` | One journaled SQL statement as the connection's user, with only a typed count in the receipt | Built ([contract](#database-writes)) | `database.write` |
@@ -1273,8 +1275,10 @@ Every database operation that seals a secret for the executor reads the recipien
 | `postgres.role.read` | `role`. `run.user` is `postgres`. | `password` | `system_id`, postmaster `epoch` in microseconds, and `role_oid`. A null OID records absence at the time of the read. |
 | `postgres.row.update` | `database`, `schema`, `table`, `key_column`, `value_column` | `password`, signed 64-bit integer `key` and `value` | `committed: true`, `row_count` of 0 or 1. |
 | `postgres.schema_acl.read` | `cluster`, `database`, `owner`, and `schema` | `password` | `cluster`, `identity`, and at most 64 ordered `relations` with `oid`, `name`, and `kind`. |
-| `valkey.acl_user.ensure` | `acl_file`, the absolute configured ACL file inside the container. `run.user` is `default`. | `password`, `new_password` | `id`, `started_at`, `saved: true`. |
+| `valkey.acl_user.ensure` | `acl_file`, the absolute configured ACL file inside the container. `run.user` is `default`. `mode` is `close` or `verify_closed`. | `password`, `new_password` | `id`, `started_at`, `saved: true`. A fallback restart adds `restarted: true` with the new start time of the same ID. |
 | `valkey.config.read` | `key: "databases"` | `password` | `id`, `started_at`, positive integer `databases`. |
+
+The `valkey.acl_user.ensure_verify_closed` capability covers both close and repeat close. `close` checks for another `default` session before changing an open ACL. `verify_closed` reads the configured ACL file and checks the live and saved password hash. Matching ACLs need no write. The executor checks for other `default` sessions before repairing an open live ACL, writes the ACL file and tries `ACL LOAD`. A server without `ACL LOAD` can use a restart of the same container ID after checking for other `default` sessions. The separate `valkey.endpoint.read` action verifies that a fresh passwordless `PING` gets `NOAUTH`.
 
 PostgreSQL creation actions take a `cluster` with the PostgreSQL `system_id` as a decimal string and the postmaster start time as `epoch` in microseconds. The ACL `identity` contains `database_oid`, `owner_oid`, and `schema_oid`. The `resource.kind` selects `database` for CONNECT, `schema` for USAGE, `relation` with a `relation` object for SELECT, or `default` with `object` set to `table` or `sequence` for default SELECT. The schema inventory requires owner-controlled tables and sequences and refuses PUBLIC grants outside the supported scope. Run these actions with quiescent DDL and exclusive administrative writers.
 
@@ -1344,6 +1348,17 @@ On MySQL the test prefix grant covers every database under the prefix. The read 
 The schema create makes each database for the owner and reads its grants back. On PostgreSQL it sets the owner and locale, revokes `PUBLIC` and grants the public schema to the owner. On MySQL it grants the owner each database and the test prefix first, then creates the databases.
 
 The login read first offers a wrong password and requires the server to refuse it (`database.login_unverified` otherwise), then logs in as the owner on its first database. Capability features `database.owner.create_attempt` and `database.schema.create_attempt` report attempt tagging. Failures carry a code only: `database.connect_failed`, `database.query_failed`, `database.run_unavailable` or `database.owner_login_failed`.
+
+##### Managed database users
+
+`database:user:create` uses the same `run` and `driver` as managed database creation. Both actions take `database`, `owner`, `username`, `attempt`, `adopt` and a `grants` object with `read_only`, `replication` and `recorded_replication`. The Gateway sets `adopt` only for a user recorded on that connection. Live ownership otherwise requires the exact attempt tag. The executor verifies logical WAL before a replication write.
+
+| Action | Additional input | Box's `secret` | JSON receipt output |
+| --- | --- | --- | --- |
+| `database.role.read` | The scoped role request | Administrative `password` | The server identity and role state (`absent` or `own`). A foreign role returns `database.name_conflict`. |
+| `database.role.ensure` | The `server` identity from the read and a `private_secret` content reference | Administrative `password`, user `credential` and PostgreSQL SCRAM `verifier` | The server identity, username, attempt and successful TCP login and grant checks. |
+
+`database.role.ensure_attempt` advertises the attempt-tagged write. The content reference points to a credential box sealed to the Node and signed order. The executor fetches it into memory. For rotation it keeps the previous verifier in memory until the new credential passes or the old verifier is restored.
 
 ##### Managed database removal
 
@@ -1973,13 +1988,13 @@ An executor reports `hostname.ensure` in its actions from agent 0.42.0, so the G
 
 #### The Conn Server primitives
 
-`conn.guest_project.inspect` takes the Incus guest in `at`, the absolute `workspace`, and a `server` with its pinned `binary`, state `home`, non-root numeric `uid` and `gid`, expected `environment_id`, and a leaf `witness_folder`. It connects to the server's literal loopback origin inside the verified guest and uses a one-minute session with orchestration read access. It creates an empty mode-0600 marker named for the probe session in the supplied witness folder. The marker is part of the incarnation fence and lives with the database state through recovery. The result returns the existing unarchived project's identity and the witness. The requested `seal_to` key encrypts the bounded provider catalogue. The Gateway selects the model from that catalogue.
+`conn.guest_project.inspect` takes the Incus guest in `at`, the absolute `workspace`, and a `server` with its pinned `binary`, state `home`, non-root numeric `uid` and `gid`, expected `environment_id`, and a leaf `witness_folder`. It connects to the server's literal loopback origin inside the verified guest and uses a one-minute session with orchestration read access. It creates an empty mode-0600 marker named for the probe session in the supplied witness folder. The marker is part of the incarnation fence and lives with the database state through recovery. The result returns the existing unarchived project's identity and the witness. The requested `seal_to` key encrypts the bounded provider catalogue.
 
 `conn.guest_thread.send` and `conn.guest_thread.read` take the same guest and server fields, the expected `incarnation`, and one sealed request. The envelope binds the action, target, Operation and expected incarnation. The open journal record omits the envelope, so recovery answers an interrupted send as uncertain. The read checks the exact project, thread, message ID and message digest in the Conn thread projection. If the projection omits the message, Conn 0.7.0’s bounded history window is read by its turn-item ID. The transport caps each reply at 1 MiB under the same deadline. Both actions return the accepted timestamp and incarnation.
 
 These guest actions address one Conn project or one message in one Conn thread. The signed input names the guest, account, binary, workspace, witness folder and message identities. The RPC methods and session commands are fixed. The Gateway owns provider selection, workspace policy and recovery decisions. Inspect creates one marker for its probe session and reads it back. A repeat of the same order returns its recorded outcome, and a new inspect establishes a new witness. Send is also bound to its order, and read observes acceptance without changing the thread.
 
-The executor opens the envelope with the Node's `conn.key` beside its pinned Gateway public key. The file contains the raw 32-byte X25519 private key and belongs to root with mode 0600. The capability report names `conn.guest_thread.recipient.<sha256>` for the public key fingerprint. Set `ORBIT_CONN_LAUNCH_RECIPIENTS` to a JSON object keyed by Node ID with each Node's base64-encoded raw public key as its value, such as `{"42":"<base64 public key>"}`. The Gateway requires the reported fingerprint to match before admitting either action.
+The executor opens the envelope with the Node's `conn.key` beside its pinned Gateway public key. The file contains the raw 32-byte X25519 private key and belongs to root with mode 0600. The capability report names `conn.guest_thread.recipient.<sha256>` for the public key fingerprint.
 
 `conn.session.issue`, `conn.project.ensure` and `conn.pairing.issue` act on one Conn Server on the Node. Each takes `server`: `{"binary", "home", "user", "group"}`. The binary and the state home are absolute paths, and the account owns the home. They run the server's own local control plane, the commands `instance.t3` runs, with a fixed argv: `/usr/bin/setpriv --reuid <uid> --regid <gid> --clear-groups -- /proc/self/fd/<n> <command…> --base-dir <home>`. Each call runs under `timeout` 15 s with an empty environment.
 
@@ -4007,7 +4022,7 @@ When `ORBIT_EXECUTOR_WAKE_ENABLED` or `ORBIT_EXECUTOR_POWER_ENABLED` is enabled 
 
 ### Wake handoff recovery
 
-Visitor requests never enqueue follow-up jobs synchronously. Committed signed wakes and notices are picked up every 5 seconds by `ReconcileExecutorWakes` on `operations-prompt` (processing up to 50 completion handoffs and 50 lifecycle hook handoffs per pass, with 60-second retry leases and local kernel locks preventing concurrent hook execution). Durable Conn launches share the same admission lock so cancelling a launch never interrupts a wake joined by a visitor.
+Visitor requests never enqueue follow-up jobs synchronously. Committed signed wakes and notices are picked up every 5 seconds by `ReconcileExecutorWakes` on `operations-prompt` (processing up to 50 completion handoffs and 50 lifecycle hook handoffs per pass, with 60-second retry leases and local kernel locks preventing concurrent hook execution).
 
 ### Signed power delivery
 

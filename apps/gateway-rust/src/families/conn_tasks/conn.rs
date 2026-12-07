@@ -1,7 +1,6 @@
 mod attempt;
 mod gateway;
 mod http;
-mod launch;
 #[expect(
     dead_code,
     reason = "Managed authority notices are staged until the revocation coordinator calls the publisher"

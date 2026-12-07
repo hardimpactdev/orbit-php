@@ -28,7 +28,7 @@ sequenceDiagram
   %%> Callers:
   %%> - the command
   %%> - Caddy on the Instance's Node, when a request finds the asleep marker: `GET runtime-activations/app-instance/ID`
-  %%> - a durable Conn launch that opens the T3 server; planned: the task flow before a turn on an attached Instance
+  %%> - planned: the task flow before a turn on an attached Instance
   %%> - planned: a due native cron Schedule of a production Instance whose live sleeps; the fire waits for the wake, and this wake does not count as activity
   %%> - not needed by a copy: a clone or task copy of an asleep default copies its seed snapshot
   %%> - a deployment of a sleeping Instance resumes or starts it in its own run, and removes the marker there
@@ -43,7 +43,6 @@ sequenceDiagram
   %%> Result:
   %%> - an open wake of the Instance is joined: a second caller gets the same Operation; a visit that joins is held on it too
   %%> - Caddy's visit is held while the wake runs, up to 30 s (`ORBIT_VISIT_WAKE_WAIT_SECONDS`): then `307` to the same URI, which the browser repeats to the awake app, or a plain `503` text with no page, script or reload (Nick 2026-11-19; supersedes the 2026-11-15 rule "wake spinner shows at once; never hold the request")
-  %%> - a join to a Conn launch's wake records shared use while locking the wake Operation. If launch cleanup already cancelled the queued wake, a new request admits a new wake
   %%> - after a failed wake, the next visit admits a new wake; only an interrupted wake under its fence (R2) keeps answering its failure
   %%> On failure:
   %%> - no container, a non-development Instance, a nested-fleet Instance that cannot take the wake or its start, or other lifecycle work admits no wake
@@ -53,7 +52,7 @@ sequenceDiagram
     %%> What it does:
     %%> - record or join instance.wake under the Instance lock before signing; requests and the background pass share one publication receipt for the same Operation
     %%> - CLI, API and Conn queue the signed wake and follow the Operation; their wait is not limited by Caddy's request budget
-    %%> - keep the admitted wake queued with zero attempts until the publisher atomically claims it; Conn records cancellation of an unshared queued executor wake in the launch cancel transaction, before a publisher can claim it
+    %%> - keep the admitted wake queued with zero attempts until the publisher atomically claims it
     %%> - sign and publish outside the database transaction under the non-blocking per-Operation publication lock, then record the publication receipt
     %%> - the background pass takes committed completion handoffs, including old queued handoffs whose jobs did not finish; it projects recorded results before publishing any missing order for the same Operation
     %%> - record Operation notices locally; delivering them never holds the visitor request

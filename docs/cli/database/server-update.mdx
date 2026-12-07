@@ -9,7 +9,9 @@ Require a password for the default user on an [adopted Valkey server](/reference
 orbit database:server:update <slug> --require-password [--idempotency-key=KEY] [--json]
 ```
 
-Orbit refuses with `database.server_in_use` while a connection on the server has no password, or while a client other than the Gateway is logged in as `default`. A server that is already closed runs a readiness check. The command exists only for the adopted Valkey Processes.
+Orbit refuses with `database.server_in_use` when a registered connection has no password. An accepted close returns a pending Operation. If another `default` client is connected to an open server, the Operation fails with `database.server_in_use` and the client stays connected. A repeat close verifies both ACLs and checks that a passwordless `PING` returns `NOAUTH`.
+
+The Node runs the close through its executor. Orbit returns `409 database.executor_unavailable` before recording an Operation when the executor cannot run it.
 
 `--require-password` is required. Without it, Orbit refuses with `database.require_password_required`; the API requires JSON `{"require_password":true}`. False is refused. This command cannot reopen passwordless access.
 
