@@ -40,28 +40,21 @@ final readonly class AddAptRepositoryAction
             return $existing;
         }
         $definition = ['name' => $name, ...$definition];
+        $preflight = $this->validateAdmission($nodeId, $name, $definition, lock: false);
+        $preflightExists = $preflight['record'] !== null;
+        $plan = $preflightExists ? null : app(RustAptRepositoryAdmission::class)->plan($preflight['node'], $definition, false);
 
-        return DB::transaction(function () use ($nodeId, $name, $definition, $requestId): Operation {
-            $node = Node::query()->lockForUpdate()->findOrFail($nodeId);
-            $this->tools->manager($node, ToolManagerName::Apt->value);
-            new AptRepositoryRules()->validate($definition, ToolManagerName::Apt->value);
-            $active = app(ToolPolicy::class)->active();
-            if ($active->mode === 'file') {
-                $catalog = $active->repository($name) ?? throw new ResourceOperationException('tool.not_in_catalog', 'The apt repository is not in the active Tool catalog.', 409);
-                if (! AptRepositories::same($catalog, $definition)) {
-                    throw new ResourceOperationException('tool.file_override', 'File mode takes the repository definition only from its catalog.', 409);
-                }
+        return DB::transaction(function () use ($nodeId, $name, $definition, $requestId, $preflight, $preflightExists, $plan): Operation {
+            if (($existing = $this->idempotency->replay('tool.apt_repository_add')) !== null) {
+                return $existing;
             }
-            $this->intent->assertIdle($node->id, [ToolManagerName::Apt->scope()->value]);
-            AptRepositories::assertDistinct($node->id, $definition);
-            $record = AptRepository::query()->where('node_id', $node->id)->where('name', $name)->lockForUpdate()->first();
-            // A name keeps its definition on the Node until its removal succeeds, so the record always names what may be on disk.
-            if ($record !== null && ! AptRepositories::same($record->definition, $definition)) {
-                throw new ResourceOperationException('tool.repository_conflict', 'The Node has this repository with another definition: remove it, then add it again.', 409);
+            ['node' => $node, 'record' => $record] = $this->validateAdmission($nodeId, $name, $definition, lock: true);
+            $existsNow = $record !== null;
+            if ($existsNow !== $preflightExists || (! $existsNow && $node->platform !== $preflight['node']->platform)) {
+                throw new ResourceOperationException('tool.repository_conflict', 'The apt repository changed during admission.', 409);
             }
             $previous = $record === null ? null : ['status' => $record->status->value, 'error_code' => $record->error_code, 'operation_id' => $record->operation_id];
             $record ??= new AptRepository(['node_id' => $node->id, 'name' => $name]);
-            $plan = ($record->exists ? null : app(RustAptRepositoryAdmission::class)->plan($node, $definition, false));
             $record->fill(['definition' => $definition, 'status' => AptRepositoryStatus::Adding, 'error_code' => null])->save();
             // The preferences the run writes before the source: the repository's owned members keep their pin, every other package of its
             // origins stays at priority 1.
@@ -81,5 +74,40 @@ final readonly class AddAptRepositoryAction
 
             return $operation;
         });
+    }
+
+    /**
+     * @param  array<string, mixed>  $definition
+     * @return array{node: Node, record: ?AptRepository}
+     */
+    private function validateAdmission(int $nodeId, string $name, array $definition, bool $lock): array
+    {
+        $nodeQuery = Node::query();
+        if ($lock) {
+            $nodeQuery->lockForUpdate();
+        }
+        $node = $nodeQuery->findOrFail($nodeId);
+        $this->tools->manager($node, ToolManagerName::Apt->value);
+        new AptRepositoryRules()->validate($definition, ToolManagerName::Apt->value);
+        $active = app(ToolPolicy::class)->active();
+        if ($active->mode === 'file') {
+            $catalog = $active->repository($name) ?? throw new ResourceOperationException('tool.not_in_catalog', 'The apt repository is not in the active Tool catalog.', 409);
+            if (! AptRepositories::same($catalog, $definition)) {
+                throw new ResourceOperationException('tool.file_override', 'File mode takes the repository definition only from its catalog.', 409);
+            }
+        }
+        $this->intent->assertIdle($node->id, [ToolManagerName::Apt->scope()->value]);
+        AptRepositories::assertDistinct($node->id, $definition);
+        $recordQuery = AptRepository::query()->where('node_id', $node->id)->where('name', $name);
+        if ($lock) {
+            $recordQuery->lockForUpdate();
+        }
+        $record = $recordQuery->first();
+        // A name keeps its definition on the Node until its removal succeeds, so the record always names what may be on disk.
+        if ($record !== null && ! AptRepositories::same($record->definition, $definition)) {
+            throw new ResourceOperationException('tool.repository_conflict', 'The Node has this repository with another definition: remove it, then add it again.', 409);
+        }
+
+        return ['node' => $node, 'record' => $record];
     }
 }
