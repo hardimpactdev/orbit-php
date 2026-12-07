@@ -16,6 +16,8 @@ orbit task:agent:show [task] [session] [--after-sequence=CURSOR] [--json]
 
 In a terminal the command prompts for each omitted input. The thread list shows the ID, role, subtask ID, driver, and state. It leaves out stored `t3` threads, which have no transcript. A noninteractive call fails before the request with `task.task_required` or `task.agent_thread_required`, and an invalid ID fails with `task.task_invalid` or `task.agent_thread_invalid`. The command needs Gateway access.
 
-Human output shows the recorded state, token metrics and transcript entries. The kind is always `snapshot` and the cursor is null. JSON output includes `request_id`. The source is `saved transcript` when recorded entries exist. Before the first transcript arrives, the source is `no recorded transcript` and the response has no entries. A running turn keeps its last transcript until the result arrives. Reads never contact the task VM.
+Human output shows the recorded state, token metrics and transcript entries. The kind is always `snapshot` and the cursor is null. JSON output includes `request_id`. The source is `saved transcript` (`archived: true`) when recorded entries exist.
 
-A `t3` thread fails with `tasks.agent_transcript_unavailable`. An invalid `--after-sequence` fails with `validation.failed`. See [Read a thread](/reference/tasks#read-a-thread).
+Before a task-copy thread's first turn archives a transcript, the source is `no recorded transcript` (`archived: false`), `state` reports the live or recorded state (such as `working` or `failed`), and `entries` is empty. This covers reads while the first turn is running and reads after a turn that failed or was cancelled before recording one. A running continuation turn keeps its last archived transcript until the result arrives. Reads never contact the task copy or task VM, so a sleeping or destroyed copy still serves its saved transcript.
+
+A host `t3` thread (not backed by a task copy) with no recorded transcript fails with `409 tasks.agent_transcript_unavailable`. An invalid `--after-sequence` fails with `validation.failed`. See [Read a thread](/reference/tasks#read-a-thread).

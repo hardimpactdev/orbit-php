@@ -3727,12 +3727,68 @@ describe('a turn of a group that owns a copy', function (): void {
             ->and(copyTurn($group)->kind)->toBe('tasks.copy_turn');
     });
 
-    it('serves a T3 thread only from its archive', function (): void {
+    it('refuses a retired host T3 thread without an archive and states why', function (string $runtimeKey): void {
         Storage::fake('local');
         $group = copyGroup(copySource()->project);
-        $thread = AgentThread::query()->create(['task_group_id' => $group->id, 'driver' => 't3', 'runtime_key' => 'host', 'external_id' => 'retired', 'role' => 'implementer']);
+        $thread = AgentThread::query()->create(['task_group_id' => $group->id, 'driver' => 't3', 'runtime_key' => $runtimeKey, 'external_id' => 'retired', 'role' => 'implementer']);
 
-        expect(copyRefusal(fn () => app(ReadAgentThreadAction::class)->execute($group, $thread, null)))->toBe('tasks.agent_transcript_unavailable 409');
+        expect(fn () => app(ReadAgentThreadAction::class)->execute($group, $thread, null))
+            ->toThrow(static function (ResourceOperationException $exception): void {
+                expect($exception->errorCode)->toBe('tasks.agent_transcript_unavailable')
+                    ->and($exception->status)->toBe(409)
+                    ->and($exception->getMessage())->toBe('This retired host T3 thread has no recorded transcript.');
+            });
+    })->with(['host', 'node:1']);
+
+    it('serves a task-copy T3 thread snapshot before its first turn archives a transcript', function (): void {
+        Storage::fake('local');
+        $group = copyGroup(copySource()->project);
+        finishedCopy($group, startCopy($group));
+        $turn = copyTurn($group);
+        $thread = AgentThread::query()->findOrFail($turn->input['thread_id']);
+
+        // While the first turn is still running, no transcript file exists yet; the read reports working state instead of 409.
+        $running = app(ReadAgentThreadAction::class)->execute($group->refresh(), $thread->refresh(), null);
+        expect($running)->toMatchArray([
+            'thread_id' => $thread->id,
+            'kind' => 'snapshot',
+            'cursor' => null,
+            'state' => 'working',
+            'error' => null,
+            'entries' => [],
+            'archived' => false,
+        ]);
+
+        // If Swamp refuses to start the first turn, no transcript is archived; the read reports the failed state and error.
+        $turn->forceFill(['status' => 'failed', 'error_code' => 'operation.start_refused', 'finished_at' => now()])->save();
+        app(TaskTurnProjection::class)->refused($turn);
+
+        $refused = app(ReadAgentThreadAction::class)->execute($group->refresh(), $thread->refresh(), null);
+        expect($refused)->toMatchArray([
+            'thread_id' => $thread->id,
+            'kind' => 'snapshot',
+            'cursor' => null,
+            'state' => 'failed',
+            'error' => 'Swamp refused to start the turn.',
+            'entries' => [],
+            'archived' => false,
+        ]);
+
+        // If a first turn is cancelled before recording a transcript, the read still returns an empty snapshot instead of 409.
+        $second = copyTurn($group->refresh(), ['thread' => 'new']);
+        $secondThread = AgentThread::query()->findOrFail($second->input['thread_id']);
+        $second->forceFill(['status' => 'cancelled', 'finished_at' => now()])->save();
+
+        $cancelled = app(ReadAgentThreadAction::class)->execute($group->refresh(), $secondThread->refresh(), null);
+        expect($cancelled)->toMatchArray([
+            'thread_id' => $secondThread->id,
+            'kind' => 'snapshot',
+            'cursor' => null,
+            'state' => null,
+            'error' => null,
+            'entries' => [],
+            'archived' => false,
+        ]);
     });
 });
 

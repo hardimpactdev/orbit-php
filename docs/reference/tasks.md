@@ -230,7 +230,9 @@ Each completed turn records a `TurnReceipt` comment and updates thread token met
 
 ### Read a thread
 
-`GET /api/v1/tasks/{task}/agents/{session}` (`task-agent-show`) returns recorded thread snapshots and deltas (`after_sequence`), and `GET /api/v1/tasks/{task}/agents/{session}/stream` streams updates.
+`GET /api/v1/tasks/{task}/agents/{session}` (`task-agent-show`) and `GET /api/v1/tasks/{task}/agents/{session}/stream` serve recorded Gateway snapshots (`kind: "snapshot"`, `cursor: null`, accepting `after_sequence`). Reads never contact the task copy, so transcripts stay readable when the copy is asleep or destroyed.
+
+Task-copy threads (`driver: "t3"`, `runtime_key: "instance:*"`) archive their redacted transcript when a turn finishes. Before the first transcript is archived, reads return `200` with `archived: false`, `entries: []`, and the thread's current `state` and `error` (`working` while an open operation holds the thread). A host `t3` thread whose `runtime_key` is not `instance:*` and that has no archived transcript fails with `409 tasks.agent_transcript_unavailable`.
 
 ### Swamp run output
 

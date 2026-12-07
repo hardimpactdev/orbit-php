@@ -26,9 +26,10 @@ final readonly class ReadAgentThreadAction
         $this->requireExtension->execute();
         abort_unless($session->task_group_id === $group->id, 404);
         $saved = $this->archive->read($session);
-        // A T3 thread is readable only from its archive: a task copy's turn records one, a retired host T3 thread has none.
-        if ($session->driver === 't3' && $saved === null) {
-            throw new ResourceOperationException('tasks.agent_transcript_unavailable', 'This T3 thread has no recorded transcript.', 409);
+        // Retired host T3 threads never recorded Gateway transcripts. Task-copy T3 threads record a transcript
+        // when a turn finishes, and return a snapshot with `archived: false` until the first transcript arrives.
+        if ($session->isRetiredHostT3() && $saved === null) {
+            throw new ResourceOperationException('tasks.agent_transcript_unavailable', 'This retired host T3 thread has no recorded transcript.', 409);
         }
         $observation = [
             ...($saved ?? new AgentObservation(null)->toArray()),
