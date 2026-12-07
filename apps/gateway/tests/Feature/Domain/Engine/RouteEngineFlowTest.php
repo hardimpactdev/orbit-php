@@ -92,7 +92,11 @@ it('runs a dev Route as a request, a Gateway signature, the Node\'s host steps i
         ['site-3-reload', 3, 'config.apply', ['site-3-unit-0']],
         ['site-3-cert-0', 3, 'file.ensure', ['site-3-reload']],
         ['site-3-current-0', 3, 'file.ensure', ['site-3-cert-0']],
-        ['site-3-folder-0', 3, 'file.ensure', ['site-3-current-0']],
+        ['site-3-orbitdir-0', 3, 'file.ensure', ['site-3-current-0']],
+        ['site-3-certdir-0', 3, 'file.ensure', ['site-3-orbitdir-0']],
+        ['site-3-scopedir-0', 3, 'file.ensure', ['site-3-certdir-0']],
+        ['site-3-versions-0', 3, 'file.ensure', ['site-3-scopedir-0']],
+        ['site-3-folder-0', 3, 'file.ensure', ['site-3-versions-0']],
         ['site-3-key-0', 3, 'file.ensure', ['site-3-folder-0']],
         ['site-3-copy-0', 3, 'file.ensure', ['site-3-key-0']],
         ['site-3-copylink-0', 3, 'file.ensure', ['site-3-copy-0']],
@@ -126,7 +130,11 @@ it('sends APP_URL, links, the leaf, the account\'s copies and the root trust wit
         ->and($input('site-3-cert-0'))->toBe(['state' => 'file', 'path' => $versions.'/cert.pem', 'content' => $leaf, 'owner' => ['user' => 'root', 'group' => 'caddy', 'mode' => '0644']])
         ->and($input('site-3-current-0'))->toBe(['state' => 'link', 'path' => '/etc/caddy/orbit-certificates/app-instance-7/current', 'target' => 'versions/0123456789abcdef',
             'user' => 'root', 'group' => 'root'])
-        ->and($input('site-3-folder-0'))->toBe(['state' => 'directory', 'path' => $copy.'/versions/0123456789abcdef', 'owner' => ['user' => 'root', 'group' => 'root', 'mode' => '0755']])
+        ->and($input('site-3-orbitdir-0'))->toBe(['state' => 'directory', 'path' => '/home/orbit/.orbit', 'owner' => ['user' => 'orbit', 'group' => 'orbit', 'mode' => '0755']])
+        ->and($input('site-3-certdir-0'))->toBe(['state' => 'directory', 'path' => '/home/orbit/.orbit/certificates', 'owner' => ['user' => 'orbit', 'group' => 'orbit', 'mode' => '0755']])
+        ->and($input('site-3-scopedir-0'))->toBe(['state' => 'directory', 'path' => $copy, 'owner' => ['user' => 'orbit', 'group' => 'orbit', 'mode' => '0755']])
+        ->and($input('site-3-versions-0'))->toBe(['state' => 'directory', 'path' => $copy.'/versions', 'owner' => ['user' => 'orbit', 'group' => 'orbit', 'mode' => '0700']])
+        ->and($input('site-3-folder-0'))->toBe(['state' => 'directory', 'path' => $copy.'/versions/0123456789abcdef', 'owner' => ['user' => 'orbit', 'group' => 'orbit', 'mode' => '0700']])
         ->and($input('site-3-key-0'))->toBe(['state' => 'file', 'path' => $copy.'/versions/0123456789abcdef/key.pem', 'source_path' => $versions.'/key.pem',
             'owner' => ['user' => 'orbit', 'group' => 'orbit', 'mode' => '0600']])
         ->and($input('site-3-copy-0'))->toBe(['state' => 'file', 'path' => $copy.'/versions/0123456789abcdef/cert.pem', 'content' => $leaf,

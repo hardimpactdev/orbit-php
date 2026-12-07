@@ -498,7 +498,8 @@ The engine runs the admitted `route_create` plan as host catalogue primitives th
 | `unit-<k>` | `systemd.unit.ensure` | Enables and starts a pool unit |
 | `reload` | `config.apply` | Reloads the pools |
 | `cert-<i>`, `current-<i>` | `file.ensure` | Places the signed leaf and its version link |
-| `folder-<i>`, `key-<i>`, `copy-<i>`, `copylink-<i>` | `file.ensure` | Places the account's copy of key and leaf |
+| `orbitdir-<i>`, `certdir-<i>`, `scopedir-<i>`, `versions-<i>`, `folder-<i>` | `file.ensure` | Ensures the managed certificate directories in parent-first order and repairs legacy root ownership |
+| `key-<i>`, `copy-<i>`, `copylink-<i>` | `file.ensure` | Places the account's copy of key and leaf |
 | `trust` | `ca.trust.ensure` | Trusts the Orbit root |
 | `caddy` | `config.apply` | Applies the Caddyfile and reloads Caddy |
 
