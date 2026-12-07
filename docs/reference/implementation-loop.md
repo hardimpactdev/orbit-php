@@ -101,11 +101,13 @@ Self-hosted runners live in the shared `self-hosted, hardimpact, orbit-shard` po
 
 The PR pre-check plans both classes of Swamp fixtures. The merge queue runs both matrices on the shared runner pool, with two workers per shard. Task-handoff pushes can run the ordinary shards. A unit can fill a 150-second lane on its own. Units sharing a lane have 130 seconds of declared time between them (`slowest_runner_factor = 1.15`). The unit ceiling is 180 seconds, the shard deadline is 210 seconds from the job's first step, and the job ceiling is 240 seconds. `bin/ci-units cuts` reports units the runner cut.
 
-Plans normally use up to 29 shards across both classes, with limits of 20 ordinary and 10 tool-dependent shards. Required units can use extra shards in either class, up to 60 shared jobs (`max_runner_shards` in `.github/ci/checks.toml`). Named capacity gaps use space in the normal limits and in shards required by the selection. The ten runner slots serve large plans over more waves. Required checks fails if any required unit still exceeds the plan's capacity.
+Plans normally use up to 29 shards across both classes, with limits of 20 ordinary and 10 tool-dependent shards. Required units can use extra shards in either class, up to 60 shared jobs (`max_runner_shards` in `.github/ci/checks.toml`). Named capacity gaps use space in the normal limits and in shards required by the selection. A file listed in `capacity_gap_first` can use extra shards when all its units fit beside required work within the overall limit. The ten runner slots serve large plans over more waves. Required checks fails if any required unit still exceeds the plan's capacity.
 
 For a hosted fixture with a [known capacity gap](/decisions/0262-prove-changed-operations-on-the-pull-request), a resource rename can select just its `mandatory_cases`. The fixture and its shared inputs must differ only in references to the renamed path. If an independently declared `phase_inputs` path changes at the same time, its `mandatory_cases` also run. A change to test behavior, the registered case list, or any other input keeps the normal selection rule.
 
 CI requires the boundary and repeat checks when the fleet tasks, the list of inputs to converge, or the saved boundary change. If the fixture opts in, changes to YAML comments alone do not select it. The command output audit is required when a file under `swamp/ansible/` or in its case table directory changes.
+
+The fleet fixture plans one case per unit, including each of the three shrink scenarios. Its costs use observed times from merge-group runners. A case that exceeds the planning limit takes a full worker lane. The unit and shard deadlines still apply.
 
 When a task for container hosts changes persistent fixture state, regenerate saved boundaries with `deno run -A swamp/tests/_support/regenerate_host_image_boundaries.ts --write` (`--check` to verify without writing).
 

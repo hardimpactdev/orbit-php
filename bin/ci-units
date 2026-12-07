@@ -519,11 +519,19 @@ def plan(paths, budget, fixtures, defaults, inventory_changed=(), registry_chang
     gap_files = sorted((file for file in ordered if file in gaps), key=lambda file: (pool(file), file not in first))
     for file in gap_files:
         side = pool(file)
-        left = []
-        for name, cost in units_for(fixtures[file], budget):
-            if name in reserved_names:
+        remaining = [(name, cost, selected[file]) for name, cost in units_for(fixtures[file], budget)
+                     if name not in reserved_names]
+        if file in first:
+            # A priority gap can use extra hosted shards if the complete file fits beside the required work.
+            complete = pack([*admitted[False], *remaining], required_budget)
+            if complete is not None and len(complete) + tool_dependent <= required_budget['runner_shards']:
+                admitted[False].extend(remaining)
+                packing_budget['pr_shards'] = max(packing_budget['pr_shards'], len(complete))
+                packing_budget['runner_shards'] = max(packing_budget['runner_shards'], len(complete) + tool_dependent)
                 continue
-            row = (name, cost, selected[file])
+        left = []
+        for row in remaining:
+            name, cost, _priority = row
             if cost <= budget['shard_seconds'] and fits([*admitted[side], row], side, packing_budget):
                 admitted[side].append(row)
             else:

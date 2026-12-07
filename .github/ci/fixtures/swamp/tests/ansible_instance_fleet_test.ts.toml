@@ -45,7 +45,9 @@ cases = [
   "a converge without change counts retakes all three bases",
   "a missing base is retaken without another converge",
   "a due shrink retakes base of all three of the running fleet and starts after it; the next refresh stops none, retakes base again and is then current",
-  "a shrink that still runs stops before the refresh writes anything; a check that fails keeps base and a start that fails is named",
+  "a running shrink stops before refresh removes its saved record",
+  "a shrink check that times out keeps base",
+  "a shrink start that fails is reported after base is retaken",
   "a failed refresh that changed a Node removes its old record and writes none",
   "a refresh after a failed run converges every part and retakes all three bases",
   "a deleted record runs every part and never fails the refresh",
@@ -91,8 +93,8 @@ cases = [
   "a failed upgrade resumes the older fleet restored from its admitted seed without writing missing maps",
 ]
 file = "swamp/tests/ansible_instance_fleet_test.ts"
-cost = 3612
-slices = 89
+cost = 5494
+slices = 91
 inputs = [
   "apps/gateway/resources/machine-software/core.yaml",
   # Exercise every case when the workflow changes its runner or concurrency policy.
@@ -187,101 +189,101 @@ phase_inputs = [
   "the next refresh repeats no part: the agent contract migrates and restarts",
 ]
 
-# One unit per case. Refreshed-boundary and seeded-record cases use the completed
-# four-worker local measurements in tools/tests/ci-fleet-cost-evidence.json:
-# ESTIMATE: ceil(seconds * 2.1) + 1; the planner adds 6s startup.
-# Other cases retain their earlier hosted or explicitly marked local estimates.
+# One unit per case. Completed body times came from migration merge groups 47730913461, 47732369690,
+# 47733915193, 47738113530, 47738881050 and 47760880157, on the same test source.
+# Use the 80th percentile or the longest observed cut, whichever is greater, with 5% headroom.
+# A cut is a lower bound. Cap the body at 144 s so the 6 s startup reserves a full 150 s lane.
+# The three shrink estimates use their local split timings in proportion to the old case's 104.6 s
+# hosted lower bound, with 25% headroom. Remeasure after they complete on the queue.
 [case_costs]
-"an old-checkout fleet start records unavailable pin sync, then refresh writes pins on the new checkout and repeats unchanged" = 70 # ESTIMATE: local 32 s x 2.1, rounded up
-  "a moved Swamp pin installs the recipe's release on the nested Gateway, retakes its base and names the release; the next refresh only reads" = 58 # hosted run 43730633700: 45s x 1.25, rounded up, plus 1s
-  "a Swamp install whose serve does not come back fails the refresh with its step, takes no base and writes no record" = 10 # hosted run 43730633700: 7s x 1.25, rounded up, plus 1s
-  "a refresh without the Club key reads no Swamp release and installs none" = 19 # hosted run 43730633700: 14s x 1.25, rounded up, plus 1s
-  "a fleet built at the recipe's release only reads; a read that fails runs the install and names no release" = 7 # ESTIMATE: local 2.853s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "the rules give the exported fleet its devices, ID mapping and proxy, check them, and a rerun changes nothing" = 50 # ESTIMATE: local 23s x 2.1, rounded up, plus 1s (the Instance host and egress rules)
-  "a start without the Club key starts the three containers, brings up wg-nested with ip and wg, and checks only that they run and the tunnel reaches the hub; a rerun only reads" = 24
-  "a start that fails names the nested container, and a readiness timeout of a resumed fleet names the check" = 40 # ESTIMATE: prior local x 3, plus 1s
-  "a start waits while the nested Gateway's hub key reads (none) with exit 0 and sets the peer with the real key; a key that never comes fails in plain words" = 35
-  "the deployment's check refuses a refresh that cannot end above the inner Doctor's floor before any start; with room it reads df once and starts" = 12 # ESTIMATE: local 5s x 2.1, rounded up, plus 1s
-  "a fleet that lacks a build rule is refused with instance.container_fleet_drift before any start; a missing owned rule passes and is not written" = 18
-  "a refresh applies the checkout, converges the nested Gateway and then the app Nodes side by side, stops the fleet, takes base with the rules, then starts it and waits for readiness once" = 58 # ESTIMATE: local 26.669s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "a refresh waits while a state mount is still activating after the start; mounts that never come up fail with the bound and the containers" = 15 # ESTIMATE: local 6.625s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "a refresh stops at a failed Node converge, takes no base and writes no record; without the Club key it skips the grants and the Swamp units" = 35
-  "the nested Gateway converges first, then app-prod and app-dev side by side in one wait; a refused or failed converge fails the refresh with its Node and records nothing" = 88 # ESTIMATE: local 41s x 2.1, rounded up, plus 1s (three refreshes)
-  "a reset stops the three containers in one call, restores base on each stopped one, keeps the rules of base, starts the fleet and polls every second; a base without the rules is refused" = 45 # ESTIMATE: the earlier 44 plus 1s for the added Doctor retry at the reset's 1 s delay (local 16s)
-  "a reset that fails after its stop starts the containers that ran again and fails with the first reason" = 33 # ESTIMATE: local 15s x 2.1, rounded up, plus 1s
-  "a reset refuses an Instance that is not a clone with instance.fleet_reset_not_clone before any command" = 27 # ESTIMATE: local 12s x 2.1, rounded up, plus 1s
-  "the live fleet passes the check and its start changes no config: running it is a no-op, stopped it only starts" = 39
-  "a live fleet with a foreign difference is refused by the check and by the rules before any change" = 18
-  "the nested Gateway's Horizon and PHP-FPM pool get the fleet's egress proxy from files of their own, so a Gateway role converge keeps them" = 39 # ESTIMATE: local 18s x 2.1, rounded up, plus 1s
-  "a fleet built from the rules has the live shape, with boot.autostart true" = 35 # ESTIMATE: local 16s x 2.1, rounded up, plus 1s (the Instance host and egress rules)
-  "on the live fleet a refresh writes the egress files before the converge, then boot.autostart, then takes base" = 58 # ESTIMATE: local 26.724s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "a refresh whose egress files are missing at the converge fails cleanly with the Node and the task, and takes no base" = 22 # ESTIMATE: prior local x 3, plus 1s
-  "readiness reads a healthy Doctor on the first poll; an empty, an error or no response fails with what the last poll got" = 76 # ESTIMATE: prior local x 3, plus 1s
-  "a refresh after the checkout moved migrates and restarts the nested Gateway before its only Doctor wait, and passes" = 63 # ESTIMATE: local 29.444s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "a refresh waits for the three agents after the restart before it converges, and names the agent that stays offline" = 36 # ESTIMATE: local 16.573s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "a resume starts a stopped fleet and waits for readiness: the start after a passed refresh and after a restore" = 20
-  "the saved refreshed fleet boundary matches a real first refresh and start" = 56 # ESTIMATE: local 25.988s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "a refresh whose inputs did not change converges nothing, keeps the fleet running and base as it is, and still waits for readiness" = 25
-  "a docs-only release reads no token list, reloads no grants, places no delivery and reads no fleet file" = 16 # ESTIMATE: local 7s x 2.1, rounded up, plus 1s
-  "a changed input runs only its due parts: the code with a pending migration migrates and restarts, converges nothing and keeps base, which a reset migrates" = 38
-  "the next refresh repeats no part: the code with a pending migration migrates and restarts, converges nothing and keeps base, which a reset migrates" = 39
-  "a changed input runs only its due parts: the code without a pending migration migrates and restarts, converges nothing and keeps base" = 28
-  "the next refresh repeats no part: the code without a pending migration migrates and restarts, converges nothing and keeps base" = 38
-  "a changed input runs only its due parts: a swamp file the base converge reads converges" = 31
-  "the next refresh repeats no part: a swamp file the base converge reads converges" = 38
-  "a changed input runs only its due parts: the agent contract migrates and restarts" = 25
-  "the next refresh repeats no part: the agent contract migrates and restarts" = 41
-  "a changed input alone runs its own part, once: the fleet intent converges, and its files retake base" = 55
-  "an inner bridge without no-resolv passes a start unwritten; the refresh sets it with the fleet stopped and retakes base of all three" = 56 # ESTIMATE: local seconds x 2.1, rounded up, plus 1s
-  "a start refuses with instance.container_fleet_drift when the inner bridge cannot be read" = 15 # ESTIMATE: local seconds x 2.1, rounded up, plus 1s
-  "a converge with changed tasks retakes base only for the changed Node and Gateway" = 45
-  "a converge without change counts retakes all three bases" = 54
-  "a missing base is retaken without another converge" = 46
-  "a failed refresh that changed a Node removes its old record and writes none" = 23
-  "a refresh after a failed run converges every part and retakes all three bases" = 58
-  "a deleted record runs every part and never fails the refresh" = 43
-  "a malformed record runs every part and never fails the refresh" = 45
-  "an unreadable record runs every part and never fails the refresh" = 42
-  "a failed digest read runs every part and never fails the refresh" = 31
-  "a moved base intent of one Node converges that Node only, and the result names it and why" = 40
-  "a Node whose converge is older than seven days converges alone although no input changed, and the result names it stale" = 45
-  "an unreadable base intent digest converges, names why, and records no converge digest" = 43
-  "one Node whose intent cannot be built converges alone and is named unreadable with its error; the others stay unchanged" = 35 # ESTIMATE: local seconds x 2.1, rounded up, plus 1s
-  "tokens older than the bound are reminted before the services restart and the converge, and only the nested Gateway's base is retaken" = 27 # ESTIMATE: local seconds x 2.1, rounded up, plus 1s
-  "a refresh keeps the recorded Instance host, and a changed host digest converges nested-app-dev's app-dev role with its base" = 32 # ESTIMATE: local 14.518s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "the window's first refresh with all three Nodes and the host due admits nested-app-dev's role converge after the nested Gateway's ended, beside app-prod's" = 37 # ESTIMATE: local 17s x 2.1, rounded up, plus 1s
-  "the Instance host is due only for code the app-dev converge can load, not for another Operation's playbook, nor converges on an unreadable checkout" = 109 # ESTIMATE: local 51s x 2.1, rounded up, plus 1s
-  "a moved Instance host intent, such as another image package, rebuilds the host, and that converge is awaited up to 1800 s" = 25 # ESTIMATE: short pending sequence, local 11.33s x 2.1, rounded up, plus 1s
-  "a default below 2,000,000 builds no Instance host: the refresh names skipped_idmap_small and converges nested-app-dev's base only" = 31 # ESTIMATE: local 14s x 2.1, rounded up, plus 1s
-  "a fleet without worker c remints at once and names it incomplete" = 22 # ESTIMATE: local seconds x 2.1, rounded up, plus 1s
-  "a failed remint fails the refresh with its step, takes no base, writes no record and prints no token; an unreadable list remints" = 6 # ESTIMATE: local seconds x 2.1, rounded up, plus 1s
-  "a refresh whose migrate applied one keeps base and the fleet running, and a reset after it migrates up to the new schema" = 49
-  "a grants reload that changed a file retakes base of the nested Gateway alone, whose disk holds the grants" = 27
-  "on a btrfs inner pool base is taken of the frozen running fleet after one readiness wait, a reset clears its pid file, and a failed snapshot still thaws it" = 40 # ESTIMATE: local 39s on a runner where the grants unit (27) took 33s, scaled, plus 20%
-  "on a btrfs inner pool a failed hold of the queue writes lets the writes go and takes base with the fleet stopped" = 65 # ESTIMATE: the two-refresh halves ran 98 and 165 s on the pool; one refresh with its own setup, plus the freeze wait
-  "on a btrfs inner pool a failed queue save lets the writes go and takes base with the fleet stopped" = 65 # ESTIMATE: the two-refresh halves ran 98 and 165 s on the pool; one refresh with its own setup, plus the freeze wait
-  "on a btrfs inner pool a hold without room lets the writes go and takes base with the fleet stopped" = 65 # ESTIMATE: the two-refresh halves ran 98 and 165 s on the pool; one refresh with its own setup, plus the freeze wait
-  "on a btrfs inner pool a stalled freeze lets the writes go and takes base with the fleet stopped" = 85 # ESTIMATE: the two-refresh halves ran 98 and 165 s on the pool; one refresh with its own setup, plus the freeze wait
-  "a directory pool takes base with the fleet stopped" = 65 # ESTIMATE: a third of the unsplit case, which ran 106 and 129 s on the pool and twice past the 180 s ceiling
-  "an unreadable pool read takes base with the fleet stopped" = 65 # ESTIMATE: a third of the unsplit case, which ran 106 and 129 s on the pool and twice past the 180 s ceiling
-  "a base retake whose run read no fleet file reads them first, and a file that differs retakes base of all three" = 35 # ESTIMATE: local 16s x 2.1, rounded up, plus 1s
-  "a start after base that fails fails the refresh and writes no record" = 25 # ESTIMATE: local 11s x 2.1, rounded up, plus 1s
-  "every refresh reads the services once and names only the one that is down, among active ones" = 6 # ESTIMATE: local 2s x 2.1, rounded up, plus 1s
-  "a refresh without the Club key records no grants digest, so the grants reload once the key is there" = 25 # ESTIMATE: local 11s x 2.1, rounded up, plus 1s
-  "on a partly stopped fleet the rules only compare: a rule that differs on a running container fails the refresh and writes nothing" = 28
-  "only the start of a stopped clone writes the proxy bypass, and restarts T3 once when the write changed it" = 37 # ESTIMATE: local 12s x 3, plus 1s
-  "a start of a copy that was already running writes the proxy bypass but keeps its T3; a failed write keeps its code" = 25 # ESTIMATE: local 8s x 3, plus 1s
-  "a container without the pinned shape tools gets them after base and before the record, and the next refresh only reads them" = 41 # ESTIMATE: local seconds x 2.1, rounded up, plus 1s
-  "a failed tools install never fails the refresh: it writes the record and names the step, a timeout or a lost result line" = 60 # ESTIMATE: local seconds x 2.1, rounded up, plus 1s
-
-# ESTIMATE: rollout regressions; local upgrade 42s, with slow-runner allowance.
-  "a deployment starts an older fleet, refreshes its absent caller map with all Nodes stopped, and resets from the upgraded base" = 67 # ESTIMATE: local 31.411s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "standalone starts and proof resets refuse absent caller maps, and deployment starts still refuse conflicting maps" = 60
-  "a failed upgrade resumes the older fleet restored from its admitted seed without writing missing maps" = 45
-  "a due shrink retakes base of all three of the running fleet and starts after it; the next refresh stops none, retakes base again and is then current" = 76 # ESTIMATE: local 35.566s x 2.1, rounded up, plus 1s; ci-fleet-speed-evidence.json
-  "a shrink that still runs stops before the refresh writes anything; a check that fails keeps base and a start that fails is named" = 56 # ESTIMATE: three refreshes, local 26s x 2.1
-
-  "a fleet start restores the nested Gateway pins as orbit, reports a no-op on rerun and fails if the store cannot be repaired" = 40 # ESTIMATE: local 18 s x 2.1, rounded up plus 1 s
-
-  "a fleet start appends the managed user to Incus admin on every marked host, preserves other groups and repeats unchanged without a converge" = 40 # ESTIMATE: start twice and a failed group read, including two marked hosts
-  "a fleet start heals a pre-fix nested Instance host, running or just started: it places the heal, removes the empty pid file, and repeats unchanged" = 30 # ESTIMATE: three scoped starts, one marked host
+"the rules give the exported fleet its devices, ID mapping and proxy, check them, and a rerun changes nothing" = 94
+"a fleet start restores the nested Gateway pins as orbit, reports a no-op on rerun and fails if the store cannot be repaired" = 10
+"an old-checkout fleet start records unavailable pin sync, then refresh writes pins on the new checkout and repeats unchanged" = 16
+"a fleet start appends the managed user to Incus admin on every marked host, preserves other groups and repeats unchanged without a converge" = 17
+"a fleet start heals a pre-fix nested Instance host, running or just started: it places the heal, removes the empty pid file, and repeats unchanged" = 15
+"a start without the Club key starts the three containers, brings up wg-nested with ip and wg, and checks only that they run and the tunnel reaches the hub; a rerun only reads" = 39
+"a start that fails names the nested container, and a readiness timeout of a resumed fleet names the check" = 63
+"the deployment's check refuses a refresh that cannot end above the inner Doctor's floor before any start; with room it reads df once and starts" = 26
+"a start waits while the nested Gateway's hub key reads (none) with exit 0 and sets the peer with the real key; a key that never comes fails in plain words" = 40
+"a fleet that lacks a build rule is refused with instance.container_fleet_drift before any start; a missing owned rule passes and is not written" = 27
+"a refresh applies the checkout, converges the nested Gateway and then the app Nodes side by side, stops the fleet, takes base with the rules, then starts it and waits for readiness once" = 144
+"a refresh waits while a state mount is still activating after the start; mounts that never come up fail with the bound and the containers" = 15
+"a refresh stops at a failed Node converge, takes no base and writes no record; without the Club key it skips the grants and the Swamp units" = 75
+"the nested Gateway converges first, then app-prod and app-dev side by side in one wait; a refused or failed converge fails the refresh with its Node and records nothing" = 144
+"a reset stops the three containers in one call, restores base on each stopped one, keeps the rules of base, starts the fleet and polls every second; a base without the rules is refused" = 37
+"a reset that fails after its stop starts the containers that ran again and fails with the first reason" = 16
+"a reset refuses an Instance that is not a clone with instance.fleet_reset_not_clone before any command" = 11
+"the live fleet passes the check and its start changes no config: running it is a no-op, stopped it only starts" = 37
+"a live fleet with a foreign difference is refused by the check and by the rules before any change" = 30
+"the nested Gateway's Horizon and PHP-FPM pool get the fleet's egress proxy from files of their own, so a Gateway role converge keeps them" = 82
+"a fleet built from the rules has the live shape, with boot.autostart true" = 80
+"on the live fleet a refresh writes the egress files before the converge, then boot.autostart, then takes base" = 127
+"a refresh whose egress files are missing at the converge fails cleanly with the Node and the task, and takes no base" = 69
+"readiness reads a healthy Doctor on the first poll; an empty, an error or no response fails with what the last poll got" = 107
+"a refresh after the checkout moved migrates and restarts the nested Gateway before its only Doctor wait, and passes" = 144
+"a refresh waits for the three agents after the restart before it converges, and names the agent that stays offline" = 46
+"a resume starts a stopped fleet and waits for readiness: the start after a passed refresh and after a restore" = 24
+"the saved refreshed fleet boundary matches a real first refresh and start" = 144
+"a refresh whose inputs did not change converges nothing, keeps the fleet running and base as it is, and still waits for readiness" = 19
+"a docs-only release reads no token list, reloads no grants, places no delivery and reads no fleet file" = 24
+"a changed input runs only its due parts: the code with a pending migration migrates and restarts, converges nothing and keeps base, which a reset migrates" = 23
+"the next refresh repeats no part: the code with a pending migration migrates and restarts, converges nothing and keeps base, which a reset migrates" = 25
+"a changed input runs only its due parts: the code without a pending migration migrates and restarts, converges nothing and keeps base" = 27
+"the next refresh repeats no part: the code without a pending migration migrates and restarts, converges nothing and keeps base" = 31
+"a changed input runs only its due parts: a swamp file the base converge reads converges" = 36
+"the next refresh repeats no part: a swamp file the base converge reads converges" = 21
+"a changed input runs only its due parts: the agent contract migrates and restarts" = 23
+"the next refresh repeats no part: the agent contract migrates and restarts" = 28
+"a changed input alone runs its own part, once: the fleet intent converges, and its files retake base" = 144
+"an inner bridge without no-resolv passes a start unwritten; the refresh sets it with the fleet stopped and retakes base of all three" = 144
+"a start refuses with instance.container_fleet_drift when the inner bridge cannot be read" = 8
+"a converge with changed tasks retakes base only for the changed Node and Gateway" = 104
+"a converge without change counts retakes all three bases" = 96
+"a missing base is retaken without another converge" = 73
+"a due shrink retakes base of all three of the running fleet and starts after it; the next refresh stops none, retakes base again and is then current" = 144
+"a running shrink stops before refresh removes its saved record" = 63
+"a shrink check that times out keeps base" = 14
+"a shrink start that fails is reported after base is retaken" = 56
+"a failed refresh that changed a Node removes its old record and writes none" = 44
+"a refresh after a failed run converges every part and retakes all three bases" = 104
+"a deleted record runs every part and never fails the refresh" = 144
+"a malformed record runs every part and never fails the refresh" = 83
+"an unreadable record runs every part and never fails the refresh" = 124
+"a failed digest read runs every part and never fails the refresh" = 34
+"a moved base intent of one Node converges that Node only, and the result names it and why" = 46
+"a Node whose converge is older than seven days converges alone although no input changed, and the result names it stale" = 36
+"an unreadable base intent digest converges, names why, and records no converge digest" = 57
+"one Node whose intent cannot be built converges alone and is named unreadable with its error; the others stay unchanged" = 48
+"tokens older than the bound are reminted before the services restart and the converge, and only the nested Gateway's base is retaken" = 108
+"a refresh keeps the recorded Instance host, and a changed host digest converges nested-app-dev's app-dev role with its base" = 40
+"the window's first refresh with all three Nodes and the host due admits nested-app-dev's role converge after the nested Gateway's ended, beside app-prod's" = 55
+"the Instance host is due only for code the app-dev converge can load, not for another Operation's playbook, nor converges on an unreadable checkout" = 144
+"a moved Instance host intent, such as another image package, rebuilds the host, and that converge is awaited up to 1800 s" = 26
+"a default below 2,000,000 builds no Instance host: the refresh names skipped_idmap_small and converges nested-app-dev's base only" = 42
+"a fleet without worker c remints at once and names it incomplete" = 91
+"a failed remint fails the refresh with its step, takes no base, writes no record and prints no token; an unreadable list remints" = 7
+"a moved Swamp pin installs the recipe's release on the nested Gateway, retakes its base and names the release; the next refresh only reads" = 83
+"a Swamp install whose serve does not come back fails the refresh with its step, takes no base and writes no record" = 9
+"a fleet built at the recipe's release only reads; a read that fails runs the install and names no release" = 11
+"a refresh without the Club key reads no Swamp release and installs none" = 4
+"a container without the pinned shape tools gets them after base and before the record, and the next refresh only reads them" = 43
+"a failed tools install never fails the refresh: it writes the record and names the step, a timeout or a lost result line" = 43
+"a refresh whose migrate applied one keeps base and the fleet running, and a reset after it migrates up to the new schema" = 59
+"a grants reload that changed a file retakes base of the nested Gateway alone, whose disk holds the grants" = 80
+"on a btrfs inner pool base is taken of the frozen running fleet after one readiness wait, a reset clears its pid file, and a failed snapshot still thaws it" = 111
+"on a btrfs inner pool a failed hold of the queue writes lets the writes go and takes base with the fleet stopped" = 111
+"on a btrfs inner pool a failed queue save lets the writes go and takes base with the fleet stopped" = 89
+"on a btrfs inner pool a hold without room lets the writes go and takes base with the fleet stopped" = 85
+"on a btrfs inner pool a stalled freeze lets the writes go and takes base with the fleet stopped" = 92
+"a directory pool takes base with the fleet stopped" = 99
+"an unreadable pool read takes base with the fleet stopped" = 103
+"a base retake whose run read no fleet file reads them first, and a file that differs retakes base of all three" = 68
+"a start after base that fails fails the refresh and writes no record" = 48
+"every refresh reads the services once and names only the one that is down, among active ones" = 4
+"a refresh without the Club key records no grants digest, so the grants reload once the key is there" = 38
+"on a partly stopped fleet the rules only compare: a rule that differs on a running container fails the refresh and writes nothing" = 61
+"only the start of a stopped clone writes the proxy bypass, and restarts T3 once when the write changed it" = 10
+"a start of a copy that was already running writes the proxy bypass but keeps its T3; a failed write keeps its code" = 5
+"a deployment starts an older fleet, refreshes its absent caller map with all Nodes stopped, and resets from the upgraded base" = 142
+"standalone starts and proof resets refuse absent caller maps, and deployment starts still refuse conflicting maps" = 38
+"a failed upgrade resumes the older fleet restored from its admitted seed without writing missing maps" = 43
