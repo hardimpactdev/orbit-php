@@ -264,7 +264,10 @@ fn guards(allow: &DesiredRule, deny: &DesiredRule) -> bool {
 }
 
 /// The catalog of one hook in the total order: managed pairs, then broad managed allows.
-pub(crate) fn managed_order<'a>(catalog: &'a [DesiredRule], direction: &str) -> Vec<&'a DesiredRule> {
+pub(crate) fn managed_order<'a>(
+    catalog: &'a [DesiredRule],
+    direction: &str,
+) -> Vec<&'a DesiredRule> {
     let hook: Vec<&DesiredRule> = catalog
         .iter()
         .filter(|r| r.direction == direction)

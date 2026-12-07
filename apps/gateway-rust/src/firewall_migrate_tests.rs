@@ -268,7 +268,10 @@ fn a_broader_deny_before_a_narrower_allow_is_refused() {
         live("allow", "5432", "tcp", "10.0.0.1", "0.0.0.0/0", None, "allow-host", "v4"),
     ]});
     let sorted = sort(&fact, &[], &[], &[51820]);
-    assert_eq!(classes(&sorted), [("deny-all", "unsupported"), ("allow-host", "adopt")]);
+    assert_eq!(
+        classes(&sorted),
+        [("deny-all", "unsupported"), ("allow-host", "adopt")]
+    );
     assert!(sorted[0].row.is_none());
 }
 

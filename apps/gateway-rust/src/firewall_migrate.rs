@@ -701,8 +701,8 @@ pub(crate) fn sort(
         }
         if has_v4 && has_v6 && adopted.source == "any" && families[idx] != (true, true) {
             item.class = Class::Unsupported;
-            item.note = "applies to only one IP family; Orbit's any-source rules apply to both"
-                .to_owned();
+            item.note =
+                "applies to only one IP family; Orbit's any-source rules apply to both".to_owned();
             item.row = None;
             continue;
         }
@@ -1162,7 +1162,10 @@ impl PacketBox {
                 ..rem.clone()
             });
         }
-        rem.dport = (rem.dport.0.max(other.dport.0), rem.dport.1.min(other.dport.1));
+        rem.dport = (
+            rem.dport.0.max(other.dport.0),
+            rem.dport.1.min(other.dport.1),
+        );
 
         for part in port_subtract(rem.sport, other.sport) {
             out.push(Self {
@@ -1170,7 +1173,10 @@ impl PacketBox {
                 ..rem.clone()
             });
         }
-        rem.sport = (rem.sport.0.max(other.sport.0), rem.sport.1.min(other.sport.1));
+        rem.sport = (
+            rem.sport.0.max(other.sport.0),
+            rem.sport.1.min(other.sport.1),
+        );
 
         for part in rem.src.subtract(other.src) {
             out.push(Self {
