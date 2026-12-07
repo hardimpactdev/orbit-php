@@ -1,7 +1,7 @@
 ---
 title: "orbit database:server:destroy"
 sidebarTitle: "database:server:destroy"
-description: "Remove a server. The Gateway refuses with `database.server_in_use` while a connection points to it. It keeps the data volume."
+description: "Remove an unused server and its owned container. The data volume stays on the Node."
 ---
 
 ```bash
@@ -11,6 +11,8 @@ orbit database:server:destroy <slug> [--force] [--idempotency-key=KEY] [--json]
 | Option | Meaning |
 | --- | --- |
 | `--force` | Confirm without prompting. Interactive confirmation defaults to No. A JSON or non-interactive call without `--force` returns `database.confirmation_required`. |
+
+The command follows the removal Operation until it ends. If a same-name container fails the ownership check, Orbit refuses with `database.server_container_not_owned`. If the Node's executor cannot perform the removal, Orbit refuses with `database.executor_unavailable`. Both refusals return 409 before recording a removal. [Remove a server](/reference/database-servers#remove-a-server)
 
 ## How it works
 

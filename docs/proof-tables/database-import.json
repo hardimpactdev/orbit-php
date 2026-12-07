@@ -1,0 +1,5 @@
+{
+  "database-steps": [
+    [22, "| `dump_file` | `setup` | Caller input: write the dump a caller copies to a Node before `database:import`, as `scp` would. It writes `path` on `on` (default app-dev) as the Node's SSH user, the `user` the Node record shows. `content` is the text, and `gzip: true` compresses it. `owner: root` writes it as root (another user's file). `kind: symlink` (with `target`) and `kind: directory` make those instead. `save` binds the file's size in bytes. It writes no product state. |"]
+  ]
+}

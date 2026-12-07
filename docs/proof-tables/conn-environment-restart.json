@@ -1,0 +1,6 @@
+{
+  "conn-steps": [
+    [1, "| `conn_restart_history` | `setup` | Plant one completed legacy restart for the disposable Conn fixture as a case input from before route removal. Binds `historical_restart` for the public Operation read. |"],
+    [2, "| `conn_restart_facts` | `setup`, `expect` | Read the disposable Conn servers' systemd invocations and count restart Operations, pending work and engine orders on its Node. `save` binds fact paths. |"]
+  ]
+}

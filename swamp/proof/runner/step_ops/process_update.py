@@ -6,7 +6,7 @@ import shlex
 import registry
 from steps import Infra, check_json, json_value, listener_alive, nodes_of
 
-from step_ops.process_destroy import owned_process, process_id, proof_name
+from step_ops.process_destroy import gateway_rows, owned_process, process_id, proof_name
 
 SYSTEMD_PROPERTIES = {
     'ActiveState': 'state', 'InvocationID': 'invocation', 'MainPID': 'main_pid',
@@ -22,7 +22,7 @@ DOCKER_FORMAT = (
 )
 
 
-@registry.step('process_runtime_facts', ('setup', 'expect'), {'on', 'runtime', 'name'}, {'expect', 'save'}, lock='read', names_node=True)
+@registry.step('process_runtime_facts', ('setup', 'act', 'expect'), {'on', 'runtime', 'name'}, {'expect', 'save', 'different'}, lock='read', names_node=True)
 def process_runtime_facts(run, args):
     """Read allowlisted fields only. Docker's environment and health-check arguments never enter output."""
     node = nodes_of(run, 'process_runtime_facts', args['on'])[0]
@@ -64,7 +64,11 @@ def process_runtime_facts(run, args):
     for key, label in (args.get('save') or {}).items():
         run.names[label] = json_value(facts, key)
     run.evidence_text(f'process-runtime-{name}-{run.calls}.json', json.dumps(facts, indent=2))
-    return [f'process_runtime_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
+    failures = [f'process_runtime_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
+    for key, previous in (args.get('different') or {}).items():
+        if json_value(facts, key) == previous:
+            failures.append(f'process_runtime_facts: {key} did not change')
+    return failures
 
 
 @registry.step('process_operation_subscription', ('act',), {'operation'}, set(), lock='global')
@@ -123,3 +127,127 @@ def process_image_fixture_facts(run, args):
     facts = {image: image in present for image in images}
     run.evidence_text(f'process-image-cache-{node}-{run.calls}.json', json.dumps(facts, indent=2))
     return []
+
+
+@registry.step('process_update_facts', ('setup', 'act', 'expect'), {'process'}, {'expect', 'save'}, lock='read')
+def process_update_facts(run, args):
+    """Report only the Process's recovery fields and update count."""
+    pid = process_id(args['process'])
+    rows = gateway_rows(run, f"""
+        SELECT runtime, retired_runtime, desired_state, status,
+            systemd_activation_pending AS activation_pending,
+            (SELECT COUNT(*) FROM operations
+            WHERE kind='process.update' AND target_type='process' AND target_id={pid}) AS updates,
+            (SELECT MAX(id) FROM operations
+            WHERE kind='process.update' AND target_type='process' AND target_id={pid}) AS latest
+        FROM processes WHERE id={pid}
+    """)
+    if len(rows) != 1:
+        raise Infra('process_update_facts: expected one installed Process')
+    facts = rows[0]
+    facts['activation_pending'] = bool(facts['activation_pending'])
+    for key, label in (args.get('save') or {}).items():
+        run.names[label] = json_value(facts, key)
+    run.evidence_text(f'process-update-{pid}-{run.calls}.json', json.dumps(facts, indent=2))
+    return [f'process_update_facts: {failure}' for failure in check_json(facts, args.get('expect') or [])]
+
+
+@registry.step('process_account_absent', ('setup',), {'on', 'user'}, lock='read', names_node=True)
+def process_account_absent(run, args):
+    """Case input: verify the named proof account is absent without creating or removing users."""
+    node = nodes_of(run, 'process_account_absent', args['on'])[0]
+    user = args['user']
+    if not isinstance(user, str) or not re.fullmatch(r'proof-[a-z0-9-]{1,26}', user):
+        raise Infra('process_account_absent needs a proof- Linux account name')
+    done = run.fleet.sh(node, shlex.join(['getent', 'passwd', user]), timeout=10)
+    if done.returncode != 2:
+        raise Infra(f'process_account_absent: expected an absent account on {node} (exit {done.returncode})')
+    return []
+
+
+@registry.step('process_expire_update', ('act',), {'operation', 'process'}, set(), lock='global')
+def process_expire_update(run, args):
+    """Case fault: shorten the queued timeout fixture's deadline before the engine runs it."""
+    operation = process_id(args['operation'])
+    process = process_id(args['process'])
+    rows = gateway_rows(run, f"""
+        UPDATE operations
+        SET state = json_set(state, '$.engine.deadline_ms', json_extract(state, '$.engine.admitted_ms'))
+        WHERE id={operation} AND target_id={process} AND target_type='process'
+            AND kind='process.update' AND status='queued'
+            AND json_extract(state, '$.engine.owner')='rust'
+            AND json_extract(state, '$.engine.start_pending')=1
+            AND json_extract(state, '$.engine.deadline_ms') > json_extract(state, '$.engine.admitted_ms')
+            AND EXISTS (SELECT 1 FROM processes WHERE id={process} AND name='proof-update-timeout')
+        RETURNING id
+    """)
+    if rows != [{'id': operation}]:
+        raise Infra('process_expire_update needs the queued, undispatched timeout fixture Operation')
+    return []
+
+
+ENV_COMPATIBILITY = r"""
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+
+process, name, mode = sys.argv[1:]
+expected = json.load(sys.stdin)
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+root = os.open('/etc/orbit/processes', flags)
+try:
+    folder = os.open(process, flags, dir_fd=root)
+    try:
+        candidates = [leaf for leaf in os.listdir(folder)
+                      if re.fullmatch(r'[0-9a-f]{64}\.env', leaf)]
+        if len(candidates) != 1:
+            raise RuntimeError('expected one digest file')
+        leaf = candidates[0]
+        fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        with os.fdopen(fd, 'rb') as current:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise RuntimeError('expected a regular digest file')
+            content = current.read(512 * 1024 + 1)
+        if len(content) > 512 * 1024:
+            raise RuntimeError('unexpected Process environment size')
+        legacy = hashlib.sha256(content).hexdigest() + '.env'
+        if mode == 'plant-legacy' and leaf != legacy:
+            if os.path.lexists(f'/proc/self/fd/{folder}/{legacy}'):
+                raise RuntimeError('legacy destination exists')
+            os.rename(leaf, legacy, src_dir_fd=folder, dst_dir_fd=folder)
+            leaf = legacy
+        actual = subprocess.run(
+            ['docker', 'inspect', '--format', '{{json .Config.Env}}', '--', name],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
+        )
+        lines = set(content.decode().splitlines())
+        wanted = {f'{key}={value}' for key, value in expected.items()}
+        matches = wanted <= lines and wanted <= set(json.loads(actual.stdout))
+        print(json.dumps({'format': 'legacy' if leaf == legacy else 'keyed', 'matches': matches}))
+    finally:
+        os.close(folder)
+finally:
+    os.close(root)
+"""
+
+
+@registry.step('process_env_compatibility', ('setup', 'act', 'expect'),
+               {'on', 'process', 'name', 'format', 'environment'},
+               {'plant_legacy'}, names_node=True)
+def process_env_compatibility(run, args):
+    """Check the format and effective contents without retaining values or either filename."""
+    node = nodes_of(run, 'process_env_compatibility', args['on'])[0]
+    pid, name = process_id(args['process']), proof_name(args['name'])
+    owned_process(run, node, pid, name)
+    mode = 'plant-legacy' if args.get('plant_legacy') else 'read'
+    cmd = ['python3', '-I', '-c', ENV_COMPATIBILITY, str(pid), f'orbit-process-{pid}-{name}', mode]
+    done = run.fleet.sh(node, shlex.join(cmd), stdin_text=json.dumps(args['environment']))
+    if done.returncode:
+        raise Infra(f'process_env_compatibility: verification failed on {node} (exit {done.returncode})')
+    facts = json.loads(done.stdout)
+    run.evidence_text(f'process-env-compatibility-{pid}-{run.calls}.json', json.dumps(facts))
+    return check_json(facts, [{'path': 'format', 'equals': args['format']}, {'path': 'matches', 'equals': True}])

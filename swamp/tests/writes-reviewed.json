@@ -556,9 +556,6 @@
    "Read private inventory": "unreviewed",
    "Read private trash": "unreviewed"
   },
-  "project-dependency-evidence": {
-   "pr-${{ self._index }}": "read-only"
-  },
   "route-certificate-publish": {
    "Read the account": "read-only",
    "Sign the CSR": "idempotent"

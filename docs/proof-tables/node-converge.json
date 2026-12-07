@@ -1,0 +1,6 @@
+{
+  "node-steps": [
+    [4, "| `caddy_validate_fault` | `setup`, `act` | Make `caddy validate` fail on the Node `on`: a `config.apply` of the Caddyfile then fails at its validator and puts the old file back, and the running Caddy keeps serving it. Every other Caddy command runs the real binary. `clear: true` puts the real binary back; so does the case's cleanup. |"],
+    [8, "| `node_access_remove`, `ipv6_addresses` | Batch setup | Remove a Node access grant, or assign IPv6 addresses on the proof bridge. |"]
+  ]
+}

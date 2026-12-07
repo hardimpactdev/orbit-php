@@ -274,6 +274,10 @@ actions! {
     /// Create and start one Process container at a vacant name from a pinned image, its environment from the sealed box.
     /// Its target is the Node.
     DockerContainerProcessCreate = "docker.container.process.create", Docker, Node, fenced;
+    /// Remove an owned Process container by its full ID, preserving its volumes.
+    DockerContainerProcessRemove = "docker.container.process.remove", Docker, Node, fenced;
+    /// Replace an owned Process container or reuse the verified desired definition from a pinned image.
+    DockerContainerProcessReplace = "docker.container.process.replace", Docker, Node, fenced;
     /// Read one Docker container's run, status and image through the Docker Engine API (ADR 0271 N3). Read-only. Its target
     /// is the Node, because the container may not exist.
     DockerContainerRead = "docker.container.read", Docker, Node, read_only;
@@ -324,6 +328,8 @@ actions! {
     /// Read the digest, type, owner and mode of one path without following a final link (ADR 0271 N3). Read-only. Its
     /// target is the Node.
     FileRead = "file.read", Host, Node, read_only;
+    /// Publish an immutable private file from signed ciphertext.
+    ProcessEnvironmentEnsure = "file.sealed.digest.ensure", Host, Node, fenced;
     /// Ensure one private file from a sealed order.
     FileSealedEnsure = "file.sealed.ensure", Host, Node, fenced;
     /// Read one regular file’s modification time or authoritative absence.
@@ -638,6 +644,8 @@ actions! {
     SystemdUnitExecutableRead = "systemd.unit.executable.read", Host, Node, read_only;
     /// List failed units from the local system manager within a time and size budget.
     SystemdUnitFailedList = "systemd.unit.failed_list", Host, Node, read_only;
+    /// Guard and converge an owned systemd unit by revision and live invocation, or retire it.
+    ProcessUnitConverge = "systemd.unit.file.converge", Host, Node, fenced;
     /// Read one systemd unit's load, active and boot state and its run's `InvocationID` (ADR 0271 N3). Read-only. Its target
     /// is the Node.
     SystemdUnitRead = "systemd.unit.read", Host, Node, read_only;

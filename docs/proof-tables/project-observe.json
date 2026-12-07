@@ -1,0 +1,9 @@
+{
+  "project-steps": [
+    "| `observe_fixture` | `setup` | Reuse the Project inspection fixture and plant a labelled group left by a prior run or an earlier routine decision, with the selected outside PR state. Runs alone. |",
+    "| `observe_tick`, `observe_settle` | `act`, `expect` | Submit an hourly tick and follow the Rust Operation, then check its live task and findings effects, scoped forge reads and Reverb events. |",
+    "| `observe_change`, `observe_seed_findings` | `setup`, `act`, `expect` | Prepare a prior inspection or change the labelled fixture while a forge read is held, including a newer inspection through the public API. |",
+    "| `observe_refusal`, `observe_sweep` | `setup`, `act`, `expect` | Check typed admission refusals and continued ticks, or run the minute sweep and verify that it consumes a provision retry once. |",
+    "| `observe_replay` | `expect` | Repeat the fire and start key, then use that key with changed project settings. Check the original Operation, typed conflict and absence of new work or events. |"
+  ]
+}

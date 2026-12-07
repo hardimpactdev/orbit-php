@@ -199,7 +199,7 @@ class IdmapTest(unittest.TestCase):
 
     def run_helper(self, root, source=None, own=None, status="Stopped", driver="btrfs"):
         container = {"name": "instance-7", "project": "orbit-instances", "root_disk_pool": "orbit-instances",
-                     "clone": {"source": "instance-1"}}
+                     "clone": {"source": "instance-1", "snapshot": "seed-abc"}}
         calls = []
 
         def run(argv):
@@ -208,7 +208,7 @@ class IdmapTest(unittest.TestCase):
                 "config": {"volatile.last_state.idmap": json.dumps(self.MAP if source is None else source)}}
             return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
 
-        changed = self.helper()(container, {"status": status, "config": {"volatile.last_state.idmap": json.dumps(own or [])}}, run)
+        changed = self.helper()(container, {"status": status, "config": {"volatile.last_state.idmap": json.dumps(own or [])}}, run, root.parents[2])
         return changed, calls
 
     def test_unshift_preserves_modes_links_acls_and_capabilities_and_can_repeat(self):
@@ -521,12 +521,15 @@ class CloneTest(unittest.TestCase):
                     if argv[2].startswith("/1.0/storage-pools/"):
                         output = json.dumps({"driver": container.get("fixture_pool_driver", "zfs"), "config": {"source": folder}})
                     elif argv[2] == "/1.0/instances/instance-1?project=orbit-instances":
+                        output = json.dumps({"config": {"volatile.last_state.idmap": json.dumps(container.get("fixture_live_idmap", []))}})
+                    elif "/instances/instance-1/snapshots/" in argv[2]:
                         output = json.dumps({"config": {"volatile.last_state.idmap": json.dumps(container.get("fixture_source_idmap", []))}})
                     elif "snapshots?" in argv[2]:
                         # `fixture_snapshot_reads`: what each read returns in turn, the last one again after the list ends.
                         reads = container.get("fixture_snapshot_reads")
-                        output = json.dumps(reads.pop(0) if reads and len(reads) > 1 else reads[0] if reads
-                                            else container.get("fixture_snapshots", [{"name": "seed-abc"}]))
+                        rows = reads.pop(0) if reads and len(reads) > 1 else reads[0] if reads else container.get("fixture_snapshots", [{"name": "seed-abc"}])
+                        output = json.dumps([{**row, "config": row.get("config", {"volatile.last_state.idmap": json.dumps(container.get("fixture_source_idmap", []))})}
+                                             for row in rows])
                     elif "sockets.target.wants" in argv[2]:
                         output = json.dumps(["orbit-mail-1025.socket", "orbit-mail-2525.socket", "orbit-node-service-3308.socket", "project.socket"])
                     elif "timers.target.wants" in argv[2]:
@@ -610,10 +613,13 @@ class CloneTest(unittest.TestCase):
         def starting(root):
             self.assertIn((str(root / "etc/hostname"), 0, 0), touched)
 
+        live_map = [{**entry, "Hostid": 1065536} for entry in IdmapTest.MAP]
         with patch("os.lstat", shifted), patch("os.lchown", side_effect=lambda p, u, g: touched.append((str(p), u, g))):
             calls, _, error = self.clone(rootfs={"etc/hostname": "default"},
-                                        overrides={"fixture_source_idmap": IdmapTest.MAP, "fixture_pool_driver": "btrfs"}, before_start=starting)
+                                        overrides={"fixture_source_idmap": IdmapTest.MAP, "fixture_live_idmap": live_map,
+                                                   "fixture_pool_driver": "btrfs"}, before_start=starting)
         self.assertEqual(error, "")
+        self.assertNotIn(["incus", "query", "/1.0/instances/instance-1?project=orbit-instances"], calls)
         pool = next(i for i, call in enumerate(calls) if call[:2] == ["incus", "query"] and "/storage-pools/" in call[2])
         start = next(i for i, call in enumerate(calls) if call[3:4] == ["start"])
         self.assertLess(pool, start)

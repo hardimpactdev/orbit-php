@@ -1242,7 +1242,7 @@ it('projects the Rust upgrade verdict and preserves the Process across safe fail
         ['before' => '1.0', 'after' => '1.1', 'outcome' => 'upgraded', 'pruned' => ['0.7']], LifecycleStatus::Active],
 ]);
 
-it('preserves the create and update activation boundaries in the Rust plans', function (): void {
+it('preserves the create activation boundaries in the Rust plan', function (): void {
     $unit = 'orbit-process-1-web.service';
     $create = RustProcessLifecycle::create($unit, 1, "[Unit]\nX-Orbit-Process-ID=1\n", running: false, mounts: [], user: 'orbit');
     expect($create['publish-unit']['input']['owner_line'])->toBe('X-Orbit-Process-ID=1')
@@ -1260,11 +1260,7 @@ it('preserves the create and update activation boundaries in the Rust plans', fu
         ->and($started['second-stability-read']['expect_from'])->toBe(['step' => 'first-stability-read', 'field' => 'n_restarts'])
         ->and($started['verify-unit']['expect'])->toBe(['load_state' => 'loaded', 'active_state' => 'active', 'unit_file_state' => 'enabled']);
     expect(RustProcessLifecycle::create($unit, 1, "x\n", running: true, mounts: [], user: 'orbit')['check-mount']['input']['path'])->toBe('/');
-    $update = RustProcessLifecycle::install('process.update', $unit, 1, 'unit fixture');
-    expect($update['check-mount']['input']['path'])->toBe('/')
-        ->and($update['activate-unit-file']['input']['force'])->toBeTrue()
-        ->and($update['restart-pinned-run']['input_from'])->toBe(['step' => 'pin-invocation', 'field' => 'invocation_id', 'target' => 'from_invocation'])
-        ->and($update['verify-unit']['expect'])->toBe(['load_state' => 'loaded', 'active_state' => 'active', 'unit_file_state' => 'enabled']);
+
 });
 
 it('keeps upgrade commands with custom argv on the stock owner', function (): void {

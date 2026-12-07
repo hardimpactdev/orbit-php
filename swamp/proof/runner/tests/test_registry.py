@@ -1,6 +1,7 @@
 """The step registry (registry.py): every step declares itself where it is written, so no shared list names every step.
 These checks fail when a declaration, a docs row or a cases file's step is missing (docs/reference/verification-cases.mdx#steps)."""
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -13,7 +14,6 @@ import steps
 
 PROOF = Path(__file__).resolve().parents[2]
 ROOT = PROOF.parents[1]
-DOCS = ROOT / 'docs/reference/verification-cases.mdx'
 
 
 class RegistryTest(unittest.TestCase):
@@ -40,10 +40,10 @@ class RegistryTest(unittest.TestCase):
             registry.STEPS['metrics_fixture'] = item
 
     def test_the_docs_steps_section_names_every_step(self):
-        text = DOCS.read_text()
+        text = subprocess.check_output([sys.executable, ROOT / 'bin/docs-proof-tables'], text=True)
         section = text[text.index('\n## Steps\n'):text.index('\n## Batches and concurrency\n')]
         named = set(re.findall(r'`([a-z0-9_]+)`', section))
-        self.assertEqual(sorted(set(registry.table()) - named), [], 'add a row for each step to its family table in ' + str(DOCS.relative_to(ROOT)))
+        self.assertEqual(sorted(set(registry.table()) - named), [], 'add a row for each step to its operation file in docs/proof-tables/')
 
     def test_every_step_has_a_function_or_is_declared_unbuilt(self):
         for name, item in registry.table().items():
@@ -80,7 +80,10 @@ class RegistryTest(unittest.TestCase):
             steps.FUNCTIONS['clone_fleet'](None, {})
 
     def test_rust_families_are_the_union_of_the_cases_files(self):
-        self.assertEqual(fleet.RUST_FAMILIES, ('analytics', 'database', 'database_import', 'database_server', 'database_user', 'instance', 'metrics', 'websocket'))
+        self.assertEqual(fleet.RUST_FAMILIES, (
+            'analytics', 'database', 'database_import', 'database_server', 'database_user',
+            'instance', 'metrics', 'project', 'websocket',
+        ))
 
 
 if __name__ == '__main__':

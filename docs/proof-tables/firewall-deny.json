@@ -1,0 +1,6 @@
+{
+  "firewall-steps": [
+    [1, "| `ufw_concurrency` | `expect` | Race eight Instance route adds against a sibling delete and check each saved and kernel rule before and after reload. Runs exclusively on a disposable Node. |"],
+    [2, "| `ufw_rule`, `ufw_delete` | `setup`, `negative` | Insert or delete test-owned UFW rules directly on a Node. |"]
+  ]
+}

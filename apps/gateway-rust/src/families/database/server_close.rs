@@ -504,8 +504,6 @@ fn close_failure(code: Option<&str>) -> &'static str {
     }
 }
 
-pub(crate) use super::server_close_public::destroy;
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,432 @@
+command: database:server:destroy
+chart: database/server-destroy
+target: app-dev
+sources: [gateway]
+rust_families: [database_server]
+baseline: [operations]
+parallel: 1
+
+cases:
+  - id: remove-owned
+    batch: fresh-fleet
+    covers: []
+    summary: Remove the exact labelled container and both records. Keep its data volume.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-owned, node_id: "${app-dev.id}", driver: mysql, port: 23401}
+          expect: &created {status: 202, operation: [{path: status, equals: succeeded}]}
+      - api: {method: GET, path: database-servers/proof-dbsd-owned, save: {data.process_id: process}, expect: &active {status: 200, json: [{path: data.status, equals: active}]}}
+      - server_destroy_runtime: {slug: proof-dbsd-owned, process: "${process}", state: owned, save: owned}
+      - events_listen: {operation_kind: database_server.destroy}
+      # Hold delivery of the start event until the private Operation subscription is ready.
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: pause}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-owned
+          save: {data.id: op}
+          expect: {status: 202, request_id: true, json: [{path: data.kind, equals: database_server.destroy}, {path: data.status, equals: queued}]}
+      - server_destroy_reverb_ready: {operation: "${op}"}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: resume}
+      - api: {method: GET, path: "operations/${op}", expect: {status: 200, operation: &removed [{path: status, equals: succeeded}, {path: kind, equals: database_server.destroy}, {path: result.backend, equals: absent}]}}
+    expect:
+      - database_facts: {operation: "${op}", expect: &engine [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}, {path: actions, equals: [docker.container.read, docker.container.ensure]}]}
+      - api: {method: GET, path: database-servers/proof-dbsd-owned, expect: {status: 404}}
+      - server_destroy_runtime: {slug: proof-dbsd-owned, process: "${process}", state: absent, original: "${owned}"}
+      - server_destroy_records: {slug: proof-dbsd-owned, process: "${process}", expect: &gone [{path: status, equals: null}, {path: process_exists, equals: false}, {path: activity_count, equals: 1}]}
+      - events:
+          has:
+            - &created_event {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}]}
+            - &terminal_event {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${op}"}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - &created_activity {event: activity.created, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:destroy"}]}
+            - &terminal_activity {event: activity.updated, where: [{path: channel, equals: private-orbit}, {path: data.data.command, equals: "database:server:destroy"}, {path: data.data.status, equals: succeeded}]}
+
+  - id: no-process
+    batch: fresh-fleet
+    covers: []
+    summary: A legacy server without a Process settles in admission without a Docker order.
+    setup:
+      # Historical case input. The public create endpoint always supplies a Process.
+      - database_plant: {record: {slug: proof-dbsd-no-process, driver: mysql, status: active}}
+      - api: {method: GET, path: database-servers/proof-dbsd-no-process, expect: {status: 200, json: [{path: data.process_id, equals: null}]}}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-no-process
+          save: {data.id: op}
+          expect: {status: 202, json: [{path: data.status, equals: succeeded}, {path: data.result.backend, equals: absent}]}
+    expect:
+      - database_facts: {operation: "${op}", expect: [{path: engine_owner, equals: rust}, {path: swamp_run, equals: false}, {path: steps, equals: 0}]}
+      - api: {method: GET, path: database-servers/proof-dbsd-no-process, expect: {status: 404}}
+      - server_destroy_records: {slug: proof-dbsd-no-process, expect: *gone}
+      - events: {has: [*created_event, *terminal_event, *created_activity, *terminal_activity]}
+
+  - id: already-absent
+    batch: fresh-fleet
+    covers: []
+    summary: MCP returns an Operation to poll even when an outside change already removed the container.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-absent, node_id: "${app-dev.id}", driver: mysql, port: 23402}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-absent, save: {data.process_id: process}, expect: *active}
+      # Outside case input. Remove the attested container by ID and leave its volume.
+      - server_destroy_runtime: {slug: proof-dbsd-absent, process: "${process}", state: absent, fault: absent}
+      - events_listen: {}
+    act:
+      - mcp:
+          tool: database-server-destroy
+          arguments: {database_server: proof-dbsd-absent}
+          is_error: false
+          save: {operation.id: op}
+          expect: {json: [{path: operation.kind, equals: database_server.destroy}, {path: poll, present: true}], operation: *removed}
+    expect:
+      - database_facts: {operation: "${op}", expect: *engine}
+      - server_destroy_records: {slug: proof-dbsd-absent, process: "${process}", expect: *gone}
+      - server_destroy_runtime: {slug: proof-dbsd-absent, process: "${process}", state: absent}
+      - events: {has: [*created_event, *terminal_event, *created_activity, *terminal_activity]}
+
+  - id: has-connections
+    batch: fresh-fleet
+    covers: []
+    summary: A live managed connection blocks server removal.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-connected, node_id: "${app-dev.id}", driver: mysql, port: 23403}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-connected, save: {data.process_id: process}, expect: *active}
+      - api:
+          method: POST
+          path: database-connections
+          body: {slug: proof-dbsd-connection, server: proof-dbsd-connected}
+          expect: *created
+      - server_destroy_runtime: {slug: proof-dbsd-connected, process: "${process}", state: owned, save: owned}
+      - events_listen: {}
+    act:
+      - api: {method: DELETE, path: database-servers/proof-dbsd-connected, expect: {status: 409, code: database.server_in_use, request: none}}
+    expect:
+      - api: {method: GET, path: database-connections/proof-dbsd-connection, expect: {status: 200}}
+      - server_destroy_records: {slug: proof-dbsd-connected, process: "${process}", expect: &kept [{path: status, equals: active}, {path: linked_process, equals: "${process}"}, {path: process_exists, equals: true}, {path: activity_count, equals: 0}]}
+      - server_destroy_runtime: {slug: proof-dbsd-connected, process: "${process}", state: owned, same: "${owned}"}
+      - events: &refusal_events
+          has: []
+          none:
+            - {event: operation.created, where: [{path: data.data.kind, equals: database_server.destroy}]}
+            - {event: operation.updated, where: [{path: data.data.kind, equals: database_server.destroy}]}
+            - *created_activity
+            - *terminal_activity
+
+  - id: busy-create
+    batch: fresh-fleet
+    covers: []
+    summary: An open create blocks removal and remains open.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-busy, node_id: "${app-dev.id}", driver: mysql, port: 23404}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-busy, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-busy, process: "${process}", state: owned, save: owned}
+      # Case input. This open Operation has no actual orders to consume.
+      - server_destroy_lock_input: {slug: proof-dbsd-busy, kind: database_server.create, save: held}
+      - events_listen: {}
+    act:
+      - api: {method: DELETE, path: database-servers/proof-dbsd-busy, expect: {status: 409, code: database.server_busy, request: none}}
+    expect:
+      - api: {method: GET, path: "operations/${held}", expect: {status: 200, json: [{path: data.status, equals: queued}]}}
+      - server_destroy_records: {slug: proof-dbsd-busy, process: "${process}", expect: *kept}
+      - server_destroy_runtime: {slug: proof-dbsd-busy, process: "${process}", state: owned, same: "${owned}"}
+      - events: *refusal_events
+
+  - id: process-lock-held
+    batch: fresh-fleet
+    covers: []
+    summary: A Process fence blocks removal even when there is no open server create.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-locked, node_id: "${app-dev.id}", driver: mysql, port: 23405}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-locked, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-locked, process: "${process}", state: owned, save: owned}
+      # Case input. Only this Process's lock is held.
+      - server_destroy_lock_input: {slug: proof-dbsd-locked, kind: process.restart, save: held}
+      - events_listen: {}
+    act:
+      - api: {method: DELETE, path: database-servers/proof-dbsd-locked, expect: {status: 409, code: operation.target_busy, request: none}}
+    expect:
+      - database_facts: {operation: "${held}", expect: [{path: status, equals: queued}, {path: lock_key, equals: "process:${process}"}]}
+      - server_destroy_records: {slug: proof-dbsd-locked, process: "${process}", expect: *kept}
+      - server_destroy_runtime: {slug: proof-dbsd-locked, process: "${process}", state: owned, same: "${owned}"}
+      - events: *refusal_events
+
+  - id: busy-destroy
+    batch: fresh-fleet
+    covers: []
+    summary: A queued destroy blocks a second removal with a different key.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-pending-destroy, node_id: "${app-dev.id}", driver: mysql, port: 23409}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-pending-destroy, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-pending-destroy, process: "${process}", state: owned, save: owned}
+      - server_destroy_lock_input: {slug: proof-dbsd-pending-destroy, kind: database_server.destroy, save: held}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-pending-destroy
+          key: proof-dbsd-pending-new-key
+          expect: {status: 409, code: database.server_busy, request: none}
+    expect:
+      - api: {method: GET, path: "operations/${held}", expect: {status: 200, json: [{path: data.status, equals: queued}]}}
+      - server_destroy_records: {slug: proof-dbsd-pending-destroy, process: "${process}", expect: *kept}
+      - server_destroy_runtime: {slug: proof-dbsd-pending-destroy, process: "${process}", state: owned, same: "${owned}"}
+      - events: *refusal_events
+
+  - id: missing-server
+    batch: fresh-fleet
+    covers: []
+    summary: Removal of a missing slug returns 404 without recording any work.
+    setup:
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-never-created
+          key: proof-dbsd-missing
+          expect: {status: 404, code: http.404, request: none}
+    expect:
+      - server_destroy_records: {slug: proof-dbsd-never-created, expect: [{path: status, equals: null}, {path: activity_count, equals: 0}]}
+      - events: *refusal_events
+
+  - id: invalid-key
+    batch: fresh-fleet
+    covers: []
+    summary: An invalid idempotency header is refused before looking up the server.
+    setup:
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-invalid-key
+          key: "proof dbsd bad key"
+          expect: {status: 422, code: validation.failed, request: none}
+    expect:
+      - server_destroy_records: {slug: proof-dbsd-invalid-key, expect: [{path: status, equals: null}, {path: activity_count, equals: 0}]}
+      - events: *refusal_events
+
+  - id: foreign-container
+    batch: fresh-fleet
+    covers: []
+    summary: A same-name foreign container gets a typed refusal and keeps its exact ID and both volumes.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-foreign, node_id: "${app-dev.id}", driver: mysql, port: 23406}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-foreign, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-foreign, process: "${process}", state: owned, save: owned}
+      # Outside case input. This container and its own named volume belong to someone else.
+      - server_destroy_runtime: {slug: proof-dbsd-foreign, process: "${process}", state: foreign, fault: foreign, original: "${owned}", save: foreign}
+      - events_listen: {}
+    act:
+      - api: {method: DELETE, path: database-servers/proof-dbsd-foreign, expect: {status: 409, code: database.server_container_not_owned, request: none}}
+    expect:
+      - server_destroy_records: {slug: proof-dbsd-foreign, process: "${process}", expect: *kept}
+      - server_destroy_runtime: {slug: proof-dbsd-foreign, process: "${process}", state: foreign, original: "${owned}", same: "${foreign}"}
+      - events: *refusal_events
+
+  - id: replaced-after-admission
+    batch: fresh-fleet
+    covers: []
+    timeout: 240
+    summary: A same-name foreign container created after admission survives settlement and its volume remains attached.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-late-foreign, node_id: "${app-dev.id}", driver: mysql, port: 23410}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-late-foreign, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-late-foreign, process: "${process}", state: owned, save: owned}
+      - events_listen: {operation_kind: database_server.destroy}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: pause}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-late-foreign
+          key: proof-dbsd-late-foreign
+          save: {data.id: op}
+          expect: {status: 202, json: [{path: data.status, equals: queued}]}
+      - server_destroy_reverb_ready: {operation: "${op}"}
+      # An outside process replaces the container after Orbit has attested its original ID.
+      - server_destroy_runtime: {slug: proof-dbsd-late-foreign, process: "${process}", state: foreign, fault: foreign, save: foreign}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: resume}
+      - api:
+          method: GET
+          path: "operations/${op}"
+          expect: {status: 200, operation: [{path: status, equals: failed}, {path: error_code, equals: database.server_container_not_owned}]}
+    expect:
+      - database_facts: {operation: "${op}", expect: *engine}
+      - server_destroy_records:
+          slug: proof-dbsd-late-foreign
+          process: "${process}"
+          expect: [{path: status, equals: failed}, {path: error_code, equals: database.server_container_not_owned}, {path: process_exists, equals: true}, {path: activity_count, equals: 1}]
+      - server_destroy_runtime: {slug: proof-dbsd-late-foreign, process: "${process}", state: foreign, original: "${owned}", same: "${foreign}"}
+      - events:
+          has:
+            - *created_event
+            - *created_activity
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${op}"}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            # The command Activity settles on the 202 (CommandAudit::finish); the failure shows on the Operation.
+            - *terminal_activity
+
+  - id: incompatible-process
+    batch: fresh-fleet
+    covers: []
+    summary: A legacy non-Docker Process link refuses admission without changing the container or records.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-incompatible, node_id: "${app-dev.id}", driver: mysql, port: 23411}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-incompatible, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-incompatible, process: "${process}", state: owned, save: owned}
+      - server_destroy_non_docker_input: {slug: proof-dbsd-incompatible}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-incompatible
+          key: proof-dbsd-incompatible
+          expect: {status: 409, code: database.server_intent_invalid, request: none}
+    expect:
+      - server_destroy_records: {slug: proof-dbsd-incompatible, process: "${process}", expect: *kept}
+      - server_destroy_runtime: {slug: proof-dbsd-incompatible, process: "${process}", state: owned, same: "${owned}"}
+      - events: *refusal_events
+
+  - id: executor-rejects-removal
+    batch: fresh-fleet
+    covers: []
+    timeout: 240
+    summary: An owned legacy container configured to remove itself on stop is left in place when the executor refuses its removal.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-auto-remove, node_id: "${app-dev.id}", driver: mysql, port: 23412}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-auto-remove, save: {data.process_id: process}, expect: *active}
+      # This case input represents a legacy owned run with Docker's AutoRemove flag.
+      - server_destroy_runtime: {slug: proof-dbsd-auto-remove, process: "${process}", state: owned, fault: auto-remove, save: owned}
+      - events_listen: {operation_kind: database_server.destroy}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: pause}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-auto-remove
+          key: proof-dbsd-auto-remove
+          save: {data.id: op}
+          expect: {status: 202, json: [{path: data.status, equals: queued}]}
+      - server_destroy_reverb_ready: {operation: "${op}"}
+      - service: {on: gateway, name: orbit-gateway-engine.service, state: resume}
+      - api:
+          method: GET
+          path: "operations/${op}"
+          expect: {status: 200, operation: [{path: status, equals: failed}, {path: error_code, equals: database.server_remove_failed}]}
+    expect:
+      - database_facts: {operation: "${op}", expect: *engine}
+      - server_destroy_records:
+          slug: proof-dbsd-auto-remove
+          process: "${process}"
+          expect: [{path: status, equals: failed}, {path: error_code, equals: database.server_remove_failed}, {path: process_exists, equals: true}, {path: activity_count, equals: 1}]
+      - server_destroy_runtime: {slug: proof-dbsd-auto-remove, process: "${process}", state: owned, same: "${owned}"}
+      - events:
+          has:
+            - *created_event
+            - *created_activity
+            - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            - {event: operation.updated, where: [{path: channel, equals: "private-operation.${op}"}, {path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+            # The command Activity settles on the 202 (CommandAudit::finish); the failure shows on the Operation.
+            - *terminal_activity
+
+  - id: executor-unavailable
+    batch: fresh-fleet
+    covers: []
+    summary: HTTP, the CLI request, and MCP refuse with no Operation or Activity when the executor omits Docker.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-noexec, node_id: "${app-dev.id}", driver: mysql, port: 23407}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-noexec, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-noexec, process: "${process}", state: owned, save: owned}
+      # Executor configuration fault. The runner restores the reported family on cleanup.
+      - executor_families: {on: app-dev, without: [docker]}
+      - events_listen: {}
+    act:
+      - api: {method: DELETE, path: database-servers/proof-dbsd-noexec, expect: {status: 409, code: database.executor_unavailable, request: none}}
+      - api: {method: DELETE, path: database-servers/proof-dbsd-noexec, client: cli, expect: {status: 409, code: database.executor_unavailable, request: none}}
+      - mcp:
+          tool: database-server-destroy
+          arguments: {database_server: proof-dbsd-noexec}
+          is_error: true
+          expect: {code: database.executor_unavailable, request: none}
+    expect:
+      - server_destroy_records: {slug: proof-dbsd-noexec, process: "${process}", expect: *kept}
+      - server_destroy_runtime: {slug: proof-dbsd-noexec, process: "${process}", state: owned, same: "${owned}"}
+      - events: *refusal_events
+
+  - id: idempotency-replay
+    batch: fresh-fleet
+    covers: []
+    summary: Replay a keyed destroy after the server row is gone. Keep its first Operation and Activity.
+    setup:
+      - api:
+          method: POST
+          path: database-servers
+          body: {slug: proof-dbsd-replay, node_id: "${app-dev.id}", driver: mysql, port: 23408}
+          expect: *created
+      - api: {method: GET, path: database-servers/proof-dbsd-replay, save: {data.process_id: process}, expect: *active}
+      - server_destroy_runtime: {slug: proof-dbsd-replay, process: "${process}", state: owned, save: owned}
+      - events_listen: {}
+    act:
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-replay
+          key: proof-dbsd-replay
+          save: {data.id: op}
+          expect: {status: 202, operation: *removed}
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-replay
+          key: proof-dbsd-replay
+          expect: {status: 202, json: [{path: data.id, equals: "${op}"}], request: none}
+      - api:
+          method: DELETE
+          path: database-servers/proof-dbsd-replay
+          key: proof-dbsd-replay
+          body: {changed: true}
+          expect: {status: 409, code: operation.idempotency_conflict, request: none}
+    expect:
+      - database_facts: {operation: "${op}", expect: *engine}
+      - server_destroy_records: {slug: proof-dbsd-replay, process: "${process}", expect: *gone}
+      - server_destroy_runtime: {slug: proof-dbsd-replay, process: "${process}", state: absent, original: "${owned}"}
+      - events: {has: [*created_event, *terminal_event, *created_activity, *terminal_activity]}

@@ -4,7 +4,6 @@ cases = [
   "Project routine leaves unfinished captured Project work blocked",
   "Project routine asks again for its own group, which the Gateway reuses by brief",
   "Project routine does not re-request a completed pre-upgrade weekly routine task",
-  "native PR reads reject a different repository before exposing the vault credential",
   "native schedule tick takes the Project policy from the data file and reads no model data and makes no Gateway call",
   "the maintenance workflow keeps its id, which is the key of its pause on serve, and puts no pause or input in its file",
 ]

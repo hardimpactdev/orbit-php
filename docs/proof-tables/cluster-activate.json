@@ -1,0 +1,10 @@
+{
+  "cluster-steps": [
+    [0, "| `cluster_activation_caddy_timeout` | `act` | Hold Caddy validation, verify the typed timeout and the committed Route checkpoint, then release validation. Retry and check that activation reuses the completed Caddy publication. |"],
+    [1, "| `cluster_activation_facts` | `expect` | Check the live Router LAN rules and confirm that activation recorded no Operation. For a Route fixture, check its settled placement, private DNS answers and HTTPS response through the Router. |"],
+    [2, "| `cluster_activation_firewall_timeout` | `act` | Stall a Router firewall `allow` or `delete` to check the typed timeout before or after cutover. Release the fault and retry the same activation. |"],
+    [3, "| `cluster_activation_fixture` | `setup` | Create the Cluster, assign its Router and attach the requested member. For an app Node, publish a disposable Rust Route to repair legacy certificate directory ownership. Plant an unrelated firewall rule and, with `stale_rule`, an obsolete Orbit rule. |"],
+    [4, "| `cluster_activation_grace_timeout` | `act` | Hold the Cluster lock long enough that the request has too little time left for DNS grace. Verify the saved DNS move time and old placement over HTTPS, then retry. |"],
+    [5, "| `cluster_activation_shared_ingress_dns` | `expect` | Assign Ingress to the Router, plant an existing public Route placement as a case input, and repeat activation. Check the Router's WireGuard answer from the Gateway and its LAN answer from the member. |"]
+  ]
+}

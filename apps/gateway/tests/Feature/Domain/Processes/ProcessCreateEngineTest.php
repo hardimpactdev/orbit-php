@@ -431,7 +431,7 @@ it('refuses a managed systemd environment with process.executor_unavailable when
     $input = ['process_id' => $process->id, 'node_id' => $this->node->id, 'name' => 'orbit-process-'.$process->id.'-collector.service', 'runtime' => 'systemd',
         'variant' => 'systemd', 'on_demand' => false, 'desired' => 'stopped', 'vite' => null];
 
-    expect(fn () => app(RustProcessLifecycle::class)->steps('process.create', $process, $input, false))
+    expect(fn () => app(RustProcessLifecycle::class)->steps('process.create', $process, $input))
         ->toThrow(ResourceOperationException::class, 'cannot run the Process create');
 });
 

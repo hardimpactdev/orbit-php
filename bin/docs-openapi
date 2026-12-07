@@ -3099,6 +3099,16 @@ for route in sorted(routes, key=lambda r: (r['uri'], r['method'])):
         responses['404'] = error_response('Conn push is off (`conn.push_disabled`).')
     if starts_operation or (route['method'] in ('POST', 'PUT', 'PATCH', 'DELETE') and route['name'] not in INTERNAL):
         responses['409'] = error_response('A guard refused the change and the Gateway changed nothing; `error.code` names the guard.')
+    if route['name'] == 'process:update':
+        op['description'] = (
+            'Change only supplied fields of an installed Process. Returns an Operation to poll. Plain app-dev host '
+            'Processes update on the Rust executor. A Database server owns its Process updates, including Valkey image updates.'
+        )
+        responses['409'] = error_response(
+            'The Node cannot run the update (process.executor_unavailable), the Database server owns the Process '
+            '(process.required_by_database_server), or the patch changes a Route or Node service listener '
+            '(process.route_upstream_changed or process.node_service_endpoint_in_use). These refusals record no update.'
+        )
     if route['name'] == 'cluster:activate':
         responses['504'] = error_response('The activation deadline elapsed (cluster.activation_timeout). Repeat the same request to finish convergence.')
     if route['name'] == 'conn:environment:session':

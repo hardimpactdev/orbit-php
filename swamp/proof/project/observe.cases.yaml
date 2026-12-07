@@ -1,0 +1,262 @@
+# Observe is admitted by the hourly maintenance tick. The proof submits the tick's product result to its Gateway projector.
+# detect_fixture uses the gateway:forges and maintenance enable paths. Labelled case inputs include the loopback forge, its synthetic
+# App, the Tasks switch (the fleet has no AI router), the historical groups and earlier routine decision, concurrent changes and
+# the paused worker, missing or mismatched settings and a refused App token. The capacity cases run the actual minute sweep,
+# with its scheduled invocation stopped for deterministic timing.
+command: project:observe
+chart: project/observe
+target: gateway
+sources: [gateway]
+baseline: [operations]
+parallel: 1
+rust_families: [project]
+
+batches:
+  observe:
+    summary: Hourly observation, live rows and provision on the project fixture.
+    budget_seconds: 2400
+  observe-refusal:
+    summary: The real tick keeps another project's routine when the Observe worker is paused.
+    budget_seconds: 1500
+  observe-findings:
+    summary: A real inspection wins the revision comparison while Observe is reading the forge.
+    budget_seconds: 1500
+  observe-outcomes:
+    summary: Admission and terminal errors, and replay of the hourly request.
+    budget_seconds: 2400
+
+cases:
+  - id: merged-pr
+    batch: observe
+    covers: [main, succeeded]
+    timeout: 350
+    summary: The hourly tick records a merged watched PR, publishes findings and settles one eligible finish.
+    setup:
+      - observe_fixture: {shape: merged-pr, state: merged}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+    expect:
+      - observe_settle: {state: merged, number: 42, finish: true, published: a, reads: 1}
+
+  - id: open-pr
+    batch: observe
+    covers: [succeeded]
+    timeout: 350
+    summary: Observe records an open PR and leaves the group open.
+    setup:
+      - observe_fixture: {shape: open-pr, state: open}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+    expect:
+      - observe_settle: {state: open, number: 42, reads: 1}
+
+  - id: capacity-pending
+    batch: observe
+    covers: [succeeded]
+    timeout: 350
+    summary: The minute sweep skips a prior capacity wait until the hourly observation requests one attempt.
+    setup:
+      - service: {on: gateway, name: orbit-gateway-schedule.service, state: stop}
+      - observe_fixture: {shape: capacity-pending}
+      - observe_sweep: {waiting: true}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+    expect:
+      - observe_settle: {resume: true, reads: 0}
+      - observe_sweep: {}
+
+  - id: capacity-resume
+    batch: observe
+    covers: [succeeded]
+    timeout: 350
+    summary: An eligible group with an earlier wait gets one provision, capacity wait or assistance outcome.
+    setup:
+      - service: {on: gateway, name: orbit-gateway-schedule.service, state: stop}
+      - observe_fixture: {shape: capacity-resume}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+    expect:
+      - observe_settle: {resume: true, reads: 0}
+      - observe_sweep: {}
+
+  - id: state-moved
+    batch: observe
+    covers: [succeeded]
+    timeout: 350
+    summary: A competing watched PR state write during the read is kept.
+    setup:
+      - observe_fixture: {shape: state-moved, state: merged}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+      - observe_change: {change: state-moved}
+    expect:
+      - observe_settle: {state: closed, number: null, reads: 1}
+
+  - id: settings-changed
+    batch: observe
+    covers: [succeeded]
+    timeout: 350
+    summary: A task check change after admission blocks the group update.
+    setup:
+      - observe_fixture: {shape: settings-changed, state: merged}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+      - observe_change: {change: settings-changed}
+    expect:
+      - observe_settle: {state: open, number: null, blocked: project_settings_changed, reads: 1}
+      - observe_change: {change: restore-settings}
+
+  - id: too-many
+    batch: observe
+    covers: []
+    timeout: 350
+    summary: More than 128 watched URLs refuse before a record or forge call.
+    setup:
+      - observe_fixture: {shape: too-many}
+      - events_listen: {}
+    act:
+      - observe_refusal: {code: project.maintenance_too_large, status: 422}
+    expect: []
+
+  - id: foreign-pr
+    batch: observe
+    covers: []
+    timeout: 350
+    summary: A watched URL from a different repository refuses before a record or forge call.
+    setup:
+      - observe_fixture: {shape: foreign-pr}
+      - events_listen: {}
+    act:
+      - observe_refusal: {code: project.pr_identity_mismatch, status: 422}
+    expect: []
+
+  - id: maintenance-off
+    batch: observe
+    covers: []
+    timeout: 350
+    summary: Disabling maintenance refuses direct admission and the tick skips the project.
+    setup:
+      - observe_fixture: {shape: maintenance-off}
+      - api: {method: POST, path: projects/900001/maintenance/disable, expect: {status: 200}}
+      - events_listen: {}
+    act:
+      - observe_refusal: {code: project.maintenance_disabled, status: 409, skipped: true}
+    expect: []
+
+  - id: executor-unavailable
+    batch: observe-refusal
+    covers: []
+    timeout: 350
+    summary: The paused worker refuses Observe before recording anything and the tick continues with another project.
+    setup:
+      - observe_fixture: {shape: executor-unavailable}
+      - service: {on: gateway, name: orbit-gateway-rust-worker.service, state: pause}
+      - events_listen: {}
+    act:
+      - observe_refusal: {code: project.executor_unavailable, status: 409}
+    expect: []
+
+  - id: retry-live
+    batch: observe
+    covers: [succeeded]
+    timeout: 350
+    summary: Observe leaves the group on a failed forge read. A new tick key records a later closed result.
+    setup:
+      - observe_fixture: {shape: retry-live, state: unavailable}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+      - observe_settle: {error: project.scan_failed, state: open, number: null, reads: 1}
+      - observe_change: {change: retry-closed}
+      - observe_tick: {attempt: 1}
+    expect:
+      - observe_settle: {state: closed, number: 42, reads: 2}
+
+  - id: findings-current
+    batch: observe-findings
+    covers: [succeeded]
+    timeout: 350
+    summary: An inspection publishes a newer revision while Observe is reading. Observe keeps the winning publication.
+    setup:
+      - observe_fixture: {shape: findings-current}
+      - observe_seed_findings: {}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+      - observe_change: {change: findings-current}
+    expect:
+      - observe_settle: {state: open, number: 42, published: newer, reads: 1}
+
+  - id: maintenance-unavailable
+    batch: observe-outcomes
+    covers: []
+    timeout: 350
+    summary: Direct admission refuses incomplete maintenance settings and the tick skips the project.
+    setup:
+      - observe_fixture: {shape: maintenance-unavailable}
+      - observe_change: {change: settings-missing}
+      - events_listen: {}
+    act:
+      - observe_refusal: {code: project.maintenance_unavailable, status: 422, skipped: true}
+    expect:
+      - observe_change: {change: restore-settings}
+
+  - id: invalid-tick
+    batch: observe-outcomes
+    covers: []
+    timeout: 350
+    summary: The schedule projector refuses an Observe key that names a different mode.
+    setup:
+      - observe_fixture: {shape: invalid-tick}
+      - events_listen: {}
+    act:
+      - observe_refusal: {code: operation.result_invalid, status: 422, invalid_tick: true}
+    expect: []
+
+  - id: token-unavailable
+    batch: observe-outcomes
+    covers: []
+    timeout: 350
+    summary: A refused repository token fails the Rust Operation before any PR read or project write.
+    setup:
+      - observe_fixture: {shape: token-unavailable, state: token-unavailable}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+    expect:
+      - observe_settle: {error: operation.github_token_unavailable, state: open, number: null, reads: 0, mint_attempts: 1}
+
+  - id: policy-mismatch
+    batch: observe-outcomes
+    covers: []
+    timeout: 350
+    summary: A tick matching current Gateway settings still fails when the Rust policy has a different check.
+    setup:
+      - observe_fixture: {shape: policy-mismatch}
+      - observe_change: {change: settings-changed}
+      - events_listen: {}
+    act:
+      - observe_tick: {unheld: true}
+    expect:
+      - observe_settle: {error: project.maintenance_not_configured, state: open, number: null, reads: 0}
+      - observe_change: {change: restore-settings}
+
+  - id: idempotency
+    batch: observe-outcomes
+    covers: [succeeded]
+    timeout: 350
+    summary: The same tick and admission replay one Operation, and the same key with changed settings refuses.
+    setup:
+      - observe_fixture: {shape: idempotency}
+      - events_listen: {}
+    act:
+      - observe_tick: {}
+    expect:
+      - observe_settle: {state: open, number: 42, reads: 1}
+      - observe_replay: {}

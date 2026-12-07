@@ -1,0 +1,7 @@
+{
+  "analytics-steps": [
+    [4, "| `analytics_fixture` | `setup` | The analytics role on the Node `on` through product APIs, as an operator assigns it ([analytics](/reference/analytics)): the `database` role, the `plausible-db` owner connection on proof-pgsql, a ClickHouse Process and then the analytics role. Runs alone. |"],
+    [5, "| `plausible_facts` | `setup`, `expect` | Read what the analytics Node `on` runs (`docker inspect` and one GET of the health URL): the `plausible` container, a parked `-previous` one, leftover one-shot containers and the health status. `save` binds paths; `expect` checks them. No environment value is read. |"],
+    [6, "| `plausible_fault` | `setup`, `act`, `expect` | Labelled case inputs on the analytics Node `on` (`do`): `park_main` (an interrupted earlier update), `stop_clickhouse` and `start_clickhouse` (health fails while the container runs), and `plant_migrate`. Runs alone. |"]
+  ]
+}
