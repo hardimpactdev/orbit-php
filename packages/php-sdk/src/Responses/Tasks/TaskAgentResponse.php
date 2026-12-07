@@ -32,6 +32,7 @@ final readonly class TaskAgentResponse
         public string $requestId,
         /** @var list<array<string, mixed>> What the thread's last turn asked, until its next turn. */
         public array $questions = [],
+        public bool $isTaskCopy = false,
     ) {}
 
     /** @param array<string, mixed> $data */
@@ -61,10 +62,11 @@ final readonly class TaskAgentResponse
             linesDeleted: TaskFields::nullableInt($data, 'lines_deleted'),
             requestId: $requestId,
             questions: TaskFields::objects($data, 'questions'),
+            isTaskCopy: is_bool($data['is_task_copy'] ?? null) ? $data['is_task_copy'] : false,
         );
     }
 
-    /** @return array<string, int|string|list<array<string, mixed>>|null> */
+    /** @return array<string, bool|int|string|list<array<string, mixed>>|null> */
     public function toArray(): array
     {
         return [
@@ -90,6 +92,7 @@ final readonly class TaskAgentResponse
             'lines_added' => $this->linesAdded,
             'lines_deleted' => $this->linesDeleted,
             'questions' => $this->questions,
+            'is_task_copy' => $this->isTaskCopy,
             'request_id' => $this->requestId,
         ];
     }

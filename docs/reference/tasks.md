@@ -621,5 +621,5 @@ Key routes under `/api/v1` (all require `tasks` enabled except `GET /tasks/statu
 | `POST /tasks/{task}/{start,sync,check,turn,publish,complete,cancel}` | Task lifecycle Operations |
 | `POST /tasks/{task}/{pr-ready,pr-merge,dependency-merge}`, `POST /projects/{project}/pr-merge` | PR ready and merge Operations |
 | `GET/POST /tasks/{task}/comments`, `GET /task-questions`, `POST /task-questions/{question}/close` | Comments and direction questions |
-| `GET /tasks/{task}/agents/{session}`, `GET /tasks/{task}/agents/{session}/stream`, `GET /tasks/{task}/swamp-runs` | Thread transcripts and Swamp run snapshots |
+| `GET /tasks/{task}/agents`, `GET /tasks/{task}/agents/{session}`, `GET /tasks/{task}/agents/{session}/stream`, `GET /tasks/{task}/swamp-runs` | Agent threads (including `is_task_copy`), thread transcripts, and Swamp run snapshots |
 | `GET /task-insights`, `GET /metrics/task-insights` | Task insights API and Prometheus scrape |

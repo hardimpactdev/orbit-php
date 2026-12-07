@@ -16,6 +16,7 @@ export type AgentThread = {
     tokens?: number | null;
     lines_added?: number | null;
     lines_deleted?: number | null;
+    is_task_copy?: boolean;
 };
 
 export function agentStateLabel(state: unknown): string {

@@ -38,10 +38,36 @@ final class AgentThreadData extends Data
         public ?int $linesDeleted,
         /** @var list<array<string, mixed>> */
         public array $questions = [],
+        public bool $isTaskCopy = false,
     ) {}
 
     public static function fromModel(AgentThread $thread): self
     {
-        return new self($thread->id, $thread->task_group_id, $thread->task_id, $thread->node_id, $thread->role, $thread->model, $thread->effort, $thread->driver, $thread->external_id, $thread->activityState(), $thread->observed_at?->toIso8601String(), $thread->observation_error, $thread->error, $thread->tokens, $thread->input_tokens, $thread->cached_input_tokens, $thread->output_tokens, $thread->model_calls, $thread->peak_context_tokens, $thread->cost_usd, $thread->lines_added, $thread->lines_deleted, $thread->questions ?? []);
+        return new self(
+            $thread->id,
+            $thread->task_group_id,
+            $thread->task_id,
+            $thread->node_id,
+            $thread->role,
+            $thread->model,
+            $thread->effort,
+            $thread->driver,
+            $thread->external_id,
+            $thread->activityState(),
+            $thread->observed_at?->toIso8601String(),
+            $thread->observation_error,
+            $thread->error,
+            $thread->tokens,
+            $thread->input_tokens,
+            $thread->cached_input_tokens,
+            $thread->output_tokens,
+            $thread->model_calls,
+            $thread->peak_context_tokens,
+            $thread->cost_usd,
+            $thread->lines_added,
+            $thread->lines_deleted,
+            $thread->questions ?? [],
+            str_starts_with($thread->runtime_key, 'instance:'),
+        );
     }
 }

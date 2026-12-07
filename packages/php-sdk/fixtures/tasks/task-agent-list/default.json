@@ -28,7 +28,8 @@
                 "cost_usd": null,
                 "lines_added": 120,
                 "lines_deleted": 14,
-                "questions": []
+                "questions": [],
+                "is_task_copy": false
             },
             {
                 "id": 2,
@@ -76,7 +77,8 @@
                         "initial_answer": null,
                         "required": null
                     }
-                ]
+                ],
+                "is_task_copy": true
             }
         ],
         "meta": {

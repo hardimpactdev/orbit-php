@@ -229,3 +229,28 @@ it('takes the median merge wait from PR opened over the merged tasks that know b
     // Only merged tasks with an opened time count.
     expect($insights())->toMatchArray(['merged' => 4, 'pr_merge_wait_ms' => 4 * 3_600_000]);
 });
+
+it('marks task-copy threads in the agents list and distinguishes them from host T3 and Pi threads', function (): void {
+    [$group, , , $first] = recordedTaskWorld();
+    $copyThread = AgentThread::query()->create([
+        'task_group_id' => $group->id, 'task_id' => $first->id, 'driver' => 't3',
+        'runtime_key' => 'instance:'.$group->taskable_id, 'external_id' => (string) Str::uuid(), 'role' => 'implementer', 'state' => 'done',
+    ]);
+    $hostNodeThread = AgentThread::query()->create([
+        'task_group_id' => $group->id, 'driver' => 't3',
+        'runtime_key' => 'node:1', 'external_id' => 'host-node-t3', 'role' => 'reviewer', 'state' => 'done',
+    ]);
+    $hostThread = AgentThread::query()->create([
+        'task_group_id' => $group->id, 'driver' => 't3',
+        'runtime_key' => 'host', 'external_id' => 'host-t3', 'role' => 'reviewer', 'state' => 'done',
+    ]);
+
+    $rows = collect($this->getJson('/api/v1/tasks/'.$group->id.'/agents')->assertOk()->json('data'))
+        ->keyBy('id');
+
+    expect($rows->get($copyThread->id)['is_task_copy'])->toBeTrue()
+        ->and($rows->get($hostNodeThread->id)['is_task_copy'])->toBeFalse()
+        ->and($rows->get($hostThread->id)['is_task_copy'])->toBeFalse()
+        ->and($rows->firstWhere('driver', 'pi')['is_task_copy'])->toBeFalse();
+    Http::assertNothingSent();
+});
