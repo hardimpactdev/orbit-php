@@ -64,6 +64,8 @@ These routes record no Activity, for any method: the Node agent endpoints, the G
 
 Instance sleep records Activity after its admission response. A Node that cannot run the signed sleep plan returns `instance.executor_unavailable` without writing Activity.
 
+Instance mail update records Activity after successful admission. An `instance.executor_unavailable` refusal leaves a request ID and records no Activity.
+
 Database Server create records Activity with an admitted Operation. An executor refusal or an idempotent replay adds no create Activity.
 
 ## Interrupted requests

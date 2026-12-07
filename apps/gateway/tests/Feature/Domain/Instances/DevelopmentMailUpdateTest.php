@@ -13,6 +13,7 @@ use App\Domain\Instances\InstanceContainer;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\DirectOperation;
 use App\Domain\Projects\ProjectEnvironmentTemplateRefresh;
+use App\Models\Activity;
 use App\Models\Instance;
 use App\Models\Node;
 use App\Models\Operation;
@@ -106,7 +107,7 @@ it('uses the stored Instance value before the Project template without rewriting
         ->and(app(InstanceEnvironmentStore::class)->values($clone)['MAIL_MAILER'])->toBe('log');
 })->with(['bare' => '', 'double' => '"', 'single' => "'"]);
 
-it('refuses HTTP and MCP when the Rust family is disabled, without a Swamp binding or Operation', function (): void {
+it('refuses HTTP and MCP when the Rust family is disabled without recording a mail Operation or Activity', function (): void {
     [$instance] = mailUpdateFixture();
     $instance->node->accessibleNodes()->syncWithoutDetaching([$instance->node_id]);
     $caller = $this->withServerVariables(['REMOTE_ADDR' => $instance->node->wireguard_ip]);
@@ -117,6 +118,7 @@ it('refuses HTTP and MCP when the Rust family is disabled, without a Swamp bindi
         ->assertOk()->assertJsonPath('result.isError', true);
     expect(json_encode($reply->json('result'), JSON_THROW_ON_ERROR))->toContain('instance.executor_unavailable')
         ->and(Operation::query()->where('kind', DevelopmentMailUpdate::Kind)->exists())->toBeFalse()
+        ->and(Activity::query()->where('command', 'instance:mail:update')->exists())->toBeFalse()
         ->and(app(DirectOperation::class)->receiptOnly(DevelopmentMailUpdate::Kind))->toBeTrue()
         ->and(app(DirectOperation::class)->definition(DevelopmentMailUpdate::Kind))->toBeNull();
 });

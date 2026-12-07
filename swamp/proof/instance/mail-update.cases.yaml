@@ -75,17 +75,61 @@ batches:
   reserved-port:
     summary: Restore a fresh nested fleet for reserved-port.
     budget_seconds: 3600
-fixtures: {webtest-default: {params: {}, steps: [{api: {method: GET, path: projects, expect: {status: 200}, save: {'data[slug=webtest].id': project}}},
+  missing-instance:
+    summary: Restore a fresh nested fleet for missing-instance.
+    budget_seconds: 3600
+  invalid-key:
+    summary: Restore a fresh nested fleet for invalid-key.
+    budget_seconds: 3600
+  lifecycle-busy:
+    summary: Restore a fresh nested fleet for lifecycle-busy.
+    budget_seconds: 3600
+  missing-proxy:
+    summary: Restore a fresh nested fleet for missing-proxy.
+    budget_seconds: 3600
+  oversized-dotenv:
+    summary: Restore a fresh nested fleet for oversized-dotenv.
+    budget_seconds: 3600
+  socket-listen-drift:
+    summary: Restore a fresh nested fleet for socket-listen-drift.
+    budget_seconds: 3600
+  timed-out:
+    summary: Restore a fresh nested fleet for timed-out.
+    budget_seconds: 3600
+  cancelled:
+    summary: Restore a fresh nested fleet for cancelled.
+    budget_seconds: 3600
+fixtures:
+  webtest-default: {params: {}, steps: [{api: {method: GET, path: projects, expect: {status: 200}, save: {'data[slug=webtest].id': project}}},
       {api: {method: GET, path: instances/2, expect: {status: 200, json: [{path: data.project.slug, equals: webtest}, {path: data.name,
-                equals: default}, {path: data.status, equals: active}]}, save: {data.id: instance}}}]}, mailpit: {params: {key: mail-fixture-invalid},
+                equals: default}, {path: data.status, equals: active}]}, save: {data.id: instance}}}]}
+  mailpit: {params: {key: mail-fixture-invalid},
     steps: [{api: {method: POST, path: processes, body: {target_type: node, target_id: '${app-dev.id}', name: mailpit, runtime: docker,
             start: true, command: [--smtp, '0.0.0.0:1025'], image: 'axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d',
             restart_policy: unless-stopped, ports: ['0.0.0.0:1025:1025/tcp', '127.0.0.1:18025:8025/tcp']}, key: '${key}', expect: {status: 202,
-            operation: [{path: status, equals: succeeded}]}, save: {data.target_id: pid}}}]}, mail-log: {params: {key: mail-fixture-invalid},
+            operation: [{path: status, equals: succeeded}]}, save: {data.target_id: pid}}}]}
+  mail-log: {params: {key: mail-fixture-invalid},
     steps: [{api: {method: PUT, path: 'instances/${instance}/environment/MAIL_MAILER', body: {value: log}, expect: {status: 200}}}, {
         api: {method: POST, path: 'instances/${instance}/environment/sync', body: {}, key: '${key}', expect: {status: 202, operation: [
               {path: status, equals: succeeded}]}, save: {data.id: op}}}, {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state,
-              equals: other}]}}]}}
+              equals: other}]}}]}
+  mail-events:
+    steps:
+    - {events_listen: {operation_kind: instance.mail_update}}
+  mail-start:
+    params: {key: '', saved: mail, ref: '${mail}'}
+    steps:
+    - {service: {'on': gateway, name: orbit-gateway-engine, state: pause}}
+    - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: '${key}',
+          expect: {status: 202, request_id: true, json: [{path: data.kind, equals: instance.mail_update},
+              {path: data.target_id, equals: '${instance}'}]}, save: {data.id: '${saved}'}}}
+    - {mail_operation_subscribed: {operation: '${ref}'}}
+  mail-request:
+    params: {key: '', saved: mail, ref: '${mail}', terminal: []}
+    steps:
+    - {use: {fixture: mail-start, key: '${key}', saved: '${saved}', ref: '${ref}'}}
+    - {service: {'on': gateway, name: orbit-gateway-engine, state: resume}}
+    - {api: {method: GET, path: 'operations/${ref}', expect: {status: 200, operation: '${terminal}'}}}
 cases:
 - id: smtp-and-edit
   batch: smtp-and-edit
@@ -97,24 +141,16 @@ cases:
   - {use: {fixture: mail-log, key: mail-smtp-and-edit-mail-log}}
   - {use: {fixture: mailpit, key: mail-smtp-and-edit-mailpit}}
   - {mail_file_preserved: {instance: '${instance}', phase: before}}
-  - {events_listen: {operation_kind: instance.mail_update}}
-  - {service: {'on': gateway, name: orbit-gateway-engine, state: pause}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-smtp-and-edit, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}]}, save: {data.id: mail}}}
-  - {mail_operation_subscribed: {operation: '${mail}'}}
-  - {service: {'on': gateway, name: orbit-gateway-engine, state: resume}}
+  - {use: {fixture: mail-request, key: mail-smtp-and-edit, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}}
   expect:
-  - {api: {method: GET, path: 'operations/${mail}', expect: {status: 200, operation: [{path: status, equals: succeeded}, {path: result.mail.ports,
-            equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}}}
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 1, restarts: 1}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: smtp}]}}
   - {mail_file_preserved: {instance: '${instance}', phase: after}}
-  - {events: {has: [{event: operation.created, where: [{path: data.id, equals: '${mail}'}, {path: channel, equals: private-orbit}]}, {
-          event: operation.updated, where: [{path: data.id, equals: '${mail}'}, {path: data.data.status, equals: succeeded}, {path: channel,
-              equals: private-orbit}]}, {event: operation.updated, where: [{path: data.id, equals: '${mail}'}, {path: data.data.status,
-              equals: succeeded}, {path: channel, equals: 'private-operation.${mail}'}]}, {event: activity.created, where: [{path: data.data.command,
-              equals: 'instance:mail:update'}, {path: channel, equals: private-orbit}]}]}}
+  - {env_values: {instance: '${instance}', expect: [{path: sha256.MAIL_MAILER,
+          equals: 836ff184e7b41b1e13cb5fd89fa1de98dbbab99e9d2918913ff43b86a5c7c213}]}}
   - {mailpit_smtp: {instance: '${instance}', port: 1025, save: {subject: mail_low}}}
   - {mailpit_smtp: {instance: '${instance}', port: 2525, save: {subject: mail_high}}}
   - {mailpit_inbox: {'on': app-dev, subject: '${mail_low}'}}
@@ -135,11 +171,10 @@ cases:
   - {mail_monorepo_root_file: {instance: '${instance}'}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}}
   - {use: {fixture: mailpit, key: mail-monorepo-mailpit}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-monorepo, expect: {status: 202, request_id: true, json: [
-          {path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}, save: {
-        data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-monorepo, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 1}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: smtp}]}}
@@ -155,20 +190,19 @@ cases:
         operation: [{path: status, equals: succeeded}]}, save: {data.id: op}}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: smtp}]}}
   - {use: {fixture: mailpit, key: mail-already-smtp-replay-mailpit}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-already-smtp-replay, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: already_smtp}]},
-      save: {data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-already-smtp-replay, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: already_smtp}]}}
   - {mcp: {tool: instance-mail-update, arguments: {instance: '${instance}', Idempotency-Key: mail-already-smtp-replay}, is_error: false,
       expect: {json: [{path: operation.id, equals: '${mail}'}], operation: [{path: status, equals: succeeded}]}}}
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-already-smtp-replay-repeat, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: already_smtp}]},
-      save: {data.id: again}}}
+  - {use: {fixture: mail-request, key: mail-already-smtp-replay-repeat, saved: again, ref: '${again}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: already_smtp}]}}
+  - {api: {method: POST, path: 'instances/${instance}/mail', body: {proof: changed}, key: mail-already-smtp-replay,
+        expect: {status: 409, code: operation.idempotency_conflict, request_id: true, request: none}}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0, restarts: 0}}
-  - {mail_operation_facts: {instance: '${instance}', operation: '${again}', cache_calls: 0, restarts: 0}}
+  - {mail_operation_facts: {instance: '${instance}', operation: '${again}', cache_calls: 0, restarts: 0, operations: 2, activities: 3}}
 - id: missing-mailer
   batch: missing-mailer
   covers: [preserved]
@@ -180,13 +214,13 @@ cases:
   - {use: {fixture: mailpit, key: mail-missing-mailer-mailpit}}
   - {mail_guest_plant: {instance: '${instance}', kind: missing-mailer}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: missing}]}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-missing-mailer, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: not_present}]},
-      save: {data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-missing-mailer, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: not_present}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0}}
+  - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: missing}]}}
 - id: ambiguous-mailer
   batch: ambiguous-mailer
   covers: [preserved]
@@ -198,13 +232,13 @@ cases:
   - {use: {fixture: mailpit, key: mail-ambiguous-mailer-mailpit}}
   - {mail_guest_plant: {instance: '${instance}', kind: ambiguous-mailer}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: ambiguous}]}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-ambiguous-mailer, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: left_as_written}]},
-      save: {data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-ambiguous-mailer, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: left_as_written}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0}}
+  - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: ambiguous}]}}
 - id: crlf-mailer
   batch: crlf-mailer
   covers: [main]
@@ -215,13 +249,13 @@ cases:
   - {use: {fixture: mail-log, key: mail-crlf-mailer-mail-log}}
   - {use: {fixture: mailpit, key: mail-crlf-mailer-mailpit}}
   - {mail_guest_plant: {instance: '${instance}', kind: crlf-mailer}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-crlf-mailer, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}, save: {
-        data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-crlf-mailer, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 1}}
+  - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: smtp}]}}
 - id: foreign-env-link
   batch: foreign-env-link
   covers: [preserved]
@@ -233,11 +267,10 @@ cases:
   - {use: {fixture: mailpit, key: mail-foreign-env-link-mailpit}}
   - {mail_guest_plant: {instance: '${instance}', kind: foreign-env-link}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.type, equals: link}]}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-foreign-env-link, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: left_as_written}]},
-      save: {data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-foreign-env-link, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: left_as_written}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.type, equals: link}]}}
@@ -251,11 +284,10 @@ cases:
   - {use: {fixture: mail-log, key: mail-foreign-mail-unit-mail-log}}
   - {use: {fixture: mailpit, key: mail-foreign-mail-unit-mailpit}}
   - {mail_guest_plant: {instance: '${instance}', kind: foreign-mail-unit}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-foreign-mail-unit, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mail.status, equals: skipped}, {path: result.mail.reason,
-            equals: mail_unit_conflict}]}, save: {data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-foreign-mail-unit, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mail.status, equals: skipped}, {path: result.mail.reason, equals: mail_unit_conflict}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}}
@@ -269,11 +301,10 @@ cases:
   - {use: {fixture: mail-log, key: mail-foreign-v4-port-mail-log}}
   - {use: {fixture: mailpit, key: mail-foreign-v4-port-mailpit}}
   - {mail_guest_listener: {instance: '${instance}', port: 1025, family: v4, action: install}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-foreign-v4-port, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mail.status, equals: skipped}, {path: result.mail.reason,
-            equals: mail_port_in_use}]}, save: {data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-foreign-v4-port, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mail.status, equals: skipped}, {path: result.mail.reason, equals: mail_port_in_use}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}}
@@ -287,11 +318,10 @@ cases:
   - {use: {fixture: mail-log, key: mail-foreign-v6-port-mail-log}}
   - {use: {fixture: mailpit, key: mail-foreign-v6-port-mailpit}}
   - {mail_guest_listener: {instance: '${instance}', port: 2525, family: v6, action: install}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-foreign-v6-port, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mail.status, equals: skipped}, {path: result.mail.reason,
-            equals: mail_port_in_use}]}, save: {data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-foreign-v6-port, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mail.status, equals: skipped}, {path: result.mail.reason, equals: mail_port_in_use}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}}
@@ -306,11 +336,10 @@ cases:
   - {use: {fixture: mailpit, key: mail-legacy-app-account-mailpit}}
   - {mail_guest_plant: {instance: '${instance}', kind: old-app-account}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: old_app_account, equals: true}]}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-legacy-app-account, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}, save: {
-        data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-legacy-app-account, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 1}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: old_app_account, equals: false}, {path: www-data.uid, equals: 33}, {
@@ -321,19 +350,15 @@ cases:
   summary: Use the product nested image and model a retained guest missing one app membership.
   timeout: 1800
   setup:
-  - {api: {method: GET, path: projects, expect: {status: 200}, save: {'data[slug=webtest].id': project}}}
-  - {api: {method: PATCH, path: 'projects/${project}', body: {nested_fleet: true}, expect: {status: 200}}}
-  - {api: {method: POST, path: instances, body: {project_id: '${project}', node_id: '${app-dev.id}', name: proof-nested-mail, branch: main},
-      key: prep-nested-app-memberships-2, expect: {status: 202, operation: [{path: status, equals: succeeded}]}, save: {data.target_id: instance}}}
+  - {sleep_fixture: {repository: 'https://github.com/laravel/serializable-closure.git', branch: 2.x, nested: true, save: {instance: instance}}}
   - {use: {fixture: mail-log, key: mail-nested-app-memberships-mail-log}}
   - {use: {fixture: mailpit, key: mail-nested-app-memberships-mailpit}}
   - {mail_guest_plant: {instance: '${instance}', kind: nested-app-memberships}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: nested, equals: true}]}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-nested-app-memberships, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}, save: {
-        data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-nested-app-memberships, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}'}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: nested, equals: true}, {path: orbit.uid, equals: 1000}, {path: orbit.gid,
@@ -349,15 +374,13 @@ cases:
   - {use: {fixture: mail-log, key: mail-interrupted-refresh-mail-log}}
   - {use: {fixture: mailpit, key: mail-interrupted-refresh-mailpit}}
   - {mail_guest_refresh_fault: {instance: '${instance}', action: install}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-interrupted-refresh, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: failed}, {path: error_code, equals: instance.mail_update_failed}]}, save: {data.id: first}}}
+  - {use: {fixture: mail-request, key: mail-interrupted-refresh, saved: first, ref: '${first}',
+      terminal: [{path: status, equals: failed}, {path: error_code, equals: instance.mail_update_failed}]}}
   - {mail_guest_refresh_fault: {instance: '${instance}', action: clear}}
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-interrupted-refresh-retry, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: already_smtp}]},
-      save: {data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-interrupted-refresh-retry, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: already_smtp}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${first}', expected: failed, cache_calls: 1}}
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0, restarts: 1}}
@@ -373,10 +396,11 @@ cases:
   - {use: {fixture: mailpit, key: mail-interrupted-env-update-mailpit}}
   - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.keys.PROOF_MAIL_REFRESH, absent: true}]}}
   - {mail_guest_refresh_fault: {instance: '${instance}', action: install}}
+  - {use: mail-events}
   stages:
   - act:
-    - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-interrupted-env-update, expect: {status: 202,
-          operation: [{path: status, equals: failed}, {path: error_code, equals: instance.mail_update_failed}]}, save: {data.id: first}}}
+    - {use: {fixture: mail-request, key: mail-interrupted-env-update, saved: first, ref: '${first}',
+        terminal: [{path: status, equals: failed}, {path: error_code, equals: instance.mail_update_failed}]}}
     - {mail_guest_refresh_fault: {instance: '${instance}', action: clear}}
     - {api: {method: PUT, path: 'instances/${instance}/environment/PROOF_MAIL_REFRESH', body: {value: proof-refresh}, expect: {status: 200}}}
     - {api: {method: POST, path: 'instances/${instance}/environment/sync', body: {}, key: mail-interrupted-env-update-sync, expect: {status: 202,
@@ -386,8 +410,8 @@ cases:
     - {database_facts: {operation: '${env_sync}', expect: [{path: kind, equals: instance.connection_environment}]}}
     - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.keys.PROOF_MAIL_REFRESH, present: true}, {path: env.mail_state, equals: smtp}]}}
   - act:
-    - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-interrupted-env-update-retry, expect: {status: 202,
-          operation: [{path: status, equals: succeeded}, {path: result.mailer.status, equals: already_smtp}]}, save: {data.id: mail}}}
+    - {use: {fixture: mail-request, key: mail-interrupted-env-update-retry, saved: mail, ref: '${mail}',
+        terminal: [{path: status, equals: succeeded}, {path: result.mailer.status, equals: already_smtp}]}}
     expect:
     - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 0, restarts: 1}}
     - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.keys.PROOF_MAIL_REFRESH, present: true}, {path: env.mail_state, equals: smtp}]}}
@@ -401,15 +425,13 @@ cases:
   - {use: {fixture: mail-log, key: mail-dnat-drift-mail-log}}
   - {use: {fixture: mailpit, key: mail-dnat-drift-mailpit}}
   - {mailpit_dnat_fault: {'on': app-dev, process: '${pid}', action: install}}
+  - {use: mail-events}
   act:
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-dnat-drift, expect: {status: 202, request_id: true, json: [
-          {path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: failed}, {path: error_code, equals: instance.mail_update_failed}]}, save: {data.id: first}}}
+  - {use: {fixture: mail-request, key: mail-dnat-drift, saved: first, ref: '${first}',
+      terminal: [{path: status, equals: failed}, {path: error_code, equals: instance.mail_update_failed}]}}
   - {mailpit_dnat_fault: {'on': app-dev, process: '${pid}', action: clear}}
-  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-dnat-drift-retry, expect: {status: 202, request_id: true,
-        json: [{path: data.kind, equals: instance.mail_update}, {path: data.target_id, equals: '${instance}'}], operation: [{path: status,
-            equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}, save: {
-        data.id: mail}}}
+  - {use: {fixture: mail-request, key: mail-dnat-drift-retry, saved: mail, ref: '${mail}',
+      terminal: [{path: status, equals: succeeded}, {path: result.mail.ports, equals: [1025, 2525]}, {path: result.mailer.status, equals: changed}]}}
   expect:
   - {mail_operation_facts: {instance: '${instance}', operation: '${first}', expected: failed, cache_calls: 0, restarts: 0}}
   - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', cache_calls: 1}}
@@ -422,7 +444,7 @@ cases:
   setup:
   - {env_host_fixture: {name: mailrefusal, save: instance}}
   - {use: {fixture: mailpit, key: mail-checkout-mailpit}}
-  - {events_listen: {operation_kind: instance.mail_update}}
+  - {use: mail-events}
   act:
   - {api: {method: POST, path: 'instances/${instance}/mail', key: mail-checkout, body: {}, expect: {status: 409, code: operation.kind_unavailable,
         request_id: true, request: none}}}
@@ -430,8 +452,6 @@ cases:
         code: operation.kind_unavailable, request: none}}}
   expect:
   - {mail_operation_facts: {instance: '${instance}'}}
-  - {events: {has: [], none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.mail_update}]}, {event: operation.updated,
-          where: [{path: data.data.kind, equals: instance.mail_update}]}]}}
 - id: production
   batch: production
   covers: [refusals]
@@ -440,7 +460,7 @@ cases:
   setup:
   - {env_prod_fixture: {save: instance}}
   - {use: {fixture: mailpit, key: mail-production-mailpit}}
-  - {events_listen: {operation_kind: instance.mail_update}}
+  - {use: mail-events}
   act:
   - {api: {method: POST, path: 'instances/${instance}/mail', key: mail-production, body: {}, expect: {status: 409, code: instance.host_unavailable,
         request_id: true, request: none}}}
@@ -448,8 +468,6 @@ cases:
         code: instance.host_unavailable, request: none}}}
   expect:
   - {mail_operation_facts: {instance: '${instance}'}}
-  - {events: {has: [], none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.mail_update}]}, {event: operation.updated,
-          where: [{path: data.data.kind, equals: instance.mail_update}]}]}}
 - id: missing-endpoint
   batch: missing-endpoint
   covers: [refusals]
@@ -458,7 +476,7 @@ cases:
   setup:
   - {use: webtest-default}
   - {use: {fixture: mail-log, key: mail-missing-endpoint-mail-log}}
-  - {events_listen: {operation_kind: instance.mail_update}}
+  - {use: mail-events}
   act:
   - {api: {method: POST, path: 'instances/${instance}/mail', key: mail-missing-endpoint, body: {}, expect: {status: 409, code: instance.host_unavailable,
         request_id: true, request: none}}}
@@ -466,8 +484,6 @@ cases:
       expect: {code: instance.host_unavailable, request: none}}}
   expect:
   - {mail_operation_facts: {instance: '${instance}'}}
-  - {events: {has: [], none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.mail_update}]}, {event: operation.updated,
-          where: [{path: data.data.kind, equals: instance.mail_update}]}]}}
 - id: stopped
   batch: stopped
   covers: [refusals]
@@ -478,7 +494,7 @@ cases:
   - {use: {fixture: mail-log, key: mail-stopped-mail-log}}
   - {use: {fixture: mailpit, key: mail-stopped-mailpit}}
   - {mail_guest_power_fixture: {instance: '${instance}', state: stop}}
-  - {events_listen: {operation_kind: instance.mail_update}}
+  - {use: mail-events}
   act:
   - {api: {method: POST, path: 'instances/${instance}/mail', key: mail-stopped, body: {}, expect: {status: 409, code: process.target_inactive,
         request_id: true, request: none}}}
@@ -486,8 +502,6 @@ cases:
         code: process.target_inactive, request: none}}}
   expect:
   - {mail_operation_facts: {instance: '${instance}'}}
-  - {events: {has: [], none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.mail_update}]}, {event: operation.updated,
-          where: [{path: data.data.kind, equals: instance.mail_update}]}]}}
 - id: busy
   batch: busy
   covers: [refusals]
@@ -501,15 +515,13 @@ cases:
   - {service: {'on': app-dev, name: orbit-executor, state: pause}}
   - {api: {method: POST, path: 'instances/${instance}/environment/sync', body: {}, key: prep-busy-5, expect: {status: 202}, save: {data.id: op}}}
   - {mail_operation_checkpoint: {operation: '${op}', status: running, seconds: 45}}
-  - {events_listen: {operation_kind: instance.mail_update}}
+  - {use: mail-events}
   act:
   - {api: {method: POST, path: 'instances/${instance}/mail', key: mail-busy, body: {}, expect: {status: 409, code: operation.target_busy,
         request_id: true, request: none}}}
   - {service: {'on': app-dev, name: orbit-executor, state: resume}}
   expect:
   - {mail_operation_facts: {instance: '${instance}'}}
-  - {events: {has: [], none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.mail_update}]}, {event: operation.updated,
-          where: [{path: data.data.kind, equals: instance.mail_update}]}]}}
 - id: missing-executor
   batch: missing-executor
   covers: [refusals]
@@ -520,16 +532,16 @@ cases:
   - {use: {fixture: mail-log, key: mail-missing-executor-mail-log}}
   - {use: {fixture: mailpit, key: mail-missing-executor-mailpit}}
   - {executor_families: {'on': app-dev, without: [host]}}
-  - {events_listen: {operation_kind: instance.mail_update}}
+  - {use: mail-events}
   act:
   - {api: {method: POST, path: 'instances/${instance}/mail', key: mail-missing-executor, body: {}, expect: {status: 409, code: instance.executor_unavailable,
         request_id: true, request: none}}}
   - {mcp: {tool: instance-mail-update, arguments: {instance: '${instance}', Idempotency-Key: mail-missing-executor-mcp}, is_error: true,
       expect: {code: instance.executor_unavailable, request: none}}}
+  - {cli: {run: ['instance:mail:update', '${instance}'],
+        expect: {exit: 1, code: instance.executor_unavailable, request: none}}}
   expect:
   - {mail_operation_facts: {instance: '${instance}'}}
-  - {events: {has: [], none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.mail_update}]}, {event: operation.updated,
-          where: [{path: data.data.kind, equals: instance.mail_update}]}]}}
 - id: access
   batch: access
   covers: [refusals]
@@ -540,14 +552,12 @@ cases:
   - {use: {fixture: mail-log, key: mail-access-mail-log}}
   - {use: {fixture: mailpit, key: mail-access-mailpit}}
   - {api: {method: DELETE, path: 'nodes/${app-dev.id}/access/${app-prod.id}', expect: {status: 200}}}
-  - {events_listen: {operation_kind: instance.mail_update}}
+  - {use: mail-events}
   act:
   - {api: {method: POST, path: 'instances/${instance}/mail', key: mail-access, body: {}, as: app-prod, expect: {status: 403, code: node_access.required,
         request_id: true, request: none}}}
   expect:
   - {mail_operation_facts: {instance: '${instance}'}}
-  - {events: {has: [], none: [{event: operation.created, where: [{path: data.data.kind, equals: instance.mail_update}]}, {event: operation.updated,
-          where: [{path: data.data.kind, equals: instance.mail_update}]}]}}
 - id: reserved-port
   batch: reserved-port
   covers: [refusals]
@@ -556,12 +566,150 @@ cases:
   setup:
   - {use: webtest-default}
   - {use: {fixture: mail-log, key: mail-reserved-port-mail-log}}
-  - {mail_reserved_port: {instance: '${instance}'}}
+  - {use: mail-events}
   act:
-  - {api: {method: GET, path: 'instances/${instance}', expect: {status: 200}}}
+  - {mail_reserved_port: {instance: '${instance}', key: mail-reserved-port}}
   expect:
   - {mail_operation_facts: {instance: '${instance}'}}
-waits: {base-idmaps: 'No migration clone can host a third nesting level. The app-dev Node has 1,000,000 mapped UIDs and GIDs and the nested
+- id: missing-instance
+  batch: missing-instance
+  covers: [refusals]
+  summary: Refuse a missing numeric Instance on HTTP and MCP without recording work.
+  timeout: 1800
+  setup:
+  - {use: mail-events}
+  act:
+  - {api: {method: POST, path: instances/900000001/mail, body: {}, key: mail-missing-instance,
+        expect: {status: 404, code: http.404, request_id: true, request: none}}}
+  - {mcp: {tool: instance-mail-update, arguments: {instance: 900000001, Idempotency-Key: mail-missing-instance-mcp},
+        is_error: true, expect: {code: http.404, request: none}}}
+  expect:
+  - {mail_operation_facts: {instance: 900000001}}
+- id: invalid-key
+  batch: invalid-key
+  covers: [refusals]
+  summary: Refuse an Idempotency-Key that contains a space.
+  timeout: 1800
+  setup:
+  - {use: webtest-default}
+  - {use: mail-events}
+  act:
+  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: 'mail invalid key',
+        expect: {status: 422, code: validation.failed, request_id: true, request: none}}}
+  expect:
+  - {mail_operation_facts: {instance: '${instance}'}}
+- id: lifecycle-busy
+  batch: lifecycle-busy
+  covers: [refusals]
+  summary: Hold an admitted restart of a Process owned by this Instance.
+  timeout: 1800
+  setup:
+  - {use: webtest-default}
+  - {use: {fixture: mail-log, key: mail-lifecycle-busy-mail-log}}
+  - {use: {fixture: mailpit, key: mail-lifecycle-busy-mailpit}}
+  - {api: {method: POST, path: processes, body: {target_type: instance, target_id: '${instance}', name: proof-mail-busy,
+          runtime: systemd, start: true, command: [/bin/sleep, infinity]}, key: mail-lifecycle-busy-process,
+        expect: {status: 202, operation: [{path: status, equals: succeeded}]}, save: {data.target_id: held_process}}}
+  - {service: {'on': app-dev, name: orbit-executor, state: pause}}
+  - {api: {method: POST, path: 'processes/${held_process}/restart', body: {}, key: mail-lifecycle-busy-restart,
+        expect: {status: 202}, save: {data.id: held}}}
+  - {mail_operation_checkpoint: {operation: '${held}', status: running, seconds: 45}}
+  - {use: mail-events}
+  act:
+  - {api: {method: POST, path: 'instances/${instance}/mail', body: {}, key: mail-lifecycle-busy,
+        expect: {status: 409, code: instance.lifecycle_busy, request_id: true, request: none}}}
+  - {service: {'on': app-dev, name: orbit-executor, state: resume}}
+  expect:
+  - {mail_operation_facts: {instance: '${instance}'}}
+- id: missing-proxy
+  batch: missing-proxy
+  covers: [failed]
+  summary: Refuse a guest whose systemd socket proxy binary is missing after admission.
+  timeout: 1800
+  setup:
+  - {use: webtest-default}
+  - {use: {fixture: mail-log, key: mail-missing-proxy-mail-log}}
+  - {use: {fixture: mailpit, key: mail-missing-proxy-mailpit}}
+  - {mail_guest_plant: {instance: '${instance}', kind: missing-proxy}}
+  - {use: mail-events}
+  act:
+  - {use: {fixture: mail-request, key: mail-missing-proxy,
+        terminal: [{path: status, equals: failed}, {path: error_code, equals: instance.host_unavailable}]}}
+  expect:
+  - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', expected: failed, cache_calls: 0, restarts: 0}}
+  - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}}
+- id: oversized-dotenv
+  batch: oversized-dotenv
+  covers: [failed]
+  summary: Fail safely when the live dotenv file exceeds the executor read bound.
+  timeout: 1800
+  setup:
+  - {use: webtest-default}
+  - {use: {fixture: mail-log, key: mail-oversized-dotenv-mail-log}}
+  - {use: {fixture: mailpit, key: mail-oversized-dotenv-mailpit}}
+  - {mail_guest_plant: {instance: '${instance}', kind: oversized-env}}
+  - {mail_file_preserved: {instance: '${instance}', phase: before}}
+  - {use: mail-events}
+  act:
+  - {use: {fixture: mail-request, key: mail-oversized-dotenv,
+        terminal: [{path: status, equals: failed}, {path: error_code, equals: env.configuration_invalid}]}}
+  expect:
+  - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', expected: failed, cache_calls: 0, restarts: 0}}
+  - {mail_file_preserved: {instance: '${instance}', phase: after}}
+- id: socket-listen-drift
+  batch: socket-listen-drift
+  covers: [failed]
+  summary: A type-wide outside drop-in changes the effective listen address of the newly started socket.
+  timeout: 1800
+  setup:
+  - {use: webtest-default}
+  - {use: {fixture: mail-log, key: mail-socket-listen-drift-mail-log}}
+  - {use: {fixture: mailpit, key: mail-socket-listen-drift-mailpit}}
+  - {mail_guest_plant: {instance: '${instance}', kind: socket-listen-drift}}
+  - {use: mail-events}
+  act:
+  - {use: {fixture: mail-request, key: mail-socket-listen-drift,
+        terminal: [{path: status, equals: failed}, {path: error_code, equals: process.target_inactive}]}}
+  expect:
+  - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', expected: failed, cache_calls: 0, restarts: 0}}
+  - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}}
+- id: timed-out
+  batch: timed-out
+  covers: [failed]
+  summary: Hold the admitted Operation past its recorded deadline before letting the engine consume it.
+  timeout: 1800
+  setup:
+  - {use: webtest-default}
+  - {use: {fixture: mail-log, key: mail-timed-out-mail-log}}
+  - {use: {fixture: mailpit, key: mail-timed-out-mailpit}}
+  - {use: mail-events}
+  act:
+  - {use: {fixture: mail-start, key: mail-timed-out}}
+  - {mail_operation_deadline: {operation: '${mail}'}}
+  - {service: {'on': gateway, name: orbit-gateway-engine, state: resume}}
+  expect:
+  - {api: {method: GET, path: 'operations/${mail}', expect: {status: 200,
+        operation: [{path: status, equals: failed}, {path: error_code, equals: operation.timed_out}]}}}
+  - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', expected: failed, cache_calls: 0, restarts: 0}}
+  - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}}
+- id: cancelled
+  batch: cancelled
+  covers: [failed]
+  summary: Cancel the admitted Rust Operation through the public API before the engine sends a primitive.
+  timeout: 1800
+  setup:
+  - {use: webtest-default}
+  - {use: {fixture: mail-log, key: mail-cancelled-mail-log}}
+  - {use: {fixture: mailpit, key: mail-cancelled-mailpit}}
+  - {use: mail-events}
+  act:
+  - {use: {fixture: mail-start, key: mail-cancelled}}
+  - {api: {method: POST, path: 'operations/${mail}/cancel', body: {}, key: mail-cancelled-control,
+        expect: {status: 200, json: [{path: data.id, equals: '${mail}'}]}}}
+  - {service: {'on': gateway, name: orbit-gateway-engine, state: resume}}
+  expect:
+  - {api: {method: GET, path: 'operations/${mail}', expect: {status: 200, operation: [{path: status, equals: cancelled}]}}}
+  - {mail_operation_facts: {instance: '${instance}', operation: '${mail}', expected: cancelled, cache_calls: 0, restarts: 0}}
+  - {mail_guest_facts: {instance: '${instance}', expect: [{path: env.mail_state, equals: other}]}}
+waits: {base-idmaps: 'The standard migration base cannot host a third nesting level. The app-dev Node has 1,000,000 mapped UIDs and GIDs and the nested
     guest needs at least 1,165,536.'}
-uncovered: {failed: The standalone job exercises live DNAT drift and an interrupted refresh. Other failures use the executor and projection
-    tests.}

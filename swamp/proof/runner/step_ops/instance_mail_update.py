@@ -6,7 +6,16 @@ import shlex
 import time
 
 import registry
-from steps import Infra, check_json, fleet_module, json_value, listener_alive, nodes_of
+from steps import (
+    Infra,
+    api,
+    check_json,
+    events,
+    fleet_module,
+    json_value,
+    listener_alive,
+    nodes_of,
+)
 
 
 def process_id(value):
@@ -138,9 +147,10 @@ def mailpit_dnat_fault(run, args):
 
 
 GUEST_PROJECTS = ('orbit-instances', 'orbit-instances-nested')
-DOTENV_CASES = {
+GUEST_CASES = {
     'missing-mailer', 'ambiguous-mailer', 'crlf-mailer', 'foreign-env-link',
     'malformed-env', 'foreign-mail-unit', 'old-app-account', 'nested-app-memberships',
+    'oversized-env', 'missing-proxy', 'socket-listen-drift',
 }
 DOTENV_SCRIPT = r"""
 import os
@@ -163,6 +173,9 @@ fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
 with os.fdopen(fd, 'r+b') as env:
     if not stat.S_ISREG(os.fstat(env.fileno()).st_mode):
         sys.exit('fixture needs a regular product .env')
+    if kind == 'oversized-env':
+        env.truncate(2 * 1024 * 1024)
+        sys.exit(0)
     data = env.read()
     rows = data.splitlines(keepends=True)
     found = [i for i, row in enumerate(rows) if re.match(rb'^MAIL_MAILER=', row)]
@@ -215,7 +228,7 @@ def guest_command(run, instance, argv, stdin=None, timeout=30, check=True):
 def mail_guest_plant(run, args):
     """Inject only a labelled historical file shape or outside change into a product guest."""
     kind = args['kind']
-    if kind not in DOTENV_CASES:
+    if kind not in GUEST_CASES:
         raise Infra('mail_guest_plant: unknown fixture kind')
     instance = args['instance']
     if kind == 'foreign-mail-unit':
@@ -231,6 +244,15 @@ def mail_guest_plant(run, args):
         script = ('test -f /etc/orbit/apparmor-off; id -nG agent | grep -qw www-data; '
                   'gpasswd -d agent www-data')
         guest_command(run, instance, ['sh', '-ec', script])
+    elif kind == 'missing-proxy':
+        script = ('file=/usr/lib/systemd/systemd-socket-proxyd; test -x "$file"; '
+                  'test ! -e "$file.proof-held"; mv -- "$file" "$file.proof-held"')
+        guest_command(run, instance, ['sh', '-ec', script])
+    elif kind == 'socket-listen-drift':
+        script = ('directory=/run/systemd/system/socket.d; mkdir -p "$directory"; set -C; '
+                  'cat > "$directory/99-proof-mail-listen.conf"; systemctl daemon-reload')
+        guest_command(run, instance, ['sh', '-ec', script],
+                      stdin='[Socket]\nListenStream=\nListenStream=/run/proof-mail-%N.sock\n')
     else:
         guest_command(run, instance, ['python3', '-I', '-c', DOTENV_SCRIPT, '/srv/workspace/.env', kind])
     return []
@@ -336,6 +358,23 @@ def mail_operation_checkpoint(run, args):
             return [f'Operation {operation} {step or "status"} was {actual!r}, expected held at {wanted!r}']
         run.sleep(0.25)
     return [f'Operation {operation} did not reach {step or "status"}={wanted!r}']
+
+
+@registry.step('mail_operation_deadline', ('act',), {'operation'}, lock='read')
+def mail_operation_deadline(run, args):
+    """Wait past the admitted deadline while the engine is paused."""
+    operation = process_id(args['operation'])
+    rows = gateway_rows(run, f"""
+        select json_extract(state,'$.engine.deadline_ms') as deadline
+        from operations where id={operation} and kind='instance.mail_update' and status='queued'
+    """)
+    if len(rows) != 1 or type(rows[0]['deadline']) is not int:
+        raise Infra('the queued mail Operation has no deadline')
+    seconds = (rows[0]['deadline'] - time.time() * 1000) / 1000
+    if not 0 < seconds <= 125:
+        raise Infra('the queued mail Operation is outside its expected budget')
+    run.sleep(seconds + 0.25)
+    return []
 
 
 @registry.step('mail_guest_refresh_fault', ('setup', 'act'), {'instance', 'action'}, lock='global')
@@ -446,17 +485,43 @@ def mail_operation_subscribed(run, args):
     return []
 
 
-@registry.step('mail_operation_facts', ('expect',), {'instance'}, {'operation', 'expected', 'cache_calls', 'restarts'}, lock='read')
+def mail_event(name, channel, fields):
+    return {'event': name, 'where': [
+        {'path': 'channel', 'equals': channel},
+        *[{'path': f'data.{key}', 'equals': value} for key, value in fields.items()],
+    ]}
+
+
+@registry.step('mail_operation_facts', ('expect',), {'instance'}, {
+    'operation', 'expected', 'cache_calls', 'restarts', 'operations', 'activities',
+}, lock='read')
 def mail_operation_facts(run, args):
-    """Check durable operation ownership and record the step time and action counts."""
+    """Check durable mail Operations, Activity and Reverb events, without reading private values."""
     instance = process_id(args['instance'])
     expected = args.get('expected', 'succeeded')
-    if 'operation' not in args:
+    failures = []
+    count = args.get('operations', 0 if 'operation' not in args else None)
+    if count is not None:
         rows = gateway_rows(run, f"select count(*) as count from operations where kind='instance.mail_update' and target_id={instance}")
-        return [] if rows == [{'count': 0}] else ['mail update refusal recorded an Operation']
+        if rows != [{'count': count}]:
+            failures.append(f'expected {count} mail Operations')
+    activity_count = args.get('activities', 0 if 'operation' not in args else None)
+    if activity_count is not None:
+        rows = gateway_rows(run, "select count(*) as count from activity_log where command='instance:mail:update'")
+        if rows != [{'count': activity_count}]:
+            failures.append(f'expected {activity_count} mail Activity rows')
+    if 'operation' not in args:
+        forbidden = [
+            mail_event(name, 'private-orbit', {'data.kind': 'instance.mail_update'})
+            for name in ('operation.created', 'operation.updated')
+        ] + [
+            mail_event(name, 'private-orbit', {'data.command': 'instance:mail:update'})
+            for name in ('activity.created', 'activity.updated')
+        ]
+        return failures + events(run, {'has': [], 'none': forbidden})
     operation = process_id(args['operation'])
     rows = gateway_rows(run, f"""
-        select status,error_code,json_extract(state,'$.engine.owner') as owner,
+        select status,error_code,request_id,json_extract(state,'$.engine.owner') as owner,
             coalesce(json_extract(state,'$.swamp_run_id'),'') as run,
             json_type(result,'$.mailer.before_sha256') as revision
         from operations where id={operation} and kind='instance.mail_update' and target_id={instance}
@@ -468,11 +533,22 @@ def mail_operation_facts(run, args):
     run.evidence_text(f'mail-operation-{operation}-primitives.json', json.dumps(steps, indent=2))
     wanted = {'status': expected, 'owner': 'rust', 'revision': None}
     if len(rows) != 1 or any(rows[0][key] != value for key, value in wanted.items()) or rows[0]['run'] not in ('', f'engine-{operation}'):
-        return ['the mail Operation does not have the expected Rust-owned outcome']
+        return failures + ['the mail Operation does not have the expected Rust-owned outcome']
     cache = sum(step['action'] == 'laravel.config.clear' for step in steps)
     restarts = sum(step['name'].startswith('mailer-unit-') and '-restart-' in step['name'] for step in steps)
-    return ([f'Artisan cache clears ordered: {cache}'] if cache != args.get('cache_calls', cache) else []) + (
-        [f'PHP restarts ordered: {restarts}'] if restarts != args.get('restarts', restarts) else [])
+    if cache != args.get('cache_calls', cache):
+        failures.append(f'Artisan cache clears ordered: {cache}')
+    if restarts != args.get('restarts', restarts):
+        failures.append(f'PHP restarts ordered: {restarts}')
+    terminal = {'id': operation, 'data.status': expected}
+    activity = {'data.command': 'instance:mail:update', 'data.request_id': rows[0]['request_id']}
+    return failures + events(run, {'has': [
+        mail_event('operation.created', 'private-orbit', {'id': operation}),
+        mail_event('operation.updated', 'private-orbit', terminal),
+        mail_event('operation.updated', f'private-operation.{operation}', terminal),
+        mail_event('activity.created', 'private-orbit', activity),
+        mail_event('activity.updated', 'private-orbit', {**activity, 'data.status': 'succeeded'}),
+    ]})
 
 
 @registry.step('mail_monorepo_root_file', ('setup',), {'instance'}, lock='global')
@@ -515,26 +591,38 @@ print(json.dumps({'unrelated bytes': hashlib.sha256(normalized).hexdigest(), 'mo
     return []
 
 
-@registry.step('mail_reserved_port', ('setup',), {'instance'}, lock='read')
+@registry.step('mail_reserved_port', ('act',), {'instance', 'key'}, lock='global')
 def mail_reserved_port(run, args):
-    """Check the deployment configuration guard in a separate Gateway process."""
+    """Set a labelled deployment configuration on the disposable Rust Gateway, then use its HTTP route."""
     instance = process_id(args['instance'])
+    token = secrets.token_hex(6)
     script = r"""
-require 'vendor/autoload.php';
-$app = require 'bootstrap/app.php';
-$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-config()->set('instances.mailpit.port', 5173);
-$instance = App\Models\Instance::query()->findOrFail((int) $argv[1]);
-try {
-    app(App\Domain\Instances\DevelopmentMail::class)->forInstance($instance);
-} catch (App\Domain\Shared\ResourceOperationException $error) {
-    echo $error->errorCode;
-    exit(0);
-}
-exit(1);
+set -eu
+units='orbit-gateway-engine.service orbit-gateway-rust-worker.service orbit-gateway-rust.service'
+for unit in $units; do
+    directory="/run/systemd/system/$unit.d"
+    override="$directory/99-proof-mail-reserved-port-$2.conf"
+    if test "$1" = install; then
+        mkdir -p "$directory"
+        (set -C; printf '[Service]\nEnvironment=ORBIT_INSTANCES_MAILPIT_PORT=5173\n' > "$override")
+    else
+        rm -f -- "$override"
+    fi
+done
+systemctl daemon-reload
+for unit in $units; do
+    if systemctl is-active --quiet "$unit"; then systemctl restart "$unit"; fi
+done
 """
-    command = 'cd ' + shlex.quote(fleet_module.NODE_CHECKOUT + '/apps/gateway') + ' && ' + shlex.join([
-        'runuser', '-u', 'orbit', '--', 'env', 'HOME=' + fleet_module.NODE_HOME, 'php', '-r', script, '--', str(instance),
-    ])
-    done = run.fleet.sh('gateway', command, timeout=30)
-    return [] if done.returncode == 0 and done.stdout.strip() == 'instance.dev_band_reserved' else ['the reserved development port was accepted']
+
+    def configure(mode):
+        done = run.fleet.sh('gateway', shlex.join(['sh', '-c', script, 'sh', mode, token]), timeout=90)
+        if done.returncode:
+            raise Infra(f'the reserved mail port fixture could not {mode} the Rust Gateway configuration')
+
+    try:
+        configure('install')
+        return api(run, {'method': 'POST', 'path': f'instances/{instance}/mail', 'body': {}, 'key': args['key'],
+                         'expect': {'status': 422, 'code': 'instance.dev_band_reserved', 'request_id': True, 'request': 'none'}})
+    finally:
+        configure('clear')

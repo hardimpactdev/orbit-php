@@ -51,10 +51,6 @@ async fn run(
     bytes: Bytes,
     request: String,
 ) -> Response {
-    let audit = match CommandAudit::start(COMMAND, &request, peer, &uri, &json!({})).await {
-        Ok(audit) => audit,
-        Err(failure) => return activity_http::gateway_response(COMMAND, &request, Err(failure)),
-    };
     let (answer, node) = match relay(peer, instance, &headers, &bytes, &request).await {
         Ok(result) => result,
         Err(failure) => {
@@ -77,8 +73,15 @@ async fn run(
         }
     };
     let (status, body, _) = answer;
-    if audit.finish(node, status.as_u16(), &body).await.is_err() {
-        tracing::error!(instance, "Mail update Activity completion failed");
+    if status.is_success() {
+        match CommandAudit::start(COMMAND, &request, peer, &uri, &json!({})).await {
+            Ok(audit) => {
+                if let Err(error) = audit.finish(node, status.as_u16(), &body).await {
+                    tracing::error!(instance, %error, "Mail update Activity completion failed");
+                }
+            }
+            Err(error) => tracing::error!(instance, %error, "Mail update Activity insert failed"),
+        }
     }
     activity_http::respond(status, &request, body)
 }
