@@ -183,13 +183,22 @@ final readonly class ConnServerRollout
     /** @param list<int>|null $nodeIds the Nodes of scope `nodes`, in visiting order */
     public function admit(bool $dryRun, string $scope, ?array $nodeIds = null, ?string $triggeredBy = null, ?string $requestId = null, ?string $version = null, bool $withdraw = false, ?int $canaryOperationId = null, ?int $retryOperationId = null): Operation
     {
+        if (($existing = $this->idempotency->replay(self::Kind)) !== null) {
+            return $existing;
+        }
+
+        $preflight = $this->preflightNodesDryRun($dryRun, $scope, $nodeIds, $version, $withdraw, $canaryOperationId, $retryOperationId);
+
         return DB::transaction(fn (): Operation => $this->idempotency->replay(self::Kind) ?? $this->idempotency->bind(
-            $this->admitCurrent($dryRun, $scope, $nodeIds, $triggeredBy, $requestId, $version, $withdraw, $canaryOperationId, $retryOperationId),
+            $this->admitCurrent($dryRun, $scope, $nodeIds, $triggeredBy, $requestId, $version, $withdraw, $canaryOperationId, $retryOperationId, $preflight),
         ));
     }
 
-    /** @param list<int>|null $nodeIds */
-    private function admitCurrent(bool $dryRun, string $scope, ?array $nodeIds, ?string $triggeredBy, ?string $requestId, ?string $version, bool $withdraw, ?int $canaryOperationId, ?int $retryOperationId): Operation
+    /**
+     * @param  list<int>|null  $nodeIds
+     * @param  array{revision: array<string, mixed>, read: bool, steps: array<string, array<string, mixed>>|null}|null  $preflight
+     */
+    private function admitCurrent(bool $dryRun, string $scope, ?array $nodeIds, ?string $triggeredBy, ?string $requestId, ?string $version, bool $withdraw, ?int $canaryOperationId, ?int $retryOperationId, ?array $preflight = null): Operation
     {
         $servers = $this->servers();
         if ($withdraw) {
@@ -234,7 +243,7 @@ final readonly class ConnServerRollout
             throw new ResourceOperationException('conn_server.pin_changed', 'The serving pin has no managed canary receipt.', 409);
         }
         if (! $pin->releaseCanary || ($dryRun && $scope === 'nodes')) {
-            return $this->run($pin, $selected, $dryRun, false, $triggeredBy, $requestId, explicitNodes: $scope === 'nodes');
+            return $this->run($pin, $selected, $dryRun, false, $triggeredBy, $requestId, explicitNodes: $scope === 'nodes', preflight: $preflight);
         }
         if ($this->serving->supersedes() || $this->serving->read()['state'] === FleetServingRelease::Unreadable) {
             throw new ResourceOperationException('conn_server.pin_changed', 'The serving Gateway release changed. Read its current canary receipt.', 409);
@@ -454,10 +463,12 @@ final readonly class ConnServerRollout
     }
 
     /** @return Collection<int, ConnServerNode> */
-    private function servers(): Collection
+    private function servers(bool $lock = true): Collection
     {
         $ids = ConnServerNode::query()->pluck('node_id');
-        Node::query()->whereIn('id', [...$ids, SwampNode::id()])->orderBy('id')->lockForUpdate()->get(['id']);
+        if ($lock) {
+            Node::query()->whereIn('id', [...$ids, SwampNode::id()])->orderBy('id')->lockForUpdate()->get(['id']);
+        }
 
         return ConnServerNode::query()->with('node', 'managedTool.aptRepository')->whereIn('node_id', $ids)->orderByDesc('canary')->orderBy('node_id')->get();
     }
@@ -534,10 +545,114 @@ final readonly class ConnServerRollout
     }
 
     /**
+     * Runs the read-only preflight and Rust worker capability checks for an explicit-Nodes dry run before taking the writer lock.
+     *
+     * @param  list<int>|null  $nodeIds
+     * @return array{revision: array<string, mixed>, read: bool, steps: array<string, array<string, mixed>>|null}|null
+     */
+    private function preflightNodesDryRun(bool $dryRun, string $scope, ?array $nodeIds, ?string $version, bool $withdraw, ?int $canaryOperationId, ?int $retryOperationId): ?array
+    {
+        if (! $dryRun || $scope !== 'nodes' || $withdraw) {
+            return null;
+        }
+        if ($canaryOperationId !== null) {
+            throw new ResourceOperationException('conn_server.promotion_input_invalid', 'The canary receipt is only used to promote a release, not in a dry run.', 422);
+        }
+        $eligible = $this->servers(lock: false)->where('tool_withdrawn', false);
+        $selected = collect($nodeIds)->mapWithKeys(static fn (int $id): array => [$id => $eligible->firstWhere('node_id', $id)
+            ?? throw new ResourceOperationException('conn_server.membership_withdrawn', 'A selected Node is not enrolled for Conn Server rollout.', 409)]);
+        $active = $this->policy->active();
+        $anchor = $selected->firstOrFail();
+        $desired = $this->desired($active, $anchor->managedTool, $version);
+        $pin = $this->releasePin($desired);
+        if ($version !== null && $version !== $pin->version) {
+            $this->releaseConflict();
+        }
+        foreach ($selected as $server) {
+            if ($this->desired($active, $server->managedTool, $version) !== $pin->version) {
+                $this->releaseConflict();
+            }
+        }
+        if (! $pin->releaseCanary && $retryOperationId !== null) {
+            throw new ResourceOperationException('conn_server.pin_changed', 'The serving pin has no managed canary receipt.', 409);
+        }
+        $this->assertNoActiveRollout();
+        foreach ($selected as $server) {
+            $this->tools->assertIdle($server->node_id, [ToolManagerName::ConnServer->value]);
+        }
+        $nodes = $selected->map($this->nodeIntent(...))->values()->all();
+        $revision = $this->rolloutRevision($pin, $selected, $nodes);
+        $read = $this->qualifiesForRustPlan($pin, $selected, $nodes);
+        $steps = $read ? app(RustConnServerRollout::class)->plan($pin, $nodes) : null;
+
+        return ['revision' => $revision, 'read' => $read, 'steps' => $steps];
+    }
+
+    /**
+     * @param  Collection<int, ConnServerNode>  $servers
+     * @param  array<int, ConnServerNodeIntent>  $nodes
+     */
+    private function qualifiesForRustPlan(ConnServerRelease $pin, Collection $servers, array $nodes): bool
+    {
+        return $servers->every(
+            static fn (ConnServerNode $server): bool => ! $server->tool_withdrawn
+                && $server->node->platform === 'linux' && $server->node->architecture === 'x86_64',
+        ) && RustConnServerRollout::eligible($pin, $nodes);
+    }
+
+    /**
+     * @param  Collection<int, ConnServerNode>  $servers
+     * @param  array<int, ConnServerNodeIntent>  $nodes
+     * @return array<string, mixed>
+     */
+    private function rolloutRevision(ConnServerRelease $pin, Collection $servers, array $nodes): array
+    {
+        return [
+            'pin' => [
+                'version' => $pin->version,
+                'release_canary' => $pin->releaseCanary,
+                'linux' => ['location' => $pin->linux->location, 'digest' => $pin->linux->digest],
+                'mac' => ['location' => $pin->mac->artifact->location, 'digest' => $pin->mac->artifact->digest, 'bundle_id' => $pin->mac->bundleId, 'team_id' => $pin->mac->teamId],
+            ],
+            'nodes' => $nodes,
+            'servers' => $servers->map(static fn (ConnServerNode $server): array => [
+                'id' => $server->id,
+                'node_id' => $server->node_id,
+                'platform' => $server->platform,
+                'path' => $server->path,
+                'service' => $server->service,
+                'port' => $server->port,
+                'user' => $server->user,
+                'canary' => $server->canary,
+                'notify_before_restart' => $server->notify_before_restart,
+                'tool_withdrawn' => $server->tool_withdrawn,
+                'updated_at' => $server->getRawOriginal('updated_at'),
+                'node' => [
+                    'platform' => $server->node->platform,
+                    'architecture' => $server->node->architecture,
+                    'status' => $server->node->status->value,
+                    'updated_at' => $server->node->getRawOriginal('updated_at'),
+                ],
+                'tool' => $server->managedTool === null ? null : [
+                    'id' => $server->managedTool->id,
+                    'status' => $server->managedTool->status->value,
+                    'desired_version' => $server->managedTool->desired_version,
+                    'version_constraint' => $server->managedTool->version_constraint,
+                    'installed_version' => $server->managedTool->installed_version,
+                    'owned' => $server->managedTool->owned,
+                    'receipts' => $server->managedTool->receipts,
+                    'updated_at' => $server->managedTool->getRawOriginal('updated_at'),
+                ],
+            ])->values()->all(),
+        ];
+    }
+
+    /**
      * @param  Collection<int, ConnServerNode>  $servers
      * @param  array<string, int|string>  $release
+     * @param  array{revision: array<string, mixed>, read: bool, steps: array<string, array<string, mixed>>|null}|null  $preflight
      */
-    private function run(?ConnServerRelease $pin, Collection $servers, bool $dryRun, bool $probe, ?string $by, ?string $requestId, array $release = [], bool $explicitNodes = false): Operation
+    private function run(?ConnServerRelease $pin, Collection $servers, bool $dryRun, bool $probe, ?string $by, ?string $requestId, array $release = [], bool $explicitNodes = false, ?array $preflight = null): Operation
     {
         $this->assertNoActiveRollout();
         foreach ($servers as $server) {
@@ -558,11 +673,23 @@ final readonly class ConnServerRollout
             'nodes' => $servers->map($this->nodeIntent(...))->values()->all(),
         ];
         $worker = app(RustConnServerRollout::class);
-        $qualified = $explicitNodes && $dryRun && $pin !== null && $servers->every(
-            static fn (ConnServerNode $server): bool => ! $server->tool_withdrawn
-                && $server->node->platform === 'linux' && $server->node->architecture === 'x86_64',
-        );
-        $steps = $qualified ? $worker->plan($pin, $intent['nodes']) : null;
+        $needsRead = $explicitNodes && $dryRun && $pin !== null && $this->qualifiesForRustPlan($pin, $servers, $intent['nodes']);
+        $steps = null;
+        if ($preflight === null) {
+            if ($needsRead) {
+                throw new ResourceOperationException('conn_server.release_conflict', 'A selected Conn Server Node changed during rollout admission.', 409);
+            }
+        } else {
+            $currentRevision = $pin === null ? null : $this->rolloutRevision($pin, $servers, $intent['nodes']);
+            if ($preflight['read'] !== $needsRead || (($preflight['read'] || $needsRead) && $currentRevision !== $preflight['revision'])) {
+                if ($currentRevision !== null && $currentRevision['pin'] !== $preflight['revision']['pin']) {
+                    throw new ResourceOperationException('conn_server.pin_changed', 'The Conn Server release pin changed during rollout admission.', 409);
+                }
+
+                throw new ResourceOperationException('conn_server.release_conflict', 'A selected Conn Server Node changed during rollout admission.', 409);
+            }
+            $steps = $preflight['steps'];
+        }
         $operation = $this->start->execute(self::Kind, 'fleet', SwampNode::id(), SwampNode::id(), [...$release, 'intent' => $intent],
             $by, $requestId, lockKey: self::Lock, start: $steps === null, workerPublication: $steps !== null);
         if ($steps !== null) {

@@ -329,7 +329,7 @@ The agent folder part `conn-server` in `core.yaml` pins the Linux x64 asset and 
 
 #### Conn Server rollout
 
-`POST /api/v1/fleet/conn-server/rollout` starts `fleet.conn_server_rollout` for Conn Servers running outside containers. It requires `dry_run` and `scope`; `node_ids` is only valid with scope `nodes`. Tool and container convergence cannot trigger this rollout. Only one rollout runs at a time (`operation.target_busy`, 409); admission checks active and lock-holding rollouts through the indexed Tool-writer queries.
+`POST /api/v1/fleet/conn-server/rollout` starts `fleet.conn_server_rollout` for Conn Servers running outside containers. It requires `dry_run` and `scope`; `node_ids` is only valid with scope `nodes`. Tool and container convergence cannot trigger this rollout. Only one rollout runs at a time (`operation.target_busy`, 409); admission checks active and lock-holding rollouts through the indexed Tool-writer queries. For explicit-Node Linux dry runs targeting the Rust worker, capability checks run before taking the database writer. Under the writer lock, admission rechecks the targets, release pin, open writers, and idempotency key (`conn_server.release_conflict`, `conn_server.pin_changed`, or `operation.target_busy`).
 
 In file mode, the active Tool catalog must define the release even for a configured service without a [Tool membership](/reference/tools#host-conn-server-membership). In database mode, a member's desired release governs; for a configured service not yet enrolled, pass `version` or omit it for the release catalog default. The rollout does not enroll those services.
 
