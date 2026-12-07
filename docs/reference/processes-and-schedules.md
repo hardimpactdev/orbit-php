@@ -207,13 +207,13 @@ A Project can store Process and Schedule definitions under `/api/v1/projects/{pr
 - Development `instance:create` (and `instance:register --setup`) creates and starts `development` Process definitions after setup finishes. Container defaults reconcile edited or removed definitions on their next deployment.
 - Production cloning copies `production` Process and Schedule definitions into the new Instance.
 - Process definition `PUT` merges supplied `spec` fields with stored values (preserving `[REDACTED]` environment keys). Schedule definition `PUT` replaces the whole definition.
-- Editing a definition never mutates existing production copies or existing clones; deleting a Project deletes its definitions.
+- Editing a definition leaves existing production copies alone. Retrying a failed production clone can refresh the unfinished systemd Process render. Deleting a Project deletes its definitions.
 
 ## Production copies
 
 [Cloning](/reference/instance-cloning) a production Instance copies every `production` Process and Schedule definition from the Project (ignoring the candidate's own Processes and Schedules). Each Process installs stopped and each Schedule installs disabled so workers and cron jobs never run before the new Instance's data is ready. Start them with [`process:start`](/cli/process/start) and [`schedule:enable`](/cli/schedule/enable) when ready.
 
-A copy is independent of its definition after creation. A name conflict stops preparation with `process.name_taken` or `schedule.retry_conflict`, and retries install only unfinished copies.
+A settled copy is independent of its definition. A name conflict stops preparation with `process.name_taken` or `schedule.retry_conflict`, and retries install only unfinished copies.
 
 ## Why it works this way
 

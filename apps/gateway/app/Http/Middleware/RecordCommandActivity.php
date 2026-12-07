@@ -67,6 +67,8 @@ final readonly class RecordCommandActivity
 {
     public const int READ_SAMPLE_SECONDS = 60;
 
+    private const array DeferredInstanceAdmission = ['instance:sleep', 'instance:clone'];
+
     /** @param iterable<ActivityInputRedaction> $redactions */
     public function __construct(
         private CommandDeadline $deadline,
@@ -192,7 +194,7 @@ final readonly class RecordCommandActivity
 
             return $response;
         } catch (Throwable $exception) {
-            if ($activity->command !== 'instance:sleep'
+            if (! in_array($activity->command, self::DeferredInstanceAdmission, true)
                 || ! $exception instanceof ResourceOperationException
                 || $exception->errorCode !== 'instance.executor_unavailable') {
                 $this->fail($activity, $request, $this->activationFailure($request, $exception), $startedAt);
@@ -262,8 +264,9 @@ final readonly class RecordCommandActivity
     {
         $attributes = [...$this->attributes($request), 'status' => 'running'];
 
-        // A read is written once, when it ends, and only if it fails or is the sampled one.
-        if ($this->isRead($request) || $attributes['command'] === 'instance:sleep') {
+        // Writes that can refuse executor admission record Activity after the response.
+        // Reads are also written at the end, and only if they fail or are sampled.
+        if ($this->isRead($request) || in_array($attributes['command'], self::DeferredInstanceAdmission, true)) {
             return new Activity([...$attributes, 'created_at' => Carbon::now()]);
         }
 
@@ -408,7 +411,7 @@ final readonly class RecordCommandActivity
     ): void {
         $statusCode = $response->getStatusCode();
         $requestErrorCode = $request->attributes->get('orbit.error_code');
-        if ($activity->command === 'instance:sleep' && $statusCode === 409
+        if (in_array($activity->command, self::DeferredInstanceAdmission, true) && $statusCode === 409
             && $requestErrorCode === 'instance.executor_unavailable') {
             return;
         }
