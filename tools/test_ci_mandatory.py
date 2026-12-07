@@ -158,6 +158,18 @@ class MandatoryRegistryTest(unittest.TestCase):
                             comment_only_yaml={intent})
         self.assertNotIn(fleet, {entry['file'] for entry in result.get('mandatory', [])})
 
+    def test_ansible_and_output_case_changes_reserve_the_command_output_audit(self):
+        budget, fixtures, defaults = units.configuration()
+        audit = 'swamp/tests/ansible_command_output_test.py'
+        for path in ('swamp/ansible/tasks/instance-fleet-start.yml',
+                     'swamp/ansible/instance_fleet_runtime.py',
+                     'swamp/tests/fixtures/command-output/cases.yaml'):
+            with self.subTest(path=path):
+                result = units.plan([path], budget, fixtures, defaults)
+                reserved = next(entry for entry in result['mandatory'] if entry['file'] == audit)
+                self.assertEqual(reserved['units'], [audit])
+                self.assertIn(audit, names(result))
+
     def test_host_change_and_full_pressure_always_run_the_five_boundary_proofs(self):
         budget, fixtures, defaults = units.configuration()
         self.assertEqual(fixtures[IMAGE]['mandatory_cases'], {HOST: BOUNDARIES})
