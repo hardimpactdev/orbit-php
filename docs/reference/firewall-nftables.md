@@ -52,9 +52,9 @@ Admission runs the **complete-diff gate** over the agent's last `ufw` fact. Each
 | `floor` | The `WireGuard` port from anywhere, or SSH (TCP 22) on the `WireGuard` interface; nothing else on that interface | The executor's floor holds it |
 | `retire` | A catalog allow covers it | Dropped, with its note in the result |
 | `adopt` | Another rule Orbit's firewall rules can express: allow or deny, in, no interface, any destination, TCP, UDP or any, a port, a range or any (as `1:65535`) | Recorded as an `active` firewall rule with `origin` `ufw-adopted` and its comment as label |
-| `unsupported` | Anything else: an unreadable rule, an Orbit comment the catalog does not render, or a deny Orbit can't express | Refuses the migration |
+| `unsupported` | Anything else: an unreadable rule, an Orbit comment the catalog does not render, a deny Orbit can't express, a colliding or single-family `any` rule, or a rule whose order against an overlapping opposite-action rule would change | Refuses the migration |
 
-A deny Orbit can't express has an interface, a destination, a source port or another protocol. The gate refuses the migration for it, because a catalog, recorded or adopted allow comes before the drop policy and could admit the traffic the deny dropped.
+A deny Orbit can't express has an interface, a destination, a source port or another protocol. The gate refuses the migration for it, because a catalog, recorded or adopted allow comes before the drop policy and could admit the traffic the deny dropped. It also verifies that the rendered nftables order (lockout floor, `FirewallRuleOrder` operator rows, and managed catalog order) preserves the exact effective decision of every live ufw rule across overlapping allows and denies.
 
 Any unsupported rule refuses the migration with `409 firewall.migration_unsupported_rule` and `details.rules`; nothing is recorded and ufw stays the Node's firewall. A Node whose agent never reported ufw is refused with `409 firewall.migration_fact_missing`.
 

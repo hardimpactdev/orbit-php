@@ -385,6 +385,10 @@ mod tests {
             Err(json!({"source": ["The source must be any or a valid IPv4 or IPv6 CIDR."]}))
         );
         assert_eq!(
+            validated(&json!({"port": "8443", "source": "10.0.0.1/"})),
+            Err(json!({"source": ["The source must be any or a valid IPv4 or IPv6 CIDR."]}))
+        );
+        assert_eq!(
             validated(&json!({"port": " 08443 ", "source": "10.231.0.9/24"})),
             Ok(Filters {
                 port: "8443".into(),

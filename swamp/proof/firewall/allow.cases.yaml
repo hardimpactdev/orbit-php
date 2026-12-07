@@ -439,6 +439,7 @@ cases:
       - {name: service-name, args: [postgres, "--node=${app-dev.id}"], code: firewall.port_invalid}
       - {name: source-text, args: ['5432', "--node=${app-dev.id}", --from=not-an-address], code: firewall.source_invalid}
       - {name: cidr-v4, args: ['5432', "--node=${app-dev.id}", "--from=${gateway.src}/33"], code: firewall.source_invalid}
+      - {name: empty-cidr-prefix, args: ['5432', "--node=${app-dev.id}", '--from=10.0.0.1/'], code: firewall.source_invalid}
       - {name: cidr-v6, args: ['5432', "--node=${app-dev.id}", '--from=::/129'], code: firewall.source_invalid}
       - {name: protocol, args: ['5432', "--node=${app-dev.id}", --protocol=icmp], code: firewall.protocol_invalid}
       - {name: explicit-any-protocol, args: ['5432', "--node=${app-dev.id}", --protocol=any], code: firewall.protocol_invalid}
@@ -458,6 +459,24 @@ cases:
       - use: {fixture: blocked-port, proto: [tcp, udp]}
     act:
       - cli: {run: [firewall:allow, "@main_rule", "@flags"], expect: {exit: 1, code: validation.failed, request: none}}
+    expect:
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+
+  - id: empty-cidr-prefix-refused
+    batch: nft-fleet
+    covers: []
+    summary: A source with an empty CIDR prefix (10.0.0.1/) answers 422 validation.failed on HTTP and MCP without recording anything.
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/allow"
+          body: {port: "9443", source: "10.0.0.1/"}
+          expect: {status: 422, code: validation.failed, request: none, json: [{path: error.details.source, present: true}]}
+      - mcp:
+          tool: firewall-allow
+          arguments: {node: "${app-dev.id}", port: "9443", source: "10.0.0.1/"}
+          is_error: true
+          expect: {code: validation.failed, request: none, json: [{path: error.details.source, present: true}]}
     expect:
       - unchanged: {since: act, what: [rules, firewall_records, operations]}
 

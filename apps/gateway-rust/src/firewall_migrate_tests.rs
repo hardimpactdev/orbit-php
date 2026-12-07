@@ -241,3 +241,185 @@ fn only_nested_fleet_nodes_are_on_the_migration_list() {
         assert!(!on_migration_list(real), "{real:?} must be refused");
     }
 }
+
+#[test]
+fn overlapping_plain_rules_in_firewall_rule_order_are_adopted() {
+    // Narrowest allow -> medium deny -> broadest allow matches FirewallRuleOrder exactly.
+    let fact = json!({"rules": [
+        live("allow", "5432", "tcp", "10.0.0.1", "0.0.0.0/0", None, "allow-host", "v4"),
+        live("deny", "5432", "tcp", "10.0.0.0/24", "0.0.0.0/0", None, "deny-subnet", "v4"),
+        live("allow", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "allow-all", "v4"),
+    ]});
+    assert_eq!(
+        classes(&sort(&fact, &[], &[], &[51820])),
+        [
+            ("allow-host", "adopt"),
+            ("deny-subnet", "adopt"),
+            ("allow-all", "adopt"),
+        ]
+    );
+}
+
+#[test]
+fn a_broader_deny_before_a_narrower_allow_is_refused() {
+    // In ufw 10.0.0.1 is denied; FirewallRuleOrder would place 10.0.0.1 above any and admit it.
+    let fact = json!({"rules": [
+        live("deny", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "deny-all", "v4"),
+        live("allow", "5432", "tcp", "10.0.0.1", "0.0.0.0/0", None, "allow-host", "v4"),
+    ]});
+    let sorted = sort(&fact, &[], &[], &[51820]);
+    assert_eq!(classes(&sorted), [("deny-all", "unsupported"), ("allow-host", "adopt")]);
+    assert!(sorted[0].row.is_none());
+}
+
+#[test]
+fn a_broader_allow_before_a_narrower_deny_is_refused() {
+    // In ufw 10.0.0.1 is admitted; FirewallRuleOrder would place 10.0.0.1 above any and drop it.
+    let fact = json!({"rules": [
+        live("allow", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "allow-all", "v4"),
+        live("deny", "5432", "tcp", "10.0.0.1", "0.0.0.0/0", None, "deny-host", "v4"),
+    ]});
+    assert_eq!(
+        classes(&sort(&fact, &[], &[], &[51820])),
+        [("allow-all", "unsupported"), ("deny-host", "adopt")]
+    );
+}
+
+#[test]
+fn an_adopted_deny_before_an_existing_recorded_wider_allow_is_refused() {
+    // Existing row id=1 (`allow 5430:5440/tcp from any`) would be placed ahead of adopted id=2 (`deny 5432/tcp from any`).
+    let rows = [OperatorRow {
+        id: 1,
+        action: "allow".into(),
+        port: "5430:5440".into(),
+        protocol: "tcp".into(),
+        source: Some("any".into()),
+    }];
+    let fact = json!({"rules": [
+        live("deny", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "deny-pg", "v4"),
+        live("allow", "5430:5440", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "orbit", "v4"),
+    ]});
+    assert_eq!(
+        classes(&sort(&fact, &[], &rows, &[51820])),
+        [("deny-pg", "unsupported"), ("orbit", "row")]
+    );
+}
+
+#[test]
+fn a_catalog_allow_before_an_overlapping_operator_deny_is_refused() {
+    // Operator rules sit above catalog rules in nftables, so moving `deny 5432` above `orbit:wireguard-members` would drop WireGuard Postgres.
+    let catalog = [desired(
+        "orbit:wireguard-members",
+        "in",
+        "any",
+        "10.45.0.2",
+        "any",
+        "any",
+        Some("orbit"),
+    )];
+    let fact = json!({"rules": [
+        live("allow", "any", "any", "0.0.0.0/0", "10.45.0.2", Some("orbit"), "orbit:wireguard-members", "v4"),
+        live("deny", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "deny-pg", "v4"),
+    ]});
+    assert_eq!(
+        classes(&sort(&fact, &catalog, &[], &[51820])),
+        [
+            ("orbit:wireguard-members", "unsupported"),
+            ("deny-pg", "adopt"),
+        ]
+    );
+}
+
+#[test]
+fn a_catalog_deny_before_an_overlapping_operator_allow_is_refused() {
+    let mut seed_deny = desired(
+        "orbit:proof-seed-deny",
+        "in",
+        "any",
+        "10.45.0.2",
+        "8444",
+        "tcp",
+        Some("orbit"),
+    );
+    seed_deny.action = "deny".into();
+    let fact = json!({"rules": [
+        live("deny", "8444", "tcp", "0.0.0.0/0", "10.45.0.2", Some("orbit"), "orbit:proof-seed-deny", "v4"),
+        live("allow", "8444", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "open-8444", "v4"),
+    ]});
+    assert_eq!(
+        classes(&sort(&fact, &[seed_deny], &[], &[51820])),
+        [
+            ("orbit:proof-seed-deny", "unsupported"),
+            ("open-8444", "adopt"),
+        ]
+    );
+}
+
+#[test]
+fn an_operator_deny_before_a_floor_rule_is_refused() {
+    // The executor floor runs ahead of operator rules, so denying a WireGuard peer before the floor allow would be bypassed.
+    let fact = json!({"rules": [
+        live("deny", "51820", "udp", "198.51.100.1", "0.0.0.0/0", None, "block-peer", "v4"),
+        live("allow", "51820", "udp", "0.0.0.0/0", "0.0.0.0/0", None, "orbit-hub-endpoint", "v4"),
+    ]});
+    assert_eq!(
+        classes(&sort(&fact, &[], &[], &[51820])),
+        [
+            ("block-peer", "unsupported"),
+            ("orbit-hub-endpoint", "floor"),
+        ]
+    );
+}
+
+#[test]
+fn a_retired_allow_before_an_overlapping_deny_is_refused() {
+    let catalog = [desired(
+        "orbit:instances-dhcp",
+        "in",
+        "any",
+        "any",
+        "67",
+        "udp",
+        Some("orbitinst0"),
+    )];
+    let fact = json!({"rules": [
+        live("allow", "67", "udp", "0.0.0.0/0", "0.0.0.0/0", Some("orbitinst0"), "orbit:production-dhcp", "v4"),
+        live("deny", "67", "udp", "10.0.0.5", "0.0.0.0/0", None, "block-dhcp", "v4"),
+        live("allow", "67", "udp", "0.0.0.0/0", "0.0.0.0/0", Some("orbitinst0"), "orbit:instances-dhcp", "v4"),
+    ]});
+    assert_eq!(
+        classes(&sort(&fact, &catalog, &[], &[51820])),
+        [
+            ("orbit:production-dhcp", "unsupported"),
+            ("block-dhcp", "adopt"),
+            ("orbit:instances-dhcp", "catalog"),
+        ]
+    );
+}
+
+#[test]
+fn duplicate_tuple_and_single_family_any_on_dual_stack_are_refused() {
+    // Opposite actions on the same tuple would collide on firewall_rules's unique index.
+    let dup = json!({"rules": [
+        live("deny", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "first", "v4"),
+        live("allow", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "second", "v4"),
+    ]});
+    assert_eq!(
+        classes(&sort(&dup, &[], &[], &[51820])),
+        [("first", "adopt"), ("second", "unsupported")]
+    );
+
+    // Dual-stack host (v6 rules present): adopting a v4-only `0.0.0.0/0` allow as `any` would silently open IPv6.
+    let single_family = json!({"rules": [
+        live("allow", "51820", "udp", "0.0.0.0/0", "0.0.0.0/0", None, "orbit-hub-endpoint", "v4"),
+        live("allow", "51820", "udp", "::/0", "::/0", None, "orbit-hub-endpoint", "v6"),
+        live("allow", "5432", "tcp", "0.0.0.0/0", "0.0.0.0/0", None, "v4-only-pg", "v4"),
+    ]});
+    assert_eq!(
+        classes(&sort(&single_family, &[], &[], &[51820])),
+        [
+            ("orbit-hub-endpoint", "floor"),
+            ("v4-only-pg", "unsupported"),
+        ]
+    );
+}

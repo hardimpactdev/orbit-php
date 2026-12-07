@@ -249,3 +249,26 @@ fn the_content_hash_ignores_nothing_but_the_generation() {
     assert!(a.get("generation").is_none());
     assert_eq!(a["table"], TABLE);
 }
+
+#[test]
+fn removing_an_any_protocol_operator_rule_drops_both_protocols_while_keeping_a_role_protocol() {
+    // On nftables, every apply renders the full table from the role catalog plus `provisioning`/`active` operator rows
+    // (a row marked `removing` is excluded). When a role owns only `443/tcp` and an `any`-protocol operator rule on `443`
+    // is removed, both `orbit:rule-7` lines (`tcp` and `udp`) vanish and the role's `443/tcp` rule stays intact — so
+    // `443/udp` is never left open behind the deleted record.
+    let role_tcp = desired("orbit:web-https", "allow", "in", "any", "any", "443", "tcp", None);
+    let operator_any = row(7, "allow", "443", "any", "any");
+
+    let (before_in, before_fwd) = rules(std::slice::from_ref(&role_tcp), &[operator_any]).unwrap();
+    assert_eq!(comments(&before_in), ["orbit:rule-7", "orbit:rule-7", "orbit:web-https"]);
+    assert_eq!(before_in[0]["protocol"], "tcp");
+    assert_eq!(before_in[1]["protocol"], "udp");
+    assert_eq!(before_fwd.iter().filter(|r| r["comment"] == "orbit:rule-7").count(), 2);
+
+    // After marking row 7 `removing`, `operator_rows` excludes it.
+    let (after_in, after_fwd) = rules(&[role_tcp], &[]).unwrap();
+    assert_eq!(comments(&after_in), ["orbit:web-https"]);
+    assert_eq!(after_in[0]["protocol"], "tcp");
+    assert!(!after_in.iter().any(|r| r["protocol"] == "udp"));
+    assert!(!after_fwd.iter().any(|r| r["comment"] == "orbit:rule-7"));
+}

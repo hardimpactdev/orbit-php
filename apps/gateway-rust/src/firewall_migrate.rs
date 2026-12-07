@@ -35,7 +35,7 @@ use laravel::axum::http::StatusCode;
 use laravel::axum::response::Response;
 use serde_json::{Value, json};
 
-use crate::activity_http::{Answer, error};
+use crate::activity_http::{Answer, error, gateway_db};
 use crate::engine::{self, StepRow, WRITER};
 use crate::firewall::{self, Admission, Created, Kind};
 use crate::firewall_desired::{self, DesiredError, DesiredRule};
@@ -165,6 +165,23 @@ async fn admit(
                 "firewall.platform_unsupported",
                 "Firewall rules require a Linux node.",
                 json!({"step": "platform"}),
+            ),
+            None,
+        ));
+    }
+    let pre_wireguard_ip = gateway_db()?
+        .query("select wireguard_ip as value from nodes where id = ? limit 1")
+        .bind(target.id)
+        .select_one_as::<Text>()
+        .await?
+        .and_then(|t| t.value);
+    if !on_migration_list(pre_wireguard_ip.as_deref()) {
+        return Ok((
+            error(
+                StatusCode::CONFLICT,
+                "firewall.migration_not_allowed",
+                "The Node is not on the firewall migration list.",
+                json!({}),
             ),
             None,
         ));
@@ -602,6 +619,11 @@ fn covered(rule: &Value, by: &DesiredRule) -> bool {
 }
 
 /// Sorts every live ufw rule of the agent's `ufw` fact. Both families of one tuple are one rule.
+///
+/// After classifying every rule, verifies that the resulting nftables policy (floor, ordered operator rows, and ordered
+/// catalog rules) preserves the exact effective decision of every live rule across overlapping allows and denies. Any rule
+/// whose decision would change — or that collides with another rule's database tuple or widens an active IP family — is
+/// marked [`Class::Unsupported`], refusing the migration with nothing changed.
 pub(crate) fn sort(
     fact: &Value,
     catalog: &[DesiredRule],
@@ -609,8 +631,19 @@ pub(crate) fn sort(
     ports: &[u16],
 ) -> Vec<Sorted> {
     let mut seen: Vec<Value> = Vec::new();
-    let mut out = Vec::new();
+    let mut out: Vec<Sorted> = Vec::new();
+    let mut families: Vec<(bool, bool)> = Vec::new();
+    let mut raw_entries: Vec<(usize, &Value)> = Vec::new();
+    let mut has_v4 = false;
+    let mut has_v6 = false;
+
     for rule in fact["rules"].as_array().into_iter().flatten() {
+        let fam = text(rule, "family");
+        if fam == "v4" {
+            has_v4 = true;
+        } else if fam == "v6" {
+            has_v6 = true;
+        }
         let mut key = rule.clone();
         if let Some(object) = key.as_object_mut() {
             object.remove("family");
@@ -620,12 +653,63 @@ pub(crate) fn sort(
                 }
             }
         }
-        if seen.contains(&key) {
+        let idx = if let Some(idx) = seen.iter().position(|k| k == &key) {
+            idx
+        } else {
+            let idx = out.len();
+            seen.push(key);
+            out.push(sort_one(rule, catalog, rows, ports));
+            families.push((false, false));
+            idx
+        };
+        if fam == "v4" {
+            families[idx].0 = true;
+        } else if fam == "v6" {
+            families[idx].1 = true;
+        }
+        raw_entries.push((idx, rule));
+    }
+
+    // Check database tuple uniqueness and single-family `any`-source widening among adopted rules.
+    let mut taken_tuples: Vec<(String, String, String)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.port.clone(),
+                r.protocol.clone(),
+                r.source.as_deref().unwrap_or("any").to_owned(),
+            )
+        })
+        .collect();
+    for (idx, item) in out.iter_mut().enumerate() {
+        if item.class != Class::Adopt {
             continue;
         }
-        seen.push(key);
-        out.push(sort_one(rule, catalog, rows, ports));
+        let Some(adopted) = item.row.as_ref() else {
+            continue;
+        };
+        let tuple = (
+            adopted.port.clone(),
+            adopted.protocol.clone(),
+            adopted.source.clone(),
+        );
+        if taken_tuples.contains(&tuple) {
+            item.class = Class::Unsupported;
+            item.note = "conflicts with another firewall rule on the same tuple".to_owned();
+            item.row = None;
+            continue;
+        }
+        if has_v4 && has_v6 && adopted.source == "any" && families[idx] != (true, true) {
+            item.class = Class::Unsupported;
+            item.note = "applies to only one IP family; Orbit's any-source rules apply to both"
+                .to_owned();
+            item.row = None;
+            continue;
+        }
+        taken_tuples.push(tuple);
     }
+
+    verify_order_equivalence(&raw_entries, &mut out, catalog, rows, ports);
     out
 }
 
@@ -661,7 +745,10 @@ fn sort_one(
         && matches!(text(rule, "source_port"), "any" | "")
         && rule["app"] != true
         && matches!(protocol, "tcp" | "udp" | "any");
-    if catalog.iter().any(|c| c.comment == comment) {
+    if catalog
+        .iter()
+        .any(|c| c.comment == comment && c.action == action && c.direction == direction)
+    {
         return sorted(Class::Catalog, "rendered from the role catalog", None);
     }
     if plain && matches!(action, "allow" | "deny") {
@@ -742,6 +829,623 @@ fn sort_one(
         None,
     )
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Exact order and overlap preservation check
+
+/// Cap on box splits during equivalence verification; exceeding it fails safe (refuses migration).
+const MAX_BOXES: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    V4,
+    V6,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuleAction {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proto {
+    Tcp,
+    Udp,
+    Any,
+}
+
+impl Proto {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "tcp" => Some(Self::Tcp),
+            "udp" => Some(Self::Udp),
+            "any" | "" => Some(Self::Any),
+            _ => None,
+        }
+    }
+
+    fn intersects(self, other: Self) -> bool {
+        self == Self::Any || other == Self::Any || self == other
+    }
+
+    fn intersect(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Any, x) | (x, Self::Any) => x,
+            (x, _) => x,
+        }
+    }
+
+    fn subtract(self, other: Self) -> Vec<Self> {
+        match (self, other) {
+            (Self::Any, Self::Tcp) => vec![Self::Udp],
+            (Self::Any, Self::Udp) => vec![Self::Tcp],
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IfaceFilter {
+    Only(String),
+    Not(Vec<String>),
+}
+
+impl IfaceFilter {
+    fn any() -> Self {
+        Self::Not(Vec::new())
+    }
+
+    fn from_opt(value: Option<&str>) -> Self {
+        match value {
+            Some(name) if !name.is_empty() => Self::Only(name.to_owned()),
+            _ => Self::any(),
+        }
+    }
+
+    fn intersects(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Only(a), Self::Only(b)) => a == b,
+            (Self::Only(x), Self::Not(excluded)) | (Self::Not(excluded), Self::Only(x)) => {
+                !excluded.iter().any(|e| e == x)
+            }
+            (Self::Not(_), Self::Not(_)) => true,
+        }
+    }
+
+    fn intersect(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Only(x), _) | (_, Self::Only(x)) => Self::Only(x.clone()),
+            (Self::Not(a), Self::Not(b)) => {
+                let mut merged = a.clone();
+                for item in b {
+                    if !merged.contains(item) {
+                        merged.push(item.clone());
+                    }
+                }
+                Self::Not(merged)
+            }
+        }
+    }
+
+    fn subtract(&self, other: &Self) -> Vec<Self> {
+        match (self, other) {
+            (_, Self::Not(excluded)) if excluded.is_empty() => Vec::new(),
+            (Self::Only(_), _) => Vec::new(),
+            (Self::Not(excluded), Self::Only(name)) => {
+                let mut next = excluded.clone();
+                if !next.contains(name) {
+                    next.push(name.clone());
+                }
+                vec![Self::Not(next)]
+            }
+            (Self::Not(a), Self::Not(b)) => b
+                .iter()
+                .filter(|item| !a.contains(item))
+                .cloned()
+                .map(Self::Only)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cidr {
+    V4(u32, u8),
+    V6(u128, u8),
+}
+
+fn v4_mask(prefix: u8) -> u32 {
+    if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - u32::from(prefix))
+    }
+}
+
+fn v6_mask(prefix: u8) -> u128 {
+    if prefix == 0 {
+        0
+    } else {
+        u128::MAX << (128 - u32::from(prefix))
+    }
+}
+
+impl Cidr {
+    fn any(family: Family) -> Self {
+        match family {
+            Family::V4 => Self::V4(0, 0),
+            Family::V6 => Self::V6(0, 0),
+        }
+    }
+
+    fn parse(value: &str, family: Family) -> Option<Self> {
+        if any_address(value) {
+            return Some(Self::any(family));
+        }
+        let (addr, bits) = value
+            .split_once('/')
+            .map_or((value, None), |(a, b)| (a, Some(b)));
+        let ip: IpAddr = addr.parse().ok()?;
+        match (ip, family) {
+            (IpAddr::V4(v4), Family::V4) => {
+                let prefix = match bits {
+                    None => 32,
+                    Some(b) => b.parse::<u8>().ok().filter(|p| *p <= 32)?,
+                };
+                Some(Self::V4(u32::from(v4) & v4_mask(prefix), prefix))
+            }
+            (IpAddr::V6(v6), Family::V6) => {
+                let prefix = match bits {
+                    None => 128,
+                    Some(b) => b.parse::<u8>().ok().filter(|p| *p <= 128)?,
+                };
+                Some(Self::V6(u128::from(v6) & v6_mask(prefix), prefix))
+            }
+            _ => None,
+        }
+    }
+
+    fn intersects(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::V4(a, al), Self::V4(b, bl)) => {
+                let m = v4_mask(al.min(bl));
+                (a & m) == (b & m)
+            }
+            (Self::V6(a, al), Self::V6(b, bl)) => {
+                let m = v6_mask(al.min(bl));
+                (a & m) == (b & m)
+            }
+            _ => false,
+        }
+    }
+
+    fn intersect(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::V4(_, al), Self::V4(_, bl)) => {
+                if al >= bl {
+                    self
+                } else {
+                    other
+                }
+            }
+            (Self::V6(_, al), Self::V6(_, bl)) => {
+                if al >= bl {
+                    self
+                } else {
+                    other
+                }
+            }
+            _ => self,
+        }
+    }
+
+    fn subtract(self, other: Self) -> Vec<Self> {
+        match (self, other) {
+            (Self::V4(_, al), Self::V4(b, bl)) => {
+                if bl <= al {
+                    return Vec::new();
+                }
+                (al..bl)
+                    .map(|bit| {
+                        let shift = 31 - u32::from(bit);
+                        let prefix = bit + 1;
+                        Self::V4((b ^ (1u32 << shift)) & v4_mask(prefix), prefix)
+                    })
+                    .collect()
+            }
+            (Self::V6(_, al), Self::V6(b, bl)) => {
+                if bl <= al {
+                    return Vec::new();
+                }
+                (al..bl)
+                    .map(|bit| {
+                        let shift = 127 - u32::from(bit);
+                        let prefix = bit + 1;
+                        Self::V6((b ^ (1u128 << shift)) & v6_mask(prefix), prefix)
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn parse_port_range(value: &str) -> Option<(u16, u16)> {
+    if value.is_empty() || value == "any" {
+        return Some((1, 65_535));
+    }
+    let (a, b) = match value.split_once(':') {
+        None => {
+            let p = value.parse::<u16>().ok().filter(|p| *p > 0)?;
+            (p, p)
+        }
+        Some((lo, hi)) => (
+            lo.parse::<u16>().ok().filter(|p| *p > 0)?,
+            hi.parse::<u16>().ok().filter(|p| *p > 0)?,
+        ),
+    };
+    (a <= b).then_some((a, b))
+}
+
+fn port_intersects(a: (u16, u16), b: (u16, u16)) -> bool {
+    a.0 <= b.1 && b.0 <= a.1
+}
+
+fn port_subtract(a: (u16, u16), b: (u16, u16)) -> Vec<(u16, u16)> {
+    let mut out = Vec::new();
+    if a.0 < b.0 {
+        out.push((a.0, b.0 - 1));
+    }
+    if a.1 > b.1 {
+        out.push((b.1 + 1, a.1));
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+struct PacketBox {
+    iif: IfaceFilter,
+    oif: IfaceFilter,
+    src: Cidr,
+    dst: Cidr,
+    proto: Proto,
+    dport: (u16, u16),
+    sport: (u16, u16),
+}
+
+impl PacketBox {
+    fn intersects(&self, other: &Self) -> bool {
+        self.proto.intersects(other.proto)
+            && port_intersects(self.dport, other.dport)
+            && port_intersects(self.sport, other.sport)
+            && self.iif.intersects(&other.iif)
+            && self.oif.intersects(&other.oif)
+            && self.src.intersects(other.src)
+            && self.dst.intersects(other.dst)
+    }
+
+    fn subtract(&self, other: &Self) -> Vec<Self> {
+        if !self.intersects(other) {
+            return vec![self.clone()];
+        }
+        let mut out = Vec::new();
+        let mut rem = self.clone();
+
+        for part in rem.iif.subtract(&other.iif) {
+            out.push(Self {
+                iif: part,
+                ..rem.clone()
+            });
+        }
+        rem.iif = rem.iif.intersect(&other.iif);
+
+        for part in rem.oif.subtract(&other.oif) {
+            out.push(Self {
+                oif: part,
+                ..rem.clone()
+            });
+        }
+        rem.oif = rem.oif.intersect(&other.oif);
+
+        for part in rem.proto.subtract(other.proto) {
+            out.push(Self {
+                proto: part,
+                ..rem.clone()
+            });
+        }
+        rem.proto = rem.proto.intersect(other.proto);
+
+        for part in port_subtract(rem.dport, other.dport) {
+            out.push(Self {
+                dport: part,
+                ..rem.clone()
+            });
+        }
+        rem.dport = (rem.dport.0.max(other.dport.0), rem.dport.1.min(other.dport.1));
+
+        for part in port_subtract(rem.sport, other.sport) {
+            out.push(Self {
+                sport: part,
+                ..rem.clone()
+            });
+        }
+        rem.sport = (rem.sport.0.max(other.sport.0), rem.sport.1.min(other.sport.1));
+
+        for part in rem.src.subtract(other.src) {
+            out.push(Self {
+                src: part,
+                ..rem.clone()
+            });
+        }
+        rem.src = rem.src.intersect(other.src);
+
+        for part in rem.dst.subtract(other.dst) {
+            out.push(Self {
+                dst: part,
+                ..rem.clone()
+            });
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PolicyRule {
+    action: RuleAction,
+    region: PacketBox,
+}
+
+#[derive(Debug, Clone)]
+struct UfwEntry {
+    sorted_idx: usize,
+    action: RuleAction,
+    region: PacketBox,
+}
+
+fn live_to_entry(sorted_idx: usize, rule: &Value, family: Family) -> Option<UfwEntry> {
+    let action = match text(rule, "action") {
+        "allow" => RuleAction::Allow,
+        "deny" => RuleAction::Deny,
+        _ => return None,
+    };
+    let region = PacketBox {
+        iif: IfaceFilter::from_opt(rule["in_interface"].as_str()),
+        oif: IfaceFilter::from_opt(rule["out_interface"].as_str()),
+        src: Cidr::parse(text(rule, "source"), family)?,
+        dst: Cidr::parse(text(rule, "destination"), family)?,
+        proto: Proto::parse(text(rule, "protocol"))?,
+        dport: parse_port_range(text(rule, "port"))?,
+        sport: parse_port_range(text(rule, "source_port"))?,
+    };
+    Some(UfwEntry {
+        sorted_idx,
+        action,
+        region,
+    })
+}
+
+fn operator_to_policy(row: &firewall_policy::OperatorRow, family: Family) -> Option<PolicyRule> {
+    let action = match row.action.as_str() {
+        "allow" => RuleAction::Allow,
+        "deny" => RuleAction::Deny,
+        _ => return None,
+    };
+    let src = Cidr::parse(row.source.as_deref().unwrap_or("any"), family)?;
+    let region = PacketBox {
+        iif: IfaceFilter::any(),
+        oif: IfaceFilter::any(),
+        src,
+        dst: Cidr::any(family),
+        proto: Proto::parse(&row.protocol)?,
+        dport: parse_port_range(&row.port)?,
+        sport: (1, 65_535),
+    };
+    Some(PolicyRule { action, region })
+}
+
+fn desired_to_policy(rule: &DesiredRule, family: Family) -> Option<PolicyRule> {
+    match (rule.family.as_deref(), family) {
+        (Some("v4"), Family::V6) | (Some("v6"), Family::V4) => return None,
+        _ => {}
+    }
+    let action = match rule.action.as_str() {
+        "allow" => RuleAction::Allow,
+        "deny" => RuleAction::Deny,
+        _ => return None,
+    };
+    let region = PacketBox {
+        iif: IfaceFilter::from_opt(rule.interface.as_deref()),
+        oif: IfaceFilter::from_opt(rule.out_interface.as_deref()),
+        src: Cidr::parse(&rule.source, family)?,
+        dst: Cidr::parse(&rule.destination, family)?,
+        proto: Proto::parse(&rule.protocol)?,
+        dport: parse_port_range(&rule.port)?,
+        sport: parse_port_range(&rule.source_port)?,
+    };
+    Some(PolicyRule { action, region })
+}
+
+fn subtract_region(boxes: Vec<PacketBox>, mask: &PacketBox) -> Option<Vec<PacketBox>> {
+    let mut next = Vec::with_capacity(boxes.len());
+    for item in boxes {
+        next.extend(item.subtract(mask));
+        if next.len() > MAX_BOXES {
+            return None;
+        }
+    }
+    Some(next)
+}
+
+/// Whether `nft` disagrees with `expected` on any packet in `effective`.
+///
+/// - For `Deny`: disagrees iff any packet hits an `Allow` in `nft` before a `Deny`.
+/// - For `Allow`: disagrees iff any packet hits a `Deny` in `nft` before an `Allow`, or (when `require_explicit_allow`)
+///   falls through to default drop.
+fn nft_disagrees(
+    effective: &[PacketBox],
+    nft: &[PolicyRule],
+    expected: RuleAction,
+    require_explicit_allow: bool,
+) -> bool {
+    let mut pending = effective.to_vec();
+    for rule in nft {
+        if pending.is_empty() {
+            return false;
+        }
+        if rule.action != expected {
+            if pending.iter().any(|p| p.intersects(&rule.region)) {
+                return true;
+            }
+        } else {
+            let Some(next) = subtract_region(pending, &rule.region) else {
+                return true;
+            };
+            pending = next;
+        }
+    }
+    expected == RuleAction::Allow && require_explicit_allow && !pending.is_empty()
+}
+
+fn build_nft_seq(
+    direction: &str,
+    family: Family,
+    ports: &[u16],
+    ordered_ops: &[firewall_policy::OperatorRow],
+    managed: &[&DesiredRule],
+) -> Vec<PolicyRule> {
+    let mut nft_seq = Vec::new();
+    if direction == "in" {
+        for &p in ports {
+            if p > 0 {
+                nft_seq.push(PolicyRule {
+                    action: RuleAction::Allow,
+                    region: PacketBox {
+                        iif: IfaceFilter::any(),
+                        oif: IfaceFilter::any(),
+                        src: Cidr::any(family),
+                        dst: Cidr::any(family),
+                        proto: Proto::Udp,
+                        dport: (p, p),
+                        sport: (1, 65_535),
+                    },
+                });
+            }
+        }
+        nft_seq.push(PolicyRule {
+            action: RuleAction::Allow,
+            region: PacketBox {
+                iif: IfaceFilter::Only(firewall_policy::WIREGUARD_INTERFACE.to_owned()),
+                oif: IfaceFilter::any(),
+                src: Cidr::any(family),
+                dst: Cidr::any(family),
+                proto: Proto::Tcp,
+                dport: (22, 22),
+                sport: (1, 65_535),
+            },
+        });
+        for row in ordered_ops {
+            if let Some(rule) = operator_to_policy(row, family) {
+                nft_seq.push(rule);
+            }
+        }
+    }
+    for rule in managed {
+        if let Some(policy) = desired_to_policy(rule, family) {
+            nft_seq.push(policy);
+        }
+    }
+    nft_seq
+}
+
+fn verify_order_equivalence(
+    raw_entries: &[(usize, &Value)],
+    out: &mut [Sorted],
+    catalog: &[DesiredRule],
+    rows: &[firewall_policy::OperatorRow],
+    ports: &[u16],
+) {
+    let mut all_rows: Vec<firewall_policy::OperatorRow> = rows.to_vec();
+    let mut next_id = rows.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+    for item in out.iter() {
+        if item.class == Class::Adopt
+            && let Some(adopted) = item.row.as_ref()
+        {
+            all_rows.push(firewall_policy::OperatorRow {
+                id: next_id,
+                action: adopted.action.clone(),
+                port: adopted.port.clone(),
+                protocol: adopted.protocol.clone(),
+                source: Some(adopted.source.clone()),
+            });
+            next_id += 1;
+        }
+    }
+    let ordered_ops = firewall_policy::order(&all_rows);
+    let managed_in = firewall_policy::managed_order(catalog, "in");
+    let managed_fwd = firewall_policy::managed_order(catalog, "fwd");
+
+    let mut violations: Vec<(usize, &'static str)> = Vec::new();
+    for (family_name, family) in [("v4", Family::V4), ("v6", Family::V6)] {
+        for (direction, managed) in [("in", &managed_in), ("fwd", &managed_fwd)] {
+            let ufw_seq: Vec<UfwEntry> = raw_entries
+                .iter()
+                .filter(|&&(idx, rule)| {
+                    out[idx].class != Class::Unsupported
+                        && text(rule, "family") == family_name
+                        && text(rule, "direction") == direction
+                })
+                .filter_map(|&(idx, rule)| live_to_entry(idx, rule, family))
+                .collect();
+            if ufw_seq.is_empty() {
+                continue;
+            }
+            let nft_seq = build_nft_seq(direction, family, ports, &ordered_ops, managed);
+            for (pos, entry) in ufw_seq.iter().enumerate() {
+                let mut effective = Some(vec![entry.region.clone()]);
+                for earlier in &ufw_seq[..pos] {
+                    effective = effective.and_then(|boxes| subtract_region(boxes, &earlier.region));
+                    if effective.as_ref().is_none_or(Vec::is_empty) {
+                        break;
+                    }
+                }
+                let Some(effective) = effective else {
+                    violations.push((
+                        entry.sorted_idx,
+                        "rule overlaps are too complex to verify order equivalence",
+                    ));
+                    continue;
+                };
+                if effective.is_empty() {
+                    continue;
+                }
+                let require_explicit_allow =
+                    !matches!(out[entry.sorted_idx].class, Class::Catalog | Class::Retire);
+                if nft_disagrees(&effective, &nft_seq, entry.action, require_explicit_allow) {
+                    let note = match entry.action {
+                        RuleAction::Deny => {
+                            "rule order changes the effective decision with an overlapping allow"
+                        }
+                        RuleAction::Allow => {
+                            "rule order changes the effective decision with an overlapping deny"
+                        }
+                    };
+                    violations.push((entry.sorted_idx, note));
+                }
+            }
+        }
+    }
+
+    for (idx, note) in violations {
+        if out[idx].class != Class::Unsupported {
+            out[idx].class = Class::Unsupported;
+            out[idx].note = note.to_owned();
+            out[idx].row = None;
+        }
+    }
+}
+
+crate::firewall_notices::activity_command!("firewall:migrate");
 
 #[cfg(test)]
 #[path = "firewall_migrate_tests.rs"]

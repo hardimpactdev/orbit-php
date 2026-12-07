@@ -78,13 +78,11 @@ impl Kind {
         code: Option<&str>,
         error: Option<&laravel::Error>,
     ) {
-        crate::public_http::report_failure(
-            request_id,
-            &format!("/api/v1/nodes/{{node}}/firewall-rules/{}", self.action()),
-            status,
-            code,
-            error,
-        );
+        let route = match self {
+            Self::Migrate => "/api/v1/nodes/{node}/firewall/migrate".to_owned(),
+            _ => format!("/api/v1/nodes/{{node}}/firewall-rules/{}", self.action()),
+        };
+        crate::public_http::report_failure(request_id, &route, status, code, error);
     }
 }
 
@@ -1200,6 +1198,10 @@ mod tests {
             Err(json!({
             "source": ["The source field must be a string."], "protocol": ["The selected protocol is invalid."],
             "port": ["The port must be from 1 to 65535 or an ordered bounded range."]}))
+        );
+        assert_eq!(
+            validated(&json!({"port": "443", "source": "10.0.0.1/"})),
+            Err(json!({"source": ["The source must be any or a valid IPv4 or IPv6 CIDR."]}))
         );
         assert_eq!(
             validated(&json!({"port": " 443 ", "protocol": "tcp", "source": "192.0.2.1"})),
