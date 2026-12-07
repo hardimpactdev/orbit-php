@@ -6,9 +6,6 @@ rust_families: [analytics]
 baseline: [operations]
 parallel: 1
 
-waits:
-  cluster-activate: pending the cluster-activate fix (setup needs an active Cluster)
-
 batches:
   analytics-detach:
     summary: Detach on an Instance with no tracking Routes, with and without a historical binding.
@@ -166,8 +163,8 @@ cases:
             - {path: stored, equals: {route: 0, link: 0, binding: 0}}
             - {path: provider.site, equals: true}
       - analytics_disable_facts:
-          sibling: sibling.analytics.proof.test
-          expect: [{path: sibling, equals: true}]
+          sibling: {host: sibling.analytics.proof.test, nodes: [app-dev]}
+          expect: [{path: sibling.loaded.app-dev, equals: true}]
       - database_facts: *rust_owner
       - events: *success_events
 
@@ -277,17 +274,32 @@ cases:
 
   - id: public-ingress-withdrawal
     batch: analytics-public
-    waits: cluster-activate
     covers: [main, succeeded]
-    timeout: 2200
-    summary: Withdraw a real historical public tracking placement on the Router and a separate Ingress, with the VPN records on Gateway.
+    timeout: 2350
+    summary: Withdraw the historical public tracking placement and retain a public sibling on the Router, Ingress and VPN.
     setup:
       - analytics_fixture: {on: app-dev}
       - analytics_disable_input: {kind: public, save: {instance: analytics_instance, site: analytics_site}}
+      # The Instance is on the Router and already owns its main Route.
+      - api:
+          method: POST
+          path: routes
+          body: {instance_id: "${analytics_instance}", domain: &public_sibling_host retained.analytics.proof.test, publication: public, web_root: public}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
       - analytics_disable_facts:
           expect:
             - {path: caddy.app-dev.loaded, equals: true}
             - {path: caddy.app-prod.loaded, equals: true}
+            - {path: dns.record, equals: true}
+            - {path: dns.answers, equals: ["${app-dev.wg}"]}
+      - analytics_disable_facts: &public_sibling_retained
+          sibling: {host: *public_sibling_host, nodes: [app-dev, app-prod], dns: true}
+          expect:
+            - {path: sibling.loaded.app-dev, equals: true}
+            - {path: sibling.loaded.app-prod, equals: true}
+            - {path: sibling.dns.explicit, equals: true}
+            - {path: sibling.dns.record, equals: true}
+            - {path: sibling.dns.answers, equals: ["${app-dev.wg}"]}
       - events_listen: {}
     act:
       - api:
@@ -300,6 +312,7 @@ cases:
       - analytics_disable_facts: *withdrawn
       - analytics_disable_facts:
           expect: [{path: caddy.app-prod.loaded, equals: false}, {path: caddy.app-prod.body, equals: false}]
+      - analytics_disable_facts: *public_sibling_retained
       - database_facts: *rust_owner
       - events: *success_events
 
