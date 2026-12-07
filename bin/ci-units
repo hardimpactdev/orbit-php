@@ -1012,11 +1012,44 @@ def collect(file):
     return {'cases': cases}
 
 
+def check_populations():
+    """Compare every stored Deno population with its registrations without running test bodies."""
+    _, inventory = registry.load(ROOT)
+    deno = {file: entry['cases'] for file, entry in inventory.items() if not file.endswith('.py')}
+
+    def difference(file):
+        try:
+            live = collect(file)['cases']
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            return f'{file}: collection failed: {error}'
+        stored = deno[file]
+        if live == stored:
+            return None
+        added = [name for name in live if name not in stored]
+        removed = [name for name in stored if name not in live]
+        changes = []
+        if added:
+            changes.append(f'not stored: {json.dumps(added)}')
+        if removed:
+            changes.append(f'not registered: {json.dumps(removed)}')
+        detail = '; '.join(changes) if changes else 'order differs'
+        return (f'{registry.metadata_path(file)}: registered cases differ ({detail}). '
+                f'Run bin/ci-units collect --file {file} and update the stored cases.')
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        failures = [finding for finding in pool.map(difference, sorted(deno)) if finding]
+    for failure in failures:
+        print(failure, file=sys.stderr)
+    print(f'Checked {len(deno)} Deno fixture case lists; {len(failures)} mismatched or failed to collect.')
+    return int(bool(failures))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     collector = commands.add_parser('collect')
     collector.add_argument('--file', required=True)
+    commands.add_parser('check-populations')
     planner = commands.add_parser('plan')
     planner.add_argument('--base', required=True)
     planner.add_argument('--head', required=True)
@@ -1034,6 +1067,8 @@ def main():
     if args.command == 'collect':
         print(json.dumps(collect(args.file), indent=2))
         return 0
+    if args.command == 'check-populations':
+        return check_populations()
     if args.command == 'cuts':
         # The Required job reads the times of every shard of the run and names the cut units once.
         results = [row for path in sorted(args.times.rglob('*.json')) for row in json.loads(path.read_text())]
