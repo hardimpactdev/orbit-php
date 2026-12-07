@@ -25,6 +25,7 @@ it('prepares ignored API outputs before the read-only Project gate', function (b
             'mcp-tools' => $failGenerator ? 'exit(7);' : "file_put_contents('generations', 'mcp\\n', FILE_APPEND); file_put_contents('mcp', file_get_contents('openapi'));",
             'docs-navigation' => '',
             'docs-flows' => '',
+            'docs-proof-tables' => '',
             'review-check' => <<<'PHP'
 file_put_contents('gate-ran', 'yes');
 if (! in_array('--prepared-api', $argv, true)) {
