@@ -207,6 +207,7 @@ C
     fi
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
         -subj "/CN=$artifact_host" -addext "subjectAltName=DNS:$artifact_host" \
+        -addext "basicConstraints=critical,CA:FALSE" \
         -keyout "$private/artifact.key" -out "$private/artifact.pem" >/dev/null 2>&1
     for key in id gateway stale-host current-host; do ssh-keygen -q -t ed25519 -N '' -f "$private/$key"; done
     for index in "${!names[@]}"; do
@@ -220,8 +221,9 @@ C
         incus config device add "$name" offline nic nictype=bridged parent="$bridge" name=eth0 >/dev/null
         root="/srv/inner-pool/pool/containers/$name/rootfs"
         sudo -n bash -s "$root" "$source_root" "$name" <"$here/../../reboot/nested/rootfs"
-        if [[ $scenario == conn_server_rollout ]]; then
-            sudo -n bash -s "$root" "$source_root" <<'BUS_ACCOUNTS'
+        # Every scenario's Node runs a system bus: the executor reads systemd over D-Bus (systemd.unit.read and
+        # systemd.unit.exec_start.read), and dbus-daemon needs the messagebus account the minimal rootfs leaves out.
+        sudo -n bash -s "$root" "$source_root" <<'BUS_ACCOUNTS'
 set -eu
 for database in passwd group; do
     entry=$(grep '^messagebus:' "$2/etc/$database")
@@ -233,7 +235,6 @@ install -d -m 0755 "$1/etc/dbus-1"
 printf '%s\n' '<busconfig><apparmor mode="disabled"/></busconfig>' >"$1/etc/dbus-1/system-local.conf"
 chmod 0644 "$1/etc/dbus-1/system-local.conf"
 BUS_ACCOUNTS
-        fi
         sudo -n install -d -m 0755 "$root/usr/local" "$root/usr/local/bin"
         sudo -n install -m 0755 "$private/$suffix" "$root/usr/local/bin/orbit-agent"
         if [[ $scenario == cli_converge ]]; then

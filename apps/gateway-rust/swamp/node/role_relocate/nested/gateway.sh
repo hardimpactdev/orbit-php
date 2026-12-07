@@ -30,7 +30,7 @@ mkdir -p "$base/orbit/ca" "$base/private" "$base/keys"
 openssl req -x509 -newkey rsa:4096 -nodes -days 1 -subj /CN=relocation-fixture \
     -addext 'basicConstraints=critical,CA:TRUE' -keyout "$base/root.key" -out "$base/orbit/ca/root.pem" >"$base/ca.log" 2>&1
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=swamp.orbit \
-    -addext 'subjectAltName=DNS:swamp.orbit' -out "$base/cert.pem" -keyout "$base/tls.key" >"$base/tls.log" 2>&1
+    -addext 'subjectAltName=DNS:swamp.orbit' -addext 'basicConstraints=critical,CA:FALSE' -out "$base/cert.pem" -keyout "$base/tls.key" >"$base/tls.log" 2>&1
 cat >"$base/Caddyfile" <<CADDY
 {
     admin off

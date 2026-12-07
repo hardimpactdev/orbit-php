@@ -5,7 +5,6 @@ use std::io::{self, Read as _, Seek as _, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{fchown, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use rustix::fs::{Mode, OFlags, RenameFlags};
@@ -17,6 +16,7 @@ use crate::{absolute, fs, invalid, parse, Failure, Ids, Owner, System, DIGEST};
 const FAILED: &str = "file.download_failed";
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_URL: usize = 4096;
+const USER_AGENT: &str = "executor-download";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -303,113 +303,292 @@ fn url_host(url: &str) -> Option<&str> {
     hostname(host).then_some(host)
 }
 
-/// The proxy settings curl keeps from the executor's environment; everything else stays cleared. A Node whose service unit sets
-/// a proxy (the nested fleet's `50-inner-fleet-proxy.conf`) reaches artifacts only through it.
-const PROXY_VARIABLES: [&str; 6] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"];
-
-/// The longest proxy setting passed on; a longer one is dropped rather than truncated.
+/// The longest proxy setting used; a longer one is ignored rather than truncated.
 const MAX_PROXY_SETTING: usize = 4096;
 
-/// The proxy variables `lookup` holds, non-empty and within [`MAX_PROXY_SETTING`], in [`PROXY_VARIABLES`] order.
-fn proxy_env(lookup: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
-    PROXY_VARIABLES
-        .iter()
-        .filter_map(|name| {
-            lookup(name)
-                .filter(|value| !value.is_empty() && value.len() <= MAX_PROXY_SETTING)
-                .map(|value| (*name, value))
-        })
-        .collect()
+/// The HTTPS proxy the executor's environment names, with its exclusions, read as curl reads them: `https_proxy`, then
+/// `HTTPS_PROXY`; `no_proxy`, then `NO_PROXY`. A Node whose service unit sets a proxy (the nested fleet's
+/// `50-inner-fleet-proxy.conf`) reaches artifacts only through it. The URL is always HTTPS, so `HTTP_PROXY` plays no part.
+/// The proxy must be a plain `http://host:port` relay with no credentials, as the Git fetch path takes it; any other value
+/// is ignored. `None` without a usable proxy setting: the client then connects directly.
+fn proxy(lookup: impl Fn(&str) -> Option<String>) -> Option<reqwest::Proxy> {
+    let first = |names: [&str; 2], usable: fn(&str) -> bool| {
+        names
+            .into_iter()
+            .filter_map(&lookup)
+            .find(|value| !value.is_empty() && value.len() <= MAX_PROXY_SETTING && usable(value))
+    };
+    let target = first(["https_proxy", "HTTPS_PROXY"], plain_proxy)?;
+    let excluded = first(["no_proxy", "NO_PROXY"], |_| true).unwrap_or_default();
+    Some(reqwest::Proxy::https(target).ok()?.no_proxy(reqwest::NoProxy::from_string(&excluded)))
 }
 
-/// No redirect is followed by curl. The next URL, if any, is checked by the caller before a new invocation.
+/// `http://host:port`, optionally with a final `/`: a host name or IPv4 address, a port from 1 to 65535, and no credentials,
+/// path or query.
+fn plain_proxy(value: &str) -> bool {
+    let Some((host, port)) = value
+        .strip_prefix("http://")
+        .map(|authority| authority.strip_suffix('/').unwrap_or(authority))
+        .and_then(|authority| authority.rsplit_once(':'))
+    else {
+        return false;
+    };
+    !host.is_empty()
+        && host.len() <= 253
+        && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port > 0)
+}
+
+/// One request of at most `max` body bytes within `left`, with no redirect followed: the next URL, made absolute against
+/// this one as curl's `redirect_url` was, goes back to the caller, which checks it against the signed policy first.
+/// Only HTTPS, the executor's HTTPS proxy unless excluded ([`proxy`]), the host's own trust store, and no content encoding.
 fn fetch(url: &str, left: Duration, max: u64, dest: &mut File) -> Result<Option<String>, Failure> {
-    let millis = left.as_millis();
-    if millis == 0 {
+    if left.as_millis() == 0 {
         return Err(failed());
     }
-    let seconds = format!("{}.{:03}", millis / 1000, millis % 1000);
-    let mut child = Command::new("/usr/bin/timeout")
-        .env_clear()
-        .envs(proxy_env(|name| std::env::var(name).ok()))
-        .args([
-            "--signal=KILL",
-            &seconds,
-            "/usr/bin/curl",
-            "-q",
-            "--silent",
-            "--globoff",
-            "--proto",
-            "=https",
-            "--max-time",
-            &seconds,
-            "--max-filesize",
-            &max.to_string(),
-            "--write-out",
-            "%{stderr}%{http_code}\n%{redirect_url}",
-            "--config",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| failed())?;
-    let stderr = child.stderr.take().expect("piped curl stderr");
-    let report = std::thread::spawn(move || {
-        let mut report = Vec::new();
-        stderr.take(u64::try_from(MAX_URL).map_err(io::Error::other)? + 5).read_to_end(&mut report)?;
-        Ok::<_, io::Error>(report)
-    });
-    let transferred = (|| {
-        let mut request = child.stdin.take().ok_or_else(failed)?;
-        writeln!(request, "url = \"{url}\"").map_err(|_| failed())?;
-        drop(request);
-        let stdout = child.stdout.take().ok_or_else(failed)?;
-        let length = io::copy(&mut stdout.take(max + 1), dest).map_err(|_| failed())?;
-        (length <= max).then_some(()).ok_or_else(failed)
-    })();
-    let response = child.wait().map_err(|_| failed());
-    let report = report.join().map_err(|_| failed())?.map_err(|_| failed())?;
-    transferred?;
-    if !response?.success() || report.len() > MAX_URL + 4 {
-        return Err(failed());
+    let current = reqwest::Url::parse(url).map_err(|_| failed())?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| failed())?;
+    let client = client(left, proxy(|name| std::env::var(name).ok())).https_only(true).build().map_err(|_| failed())?;
+    runtime.block_on(async {
+        tokio::time::timeout(left, transfer(&client, current, max, dest)).await.map_err(|_| failed())?
+    })
+}
+
+/// The fixed client: no redirect, no proxy but `proxy` (the system proxy lookup stays off), the host's trust store.
+fn client(left: Duration, proxy: Option<reqwest::Proxy>) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .tls_built_in_native_certs(true)
+        .user_agent(USER_AGENT)
+        .timeout(left);
+    match proxy {
+        Some(proxy) => builder.proxy(proxy),
+        None => builder,
     }
-    let report = std::str::from_utf8(&report).map_err(|_| failed())?;
-    match report.split_once('\n') {
-        Some(("200", "")) => Ok(None),
-        Some(("301" | "302" | "303" | "307" | "308", redirect)) if url_host(redirect).is_some() => {
-            Ok(Some(redirect.to_owned()))
+}
+
+async fn transfer(client: &reqwest::Client, url: reqwest::Url, max: u64, dest: &mut File) -> Result<Option<String>, Failure> {
+    let mut response = client.get(url.clone()).send().await.map_err(|_| failed())?;
+    let next = match response.status().as_u16() {
+        200 => None,
+        301 | 302 | 303 | 307 | 308 => {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(failed)?;
+            let next = url.join(location).map_err(|_| failed())?;
+            if next.as_str().len() > MAX_URL || url_host(next.as_str()).is_none() {
+                return Err(failed());
+            }
+            Some(next.to_string())
         }
-        _ => Err(failed()),
+        _ => return Err(failed()),
+    };
+    if response.content_length().is_some_and(|length| length > max) {
+        return Err(failed());
     }
+    let mut length = 0_u64;
+    while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
+        length = length
+            .checked_add(u64::try_from(chunk.len()).map_err(|_| failed())?)
+            .filter(|total| *total <= max)
+            .ok_or_else(failed)?;
+        dest.write_all(&chunk).map_err(|_| failed())?;
+    }
+    Ok(next)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NodeSystem;
+    use std::process::Command;
+
+    fn scratch() -> File {
+        File::from(rustix::fs::memfd_create("download-test", rustix::fs::MemfdFlags::CLOEXEC).unwrap())
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    /// Answers one connection with `reply` (the raw HTTP response), after `delay`; hands back the first bytes it read.
+    async fn serve(reply: &'static [u8], delay: Duration) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0_u8; 2048];
+            let read = socket.read(&mut request).await.unwrap_or(0);
+            request.truncate(read);
+            tokio::time::sleep(delay).await;
+            let _ = socket.write_all(reply).await;
+            let _ = socket.shutdown().await;
+            request
+        });
+        (address, task)
+    }
 
     #[test]
-    fn curl_keeps_only_the_proxy_settings_of_the_service() {
+    fn transfer_follows_no_redirect_and_bounds_status_size_and_time() {
+        type Case = (&'static str, &'static [u8], u64, u64, Result<Option<&'static str>, ()>, &'static [u8]);
+        let cases: [Case; 9] = [
+            ("200 body", b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nrelease", 64, 0, Ok(None), b"release"),
+            ("200 at the limit", b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nrelease", 7, 0, Ok(None), b"release"),
+            ("declared too large", b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nrelease", 6, 0, Err(()), b""),
+            (
+                "chunked too large",
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nrele\r\n3\r\nase\r\n0\r\n\r\n",
+                6,
+                0,
+                Err(()),
+                b"rele",
+            ),
+            (
+                "absolute redirect",
+                b"HTTP/1.1 302 Found\r\nLocation: https://assets.example.org/a?s=1\r\nContent-Length: 0\r\n\r\n",
+                64,
+                0,
+                Ok(Some("https://assets.example.org/a?s=1")),
+                b"",
+            ),
+            (
+                "307 redirect with body",
+                b"HTTP/1.1 307 Temporary Redirect\r\nLocation: https://assets.example.org/b\r\nContent-Length: 4\r\n\r\nmove",
+                64,
+                0,
+                Ok(Some("https://assets.example.org/b")),
+                b"move",
+            ),
+            (
+                "plain HTTP redirect",
+                b"HTTP/1.1 301 Moved\r\nLocation: http://assets.example.org/a\r\nContent-Length: 0\r\n\r\n",
+                64,
+                0,
+                Err(()),
+                b"",
+            ),
+            ("not found", b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope", 64, 0, Err(()), b""),
+            ("too slow", b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nrelease", 64, 600, Err(()), b""),
+        ];
+        let runtime = runtime();
+        for (name, reply, max, delay, expected, body) in cases {
+            let mut file = scratch();
+            let left = Duration::from_millis(300);
+            let outcome = runtime.block_on(async {
+                let (address, _) = serve(reply, Duration::from_millis(delay)).await;
+                let url = reqwest::Url::parse(&format!("http://{address}/dir/file")).unwrap();
+                let client = client(left, None).build().unwrap();
+                tokio::time::timeout(left, transfer(&client, url, max, &mut file))
+                    .await
+                    .map_err(|_| failed())
+                    .and_then(|result| result)
+            });
+            assert_eq!(outcome.map_err(|_| ()), expected.map(|next| next.map(str::to_owned)), "{name}");
+            let mut written = Vec::new();
+            file.rewind().unwrap();
+            file.read_to_end(&mut written).unwrap();
+            assert_eq!(written, body, "{name}");
+        }
+    }
+
+    #[test]
+    fn relative_redirect_becomes_absolute_against_the_request() {
+        let mut file = scratch();
+        // A relative Location joins the request URL, as curl's redirect_url did; a plain-HTTP origin then fails the HTTPS check.
+        let outcome = runtime().block_on(async {
+            let (address, _) = serve(b"HTTP/1.1 302 Found\r\nLocation: other\r\nContent-Length: 0\r\n\r\n", Duration::ZERO).await;
+            let url = reqwest::Url::parse(&format!("http://{address}/dir/file")).unwrap();
+            transfer(&client(Duration::from_secs(1), None).build().unwrap(), url, 64, &mut file).await
+        });
+        assert!(outcome.is_err());
+        let base = reqwest::Url::parse("https://release.example.org/dir/file").unwrap();
+        assert_eq!(base.join("other").unwrap().as_str(), "https://release.example.org/dir/other");
+    }
+
+    #[test]
+    fn fetch_refuses_plain_http_and_an_empty_budget() {
+        let mut file = scratch();
+        assert!(fetch("http://127.0.0.1:9/file", Duration::from_secs(1), 64, &mut file).is_err());
+        assert!(fetch("https://release.example.org/file", Duration::from_micros(500), 64, &mut file).is_err());
+    }
+
+    #[test]
+    fn proxy_reads_the_https_settings_as_curl_does() {
         let service = |name: &str| match name {
-            "HTTPS_PROXY" | "https_proxy" => Some("http://10.232.2.1:3128".to_owned()),
+            "https_proxy" => Some(String::new()),
+            "HTTPS_PROXY" => Some("http://10.232.2.1:3128".to_owned()),
+            "no_proxy" => Some("x".repeat(MAX_PROXY_SETTING + 1)),
             "NO_PROXY" => Some("localhost,.orbit,10.45.0.0/24".to_owned()),
-            "http_proxy" => Some(String::new()),
-            "HTTP_PROXY" => Some("x".repeat(MAX_PROXY_SETTING + 1)),
-            "PATH" | "HOME" | "ORBIT_SECRET" => Some("kept out".to_owned()),
+            "HTTP_PROXY" | "http_proxy" | "ALL_PROXY" => Some("http://10.0.0.9:1".to_owned()),
             _ => None,
         };
-        assert_eq!(
-            proxy_env(service),
-            vec![
-                ("HTTPS_PROXY", "http://10.232.2.1:3128".to_owned()),
-                ("https_proxy", "http://10.232.2.1:3128".to_owned()),
-                ("NO_PROXY", "localhost,.orbit,10.45.0.0/24".to_owned()),
-            ]
-        );
-        assert_eq!(proxy_env(|_| None), Vec::new());
+        let debug = format!("{:?}", proxy(service).unwrap());
+        assert!(debug.contains("Ipv4(10.232.2.1)") && debug.contains("Some(3128)") && debug.contains(".orbit"), "{debug}");
+        assert!(proxy(|name| (name == "https_proxy").then(|| "http://lower:1".to_owned())).is_some());
+        // Neither HTTP_PROXY nor ALL_PROXY applies to an HTTPS URL; an unparsable value names no proxy.
+        let other = |name: &str| matches!(name, "HTTP_PROXY" | "http_proxy" | "ALL_PROXY").then(|| "http://p:1".to_owned());
+        assert!(proxy(other).is_none());
+        assert!(proxy(|_| None).is_none());
+        assert!(proxy(|name| (name == "HTTPS_PROXY").then(|| "::not a url::".to_owned())).is_none());
+        // Only a plain relay: no credentials, path, other scheme or missing port; an unusable https_proxy falls to HTTPS_PROXY.
+        let unusable = [
+            "http://user:secret@10.0.0.1:3128",
+            "http://10.0.0.1:3128/path",
+            "https://10.0.0.1:3128",
+            "http://10.0.0.1",
+            "http://10.0.0.1:0",
+            "http://[::1]:3128",
+        ];
+        for value in unusable {
+            assert!(proxy(|name| (name == "HTTPS_PROXY").then(|| value.to_owned())).is_none(), "{value}");
+        }
+        assert!(proxy(|name| (name == "HTTPS_PROXY").then(|| "http://proxy.orbit:3128/".to_owned())).is_some());
+        let fallback = |name: &str| match name {
+            "https_proxy" => Some("http://user:secret@10.0.0.1:3128".to_owned()),
+            "HTTPS_PROXY" => Some("http://10.232.2.1:3128".to_owned()),
+            _ => None,
+        };
+        assert!(format!("{:?}", proxy(fallback).unwrap()).contains("Ipv4(10.232.2.1)"));
     }
-    use crate::NodeSystem;
+
+    #[test]
+    fn https_goes_through_the_proxy_unless_no_proxy_excludes_the_host() {
+        let runtime = runtime();
+        let attempt = |no_proxy: &'static str| {
+            runtime.block_on(async {
+                let (proxy_at, proxied) = serve(b"HTTP/1.1 502 Bad Gateway\r\n\r\n", Duration::ZERO).await;
+                let (origin_at, direct) = serve(b"", Duration::ZERO).await;
+                let settings = move |name: &str| match name {
+                    "HTTPS_PROXY" => Some(format!("http://{proxy_at}")),
+                    "NO_PROXY" => Some(no_proxy.to_owned()),
+                    _ => None,
+                };
+                let client = client(Duration::from_secs(2), proxy(settings)).https_only(true).build().unwrap();
+                let url = reqwest::Url::parse(&format!("https://{origin_at}/file")).unwrap();
+                assert!(transfer(&client, url, 64, &mut scratch()).await.is_err());
+                let first = |task: tokio::task::JoinHandle<Vec<u8>>| async move {
+                    match tokio::time::timeout(Duration::from_millis(200), task).await {
+                        Ok(read) => read.unwrap(),
+                        Err(_) => Vec::new(),
+                    }
+                };
+                (origin_at, first(proxied).await, first(direct).await)
+            })
+        };
+        let (origin, proxied, direct) = attempt("localhost");
+        assert!(proxied.starts_with(format!("CONNECT {origin} HTTP/1.1").as_bytes()), "{}", String::from_utf8_lossy(&proxied));
+        assert_eq!(direct, b"");
+        // Excluded: the client opens TLS to the origin itself (a handshake record, 0x16), and the proxy sees nothing.
+        let (_, proxied, direct) = attempt("127.0.0.1");
+        assert_eq!(proxied, b"");
+        assert_eq!(direct.first(), Some(&0x16));
+    }
+
 
     #[test]
     fn download_checks_redirects_and_digest_before_publishing_and_replays_locally() {
