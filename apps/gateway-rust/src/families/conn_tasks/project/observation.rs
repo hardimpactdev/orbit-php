@@ -347,6 +347,50 @@ async fn request_resume(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use laravel::{
+        config::database::{ConnectionConfig, Database},
+        db::DatabaseManager,
+    };
+
+    #[tokio::test]
+    async fn capacity_wait_does_not_restore_a_consumed_resume_request() -> laravel::Result<()> {
+        let db = DatabaseManager::new(&Database::default(), ".")
+            .connect(ConnectionConfig::new("sqlite::memory:"))?;
+        let mut tx = db.begin().await?;
+        tx.query("create table tasks (id integer primary key, project_id integer, parent_id integer,
+            status text, taskable_id integer, assistance_requested integer, watched_pr_completion text,
+            capacity_wait_reason text, maintenance text, updated_at text)")
+            .statement()
+            .await?;
+        let pending = json!({"admission_pending": true});
+        let group = ObserveGroup {
+            id: 5,
+            project_id: 32,
+            status: "todo".into(),
+            pr_url: None,
+            watched_pr_url: None,
+            watched_pr_state: None,
+            maintenance: Some(json!({"admission_pending": true, "observe_resume_id": 41})),
+        };
+        // The minute sweep consumed 41 and the group still waits for capacity.
+        tx.query("insert into tasks (id, project_id, status, assistance_requested, capacity_wait_reason, maintenance, updated_at)
+            values (5, 32, 'todo', 0, 'No capacity', ?, 'swept')")
+            .bind(pending.to_string())
+            .statement()
+            .await?;
+
+        assert!(!request_resume(&mut tx, &group, 42, "observed").await?);
+        let row: (String, String, String) = tx
+            .query("select maintenance, capacity_wait_reason, updated_at from tasks where id = 5")
+            .select_one_as()
+            .await?
+            .unwrap();
+        assert_eq!(
+            row,
+            (pending.to_string(), "No capacity".into(), "swept".into())
+        );
+        Ok(())
+    }
 
     #[test]
     fn only_a_pull_url_of_the_admitted_repository_matches() {
