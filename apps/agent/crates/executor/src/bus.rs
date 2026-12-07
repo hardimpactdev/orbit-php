@@ -807,6 +807,7 @@ mod tests {
             "account.ensure_assigned",
             "account.ensure_guest_member",
             "account.read_group",
+            "valkey.acl_user.ensure_verify_closed",
             "laravel.config.cache_node",
             "archive.pack.checkout",
             "archive.pack.source_identity",

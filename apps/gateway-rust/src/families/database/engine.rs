@@ -402,6 +402,7 @@ fn fleet_broadcast(kind: &str) -> bool {
         || kind == super::read::KIND
         || kind == super::server_create::KIND
         || kind == super::write::KIND
+        || kind == super::server_close::KIND
         || kind == super::user_create::KIND
 }
 
@@ -769,7 +770,7 @@ async fn finish(
         |step| json!({"failed_step":step,"stderr_recorded":false}),
     );
     let lock = (run.state["engine"]["hold_resource"] == true).then_some(run.fence.as_str());
-    // A database create, destroy or import broadcasts its status on private-orbit too, as PHP does for the endpoint.
+    // The public Database Operations also publish status changes on private-orbit.
     let fleet = fleet_broadcast(&run.op.kind);
     bus::change(tx, id, fleet,
         "status=?,finished_at=?,lock_key=?,current_step=null,failed_step=?,error_code=?,result=?,state=?",

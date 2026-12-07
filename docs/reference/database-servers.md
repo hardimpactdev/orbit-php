@@ -9,7 +9,7 @@ covers:
   - apps/gateway/{app/Models/DatabaseServer.php,database/migrations/2026_12_03_000000_allow_cold_recipe_image_rebuilds.php,database/migrations/2026_12_30_000000_add_test_processes_to_database_connections.php}
   - apps/cli/app/Commands/Database/{CreateDatabaseServerCommand,ListDatabaseServersCommand,ShowDatabaseServerCommand,DestroyDatabaseServerCommand,CreateDatabaseUserCommand}.php
   - packages/php-sdk/src/{Requests,Responses}/DatabaseServers/**
-  - swamp/workflows/workflow-operation-database-{server-create,server-destroy,server-close,create,destroy}.yaml
+  - swamp/workflows/workflow-operation-database-{server-create,server-destroy,create,destroy}.yaml
 ---
 
 # Database servers
@@ -106,7 +106,13 @@ Invalid input (such as supplying `user`, `start`, an empty `command`, or whitesp
 orbit database:server:update beast-valkey --require-password
 ```
 
-The API endpoint is `PATCH /api/v1/database-servers/{database_server}` with `{"require_password": true}`. Orbit refuses with `database.server_in_use` (409) without changing anything if a connection on the server has no password or another client is currently connected as `default`. Otherwise it updates `default` to require the admin password, runs `ACL SAVE`, disconnects other `default` sessions, and verifies that an unauthenticated `PING` returns `NOAUTH`. No option reopens passwordless access.
+The API endpoint is `PATCH /api/v1/database-servers/{database_server}` with `{"require_password": true}`. MCP exposes the same request as `database-server-update`. Orbit answers `409 database.server_in_use` before recording an [Operation](/reference/operations) if a registered connection has no password. A Node that cannot run the close on its executor gets `409 database.executor_unavailable` before Orbit records anything.
+
+An accepted close returns HTTP 202. Follow the Operation for the result. If another client is connected as `default` on an open server, the Operation fails with `database.server_in_use`. The client stays connected and the server stays open. Otherwise the executor saves the password requirement and probes the published endpoint. Orbit sets `default_open` to false after a passwordless `PING` returns `NOAUTH`.
+
+Repeat the same HTTP request with its `Idempotency-Key` to get the original Operation. Reusing the key with a different target or body returns `409 operation.idempotency_conflict`.
+
+A repeat close verifies the live and saved ACL and repeats the endpoint probe. It preserves existing authenticated `default` sessions when the ACL is correct. If the ACL has drifted and the executor can still authenticate, it repairs the file and tries `ACL LOAD` first. If Valkey lacks `ACL LOAD`, the executor can restart the verified container after checking for other `default` sessions.
 
 ## Create a database on a server
 
@@ -297,13 +303,12 @@ Database server commands return these error codes:
 | `database.server_port_in_use` | 409 | Another Process on the Node publishes the port. |
 | `database.server_removing` | 409 | The server is currently being removed. |
 | `database.server_busy` | 409 | Another server Operation is already in progress. |
+| `database.executor_unavailable` | 409 | The Node lacks the executor, actions or recipient key the request needs. Close also requires a running managed Valkey Process. Orbit records nothing. |
 | `database.server_in_use` | 409 | A connection still points to the server, another removal or ACL change is running, or closing would lock out a client. |
-| `database.executor_unavailable` | 409 | Server create requires an executor that reports its actions and a database recipient key. The request records nothing. |
 | `database.server_inactive` | 409 | The server is not active yet. Repeat `database:server:create` to finish it. |
 | `database.server_connection_managed` | 409 | An update would replace a managed connection's identity or credentials. |
 | `database.required_by_analytics` | 409 | Analytics uses this connection; move the role first. |
 | `database.in_use` | 409 | A session, replication object, prepared transaction, or user dependency blocks removal. |
-| `database.executor_unavailable` | 409 | The Node cannot run the database Operation on its executor. Nothing is recorded. |
 | `database.name_conflict` | 409 | The name is taken on the server, a test member has a foreign owner, or the managed role is missing. |
 | `database.slug_conflict` | 409 | The connection slug exists and the request is not an identical PostgreSQL pool retry. |
 | `process.required_by_database_server` | 409 | `process:destroy` names a server Process, or a Valkey Process update violates the [image-update rule](#update-a-valkey-servers-image). |
