@@ -14,7 +14,6 @@ use App\Models\Node;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
-use Orbit\Extensions\Conn\Actions\AdmitConnCleanupAction;
 use Orbit\Extensions\Conn\Actions\AdmitConnRenewalAction;
 use Orbit\Extensions\Conn\Actions\RegisterConnEnvironmentAction;
 use Orbit\Extensions\Conn\Actions\UnregisterConnEnvironmentAction;
@@ -23,7 +22,6 @@ use Orbit\Extensions\Conn\Domain\ConnReservations;
 use Orbit\Extensions\Conn\Domain\ConnServerAccess;
 use Orbit\Extensions\Conn\Http\Requests\RegisterConnEnvironmentRequest;
 use Orbit\Extensions\Conn\Models\ConnEnvironment;
-use Symfony\Component\HttpFoundation\Response;
 
 final class ConnEnvironmentsController extends Controller
 {
@@ -53,19 +51,6 @@ final class ConnEnvironmentsController extends Controller
                 ->all(),
             'meta' => ['request_id' => $request->attributes->getString('orbit.request_id')],
         ]);
-    }
-
-    #[RequiresNodeAccess(ServingNode::Gateway)]
-    #[StartsOperation('conn.gateway_sessions_revoke', bindCaller: true)]
-    public function cleanup(Request $request, ConnEnvironment $environment, AdmitConnCleanupAction $action): Response
-    {
-        $caller = $request->user();
-        assert($caller instanceof Node);
-        $operation = $action->execute($environment, $caller);
-
-        return $operation === null ? response()->noContent()
-            : response()->json(['data' => OperationData::fromModel($operation)->toArray(),
-                'meta' => ['request_id' => $request->attributes->getString('orbit.request_id')]], 202);
     }
 
     /** The same admission as the hourly sweep, at once and past its wait for a stopped container; it refuses while one runs. */

@@ -9,7 +9,7 @@ The audit bootstrapped the pinned PHP console kernel using in-memory SQLite and 
 | Kind | Loaded admission surface | Stock execution owner |
 | --- | --- | --- |
 | `conn.environment_renew` | `POST /conn/environments/{environment}/renew`, hourly Conn renewal command | `operation-conn-environment-renew`, then cleanup and due held renewals |
-| `conn.gateway_sessions_revoke` | `POST /conn/environments/{environment}/sessions/cleanup`, registration and owed-work hooks | `operation-conn-direct` invoking the session branch of `operation-conn-pairing-revoke` |
+| `conn.gateway_sessions_revoke` | Registration, Instance lifecycle and renewal, sweep and owed work | Signed `conn.access.revoke` Host action |
 | `conn.pairing_create` | `POST /conn/environments/{environment}/pairings`, reservation pairing can admit internally | `operation-conn-pairing-create` |
 | `conn.pairing_revoke` | `POST /conn/environments/{environment}/pairings/revoke`, owed portal work after workspace lifecycle | `operation-conn-pairing-revoke` |
 | `conn.session_hold` | Miss on `GET /conn/environments/{environment}/session`, held-session renewal/sweep | `operation-conn-session-hold` |

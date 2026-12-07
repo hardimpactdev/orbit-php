@@ -1376,7 +1376,21 @@ async fn advance_with_transport(
             {
                 input = json!({"power_check": spec["power_check"], "input": input});
             }
-            if spec["seal_environment"] == true {
+            if step.action == Action::ConnAccessRevoke.name() {
+                let signed = super::conn_tasks::access_revoke::sign(
+                    id,
+                    &step,
+                    input,
+                    &spec["conn_recipient"],
+                )
+                .await;
+                let fence = fence
+                    .as_deref()
+                    .ok_or_else(|| engine::fail("engine.fence_missing"))?;
+                if !receipt_bound::publish_signed_step(id, &step, signed, fence, i64::MAX).await? {
+                    return Ok(());
+                }
+            } else if spec["seal_environment"] == true {
                 // analytics.update and process.create: the Process environment travels only in the order's sealed box.
                 let signed = analytics_update::sign_sealed(id, &step, input).await;
                 let fence = fence

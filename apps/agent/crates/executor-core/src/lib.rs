@@ -4,6 +4,8 @@
 
 pub mod action;
 pub mod caller;
+pub mod conn_access;
+pub mod conn_selection;
 pub mod dotenv_merge;
 pub mod executor;
 pub use orbit_nats::ids;

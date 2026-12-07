@@ -14,7 +14,7 @@ sequenceDiagram
   participant T3 as Conn target<br/>Server
   CLI->>GW: Request session cleanup
   %%> Stock PHP:
-  %%> - POST /api/v1/conn/environments/{environment}/sessions/cleanup. Registration, renewal, wake and owed-work processing can also admit cleanup.
+  %%> - Historical admission shown before the migration. Registration, renewal, wake and owed work now admit the signed cleanup.
   Note over GW: Pin cleanup revision
   %%> Stock PHP:
   %%> - Check Node access to the Gateway, active Gateway and environment lock. Return 204 when caught up. Reject open pairing-create or hold before copying the current admin session.

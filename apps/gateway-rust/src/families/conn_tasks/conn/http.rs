@@ -407,18 +407,6 @@ impl<'a> Conn<'a> {
     ) -> Result<(Receipt, Receipt), RevocationError> {
         self.revoke_selected(&[], pairings, links).await
     }
-
-    pub(in crate::families::conn_tasks) async fn gateway_sessions_revoke(
-        &self,
-        labels: &[&str],
-    ) -> Result<Receipt, RevocationError> {
-        if labels.is_empty() {
-            return Err(RevocationError::Failed);
-        }
-        self.revoke_selected(labels, &[], &[])
-            .await
-            .map(|(sessions, _)| sessions)
-    }
 }
 
 #[cfg(test)]
@@ -542,15 +530,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((sessions.revoked, sessions.error), (1, None));
-        let cleanup = conn.gateway_sessions_revoke(&["Gateway"]).await.unwrap();
-        assert_eq!(
-            cleanup,
-            Receipt {
-                completed: vec![0],
-                revoked: 0,
-                error: None
-            }
-        );
         let counts = client::get(format!("{url}/counts"))
             .token(conn.admin)
             .send()
@@ -560,7 +539,7 @@ mod tests {
             .unwrap();
         assert_eq!(counts["/api/auth/pairing-token"], 6);
         assert_eq!(counts["/oauth/token"], 2);
-        assert_eq!(counts["/api/auth/clients/revoke"], 3);
+        assert_eq!(counts["/api/auth/clients/revoke"], 2);
         assert_eq!(counts["/api/auth/pairing-links/revoke"], 1);
         assert!(counts.get("/unexpected").is_none());
         provider.kill().await.unwrap();

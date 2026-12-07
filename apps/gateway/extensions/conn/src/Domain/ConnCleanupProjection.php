@@ -4,63 +4,70 @@ declare(strict_types=1);
 
 namespace Orbit\Extensions\Conn\Domain;
 
-use App\Domain\Operations\DirectOperationProjection;
-use App\Domain\Operations\DirectOperationResultProjection;
-use App\Domain\Operations\NativeOperationProjection;
-use App\Domain\Operations\OperationStatus;
-use App\Domain\Shared\ResourceOperationException;
+use App\Domain\Engine\EngineRun;
+use App\Domain\Operations\DirectOperation;
+use App\Domain\Operations\DirectOperationReceiptProjection;
+use App\Domain\Operations\OperationOutcome;
+use App\Infrastructure\Engine\RustReceiptPlan;
 use App\Models\Operation;
+use App\Models\OperationEngineStep;
 use App\Support\ValidatedData;
+use Illuminate\Support\Facades\DB;
+use RuntimeException;
 
-/** Only the admitted revision is completed, from the native child's public receipt. */
-final readonly class ConnCleanupProjection implements DirectOperationProjection, NativeOperationProjection
+/** Completes the admitted revision from the signed executor's receipt. */
+final readonly class ConnCleanupProjection implements DirectOperationReceiptProjection
 {
-    public function __construct(private DirectOperationResultProjection $projection) {}
+    public function __construct(private DirectOperation $direct, private ConnOperationCompletion $completion) {}
 
-    public function native(Operation $operation): bool
+    public function applyReceipt(Operation $operation): void
     {
-        return true;
-    }
-
-    public function input(Operation $operation): array
-    {
-        return $this->projection->input($operation);
-    }
-
-    public function apply(Operation $operation, array $data): Operation
-    {
-        return $this->project($operation, $data, false);
-    }
-
-    /** @param array<string,mixed> $data */
-    public function applyRust(Operation $operation, array $data): Operation
-    {
-        return $this->project($operation, $data, true);
-    }
-
-    /** @param array<string,mixed> $data */
-    private function project(Operation $operation, array $data, bool $rust): Operation
-    {
-        if (RustConnOperations::owns($operation) !== $rust) {
-            throw new ResourceOperationException('operation.execution_forbidden', 'The revocation receipt has another writer.', 422);
-        }
-        $status = OperationStatus::from(ValidatedData::string($data['status']));
-        if ($status === OperationStatus::Succeeded) {
-            $raw = ValidatedData::object($data['result'] ?? []);
-            $child = ValidatedData::object($raw['revocation_receipts'] ?? []);
-            $step = ValidatedData::object($child['Read session revocations'] ?? []);
-            $receipt = json_decode(ValidatedData::string($step['stdout'] ?? '{}'), true, flags: JSON_THROW_ON_ERROR);
-            if (! is_array($receipt) || ($receipt['valid'] ?? false) !== true || ! is_int($receipt['revoked'] ?? null) || $receipt['revoked'] < 0) {
-                throw new ResourceOperationException('operation.result_invalid', 'The native session revocation receipt is incomplete.', 422);
+        DB::transaction(function () use ($operation): void {
+            DB::table('operations')->where('id', 0)->update(['id' => 0]);
+            $operation = Operation::query()->lockForUpdate()->findOrFail($operation->id);
+            if ($operation->status->terminal()) {
+                return;
             }
-            $data['result'] = ['backend' => 'revoked', 'revoked_sessions' => $receipt['revoked']];
-        } elseif (in_array($status, [OperationStatus::Failed, OperationStatus::Interrupted], true)) {
-            $data['error_code'] = 'conn.revocation_failed';
-            $data['result'] = ['error_code' => 'conn.revocation_failed'];
-        } else {
-            $data['result'] = [];
+            $engine = ValidatedData::object($operation->state['engine'] ?? []);
+            $plan = ValidatedData::object($engine['receipt_outcome'] ?? []);
+            $status = ValidatedData::string($plan['status'] ?? null);
+            if (! RustReceiptPlan::owns($operation) || ! in_array($status, ['succeeded', 'failed', 'cancelled'], true)) {
+                throw new RuntimeException('conn.cleanup_receipt_invalid');
+            }
+            $outcome = match ($status) {
+                'succeeded' => $this->success($operation),
+                'failed' => self::failed(),
+                'cancelled' => OperationOutcome::cancelled([]),
+            };
+            $data = [...(new EngineRun($operation->id, [], ValidatedData::integer($engine['started_ms'] ?? null),
+                ValidatedData::integer($engine['finished_ms'] ?? null)))->times(),
+                'status' => $outcome->status->value, 'error_code' => $outcome->errorCode];
+            $operation = $this->direct->project($operation, $data, $outcome->result ?? []);
+            $this->completion->complete($operation, $outcome);
+        });
+    }
+
+    private function success(Operation $operation): OperationOutcome
+    {
+        $step = OperationEngineStep::query()->where('operation_id', $operation->id)->where('name', 'revoke-access')->first();
+        if ($step === null || $step->status !== 'done' || $step->action !== 'conn.access.revoke'
+            || $step->node_id !== $operation->node_id || $step->target !== (string) $operation->node_id
+            || $step->first_order_expires_ms === null || ! is_string($step->output)) {
+            return self::failed();
+        }
+        $receipt = json_decode($step->output, true);
+        if (! is_array($receipt) || ($receipt['mode'] ?? null) !== 'gateway_cleanup'
+            || ($receipt['environment_id'] ?? null) !== $operation->target_id
+            || ($receipt['revision'] ?? null) !== $operation->input['cleanup_version']
+            || ! is_int($count = $receipt['revoked_sessions'] ?? null) || $count < 0 || $count > 4096) {
+            return self::failed();
         }
 
-        return $this->projection->apply($operation, $data);
+        return OperationOutcome::succeeded(['backend' => 'revoked', 'revoked_sessions' => $count]);
+    }
+
+    private static function failed(): OperationOutcome
+    {
+        return OperationOutcome::failed('conn.revocation_failed', ['error_code' => 'conn.revocation_failed']);
     }
 }

@@ -229,7 +229,6 @@ describe('servers', function (): void {
         'settings' => ['GET', 'profiles/1/settings'],
         'patch settings' => ['PATCH', 'profiles/1/settings'],
         'replace settings' => ['PUT', 'profiles/1/settings'],
-        'cleanup' => ['POST', 'environments/env-beast/sessions/cleanup'],
         'environments' => ['GET', 'environments'],
         'pairings' => ['GET', 'environments/env-beast/pairings'],
         'pair' => ['POST', 'environments/env-beast/pairings'],

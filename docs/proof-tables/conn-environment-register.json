@@ -1,0 +1,5 @@
+{
+  "conn-steps": [
+    "| `conn_cleanup_fixture`, `conn_cleanup_run`, `conn_cleanup_facts` | `setup`; `act`; `expect` | The `conn:environment:register` job uses the public registration API and a disposable provider that speaks the v2 auth WebSocket. The cases read the revision, signed receipt, live session and link IDs, and Reverb events. The cases label the planted blockers, later revision and elapsed backoff as inputs. `conn_cleanup_missing_executor` verifies that the executor report omits the action. `conn_cleanup_restore_executor` restores it during the refusal case. |"
+  ]
+}

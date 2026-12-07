@@ -1,0 +1,185 @@
+# Each fixture registers its own outside provider through the product API. Planted blockers, revision changes and elapsed time are case inputs.
+command: conn:environment:register
+chart: conn/gateway-sessions-revoke
+target: gateway
+sources: [gateway]
+rust_families: [conn]
+parallel: 1
+
+cases:
+  - id: rotated-admin
+    batch: fresh-fleet
+    covers: [main, registration, admitted, revoked, settled]
+    summary: Register a replacement admin and revoke only the earlier exact Gateway session.
+    setup:
+      - conn_cleanup_fixture: {slot: 1, shape: rotation}
+      - events_listen: &listen {operation_kind: conn.gateway_sessions_revoke}
+    act:
+      - conn_cleanup_run: {from: register, revision: 2, status: succeeded}
+    expect:
+      - conn_cleanup_facts:
+          expect:
+            - {path: environment.completed, equals: 2}
+            - {path: provider.sessions, equals: [next-admin, outside, similar]}
+            - {path: provider.links, equals: [outside-link]}
+            - {path: provider.admin_usable, equals: true}
+            - {path: 'operations[1].owner', equals: rust}
+            - {path: 'operations[1].engine_run', equals: 1}
+            - {path: 'operations[1].secret_free', equals: 1}
+            - {path: 'operations[1].action', equals: conn.access.revoke}
+            - {path: 'operations[1].signed', equals: 1}
+            - {path: 'operations[1].receipt_revision', equals: 2}
+            - {path: 'operations[1].revoked_sessions', equals: 1}
+      - events:
+          has:
+            - &created {event: operation.created, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}]}
+            - &succeeded {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}, {path: data.data.status, equals: succeeded}]}
+            - &private_succeeded {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'}, {path: data.data.status, equals: succeeded}]}
+            - &activity_created {event: activity.created, where: [{path: data.data.command, equals: 'conn:environment:register'}, {path: data.data.request_id, equals: '${registration_request}'}]}
+            - &activity_updated {event: activity.updated, where: [{path: data.data.command, equals: 'conn:environment:register'}, {path: data.data.request_id, equals: '${registration_request}'}, {path: data.data.status, equals: succeeded}]}
+
+  - id: already-clean
+    batch: fresh-fleet
+    covers: [empty]
+    summary: Settle a registration with zero revokes. Reconcile adds no second cleanup.
+    setup:
+      - conn_cleanup_fixture: {slot: 2, shape: clean}
+      - events_listen: *listen
+    act:
+      - conn_cleanup_run: {from: register, revision: 1, status: succeeded}
+      - conn_cleanup_run: {from: reconcile, revision: 1, status: unchanged}
+    expect:
+      - conn_cleanup_facts:
+          expect:
+            - {path: environment.completed, equals: 1}
+            - {path: provider.calls, equals: []}
+            - {path: provider.sessions, equals: [current-admin, outside, similar]}
+            - {path: 'operations[0].owner', equals: rust}
+            - {path: 'operations[0].revoked_sessions', equals: 0}
+            - {path: 'operations[1]', absent: true}
+      - events: {has: [*created, *succeeded, *private_succeeded, *activity_created, *activity_updated]}
+
+  - id: pairing-in-flight
+    batch: fresh-fleet
+    covers: [blocked, retry]
+    summary: A labelled open pairing leaves the registration revision owed until the blocker ends.
+    setup:
+      - conn_cleanup_fixture: {slot: 3, shape: blocked}
+      - events_listen: *listen
+    stages:
+      - act:
+          - conn_cleanup_run: {from: register, revision: 2, status: deferred, refusal: conn.pairing_in_progress}
+          - conn_cleanup_run: {from: hold-session-blocker, revision: 2, status: deferred, refusal: conn.pairing_in_progress}
+        expect:
+          - conn_cleanup_facts:
+              expect:
+                - {path: environment.completed, equals: 1}
+                - {path: provider.calls, equals: []}
+                - {path: 'operations[1]', absent: true}
+          - events: {has: [*activity_created, *activity_updated], none: [{event: operation.created, where: [{path: data.data.kind, equals: conn.gateway_sessions_revoke}]}]}
+      - act:
+          - conn_cleanup_run: {from: release-pairing, revision: 2, status: succeeded}
+        expect:
+          - conn_cleanup_facts:
+              expect:
+                - {path: environment.completed, equals: 2}
+                - {path: provider.sessions, equals: [next-admin, outside, similar]}
+                - {path: 'operations[1].owner', equals: rust}
+          - events: {has: [*created, *succeeded, *private_succeeded]}
+
+  - id: stale-revision
+    batch: fresh-fleet
+    covers: [stale, retry]
+    summary: An old signed receipt closes its Operation and leaves the newer registration revision owed.
+    setup:
+      - conn_cleanup_fixture: {slot: 4, shape: revision}
+      - events_listen: *listen
+    stages:
+      - act:
+          - conn_cleanup_run: {from: register, revision: 1, status: succeeded, fault: revision}
+        expect:
+          - conn_cleanup_facts:
+              expect:
+                - {path: environment.revision, equals: 2}
+                - {path: environment.completed, equals: 0}
+                - {path: provider.sessions, equals: [current-admin, outside, similar]}
+                - {path: 'operations[0].receipt_revision', equals: 1}
+          - events: {has: [*created, *succeeded, *private_succeeded, *activity_created, *activity_updated]}
+      - act:
+          - conn_cleanup_run: {from: release-pairing, revision: 2, status: succeeded}
+        expect:
+          - conn_cleanup_facts:
+              expect:
+                - {path: environment.completed, equals: 2}
+                - {path: provider.admin_usable, equals: true}
+                - {path: 'operations[1].receipt_revision', equals: 2}
+                - {path: 'operations[1].revoked_sessions', equals: 0}
+          - events: {has: [*created, *succeeded, *private_succeeded]}
+
+  - id: lost-revoke-reply
+    batch: fresh-fleet
+    covers: [failed, retry]
+    summary: The provider applies a revoke and drops its reply. The next cleanup proves live absence without issuing it again.
+    setup:
+      - conn_cleanup_fixture: {slot: 5, shape: lost}
+      - events_listen: *listen
+    stages:
+      - act:
+          - conn_cleanup_run: {from: register, revision: 1, status: failed}
+        expect:
+          - conn_cleanup_facts:
+              expect:
+                - {path: environment.completed, equals: 0}
+                - {path: provider.sessions, equals: [current-admin, outside, similar]}
+                - {path: 'operations[0].owner', equals: rust}
+                - {path: 'operations[0].signed', equals: 1}
+                - {path: 'operations[0].error_code', equals: conn.revocation_failed}
+          - events:
+              has:
+                - *created
+                - {event: operation.updated, where: [{path: channel, equals: private-orbit}, {path: data.id, equals: '${op}'}, {path: data.data.status, equals: failed}]}
+                - {event: operation.updated, where: [{path: channel, equals: 'private-operation.${op}'}, {path: data.id, equals: '${op}'}, {path: data.data.status, equals: failed}]}
+                - *activity_created
+                - *activity_updated
+      - act:
+          - conn_cleanup_run: {from: recover-lost, revision: 1, index: 1, status: succeeded}
+        expect:
+          - conn_cleanup_facts:
+              expect:
+                - {path: environment.completed, equals: 1}
+                - {path: provider.calls, equals: [{path: /api/auth/clients/revoke, id: old-admin}]}
+                - {path: 'operations[1].revoked_sessions', equals: 0}
+          - events: {has: [*created, *succeeded, *private_succeeded]}
+
+  - id: executor-unavailable
+    batch: fresh-fleet
+    timeout: 300
+    covers: [deferred, retry]
+    summary: Registration succeeds without the Host capability. Registration and reconcile both leave the unpaid revision untouched.
+    setup:
+      - conn_cleanup_fixture: {slot: 6, shape: unavailable}
+      - executor_families: {on: gateway, without: [host]}
+      - conn_cleanup_missing_executor: {}
+      - events_listen: *listen
+    stages:
+      - act:
+          - conn_cleanup_run: {from: register, revision: 2, status: deferred, refusal: conn.executor_unavailable}
+          - conn_cleanup_run: {from: reconcile, revision: 2, status: deferred, refusal: conn.executor_unavailable}
+        expect:
+          - conn_cleanup_facts:
+              expect:
+                - {path: environment.completed, equals: 1}
+                - {path: provider.calls, equals: []}
+                - {path: provider.sessions, equals: [current-admin, next-admin, outside, similar]}
+                - {path: 'operations[1]', absent: true}
+          - events: {has: [*activity_created, *activity_updated], none: [{event: operation.created, where: [{path: data.data.kind, equals: conn.gateway_sessions_revoke}]}]}
+      - act:
+          - conn_cleanup_restore_executor: {}
+          - conn_cleanup_run: {from: reconcile, revision: 2, status: succeeded}
+        expect:
+          - conn_cleanup_facts:
+              expect:
+                - {path: environment.completed, equals: 2}
+                - {path: provider.sessions, equals: [next-admin, outside, similar]}
+                - {path: 'operations[1].owner', equals: rust}
+          - events: {has: [*created, *succeeded, *private_succeeded]}

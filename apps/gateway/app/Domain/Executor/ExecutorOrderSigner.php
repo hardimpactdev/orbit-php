@@ -35,6 +35,7 @@ final readonly class ExecutorOrderSigner
         'ca.trust.ensure',
         'cgroup.busy.read',
         'config.apply',
+        'conn.access.revoke',
         'conn.guest_project.inspect',
         'conn.guest_session.issue',
         'conn.guest_thread.read',

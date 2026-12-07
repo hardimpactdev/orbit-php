@@ -24,7 +24,6 @@ final readonly class RustConnOperations
         'conn.pairing_create' => 'pairing-create',
         'conn.pairing_revoke' => 'pairing-revoke',
         'conn.session_hold' => 'session-hold/link',
-        'conn.gateway_sessions_revoke' => 'gateway-sessions-revoke',
     ];
 
     public function __construct(private OperationStore $store, private DirectOperation $direct) {}
@@ -114,10 +113,7 @@ final readonly class RustConnOperations
             return;
         }
 
-        $fields = $operation->kind === 'conn.pairing_revoke'
-            ? ['pairings' => $intent['pairings'], 'links' => $intent['links']]
-            : ['labels' => $intent['labels'], 'revision' => $intent['revision']];
-        $this->request($operation, $path, [...$identity, 'server' => $server, ...$fields], pending: true);
+        $this->request($operation, $path, [...$identity, 'server' => $server, 'pairings' => $intent['pairings'], 'links' => $intent['links']], pending: true);
     }
 
     /** @return array{operation_id: int, environment_id: int, pairing_id: int, caller_node_id: int} */
@@ -150,12 +146,6 @@ final readonly class RustConnOperations
             return;
         }
 
-        if ($operation->kind === 'conn.gateway_sessions_revoke' && $status === 'succeeded') {
-            if (($receipt['revision'] ?? null) !== $operation->input['cleanup_version'] || ($receipt['backend'] ?? null) !== 'revoked') {
-                throw new RuntimeException('Invalid Conn Rust cleanup revision.');
-            }
-            $data['result'] = ['revocation_receipts' => ['Read session revocations' => ['stdout' => json_encode(['valid' => true, 'revoked' => $receipt['revoked_sessions'] ?? null], JSON_THROW_ON_ERROR)]]];
-        }
         if ($operation->kind === 'conn.pairing_revoke') {
             foreach (['session_receipt', 'link_receipt'] as $key) {
                 if (isset($receipt[$key])) {
@@ -163,7 +153,7 @@ final readonly class RustConnOperations
                 }
             }
         }
-        if (! $projection instanceof ConnRevocationProjection && ! $projection instanceof ConnCleanupProjection) {
+        if (! $projection instanceof ConnRevocationProjection) {
             throw new RuntimeException('Invalid Conn Rust projection.');
         }
         $projection->applyRust($operation, $data);
