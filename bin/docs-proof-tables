@@ -12,6 +12,7 @@ PAGE = 'reference/verification-cases.mdx'
 MARKER = re.compile(r'^<!-- proof-table: ([a-z0-9-]+) -->\n', re.MULTILINE)
 CASE_SECTIONS = '\n\n<!-- proof-case-sections -->\n'
 ROW = re.compile(r'\| ([^|]+) \| .+ \|')
+STEP = re.compile(r'`([a-z0-9_]+)`')
 
 
 def render(docs=DOCS):
@@ -24,9 +25,16 @@ def render(docs=DOCS):
 
     rows = defaultdict(list)
     labels = defaultdict(set)
+    shared = page.partition('\n### Shared steps\n')[2].partition('\n### ')[0]
+    steps = {step for line in shared.splitlines() if (row := ROW.fullmatch(line)) for step in STEP.findall(row[1])}
     sections = []
-    for path in sorted((docs / 'proof-tables').glob('*.json')):
-        fragment = json.loads(path.read_text())
+    for path in sorted((docs / 'proof-tables').iterdir()):
+        if path.suffix != '.json' or not path.is_file():
+            raise ValueError(f'{path}: expected a JSON operation file')
+        try:
+            fragment = json.loads(path.read_text())
+        except json.JSONDecodeError as error:
+            raise ValueError(f'{path}: {error}') from error
         if not isinstance(fragment, dict) or not fragment:
             raise ValueError(f'{path}: expected an object with proof tables')
         for table, entries in fragment.items():
@@ -50,6 +58,11 @@ def render(docs=DOCS):
                 if label in labels[table]:
                     raise ValueError(f'{path}: duplicate row {label!r} in {table}')
                 labels[table].add(label)
+                if table.endswith('-steps'):
+                    for step in STEP.findall(label):
+                        if step in steps:
+                            raise ValueError(f'{path}: duplicate step {step!r} in {table}')
+                        steps.add(step)
                 rows[table].append((order, entry))
 
     def insert(match):
