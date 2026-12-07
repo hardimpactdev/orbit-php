@@ -90,6 +90,17 @@ class CloneMemberProofTest(unittest.TestCase):
         self.assertEqual(reply.call_args.args[3]['path'], '/api/v1/instances/19/clone')
         self.assertEqual(self.lane.set_family.call_args_list, [call('host', False), call('host', True)])
 
+    def test_refusal_uses_the_mcp_tool_and_cli_command(self):
+        counts = {'activities': 1, 'operations': 2, 'instances': 1, 'routes': 0, 'processes': 0, 'schedules': 0}
+        self.lane.db.return_value = [counts]
+        with patch.object(members, 'mcp', return_value=[]) as mcp, patch.object(members, 'cli', return_value=[]) as cli:
+            for caller in ('mcp', 'cli'):
+                self.assertEqual(members.prod_clone_member_refused(self.run, {'name': 'unavailable', 'caller': caller}), [])
+        self.assertEqual(mcp.call_args.args[1]['arguments']['candidate'], 19)
+        self.assertEqual(mcp.call_args.args[1]['expect']['json'], [{'path': 'status', 'equals': 409}])
+        self.assertEqual(cli.call_args.args[1]['run'][:4], ['instance:clone', 19, 4, 'unavailable'])
+        self.assertEqual(self.lane.set_family.call_args_list, [call('host', False), call('host', True)] * 2)
+
     def test_directory_conflict_checks_both_untouched_foreign_path_and_absent_sibling(self):
         with patch.object(members, 'member_identity', return_value=({'id': 42}, {'id': SCHEDULE})):
             self.lane.guest.side_effect = ['', 'symlink\nabsent\nowned aside', 'symlink\nabsent\nchanged aside', 'symlink\nrestored\nowned aside']

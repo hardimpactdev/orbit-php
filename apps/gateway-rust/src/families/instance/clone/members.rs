@@ -648,4 +648,39 @@ mod tests {
             false
         ));
     }
+
+    #[test]
+    fn verification_fails_if_the_executor_reads_back_an_unexpected_unit_state() {
+        let input = input();
+        let graph = graph(&input);
+        let verify = find(&graph, VERIFIED);
+        let state = |policy, active| {
+            seen(json!({"load_state":"loaded","active_state":active,"unit_file_state":policy}))
+        };
+        let mut outputs = Outputs::from([
+            (
+                "member-process-17-service-verify".into(),
+                state("disabled", "inactive"),
+            ),
+            (
+                format!("member-{SCHEDULE}-service-verify"),
+                state("static", "inactive"),
+            ),
+            (
+                format!("member-{SCHEDULE}-timer-verify"),
+                state("disabled", "inactive"),
+            ),
+        ]);
+        assert!(check(&input, verify, &outputs).is_ok());
+        outputs.insert(
+            format!("member-{SCHEDULE}-timer-verify"),
+            state("disabled", "active"),
+        );
+        assert!(
+            check(&input, verify, &outputs)
+                .unwrap_err()
+                .to_string()
+                .contains(STATE_MISMATCH)
+        );
+    }
 }

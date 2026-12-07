@@ -7,7 +7,7 @@ from contextlib import ExitStack
 import registry
 from clone_lifecycle import EXECUTOR_UNIT, require, wait_for
 from production_clone import PROD
-from steps import Infra, check_reply, events, reply_call
+from steps import Infra, check_reply, cli, events, mcp, reply_call
 
 
 def lane_for(run):
@@ -34,7 +34,7 @@ def event_for(event, field, value, *, channel='private-orbit', status=None):
     return {'event': event, 'where': where}
 
 
-@registry.step('prod_clone_member_run', ('act',), {'name'}, {'fault', 'status', 'code', 'owner'})
+@registry.step('prod_clone_member_run', ('act',), {'name'}, {'fault', 'status', 'code', 'owner', 'replay'})
 def prod_clone_member_run(run, args):
     """Follow clone admission through its real preview, holding the executor until Reverb joins the private channel."""
     lane = lane_for(run)
@@ -52,7 +52,7 @@ def prod_clone_member_run(run, args):
             lane.systemctl(PROD, 'kill', '--kill-whom=main', '--signal=STOP', EXECUTOR_UNIT)
             release.callback(lane.systemctl, PROD, 'kill', '--kill-whom=main', '--signal=CONT', EXECUTOR_UNIT)
         lane.clone_run(name, fault=args.get('fault'), expect=status, code=args.get('code'), expected_owner=owner,
-                       after_admit=after_admit if owner == 'rust' else None)
+                       after_admit=after_admit if owner == 'rust' else None, replay=args.get('replay', False))
     operation = lane.targets[name]['operation']
     if owner != 'rust':
         return []
@@ -190,15 +190,16 @@ def project_counts(lane):
     project = int(lane.project)
     return lane.db(f'''SELECT
         (SELECT count(*) FROM operations WHERE kind='instance.clone') AS operations,
+        (SELECT count(*) FROM activity_log WHERE command='instance:clone') AS activities,
         (SELECT count(*) FROM instances WHERE project_id={project}) AS instances,
         (SELECT count(*) FROM routes WHERE project_id={project}) AS routes,
         (SELECT count(*) FROM processes) AS processes,
         (SELECT count(*) FROM schedules) AS schedules''')[0]
 
 
-@registry.step('prod_clone_member_refused', ('act',), {'name'}, {'mask_only'})
+@registry.step('prod_clone_member_refused', ('act',), {'name'}, {'mask_only', 'caller'})
 def prod_clone_member_refused(run, args):
-    """Mask the target host actions. HTTP 409 must roll back the clone and both member records."""
+    """Mask the target host actions and verify that the caller's refusal records nothing."""
     lane = lane_for(run)
     lane.set_family('host', False)
     try:
@@ -207,14 +208,27 @@ def prod_clone_member_refused(run, args):
         before = project_counts(lane)
         source = lane.candidates['main']['instance']
         key = f'{lane.prefix}-{args["name"]}-refused'
-        check = {'expect': {'status': 409, 'code': 'instance.executor_unavailable', 'request_id': True}}
-        answer, _ = reply_call(run, 'clone with members', check, {
-            'method': 'POST', 'path': f'/api/v1/instances/{source}/clone', 'headers': {'Idempotency-Key': key},
-            'body': {'node_id': lane.prod_id, 'name': args['name'], 'preview_name': f'refused-{lane.prefix[-8:]}'},
-        })
-        failures = check_reply(run, 'clone with members', check, answer, answer.get('body'))
+        code = 'instance.executor_unavailable'
+        body = {'node_id': lane.prod_id, 'name': args['name'], 'preview_name': f'refused-{lane.prefix[-8:]}'}
+        caller = args.get('caller', 'http')
+        if caller == 'http':
+            check = {'expect': {'status': 409, 'code': code, 'request_id': True}}
+            answer, _ = reply_call(run, 'clone with members', check, {
+                'method': 'POST', 'path': f'/api/v1/instances/{source}/clone', 'headers': {'Idempotency-Key': key}, 'body': body,
+            })
+            failures = check_reply(run, 'clone with members', check, answer, answer.get('body'))
+        elif caller == 'mcp':
+            failures = mcp(run, {'tool': 'instance-clone', 'is_error': True,
+                                 'arguments': {'candidate': source, 'Idempotency-Key': key, **body},
+                                 'expect': {'code': code, 'json': [{'path': 'status', 'equals': 409}]}})
+        elif caller == 'cli':
+            failures = cli(run, {'run': ['instance:clone', source, lane.prod_id, body['name'],
+                                         f'--preview-name={body["preview_name"]}', f'--idempotency-key={key}'],
+                                 'expect': {'exit': 1, 'code': code}})
+        else:
+            raise Infra(f'unknown clone caller: {caller}')
         after = project_counts(lane)
-        lane.record('member-refusal', {'before': before, 'after': after, 'status': answer['status']})
+        lane.record(f'member-refusal-{caller}', {'before': before, 'after': after})
         return failures + (['refused clone recorded state'] if before != after else [])
     finally:
         lane.set_family('host', True)

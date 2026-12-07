@@ -270,10 +270,10 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `prod_clone_fixture` | `setup` | Adopt the copy's bus, turn `instance.clone` on in the Rust plan, and make a Project (`project_type`, `root`; default `laravel-app` with web root `src`) with one host candidate on app-dev. Runs alone ([production clones](#signed-clone-lifecycle)). |
 | `prod_clone` | `act` | Clone the candidate onto app-prod as `name` through the public API on the Rust plan, to `expect` (default succeeded) with `code`; `branch`, a `local_branch` candidate and `fault: probe` are optional. |
 | `prod_clone_member_project` | `setup` | Save the Project and candidate IDs for public definition and environment setup. |
-| `prod_clone_member_run` | `act` | Admit and follow a member-bearing clone. Hold the app-prod executor until Reverb acknowledges the private Operation subscription, then check global and private events. |
+| `prod_clone_member_run` | `act` | Admit and follow a member-bearing clone. Hold the app-prod executor until Reverb acknowledges the private Operation subscription, then check global and private events. Optionally check idempotent replay and changed-input refusal. |
 | `prod_clone_member_facts` | `act`, `expect` | Check member rows, unit markers and systemd state. Check the Process unit's reference to the shared Instance env and the clone's copied fixture value. |
 | `prod_clone_member_conflict` | `act`, `expect` | Plant or check an outside unit or unsafe env directory, with a sibling timer absent to detect a partial write. Restore the directory fixture between faults. |
-| `prod_clone_member_refused` | `act` | Mask app-prod host actions and check the refusal leaves no clone Operation, Instance, Route or member row. |
+| `prod_clone_member_refused` | `act` | Mask app-prod host actions and check that HTTP, MCP or CLI refusal leaves no clone Operation, Activity, Instance, Route or member row. |
 | `prod_clone_refused` | `act` | With `family` off on app-prod, require `409 instance.executor_unavailable` and nothing recorded. |
 | `prod_preview_withdraw` | `act` | Require `instance:destroy` to refuse the production Instance and `route:destroy` to remove the failed preview's site and Route. |
 | `prod_foreign_account` | `act` | Plant an account of the Project's production name that Orbit did not make (case input). |

@@ -51,7 +51,7 @@ Orbit validates candidate and destination rules before reserving any record:
 | `instance.removal_conflict` | 409 | Target Instance is currently being removed. |
 | `instance.clone_database_slug_taken` | 409 | Derived SQLite connection slug is already owned by another Instance. |
 | `instance.clone_account_conflict` | Operation | The production account exists without this target's ownership marker (run failure, nothing changed). |
-| `instance.executor_unavailable` | 409 | A Node of the clone cannot run its signed plan, or the candidate does not answer the source profile read; nothing is recorded. |
+| `instance.executor_unavailable` | 409 | A Node of the clone cannot run its signed plan, or the candidate does not answer the source profile read. No Operation, Activity or resource is recorded. |
 | `route.tld_required` | 409 | Destination Node has no TLD for a web-serving Project. |
 | `route.domain_conflict` | 409 | Another Route already owns the preview domain. |
 | `operation.kind_unavailable` | 409 / 503 | Unsupported placement (active Cluster on a web Project, non-default container, nested-fleet Project, or candidate with attached databases). |

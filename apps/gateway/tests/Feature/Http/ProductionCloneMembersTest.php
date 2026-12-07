@@ -13,6 +13,7 @@ use App\Domain\Projects\ProjectType;
 use App\Http\Mcp\ApiDispatcher;
 use App\Http\Mcp\ApiOperationTool;
 use App\Http\Mcp\ToolManifest;
+use App\Models\Activity;
 use App\Models\Instance;
 use App\Models\Node;
 use App\Models\Operation;
@@ -100,6 +101,9 @@ it('binds covered members and refreshes the failed Process render on retry', fun
     $url = "/api/v1/instances/{$candidate->id}/clone";
     $id = $this->postJson($url, $body, ['Idempotency-Key' => 'member-first'])->assertAccepted()
         ->assertJsonMissingPath('data.input.rust_clone.members')->json('data.id');
+    $this->postJson($url, $body, ['Idempotency-Key' => 'member-first'])->assertAccepted()->assertJsonPath('data.id', $id);
+    $this->postJson($url, [...$body, 'name' => 'other'], ['Idempotency-Key' => 'member-first'])->assertConflict()
+        ->assertJsonPath('error.code', 'operation.idempotency_conflict');
     $operation = Operation::query()->findOrFail($id);
     $process = Process::query()->sole();
     $schedule = Schedule::query()->sole();
@@ -150,6 +154,7 @@ it('binds stored managed Process environment bytes through the keyed path and pr
 
 it('rolls back member records when the executor cannot run the plan', function (bool $mcp, bool $memberWorker): void {
     [$candidate, $operator, $body] = productionCloneMembersFixture(412, memberWorker: $memberWorker);
+    $initialActivityCount = Activity::query()->count();
     if ($mcp) {
         $manifest = collect(ToolManifest::default()->definitions())->firstWhere('name', 'instance-clone');
         $caller = Request::create('/mcp', 'POST', server: ['REMOTE_ADDR' => $operator->wireguard_ip]);
@@ -166,7 +171,8 @@ it('rolls back member records when the executor cannot run the plan', function (
         ->and(Route::query()->exists())->toBeFalse()
         ->and(Process::query()->exists())->toBeFalse()
         ->and(Schedule::query()->exists())->toBeFalse()
-        ->and(Operation::query()->where('kind', 'instance.clone')->exists())->toBeFalse();
+        ->and(Operation::query()->where('kind', 'instance.clone')->exists())->toBeFalse()
+        ->and(Activity::query()->count())->toBe($initialActivityCount);
 })->with(['HTTP destination feature' => [false, true], 'MCP destination feature' => [true, true], 'old Rust worker' => [false, false]]);
 
 it('uses Swamp for member clones when Rust admission is switched off', function (string $setting, string|array $value): void {
