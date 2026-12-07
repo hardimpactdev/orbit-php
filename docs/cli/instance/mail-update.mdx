@@ -3,13 +3,12 @@ title: "orbit instance:mail:update"
 description: "Repair the development mail path and change only an exact stock mailer line."
 covers:
   - apps/gateway/app/Domain/Instances/Environment/DevelopmentMailUpdate.php
-  - apps/gateway/app/Domain/InstanceMail/direct-operations.php
+  - apps/gateway-rust/src/families/instance/mail_update.rs
+  - apps/gateway-rust/src/families/instance/mail_update/**
   - apps/gateway/app/Http/Controllers/Api/InstanceMailController.php
   - apps/gateway/routes/api/instance-mail.php
   - apps/cli/app/Commands/Instances/UpdateInstanceMailCommand.php
   - packages/php-sdk/src/Requests/Instances/UpdateInstanceMailRequest.php
-  - swamp/ansible/{instance-mail-update.yml,instance_mail_line.py,tasks/instance-mail-line.yml}
-  - swamp/workflows/workflow-operation-instance-mail-update.yaml
 ---
 
 Repair mail for one existing development container Instance. Normally not needed: create, clone and migrate apply it. Contributors set nothing. The [development mail rule](/reference/development-containers#development-mail) defines the default and its limits.
@@ -28,9 +27,11 @@ orbit instance:mail:update 42 --json
 
 Orbit prepares the SMTP path and the two loopback forwarders first. A Project listener or foreign unit succeeds with `mail_port_in_use` or `mail_unit_conflict` and leaves `.env` unchanged. Otherwise, Orbit matches exactly `MAIL_MAILER=log`, with or without matching single or double quotes, and replaces only `log` with `smtp`, preserving the quote style and line ending. The same three `smtp` forms return `already_smtp`. There is no prompt.
 
-The result names the path status, forwarder ports, and mailer outcome: `changed`, `left_as_written`, `not_present`, or `already_smtp`. A preserved occurrence reports its 1-based line numbers in `lines`. A preceding line outside the [whitelist](/reference/development-containers#development-mail) reports its first 1-based line number as `guard_line`. Mentions in comments and other values also count. No value or file content appears. Repeating a completed update writes nothing and restarts nothing.
+The result names the path status, forwarder ports, and mailer outcome: `changed`, `left_as_written`, `not_present`, or `already_smtp`. A preserved occurrence reports its 1-based line numbers in `lines`. A preceding line outside the [whitelist](/reference/development-containers#development-mail) reports its first 1-based line number as `guard_line`. Mentions in comments and other values also count. No value or file content appears. Repeating a completed update leaves the mailer line and PHP units alone.
 
-Only `changed` refreshes the runtime. Orbit clears Laravel's config cache as the container's app account when PHP and `artisan` exist. It then asks systemd to restart the running PHP unit and PHP worker Processes. Other Processes stay running. A cache-clear failure allows the update to continue. A failed path or write keeps completed path work and can be retried. The Operation shows a fixed failure code and recognized tool diagnostics, without file content. Atomic replacement preserves ACLs and extended attributes as well as owner, group and mode. The Node removes the one staging file, `/srv/workspace/.env.orbit-mail`, at entry and on exit, including after a forced container stop. The [mail rule](/reference/development-containers#development-mail) states the Node-loss window.
+A committed edit owes a runtime refresh. Orbit verifies the guest app account and repairs it using the shared image script when needed. It clears Laravel’s configuration cache from the application directory, then asks systemd to restart eligible running PHP units. A cache-clear failure allows the update to continue. Retry resumes the recorded refresh after verifying the file revision, even when the file already contains the SMTP line.
+
+Orbit checks the live Docker translation and the guest’s socket ownership before editing `/srv/workspace/.env`. Atomic replacement preserves unrelated bytes, owner, mode, timestamps, ACLs and extended attributes. The operation runs through the Node executor. An unavailable executor returns `409 instance.executor_unavailable` before an Operation is recorded.
 
 ## How it works
 
@@ -43,5 +44,9 @@ Only `changed` refreshes the runtime. Orbit clears Laravel's config cache as the
 | `operation.kind_unavailable` | The Instance has no container runtime. |
 | `instance.host_unavailable` | Placement is not development or the Node has no main Mailpit endpoint. |
 | `operation.target_busy`, `instance.lifecycle_busy` | Lifecycle or Process work is unfinished. |
+| `instance.executor_unavailable` | The Node executor cannot accept the operation. |
+| `instance.dev_band_reserved` | The configured Mailpit port conflicts with the development port band. |
 | `process.target_inactive` | The container is stopped; Orbit does not start it. |
 | `env.configuration_invalid` | The file could not be changed safely. |
+| `operation.timed_out` | The operation exceeded its 120-second budget. |
+| `instance.mail_update_failed` | Orbit could not converge the mail path or complete the runtime refresh. |

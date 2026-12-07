@@ -331,6 +331,7 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
                 ][..],
             ),
             ("/api/v1/database-connections/", &["query", "import"][..]),
+            ("/api/v1/instances/", &["mail"][..]),
             (
                 "/api/v1/projects/",
                 &["maintenance/inspect", "maintenance/routine", "pr-merge"][..],
@@ -508,6 +509,34 @@ mod tests {
         assert_eq!(ingress.fingerprint.as_deref(), Some(digest.as_str()));
         headers.remove("idempotency-key");
         assert!(PhpIngress::from_headers(&headers).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_keyed_public_mail_request_keeps_its_peer_and_needs_no_php_fingerprint() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let app = axum::Router::new()
+            .route(
+                "/api/v1/instances/{instance}/mail",
+                axum::routing::post(
+                    |ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap| async move {
+                        assert_eq!(peer.ip(), "192.0.2.1".parse::<IpAddr>().unwrap());
+                        assert_eq!(headers["idempotency-key"], "mail-proof");
+                        StatusCode::ACCEPTED
+                    },
+                ),
+            )
+            .layer(middleware::from_fn(original_peer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut connection = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        connection.write_all(b"POST /api/v1/instances/2/mail HTTP/1.1\r\nHost: localhost\r\nX-Orbit-Ingress-Peer: 192.0.2.1\r\nIdempotency-Key: mail-proof\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).await.unwrap();
+        server.abort();
+        assert!(answer.starts_with("HTTP/1.1 202"), "{answer}");
     }
 }
 

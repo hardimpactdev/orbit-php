@@ -2626,7 +2626,17 @@ impl Fake {
 fn account_read_answers_an_existing_users_ids_primary_group_and_home() {
     let fake = accounts();
     let read = account_read(&fake, &json!({"user": "alice"})).expect("read");
-    assert_eq!(read, Account::Present { user: "alice".to_owned(), uid: 1000, gid: 1000, group: "alice".to_owned(), home: "/home/alice".to_owned() });
+    assert_eq!(
+        read,
+        Account::Present {
+            user: "alice".to_owned(),
+            uid: 1000,
+            gid: 1000,
+            group: "alice".to_owned(),
+            home: "/home/alice".to_owned(),
+            memberships: None
+        }
+    );
     // The answer holds the ids, the group's name and the home, and nothing else: no password and no shadow data.
     assert_eq!(serde_json::to_value(&read).expect("json"), json!({"state": "present", "user": "alice", "uid": 1000, "gid": 1000, "group": "alice", "home": "/home/alice"}));
     // Two fixed getent calls with `--` first; only the checked name and the gid it read are arguments.
@@ -2636,7 +2646,17 @@ fn account_read_answers_an_existing_users_ids_primary_group_and_home() {
 #[test]
 fn account_read_answers_the_home_nss_holds() {
     let fake = accounts();
-    assert_eq!(account_read(&fake, &json!({"user": "www-data"})).expect("read"), Account::Present { user: "www-data".to_owned(), uid: 33, gid: 33, group: "www-data".to_owned(), home: "/var/www".to_owned() });
+    assert_eq!(
+        account_read(&fake, &json!({"user": "www-data"})).expect("read"),
+        Account::Present {
+            user: "www-data".to_owned(),
+            uid: 33,
+            gid: 33,
+            group: "www-data".to_owned(),
+            home: "/var/www".to_owned(),
+            memberships: None
+        }
+    );
 }
 
 #[test]
@@ -2701,7 +2721,17 @@ fn account_read_answers_the_canonical_name_nss_resolves() {
     let fake = accounts();
     fake.answer("passwd", "alice-ad", Some(0), b"alice:x:1000:1000:Alice:/home/alice:/bin/bash\n");
     let read = account_read(&fake, &json!({"user": "alice-ad"})).expect("read");
-    assert_eq!(read, Account::Present { user: "alice".to_owned(), uid: 1000, gid: 1000, group: "alice".to_owned(), home: "/home/alice".to_owned() });
+    assert_eq!(
+        read,
+        Account::Present {
+            user: "alice".to_owned(),
+            uid: 1000,
+            gid: 1000,
+            group: "alice".to_owned(),
+            home: "/home/alice".to_owned(),
+            memberships: None
+        }
+    );
 }
 
 #[test]
@@ -2753,8 +2783,21 @@ fn account_read_repeated_answers_the_same() {
 fn account_read_reads_the_hosts_own_account_database() {
     // The Node's system, through the real getent: root's home is /root, not /home/root.
     let system = NodeSystem::new("/nonexistent");
-    assert_eq!(account_read(&system, &json!({"user": "root"})).expect("root"), Account::Present { user: "root".to_owned(), uid: 0, gid: 0, group: "root".to_owned(), home: "/root".to_owned() });
-    assert_eq!(account_read(&system, &json!({"user": "no-such-user-here"})).expect("absent"), Account::Absent);
+    assert_eq!(
+        account_read(&system, &json!({"user": "root"})).expect("root"),
+        Account::Present {
+            user: "root".to_owned(),
+            uid: 0,
+            gid: 0,
+            group: "root".to_owned(),
+            home: "/root".to_owned(),
+            memberships: None
+        }
+    );
+    assert_eq!(
+        account_read(&system, &json!({"user": "no-such-user-here"})).expect("absent"),
+        Account::Absent
+    );
 }
 
 /// A fake systemd for `systemd.unit.restart` and `systemd.unit.signal`: one unit whose run a restart replaces, a clock the

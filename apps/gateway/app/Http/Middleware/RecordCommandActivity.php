@@ -155,8 +155,8 @@ final readonly class RecordCommandActivity
             return $response;
         }
 
-        // An unselected database server mutation refuses before recording Activity.
-        if ($request->routeIs('database:server:create', 'database:server:update', 'database:server:destroy')) {
+        // These unselected routes refuse before admitting work or recording Activity.
+        if ($request->routeIs('database:server:create', 'database:server:update', 'database:server:destroy', 'instance:mail:update')) {
             return $next($request);
         }
 

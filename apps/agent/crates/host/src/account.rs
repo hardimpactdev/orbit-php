@@ -23,6 +23,8 @@ const MISSING: i32 = 2;
 struct Input {
     user: String,
     at: Option<At>,
+    #[serde(default)]
+    memberships: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,6 +59,9 @@ pub enum Account {
         group: String,
         /// The home folder, as NSS answers it, byte for byte.
         home: String,
+        /// Supplemental group names, when a bounded guest membership read was requested.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        memberships: Option<Vec<String>>,
     },
 }
 
@@ -89,15 +94,93 @@ pub fn account_read(system: &impl System, input: &serde_json::Value) -> Result<A
     if !NAME.is_match(&input.user) || input.at.as_ref().is_some_and(|at| !at.valid()) {
         return Err(invalid("user"));
     }
-    let failed = |detail: String| Failure::new("account.read_failed", format!("{}: {detail}", input.user));
-    let entry = match &input.at {
-        Some(at) => user_in(system, at, &input.user),
-        None => user(system, &input.user),
+    let failed =
+        |detail: String| Failure::new("account.read_failed", format!("{}: {detail}", input.user));
+    let (entry, memberships) = match &input.at {
+        Some(at) if input.memberships || at.pinned() => {
+            guest_account(system, at, &input.user).map_err(failed)?
+        }
+        Some(at) => (
+            user_in(system, at, &input.user).map_err(failed)?,
+            Vec::new(),
+        ),
+        None if input.memberships => return Err(invalid("memberships requires a guest")),
+        None => (user(system, &input.user).map_err(failed)?, Vec::new()),
     };
-    Ok(match entry.map_err(failed)? {
+    Ok(match entry {
         None => Account::Absent,
-        Some(entry) => Account::Present { user: entry.user, uid: entry.uid, gid: entry.gid, group: entry.group, home: entry.home },
+        Some(entry) => Account::Present {
+            user: entry.user,
+            uid: entry.uid,
+            gid: entry.gid,
+            group: entry.group,
+            home: entry.home,
+            memberships: input.memberships.then_some(memberships),
+        },
     })
+}
+
+pub(crate) fn guest_account(
+    system: &impl System,
+    at: &At,
+    user: &str,
+) -> Result<(Option<Entry>, Vec<String>), String> {
+    let guest = at.guest(system)?;
+    let etc = guest.folder("/etc")?.ok_or("the guest has no /etc")?;
+    let read = |name| -> Result<String, String> {
+        let file = crate::guest::open_regular(&etc, name, 1024 * 1024)?
+            .ok_or("missing guest account file")?;
+        String::from_utf8(file.bytes).map_err(|_| "the guest account file is not UTF-8".to_owned())
+    };
+    let users = read("passwd")?;
+    let groups = read("group")?;
+    at.still(system, &guest)?;
+    guest_account_entry(&users, &groups, user)
+}
+
+fn guest_account_entry(
+    users: &str,
+    groups: &str,
+    user: &str,
+) -> Result<(Option<Entry>, Vec<String>), String> {
+    let Some(line) = users
+        .lines()
+        .find(|line| line.split(':').next() == Some(user))
+    else {
+        return Ok((None, Vec::new()));
+    };
+    let (user, uid, gid, home, shell) = passwd(line).ok_or("an unreadable passwd entry")?;
+    let mut primary = None;
+    let mut memberships = Vec::new();
+    for line in groups.lines() {
+        let Some((name, id)) = group(line) else {
+            continue;
+        };
+        if id == gid {
+            primary.get_or_insert_with(|| name.clone());
+        } else if line
+            .split(':')
+            .nth(3)
+            .is_some_and(|members| members.split(',').any(|member| member == user))
+        {
+            if memberships.len() >= 128 {
+                return Err("too many supplemental groups".to_owned());
+            }
+            memberships.push(name);
+        }
+    }
+    let group = primary.ok_or_else(|| format!("no group {gid}"))?;
+    Ok((
+        Some(Entry {
+            user,
+            uid,
+            gid,
+            group,
+            home,
+            shell,
+        }),
+        memberships,
+    ))
 }
 
 /// One account as NSS resolves it: what `account.read` answers, and the login shell `account.ensure` also converges.

@@ -1,51 +1,44 @@
 sequenceDiagram
-  %% Development mail: shared path, then the exact one-line rule.
-  %% status: draft
+  %% Development mail update via signed executor orders.
   %% command: instance:mail:update
   %% kind: instance.mail_update
   autonumber
-  %% lane CLI icon=terminal pill=caller tone=gray
-  %% lane GW icon=gateway pill=intent tone=blue
-  %% lane SW icon=workflow pill=executes tone=green
+  %% lane C icon=terminal pill=caller tone=gray
+  %% lane G icon=gateway pill=intent tone=blue
   %% lane N icon=server pill=target tone=amber
-  participant CLI as CLI / MCP<br/>orbit · MCP tools
-  participant GW as Gateway<br/>Laravel API
-  participant SW as Swamp<br/>workflow execution
-  participant N as app-dev Node<br/>Instance container
-  CLI->>GW: instance:mail:update ID
-  %%> Command:
-  %%> - `orbit instance:mail:update INSTANCE`
-  %%> - syntax: `<instance-id> [--json]`
-  Note over GW: Admit mail update
-  %%> When:
-  %%> - a running development container on the Node with the main Mailpit; hold its Instance lock
-  %%> On failure:
-  %%> - unsupported placement, stopped runtime or busy lifecycle work starts no run
-  GW->>SW: Start run, full intent<br/>operation-instance-mail-update
-  GW-->>CLI: 202 Accepted<br/>Operation ID
-  SW->>N: Apply development mail<br/>Ansible · tags mail
-  %%> Why:
-  %%> - reuse the lifecycle mail path before changing the exact mailer line
-  alt path ready
-    %% path: main
-    N-->>SW: Path and mailer result<br/>status · ports · line numbers
-    %%> When:
-    %%> - only a changed file clears config and restarts running PHP and PHP workers
-    SW-->>GW: Run succeeded<br/>terminal result
-  else listener or unit conflict
-    %% path: conflict
-    N-->>SW: Mail setup skipped<br/>mail_port_in_use / unit conflict
-    %%> Result:
-    %%> - `mail_port_in_use` or `mail_unit_conflict`; the file stays untouched
-    SW-->>GW: Run succeeded<br/>named skip
-  else phase failed
-    %% path: failed
-    N--xSW: Mail update failed
-    %%> On failure:
-    %%> - keep completed path changes; remove private temporary files; a repeat repairs the path
-    SW--xGW: Run failed<br/>error code
-  end
-  loop until terminal
-    CLI->>GW: operation:show TASK
-    GW-->>CLI: Status and result
+  participant C as Caller
+  participant G as Gateway<br/>Rust engine
+  participant N as app-dev Node<br/>Guest and executor
+  C->>G: Update Instance mail<br/>HTTP or MCP
+  G->>N: Check live guest<br/>Verify executor capability
+  alt admission refused
+    %% path: refusals
+    G-->>C: Error with request ID
+  else admitted
+    G-->>C: 202 Accepted<br/>Operation record
+    G->>N: Read units and listeners
+    alt listener or unit conflict
+      %% path: conflict
+      N-->>G: Named skip
+    else path ready
+      %% path: main
+      G->>N: Resolve live DNAT<br/>Converge ACLs and units
+      G->>N: Inspect workspace .env
+      alt exact log assignment
+        G->>N: Record refresh work<br/>Edit the exact line
+        G->>N: Verify the app account<br/>Clear config and refresh PHP units
+      else already SMTP or preserved line
+        %% path: preserved
+        N-->>G: Value-free mailer status
+      end
+      opt retry after a committed edit
+        %% path: repeat
+        G->>N: Verify committed edit<br/>Finish the recorded refresh
+      end
+      opt operation fails
+        %% path: failed
+        N-->>G: Fixed failure code
+      end
+    end
+    G-->>C: Operation events<br/>Activity event
   end

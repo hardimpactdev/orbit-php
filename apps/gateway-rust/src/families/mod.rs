@@ -21,6 +21,7 @@ pub(crate) fn register(routing: &mut Routing) {
     database::register(routing);
     conn_tasks::register(routing);
     instance_fleet::register(routing);
+    instance::register(routing);
 }
 
 pub(crate) fn register_conn_provider(routing: &mut Routing) {

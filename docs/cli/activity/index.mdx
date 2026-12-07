@@ -64,6 +64,8 @@ These routes record no Activity, for any method: the Node agent endpoints, the G
 
 Instance sleep, clone, and unregister record Activity after their admission responses. If a required Node cannot run the selected Rust plan, admission returns `instance.executor_unavailable` without writing Activity. Unregister also skips Activity for a shared Route target, a held publication, or a foreign file revision detected during admission.
 
+Instance mail update records Activity after successful admission. An `instance.executor_unavailable` refusal leaves a request ID and records no Activity.
+
 Database Server create records Activity with an admitted Operation. An executor refusal or an idempotent replay adds no create Activity.
 
 Database server removal records Activity after a new admission. An admission refusal or a replay with the same idempotency key writes no removal Activity. [Remove a server](/reference/database-servers#remove-a-server)

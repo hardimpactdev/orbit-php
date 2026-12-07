@@ -453,7 +453,10 @@ fn effective_snapshot(system: &impl System, at: Option<&At>, input: &ReadInput) 
         "--property=LoadState,ActiveState,SubState,UnitFileState,InvocationID,Job,Result,FragmentPath,DropInPaths,Listen",
         "--", &input.unit,
     ]);
-    let output = if let Some(at) = at {
+    let output = if let Some(at) = at.filter(|at| at.pinned()) {
+        at.run_rest(system, limit, &args, "/", 8192)
+            .map_err(|_| failed())?
+    } else if let Some(at) = at {
         at.running(&At::query_local(system, limit, &at.state()).map_err(|_| failed())?)
             .map_err(|_| failed())?;
         let seconds = u32::try_from(input.budget_ms.div_ceil(1000)).map_err(|_| failed())?;

@@ -332,11 +332,8 @@ sys.exit(result.returncode)
             self.assertEqual(json.loads(self.calls.read_text()), [])
             (self.root / 'acl-fault').unlink()
 
-    def test_workflow_reports_failed_tasks_to_stderr_and_keeps_content_private(self):
+    def test_shared_mail_task_keeps_content_private(self):
         import yaml
-        workflow = yaml.safe_load((ROOT / 'swamp/workflows/workflow-operation-instance-mail-update.yaml').read_text())
-        step = next(step for step in workflow['jobs'][0]['steps'] if step['name'] == 'Apply development mail')
-        self.assertEqual(step['task']['inputs']['env']['ANSIBLE_DISPLAY_FAILED_STDERR'], '1')
         tasks = yaml.safe_load((ROOT / 'swamp/ansible/tasks/instance-mail-line.yml').read_text())
         self.assertTrue(tasks[0]['no_log'])
         self.assertNotIn('stderr', tasks[1]['ansible.builtin.assert']['fail_msg'])

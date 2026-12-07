@@ -837,6 +837,7 @@ fn main() -> ExitCode {
             }
             if private_instance {
                 families::instance_fleet::register(routing);
+                families::instance::register(routing);
                 return;
             }
             if private_vault {

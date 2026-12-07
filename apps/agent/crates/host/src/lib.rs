@@ -1048,6 +1048,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "account.ensure", &["account.ensure_assigned"]),
     (5, "account.ensure", &["account.ensure_guest_member"]),
     (5, "account.read", &["account.read_group"]),
+    (5, "account.read", &["account.read_guest_memberships"]),
     (5, "valkey.acl_user.ensure", &["valkey.acl_user.ensure_verify_closed"]),
     // `laravel.config.cache` without `at`: one host release's existing cache on the Node, as its non-root account.
     (5, "laravel.config.cache", &["laravel.config.cache_node"]),
@@ -1078,6 +1079,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     (5, "systemd.unit.read", &["systemd.unit.read_effective", "systemd.unit.read_unit_drop_ins"]),
     (5, "systemd.unit.read", &["systemd.unit.read_effective_timer", "systemd.unit.wait_idle"]),
     (5, "tcp.listen.read", &["tcp.listen.read_at"]),
+    (5, "tcp.listen.read", &["tcp.listen.read_guest_init"]),
     (5, "systemd.unit.read", &["systemd.unit.read_guest_runtime"]),
     (5, "systemd.unit.read", &["systemd.unit.read_guest_active_services"]),
     // `file.read` takes `content: {offset, length}`: one range of a plain file's bytes, beside the whole file's digest.
@@ -1187,6 +1189,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     // `dotenv.ensure` takes `at`: one regular file inside one local container. The user's id is that instance's own.
     (5, "dotenv.ensure", &["dotenv.ensure_at"]),
     (5, "dotenv.ensure", &["dotenv.ensure_guest_report", "dotenv.ensure_guest_literal"]),
+    (5, "dotenv.ensure", &["dotenv.ensure_guest_revision"]),
     // `systemd.unit.restart` takes `at: {instance, socket_root, socket}`: the unit inside an instance of an inner Incus,
     // restarted through that Incus's exec API.
     (5, "systemd.unit.restart", &["systemd.unit.restart_at_nested"]),

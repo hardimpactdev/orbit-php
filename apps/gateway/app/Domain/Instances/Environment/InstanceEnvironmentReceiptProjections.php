@@ -13,6 +13,7 @@ final readonly class InstanceEnvironmentReceiptProjections implements DirectRece
     {
         return [
             'instance.env_import' => NativeInstanceEnvironmentImportProjection::class,
+            DevelopmentMailUpdate::Kind => DevelopmentMailUpdate::class,
             RustInstanceEnvironmentSync::Kind => NativeInstanceEnvironmentProjection::class,
         ];
     }

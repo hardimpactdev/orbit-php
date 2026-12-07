@@ -2214,6 +2214,7 @@ dependencies = [
  "orbit-agent-contract",
  "orbit-executor-core",
  "orbit-executor-docker",
+ "orbit-executor-firewall",
  "orbit-executor-incus",
  "regex",
  "reqwest",

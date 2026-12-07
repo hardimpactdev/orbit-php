@@ -368,10 +368,6 @@
    "Check removed files": "idempotent",
    "Log in to departing Node": "unreviewed"
   },
-  "operation-instance-mail-update": {
-   "result": "read-only",
-   "cleanup": "idempotent"
-  },
   "operation-instance-php-index": {
    "result": "read-only",
    "cleanup": "idempotent"

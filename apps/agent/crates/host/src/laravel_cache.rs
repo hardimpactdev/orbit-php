@@ -57,9 +57,15 @@ fn config_cache(system: &impl System, raw: &Value, refresh: bool) -> Result<u32,
     let code = if refresh { "laravel.config_cache_failed" } else { "laravel.config_clear_failed" };
     let failed = || Failure::new(code, "cannot inspect the named guest application");
     let limit = Duration::from_secs(u64::from(input.timeout_seconds));
-    at.running(&At::query_local(system, limit, &at.state()).map_err(|_| failed())?).map_err(|_| failed())?;
-    let user = crate::account::user_in(system, &at, &input.user).map_err(|_| failed())?
-        .filter(|user| user.uid != 0).ok_or_else(failed)?;
+    if !refresh && at.pinned() {
+        return clear_pinned(system, &at, &input, limit).map_err(|_| failed());
+    }
+    at.running(&At::query_local(system, limit, &at.state()).map_err(|_| failed())?)
+        .map_err(|_| failed())?;
+    let user = crate::account::user_in(system, &at, &input.user)
+        .map_err(|_| failed())?
+        .filter(|user| user.uid != 0)
+        .ok_or_else(failed)?;
     let run = |program: &[&str]| {
         let account = [strings(&["/usr/sbin/runuser", "-u", &user.user, "--"]), strings(program)].concat();
         let mut argv = at.exec_local(limit, &account);
@@ -87,6 +93,55 @@ fn config_cache(system: &impl System, raw: &Value, refresh: bool) -> Result<u32,
         }
     }
     let _ = run(&[&input.php, "artisan", "config:clear"]);
+    Ok(0)
+}
+
+fn clear_pinned(
+    system: &impl System,
+    at: &At,
+    input: &Input,
+    limit: Duration,
+) -> Result<u32, String> {
+    use rustix::fs::{FileType, Mode, OFlags, ResolveFlags};
+
+    let (account, _) = crate::account::guest_account(system, at, &input.user)?;
+    let account = account
+        .filter(|account| account.uid != 0)
+        .ok_or("no non-root guest account")?;
+    let guest = at.guest(system)?;
+    let check = |path: &str, executable: bool| -> Result<bool, String> {
+        // Runtime PHP can be a symlink into the published runtime directory. Resolve inside the pinned root.
+        let file = match rustix::fs::openat2(
+            guest.root(),
+            path,
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
+        ) {
+            Ok(file) => file,
+            Err(rustix::io::Errno::NOENT) => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        };
+        let stat = rustix::fs::fstat(&file).map_err(|error| error.to_string())?;
+        Ok(
+            FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                && (!executable || stat.st_mode & 0o111 != 0),
+        )
+    };
+    if check(&input.php, true)? && check(&format!("{}/artisan", input.application), false)? {
+        at.still(system, &guest)?;
+        let argv = strings(&[
+            "/usr/sbin/runuser",
+            "-u",
+            &account.user,
+            "--",
+            &input.php,
+            "artisan",
+            "config:clear",
+        ]);
+        // Artisan can fail without blocking the unit refresh. The checked account and guest are mandatory.
+        let _ = at.run_rest(system, limit, &argv, &input.application, 8192);
+    }
     Ok(0)
 }
 

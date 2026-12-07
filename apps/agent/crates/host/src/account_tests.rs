@@ -214,7 +214,17 @@ fn account_ensure_creates_the_group_and_the_account_with_fixed_argv_and_no_home(
         strings(&["/usr/sbin/useradd", "--uid", "2001", "--gid", "2001", "--no-user-group", "--home-dir", "/srv/app", "--shell", "/bin/bash", "--no-create-home", "--key", "SUB_UID_COUNT=0", "--key", "SUB_GID_COUNT=0", "--", "app"]),
     ]);
     assert!(!db.path("/srv/app").exists(), "no home folder");
-    assert_eq!(account_read(&db, &json!({"user": "app"})).expect("read"), Account::Present { user: "app".into(), uid: 2001, gid: 2001, group: "app".into(), home: "/srv/app".into() });
+    assert_eq!(
+        account_read(&db, &json!({"user": "app"})).expect("read"),
+        Account::Present {
+            user: "app".into(),
+            uid: 2001,
+            gid: 2001,
+            group: "app".into(),
+            home: "/srv/app".into(),
+            memberships: None
+        }
+    );
     db.changed.borrow_mut().clear();
     assert_eq!(account_ensure(&db, &app()).expect("repeat"), 0);
     assert!(db.changed.borrow().is_empty());
@@ -600,18 +610,59 @@ fn account_ensure_assigns_a_system_uid_and_gid_and_keeps_unrelated_accounts() {
     assert_eq!(db.changed.borrow()[0], strings(&["/usr/sbin/groupadd", "--system", "--", "app"]));
     let useradd = db.changed.borrow()[1].clone();
     assert_eq!(useradd[0], "/usr/sbin/useradd");
-    assert!(useradd.iter().any(|arg| arg == "--system"), "the omitted uid is assigned");
-    assert!(!useradd.iter().any(|arg| arg == "--uid"), "no uid from the order");
-    let Account::Present { user, uid, gid, group, home } = account_read(&db, &json!({"user": "app"})).expect("read") else { panic!("present") };
-    assert_eq!((user.as_str(), group.as_str(), home.as_str()), ("app", "app", "/srv/app"));
-    let group_gid: u32 = db.lines("group").iter().find(|line| line.starts_with("app:")).expect("group").split(':').nth(2).expect("gid").parse().expect("gid");
-    assert_eq!(gid, group_gid, "the account's primary gid is the group's assigned gid");
+    assert!(
+        useradd.iter().any(|arg| arg == "--system"),
+        "the omitted uid is assigned"
+    );
+    assert!(
+        !useradd.iter().any(|arg| arg == "--uid"),
+        "no uid from the order"
+    );
+    let Account::Present {
+        user,
+        uid,
+        gid,
+        group,
+        home,
+        ..
+    } = account_read(&db, &json!({"user": "app"})).expect("read")
+    else {
+        panic!("present")
+    };
+    assert_eq!(
+        (user.as_str(), group.as_str(), home.as_str()),
+        ("app", "app", "/srv/app")
+    );
+    let group_gid: u32 = db
+        .lines("group")
+        .iter()
+        .find(|line| line.starts_with("app:"))
+        .expect("group")
+        .split(':')
+        .nth(2)
+        .expect("gid")
+        .parse()
+        .expect("gid");
+    assert_eq!(
+        gid, group_gid,
+        "the account's primary gid is the group's assigned gid"
+    );
     assert_ne!(uid, 0);
     db.changed.borrow_mut().clear();
     assert_eq!(account_ensure(&db, &order).expect("repeat"), 0, "existing");
     assert!(db.changed.borrow().is_empty());
     let again = account_read(&db, &json!({"user": "app"})).expect("read");
-    assert_eq!(again, Account::Present { user: "app".into(), uid, gid, group: "app".into(), home: "/srv/app".into() });
+    assert_eq!(
+        again,
+        Account::Present {
+            user: "app".into(),
+            uid,
+            gid,
+            group: "app".into(),
+            home: "/srv/app".into(),
+            memberships: None
+        }
+    );
     assert_eq!(unrelated(&db), before, "root and www-data stay");
 }
 
