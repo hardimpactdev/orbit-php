@@ -101,6 +101,8 @@ Plans normally use up to 29 shards across both classes, with limits of 20 ordina
 
 For a hosted fixture with a [known capacity gap](/decisions/0262-prove-changed-operations-on-the-pull-request), a resource rename can select just its `mandatory_cases`. The fixture and its shared inputs must differ only in references to the renamed path. If an independently declared `phase_inputs` path changes at the same time, its `mandatory_cases` also run. A change to test behavior, the registered case list, or any other input keeps the normal selection rule.
 
+CI requires the boundary and repeat checks when the fleet tasks, the list of inputs to converge, or the saved boundary change. If the fixture opts in, changes to YAML comments alone do not select it. The command output audit is required when a file under `swamp/ansible/` or in its case table directory changes.
+
 When a task for container hosts changes persistent fixture state, regenerate saved boundaries with `deno run -A swamp/tests/_support/regenerate_host_image_boundaries.ts --write` (`--check` to verify without writing).
 
 ### The proof run job
