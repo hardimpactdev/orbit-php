@@ -18,7 +18,7 @@ This guide explains how Orbit updates the Gateway safely, how to recover when an
 
 ## Gateway request logs
 
-The Gateway logs exceptions at `ERROR` when the HTTP response status is 500 or higher. Lower statuses are client refusals recorded in [Activity](/cli/activity) instead of the error log.
+The Gateway logs exceptions at `ERROR` when the HTTP response status is 500 or higher. Lower statuses are client refusals recorded in [Activity](/cli/activity) instead of the error log. When the PHP API catch-all renders a 5xx `gateway.unhandled` response, it logs `Unhandled API exception.` with `request_id`, `method`, `route`, `path`, `status`, `exception_class`, a redacted `message` (omitting SQL queries, bound values, secrets, and request bodies), and `location` (`file:line`).
 
 Every log entry written during an HTTP request carries that request's `request_id`, matching `activity_log.request_id`. Search the Gateway logs by request ID to correlate an Activity row with its server log entries.
 

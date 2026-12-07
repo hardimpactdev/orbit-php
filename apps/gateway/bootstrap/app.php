@@ -28,6 +28,7 @@ use App\Http\Responses\ApiErrorResponse;
 use App\Infrastructure\Activity\ActivityShutdownFinalizer;
 use App\Infrastructure\Gateway\GatewayQueueRedis;
 use App\Infrastructure\Logging\GatewayExceptionStatus;
+use App\Infrastructure\Logging\UnhandledApiExceptionLogger;
 use App\Infrastructure\Swamp\SwampScheduledResults;
 use App\Jobs\Fleet\AdmitFleetReboot;
 use App\Jobs\Fleet\AdmitFleetRollout;
@@ -166,14 +167,21 @@ $app = Application::configure(basePath: dirname(__DIR__))
                     return null;
                 }
 
+                $status = GatewayExceptionStatus::for($exception, true);
                 $request->attributes->set('orbit.error_code', 'gateway.unhandled');
+
+                try {
+                    app(UnhandledApiExceptionLogger::class)->log($exception, $request, $status);
+                } catch (Throwable) {
+                    // A logging failure must not replace the API error response.
+                }
 
                 return ApiErrorResponse::make(
                     $request,
                     'gateway.unhandled',
                     'The gateway could not complete the request.',
                     [],
-                    GatewayExceptionStatus::for($exception, $request->is('api/*')),
+                    $status,
                 );
             });
             $exceptions->shouldRenderJsonWhen(
