@@ -2,11 +2,11 @@
   "process-steps": [
     [2, "| `historical_process_plant` | `setup` | Replace the stopped `pc-docker-historical` proof Process container on app-dev with one carrying the SHA-256 label used before keyed digests. `save.spec` binds that synthetic fixture label for later comparisons. |"],
     [6, "| `process_destroy_facts` | `setup`, `expect` | Read the Process status and count its destroy Operations and deletion events. |"],
-    [7, "| `process_env_facts` | `setup`, `expect` | Read whether the Process directory exists and count digest files and outside entries. |"],
-    [8, "| `process_env_plant` | `setup`, `act` | Give a proof Process files with HMAC and SHA-256 names or one labelled outside entry. |"],
-    [12, "| `process_retired_fixture` | `setup` | Record a product unit before switching to Docker. Restore the exact unit as an earlier runtime left by a switch. |"],
-    [14, "| `process_stop_hold` | `setup`, `act`, `expect` | Hold and release a systemd stop job to check the Operation fence during cancellation. |"],
-    [17, "| `process_volume_present` | `expect` | Check that the proof's named Docker volume remains. |"]
+    [8, "| `process_env_facts` | `setup`, `act`, `expect` | Read whether the Process directory exists and count digest files and outside entries. |"],
+    [9, "| `process_env_plant` | `setup`, `act` | Give a proof Process files with HMAC and SHA-256 names or one labelled outside entry. |"],
+    [13, "| `process_retired_fixture` | `setup` | Record a product unit before switching to Docker. Restore the exact unit as an earlier runtime left by a switch. |"],
+    [15, "| `process_stop_hold` | `setup`, `act`, `expect` | Hold and release a systemd stop job to check the Operation fence during cancellation. |"],
+    [21, "| `process_volume_present` | `expect` | Check that the proof's named Docker volume remains. |"]
   ],
   "process-destroy-cases": [
     [0, "| Running, stopped and failed systemd | The owned unit, boot link, runtime and failed state are gone. An outside unit remains. |"],

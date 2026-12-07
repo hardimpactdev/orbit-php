@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::{
-    container_oneshot, container_owned_read, container_process_create, container_rename,
-    container_sweep,
+    container_oneshot, container_owned_read, container_process_create, container_process_replace,
+    container_rename, container_sweep,
 };
 
 const IMAGE: &str =
@@ -206,10 +206,21 @@ fn route(state: &Arc<Mutex<State>>, method: &str, target: &str, body: &[u8]) -> 
                 .collect();
             (200, json!(list))
         }
-        ("GET", ["containers", name, "json"]) => {
+        ("GET", ["containers", selector, "json"]) => {
+            let name = state
+                .containers
+                .get_key_value(*selector)
+                .or_else(|| {
+                    state
+                        .containers
+                        .iter()
+                        .find(|(_, held)| held.id == *selector)
+                })
+                .map(|(name, _)| name.clone())
+                .unwrap_or_default();
             let run_reads = state.run_reads;
             let exit_code = state.exit_code;
-            let Some(held) = state.containers.get_mut(*name) else {
+            let Some(held) = state.containers.get_mut(&name) else {
                 return (404, json!({"message": "no such container"}));
             };
             if held.status == "running"
@@ -228,7 +239,10 @@ fn route(state: &Arc<Mutex<State>>, method: &str, target: &str, body: &[u8]) -> 
                 json!({
                     "Id": held.id, "Name": format!("/{name}"),
                     "State": {"Status": held.status, "StartedAt": "2026-12-06T00:00:00.1Z", "ExitCode": held.exit_code},
-                    "Config": {"Image": held.image, "Labels": held.labels, "Env": ["SECRET=never"]},
+                    "Image": format!("sha256:{}", id(1)),
+                    "HostConfig": held.body["HostConfig"],
+                    "Config": {"Image": held.image, "Labels": held.labels, "Env": held.body["Env"],
+                        "Cmd": held.body["Cmd"], "WorkingDir": held.body["WorkingDir"]},
                 }),
             )
         }
@@ -316,9 +330,10 @@ fn route(state: &Arc<Mutex<State>>, method: &str, target: &str, body: &[u8]) -> 
                 (200, json!({"status": "Downloaded"}))
             }
         }
-        ("GET", ["images", _, "json"]) => {
-            (200, json!({"Id": "sha256:1", "RepoDigests": state.digests}))
-        }
+        ("GET", ["images", _, "json"]) => (
+            200,
+            json!({"Id": format!("sha256:{}", id(1)), "RepoDigests": state.digests}),
+        ),
         _ => (404, Value::Null),
     }
 }
@@ -355,6 +370,66 @@ fn process_create_makes_and_starts_one_labelled_container_and_answers_its_run() 
             .count(),
         1
     );
+}
+
+#[test]
+fn process_update_replaces_the_legacy_label_once_without_removing_named_volumes() {
+    let fake = Fake::new();
+    let mut order = fake.process();
+    let name = order["name"].as_str().unwrap().to_owned();
+    let old = fake.hold(
+        &name,
+        "running",
+        &[
+            ("orbit.process.id", "12"),
+            ("orbit.process.spec", "legacy-sha"),
+        ],
+    );
+    order["running"] = json!(true);
+    order["owner_label"] = json!("orbit.process.id");
+    order["mounts"] = json!([{"source": "retained-data", "target": "/srv"}]);
+    let env = vec!["PRIVATE=fixture".to_owned()];
+    let answer = container_process_replace(&order, &env).expect("replacement");
+    let new = answer["id"].as_str().unwrap();
+    assert_ne!(new, old);
+    assert_eq!(fake.get(&name).unwrap().labels["orbit.process.spec"], "abc");
+    assert_eq!(
+        fake.get(&name).unwrap().body["HostConfig"]["Mounts"][0]["Source"],
+        "retained-data"
+    );
+    assert!(!answer.to_string().contains("PRIVATE"));
+    assert!(fake
+        .writes()
+        .iter()
+        .any(|request| request.starts_with(&format!("DELETE /containers/{old}?v=false"))));
+    let writes = fake.writes();
+    assert_eq!(container_process_replace(&order, &env).unwrap(), answer);
+    assert_eq!(fake.writes(), writes);
+}
+
+#[test]
+fn process_update_preserves_a_foreign_container_and_does_not_start_a_stopped_definition() {
+    let fake = Fake::new();
+    let mut order = fake.process();
+    order["running"] = json!(false);
+    order["owner_label"] = json!("orbit.process.id");
+    let name = order["name"].as_str().unwrap().to_owned();
+    let answer = container_process_replace(&order, &[]).expect("stopped definition");
+    assert_eq!(fake.get(&name).unwrap().status, "created");
+    assert!(!fake
+        .writes()
+        .iter()
+        .any(|request| request.ends_with("/start")));
+
+    let foreign = fake.hold(&name, "running", &[("orbit.process.id", "5")]);
+    let writes = fake.writes();
+    assert_eq!(
+        container_process_replace(&order, &[]).unwrap_err().code,
+        "docker.container_exists"
+    );
+    assert_eq!(fake.get(&name).unwrap().id, foreign);
+    assert_ne!(answer["id"], foreign);
+    assert_eq!(fake.writes(), writes);
 }
 
 #[test]

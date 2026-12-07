@@ -1,0 +1,7 @@
+# The app-dev Process update admission, plan and native primitives.
+apps/gateway/app/Actions/Processes/UpdateProcessAction.php       process:update
+apps/gateway/app/Domain/Processes/RustProcessUpdate.php         process:update
+apps/gateway-rust/src/families/core_ops/process_update.rs       process:update
+apps/agent/crates/host/src/process_unit.rs                     process:update
+swamp/proof/process/update.cases.yaml                          process:update
+swamp/proof/runner/step_ops/process_update.py                   process:update

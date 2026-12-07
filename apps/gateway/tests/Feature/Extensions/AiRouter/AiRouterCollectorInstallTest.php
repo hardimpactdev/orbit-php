@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Domain\Agents\AgentStateView;
+use App\Domain\Engine\NodeReadBus;
+use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Nodes\RoleName;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Processes\ProcessTargetResolver;
@@ -30,7 +32,7 @@ uses(LazilyRefreshDatabase::class);
 beforeEach(function (): void {
     Bus::fake([StartAdmittedSwampRun::class]);
     // The collector's create runs on the executor; its environment file is sealed to the Node's recipient key.
-    RustExecutorFixture::install(['process.create.r1'], [...RustProcessLifecycle::CreateActions, RustProcessLifecycle::EnvironmentAction],
+    $this->executor = RustExecutorFixture::install(['process.create.r1'], [...RustProcessLifecycle::CreateActions, RustProcessLifecycle::EnvironmentAction],
         [...RustProcessLifecycle::CreateFeatures, UnitStability::Feature], $this->beforeApplicationDestroyed(...));
     $this->node = Node::withoutEvents(fn (): Node => Node::query()->create([
         'name' => 'app-dev', 'status' => 'active', 'platform' => 'linux', 'architecture' => 'x86_64', 'wireguard_ip' => '10.44.0.2', 'public_ssh_host' => '10.44.0.2', 'user' => 'orbit',
@@ -81,6 +83,18 @@ it('creates the collector through the normal Process create, whose operation sec
 });
 
 it('updates an existing collector through the normal Process update', function (): void {
+    $this->executor->plans = ['process.update.r1'];
+    $this->executor->actions = ['account.read', 'file.read', 'file.sealed.digest.ensure', 'process.environment.prune',
+        'systemd.unit.file.converge', 'systemd.unit.read'];
+    $this->executor->features = ['systemd.unit.read_effective'];
+    config(['orbit.executor.signing_key' => base64_encode(sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair()))]);
+    $this->mock(NodeReadBus::class)->shouldReceive('readAll')->once()->andReturnUsing(static function (int $node, array $orders): array {
+        return array_map(static fn (SignedExecutorOrder $order): array => [
+            'status' => 'output', 'action' => 'account.read', 'target' => (string) $node, 'operation' => $order->operation,
+            'stdout' => '{"state":"present","user":"orbit","uid":1000,"home":"/home/orbit"}',
+        ], $orders);
+    });
+
     $collector = Process::query()->create(['owner_type' => Node::class, 'owner_id' => $this->node->id, 'name' => AiRouterProcess::NAME,
         'runtime' => 'systemd', 'runtime_config' => ['command' => [AiRouterProcess::EXECUTABLE, 'service', 'ai-router-collector']],
         'working_directory' => '/', 'restart_policy' => 'unless-stopped', 'desired_state' => 'running', 'status' => 'active']);
@@ -88,7 +102,9 @@ it('updates an existing collector through the normal Process update', function (
 
     app(NativeAiRouterRuntimeLifecycle::class)->converge($this->node, $this->environment);
 
-    expect(Operation::query()->where('target_type', 'process')->sole()->kind)->toBe('process.update')
+    $operation = Operation::query()->where('target_type', 'process')->sole();
+    expect($operation->kind)->toBe('process.update')
+        ->and($operation->state['engine']['owner'])->toBe('rust')
         ->and(Process::query()->where('name', AiRouterProcess::NAME)->sole()->id)->toBe($collector->id)
         ->and($collector->refresh()->runtime_config['environment']['AI_ROUTER_CACHE_PASSWORD'])->toBe('cache-secret');
 });
