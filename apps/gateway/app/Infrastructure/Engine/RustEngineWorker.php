@@ -37,6 +37,8 @@ use RuntimeException;
 /** The PHP durable consumer acknowledges a Rust-owned delivery only after the worker commits it. */
 final readonly class RustEngineWorker
 {
+    public const int CredentialAdmissionGraceSeconds = 30;
+
     private const string Owner = 'rust';
 
     public static function owns(Operation $operation): bool
@@ -320,7 +322,7 @@ final readonly class RustEngineWorker
             return ['status' => 0, 'id' => null, 'code' => null, 'reason' => null];
         }
         try {
-            $reply = $this->client($socket)->timeout(0)->post('http://127.0.0.1/engine/credential-admission', [
+            $reply = $this->client($socket)->timeout(10 + self::CredentialAdmissionGraceSeconds)->post('http://127.0.0.1/engine/credential-admission', [
                 'request_id' => (string) Str::uuid(), 'caller' => $gateway, 'replay' => null,
                 'operation' => ['kind' => 'vault', 'input' => ['action' => 'sync', 'scheduled' => true]],
             ]);

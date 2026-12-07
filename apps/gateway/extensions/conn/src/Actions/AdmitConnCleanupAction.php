@@ -6,6 +6,7 @@ namespace Orbit\Extensions\Conn\Actions;
 
 use App\Domain\Integrations\IntegrationAvailability;
 use App\Domain\Shared\ResourceOperationException;
+use App\Infrastructure\Engine\RustEngineWorker;
 use App\Models\Node;
 use App\Models\Operation;
 use Illuminate\Http\Client\ConnectionException;
@@ -17,6 +18,8 @@ final readonly class AdmitConnCleanupAction
 {
     public const string Kind = 'conn.gateway_sessions_revoke';
 
+    private const int AdmissionBudgetSeconds = 10;
+
     public function execute(ConnEnvironment $environment, Node $caller, bool $deferred = false): ?Operation
     {
         IntegrationAvailability::assertKind(self::Kind);
@@ -25,12 +28,13 @@ final readonly class AdmitConnCleanupAction
             throw self::unavailable();
         }
         try {
-            $reply = Http::withoutRedirecting()->connectTimeout(1)->timeout(0)
+            $reply = Http::withoutRedirecting()->connectTimeout(1)
+                ->timeout(self::AdmissionBudgetSeconds + RustEngineWorker::CredentialAdmissionGraceSeconds)
                 ->withOptions(['proxy' => '', 'curl' => [CURLOPT_UNIX_SOCKET_PATH => $socket]])
                 ->post('http://127.0.0.1/engine/credential-admission', [
                     'request_id' => (string) Str::uuid(), 'caller' => $caller->id, 'replay' => null,
                     'operation' => ['kind' => 'conn_gateway_sessions_revoke', 'environment' => $environment->id,
-                        'deadline' => (int) (microtime(true) * 1000) + 10_000, 'deferred' => $deferred],
+                        'deadline' => (int) (microtime(true) * 1000) + self::AdmissionBudgetSeconds * 1000, 'deferred' => $deferred],
                 ]);
         } catch (ConnectionException) {
             throw self::unavailable();

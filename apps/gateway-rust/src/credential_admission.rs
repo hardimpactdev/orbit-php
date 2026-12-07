@@ -264,19 +264,22 @@ async fn request_worker(request: &Request) -> Result<reqwest::Response, WorkerEr
     let socket = std::env::var_os("ORBIT_RUST_ENGINE_SOCKET")
         .filter(|p| !p.is_empty())
         .ok_or(WorkerError::Unreachable)?;
-    let mut client = reqwest::Client::builder()
+    let budget = request.operation.budget();
+    let now = crate::engine::now_ms();
+    let deadline = now + budget.as_millis() as i64;
+    let deadline = laravel::context::get_hidden::<i64>(DEADLINE_HEADER)
+        .map_or(deadline, |relay| relay.min(deadline));
+    let timeout = if request.operation.read_only() {
+        budget
+    } else {
+        Duration::from_millis(deadline.saturating_sub(now).max(0) as u64) + Duration::from_secs(30)
+    };
+    reqwest::Client::builder()
         .unix_socket(std::path::PathBuf::from(socket))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(1));
-    let budget = request.operation.budget();
-    if request.operation.read_only() {
-        client = client.timeout(budget);
-    }
-    let deadline = crate::engine::now_ms() + budget.as_millis() as i64;
-    let deadline = laravel::context::get_hidden::<i64>(DEADLINE_HEADER)
-        .map_or(deadline, |relay| relay.min(deadline));
-    client
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(timeout)
         .build()
         .map_err(|_| WorkerError::Unreachable)?
         .post(format!("http://127.0.0.1{PATH}"))

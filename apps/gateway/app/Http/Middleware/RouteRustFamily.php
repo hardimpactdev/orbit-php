@@ -20,6 +20,7 @@ use App\Http\Requests\Routes\StoreRouteRequest;
 use App\Http\Requests\Routes\UpdateRouteRequest;
 use App\Http\Requests\Schedules\EmptyScheduleRequest;
 use App\Http\Responses\ApiErrorResponse;
+use App\Infrastructure\Engine\RustEngineWorker;
 use App\Infrastructure\Http\PassThroughCurlFactory;
 use App\Infrastructure\Processes\CommandDeadline;
 use App\Infrastructure\Routes\RustRouteCreatePlan;
@@ -219,8 +220,9 @@ final readonly class RouteRustFamily
             if ($credentialAdmission) {
                 $headers['X-Orbit-Admission-Deadline-Ms'] = (string) (int) ((microtime(true) + $timeout - 0.25) * 1000);
             }
-            // The worker can reject before committing. Once it starts committing, wait for the outcome.
-            $upstream = Http::withoutRedirecting()->connectTimeout(1)->timeout($credentialAdmission ? 0 : $timeout)
+            // Give the worker time to reply after committing.
+            $upstream = Http::withoutRedirecting()->connectTimeout(1)
+                ->timeout($credentialAdmission ? $timeout + RustEngineWorker::CredentialAdmissionGraceSeconds : $timeout)
                 ->setHandler(new CurlHandler(['handle_factory' => new PassThroughCurlFactory($target)]))
                 ->withOptions([
                     'expect' => false,
@@ -232,7 +234,7 @@ final readonly class RouteRustFamily
                     'body' => $body,
                 ])->withHeaders($headers)->send($request->method(), 'http://127.0.0.1'.$target);
         } catch (ConnectionException|RequestException $exception) {
-            // These failures occur before the request can reach Rust.
+            // Record relay Activity only for failures before the request reaches Rust.
             $request->attributes->set('orbit.audit_relay_failure', $connectionError === 7
                 || $exception->getPrevious() instanceof ConnectTimeoutException);
             $code = $family.'.gateway_unavailable';

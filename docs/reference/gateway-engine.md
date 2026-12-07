@@ -23,7 +23,7 @@ The managed public Rust listener delegates signed executor traffic and PHP provi
 
 The private worker has eight seconds for most credential admissions. Analytics disable has 12 seconds and scheduled Vault sync has 10 seconds. Conn requests carry their own cutoff. For a relayed request, the worker also honors any earlier cutoff from the PHP relay.
 
-The worker checks the deadline while it holds SQLite's writer lock, before it starts the commit. If the deadline expires first, the worker rolls back staged rows and the route returns its unavailable response. A retry can use the same idempotency key. Once the worker starts the commit, the relay waits for its result. A same-key retry of an admitted Operation returns the recorded Operation.
+The worker checks the deadline while it holds SQLite's writer lock, before it starts the commit. If the deadline expires first, the worker rolls back staged rows and the route returns its unavailable response. A retry can use the same idempotency key. Once the worker starts the commit, callers wait for its result for up to 30 seconds beyond their admission budget, then return their usual unavailable response if the connection still stalls. A same-key retry of an admitted Operation returns the recorded Operation.
 
 ## Metrics exporter Operations
 

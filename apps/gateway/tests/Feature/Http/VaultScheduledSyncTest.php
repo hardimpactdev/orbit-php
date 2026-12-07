@@ -78,7 +78,7 @@ it('records a skipped scheduled sync once when the worker cannot run it, and sta
 it('reports an expired worker admission as a skipped scheduled sync', function (): void {
     scheduled_vault_gateway();
     Http::fake(function (Request $request, array $options) {
-        expect($options['timeout'])->toBe(0)
+        expect($options['timeout'])->toBe(40)
             ->and($options['connect_timeout'])->toBe(1);
 
         return Http::response(['error' => ['code' => 'operation.admission_unavailable']], 408);
