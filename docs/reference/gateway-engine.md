@@ -1347,7 +1347,7 @@ A Gateway can serve from containers while its inventory lacks `engine: "containe
 
 ### Development mail update
 
-`instance.mail_update` takes the Instance hold and checks live Incus identity and executor capability before recording the Operation. Its signed orders over NATS check the guest and the Docker publication, then converge the bridge ACL, guest ACL and systemd socket pairs before the dotenv edit. A missing executor returns `instance.executor_unavailable` without creating an Operation.
+`instance.mail_update` reads live Incus identity and executor capability before taking the database writer. It rechecks the recorded runtime and takes the Instance hold when it records the Operation. Its signed orders over NATS check the guest and the Docker publication, then converge the bridge ACL, guest ACL and systemd socket pairs before the dotenv edit. A missing executor returns `instance.executor_unavailable` without creating an Operation.
 
 The worker records the dotenv pre- and post-edit revisions in a root-owned refresh obligation. A retry rereads the file and uses the committed revision to resume account verification, cache clearing and fenced PHP restarts. Terminal results contain mail status, ports and line numbers. [Mail update](/cli/instance/mail-update)
 

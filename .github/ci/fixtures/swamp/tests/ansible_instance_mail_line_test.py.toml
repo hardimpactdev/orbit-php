@@ -22,7 +22,6 @@ cost = 58
 slices = false
 inputs = [
   "swamp/ansible/library/orbit_migrate_env.py",
-  "swamp/workflows/workflow-operation-instance-mail-update.yaml",
   "swamp/workflows/workflow-operation-instance-migrate.yaml",
   "swamp/ansible/instance_mail_line.py",
   "swamp/ansible/tasks/instance-mail-line.yml",
