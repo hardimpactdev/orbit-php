@@ -71,6 +71,8 @@ The docs build renders the [Verification cases tables](/reference/verification-c
 
 ### Full suites gate merges
 
+On every pull request and merge-group run, CI policy compares registered Deno tests with the case lists in `.github/ci/fixtures/`. This step only collects names. When a list is stale, use `bin/ci-units collect --file <path>` to refresh it.
+
 Pull requests run fast unit/static/control checks and selected proofs. The `merge_group` run adds the selected Swamp fixture shards. Every changed PHP project runs its full Pest suite in CI; Test Impact Analysis (`--tia`, `--locally`, `PEST_TIA`) is disabled.
 
 ### Rust Gateway CI

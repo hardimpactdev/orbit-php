@@ -702,6 +702,15 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        with:
+          deno-version: v2.9.8
+      - name: Check fixture case lists
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: |
+          unset GITHUB_TOKEN GH_TOKEN COMPOSER_AUTH
+          bin/ci-units check-populations
       - name: Check CI scope and import fixtures
         run: |
           python3 -m unittest discover -s tools -p 'test_ci_*.py'
