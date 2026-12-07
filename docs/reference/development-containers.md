@@ -67,6 +67,8 @@ The container image adds `acl`, `git`, `nftables`, `sudo`, and `bind9-dnsutils` 
 
 Containers that run a nested fleet require larger ID maps (`2,000,000` by default, or `1,165,536` for converted defaults). Adjust a default's map size on the Gateway with `php artisan gateway:instance-idmap-size <id> <2000000|1165536>` (other values refuse with `instance.idmap_size_invalid`).
 
+When a Btrfs seed uses on-disk ID shifting, Orbit normalizes the copy with the seed's recorded ID map before the first start. The copy can use a seed taken before the default's ID map changed.
+
 ### Users
 
 Each container has two application accounts:
