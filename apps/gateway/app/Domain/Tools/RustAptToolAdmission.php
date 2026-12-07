@@ -17,15 +17,36 @@ final readonly class RustAptToolAdmission
 
     public function __construct(private RustReceiptPlan $worker) {}
 
+    /** @param array<string, mixed> $input */
+    public static function eligibleDirect(string $verb, array $input, bool $firstInstall, bool $explicitPin): bool
+    {
+        return self::eligible($input)
+            && ($input['manager_ready'] ?? false) === true
+            && ($verb !== 'install' || $firstInstall)
+            && ($verb === 'install' || ($input['package_owned'] ?? false) === true)
+            && ($verb === 'remove' || ($explicitPin && is_string($input['desired_version'] ?? null)));
+    }
+
+    /** @param list<array<string, mixed>> $tools */
+    public static function canConverge(array $tools): bool
+    {
+        return $tools !== [] && array_all(
+            $tools,
+            static fn (array $tool): bool => self::eligible($tool)
+                && ($tool['manager_unavailable'] ?? false) !== true
+                && ToolManagerRecord::query()->whereKey($tool['manager_id'])->where('status', LifecycleStatus::Active)->exists()
+                && ($tool['tool_status'] ?? null) === ToolStatus::Installed->value
+                && ($tool['owned'] ?? false) === true
+                && is_string($tool['desired_version'] ?? null),
+        );
+    }
+
     /** @param array<string, mixed> $input
      * @return array<string, array<string, mixed>>|null
      */
     public function direct(int $node, string $verb, array $input, bool $firstInstall, bool $explicitPin): ?array
     {
-        if (! self::eligible($input) || ! ($input['manager_ready'] ?? false)
-            || ($verb === 'install' && ! $firstInstall)
-            || ($verb !== 'install' && ! $input['package_owned'])
-            || ($verb !== 'remove' && ! $explicitPin)
+        if (! self::eligibleDirect($verb, $input, $firstInstall, $explicitPin)
             || ! $this->available($node, 'tool.'.$verb)) {
             return null;
         }
@@ -38,7 +59,7 @@ final readonly class RustAptToolAdmission
      */
     public function converge(int $node, array $tools): ?array
     {
-        if (! $this->available($node, 'tool.converge', ['file.read', 'apt.index_refresh'])) {
+        if (! self::canConverge($tools) || ! $this->available($node, 'tool.converge', ['file.read', 'apt.index_refresh'])) {
             return null;
         }
         $layout = $this->worker->read($node, [
@@ -52,11 +73,6 @@ final readonly class RustAptToolAdmission
         }
         $steps = [];
         foreach ($tools as $tool) {
-            if (! self::eligible($tool) || ($tool['manager_unavailable'] ?? false)
-                || ! ToolManagerRecord::query()->whereKey($tool['manager_id'])->where('status', LifecycleStatus::Active)->exists()
-                || ($tool['tool_status'] ?? null) !== ToolStatus::Installed->value || ($tool['owned'] ?? false) !== true) {
-                return null;
-            }
             $member = $this->member($node, $tool, 'converge');
             if ($member === null) {
                 return null;
