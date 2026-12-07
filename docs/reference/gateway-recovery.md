@@ -22,7 +22,7 @@ The Gateway logs exceptions at `ERROR` when the HTTP response status is 500 or h
 
 Every log entry written during an HTTP request carries that request's `request_id`, matching `activity_log.request_id`. Search the Gateway logs by request ID to correlate an Activity row with its server log entries.
 
-SQLite transactions begin `IMMEDIATE`, holding the write lock from the start. Waiting writers time out after 5 seconds with `database is locked`. When a transaction holds the write lock for 2 seconds or more, the Gateway logs `Long SQLite write transaction` with `held_ms` and the `origin` file and line. Timing stops before post-commit callbacks so broadcast and dispatch network calls are excluded.
+SQLite transactions begin `IMMEDIATE`, holding the write lock from the start. Waiting writers time out after 5 seconds with `database is locked`. When a transaction holds the write lock for 2 seconds or more, the Gateway logs `Long SQLite write transaction` with `held_ms` and the `origin` file and line. Timing stops before post-commit callbacks so broadcast and dispatch network calls are excluded. Admission transactions for fleet rollouts, Node work, Tools, Tool policy changes, and Conn Server rollouts read active Operations through indexes on `status` and `lock_key` instead of scanning the full ledger.
 
 `swamp.vault_sync_unavailable` does not indicate a SQLite lock; its `Swamp execution copy unavailable` warning logs `phase`, `http_status`, and a safe remote code (`phase=connect` with `http_status=429` means Swamp throttled WebSocket upgrades at 50 per source IP per 60 seconds).
 
