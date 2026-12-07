@@ -1,0 +1,5 @@
+{
+  "node-steps": [
+    [5, "| `authorized_keys_plant` | `setup` | Plant a case input in the orbit user's `authorized_keys` on the Node `on`: a copy of the Gateway's key behind an options prefix (comment `orbit-gateway-copy`) and an unrelated Ed25519 key (comment `proof-unrelated`). A removal must take the copy and keep the unrelated line. |"]
+  ]
+}

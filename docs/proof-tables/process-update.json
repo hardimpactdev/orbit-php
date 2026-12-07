@@ -1,0 +1,8 @@
+{
+  "process-steps": [
+    [10, "| `process_image_fixture_facts` | `setup`, `expect` | Read which Docker images the proof Node already holds. |"],
+    [11, "| `process_operation_subscription` | `act` | Wait up to 15 seconds for Reverb to acknowledge the named Operation’s private channel before resuming execution. |"],
+    [13, "| `process_runtime_facts` | `setup`, `expect` | Read the systemd run and boot link or Docker ID, image, state, volume names and health. |"],
+    [16, "| `process_unread_reply` | `setup`, `act` | Send a keyed Process request and discard its reply to exercise replay. |"]
+  ]
+}

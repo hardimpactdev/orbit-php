@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Render the verification case tables from per-operation rows."""
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+import re
+import sys
+
+DOCS = Path(__file__).resolve().parents[1] / 'docs'
+PAGE = 'reference/verification-cases.mdx'
+MARKER = re.compile(r'^<!-- proof-table: ([a-z0-9-]+) -->\n', re.MULTILINE)
+CASE_SECTIONS = '\n\n<!-- proof-case-sections -->\n'
+ROW = re.compile(r'\| ([^|]+) \| .+ \|')
+
+
+def render(docs=DOCS):
+    page = (docs / PAGE).read_text()
+    table_names = MARKER.findall(page)
+    if not table_names or len(table_names) != len(set(table_names)):
+        raise ValueError(f'{PAGE}: expected unique proof-table markers')
+    if not page.endswith(CASE_SECTIONS) or page.count(CASE_SECTIONS) != 1:
+        raise ValueError(f'{PAGE}: expected one proof-case-sections marker at the end')
+
+    rows = defaultdict(list)
+    labels = defaultdict(set)
+    sections = []
+    for path in sorted((docs / 'proof-tables').glob('*.json')):
+        fragment = json.loads(path.read_text())
+        if not isinstance(fragment, dict) or not fragment:
+            raise ValueError(f'{path}: expected an object with proof tables')
+        for table, entries in fragment.items():
+            if table == 'case-section':
+                if not isinstance(entries, str) or not entries.startswith('### '):
+                    raise ValueError(f'{path}: case-section must be Markdown starting with a level-three heading')
+                sections.append(entries.rstrip())
+                continue
+            if table not in table_names or not isinstance(entries, list) or not entries:
+                raise ValueError(f'{path}: unknown or empty proof table {table!r}')
+            for entry in entries:
+                # The optional number keeps existing rows in their original order.
+                # An unnumbered row follows them, ordered by file and then by line.
+                order = float('inf')
+                if isinstance(entry, list) and len(entry) == 2 and type(entry[0]) is int:
+                    order, entry = entry
+                match = ROW.fullmatch(entry) if isinstance(entry, str) else None
+                if match is None:
+                    raise ValueError(f'{path}: expected a Markdown row in {table}')
+                label = match[1]
+                if label in labels[table]:
+                    raise ValueError(f'{path}: duplicate row {label!r} in {table}')
+                labels[table].add(label)
+                rows[table].append((order, entry))
+
+    def insert(match):
+        table = match[1]
+        if page[match.end():].startswith('|'):
+            raise ValueError(f'{PAGE}: put all rows for {table} in docs/proof-tables/')
+        lines = [row for _, row in sorted(rows[table], key=lambda item: item[0])]
+        if table == 'other-steps':
+            if not lines:
+                return ''
+            lines[:0] = ['### Other steps', '', '| Step | Phase | Purpose |', '| --- | --- | --- |']
+        elif not lines:
+            raise ValueError(f'{PAGE}: no rows for {table}')
+        elif not page[:match.start()].splitlines()[-1].startswith('| --- |'):
+            raise ValueError(f'{PAGE}: put all rows for {table} in docs/proof-tables/')
+        return '\n'.join(lines) + '\n'
+
+    if not rows['other-steps']:
+        page = page.replace('<!-- proof-table: other-steps -->\n\n', '')
+    rendered = MARKER.sub(insert, page).removesuffix(CASE_SECTIONS)
+    return rendered + ('\n\n' + '\n\n'.join(sections) if sections else '') + '\n'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--docs', type=Path, default=DOCS)
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument('--output', type=Path)
+    output.add_argument('--check', type=Path)
+    args = parser.parse_args()
+    try:
+        text = render(args.docs)
+        if args.check:
+            if not args.check.is_file() or args.check.read_text() != text:
+                raise ValueError(f'{args.check} is stale. Run composer docs-build.')
+        elif args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(text)
+        else:
+            sys.stdout.write(text)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f'{error}\n')
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,5 @@
+{
+  "firewall-steps": [
+    [0, "| `listener` | `setup` | Start TCP/UDP listeners on free ports (or consecutive `block` ranges). |"]
+  ]
+}

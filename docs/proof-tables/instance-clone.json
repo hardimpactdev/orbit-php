@@ -1,0 +1,14 @@
+{
+  "instance-steps": [
+    [0, "| `clone_create_failed` | `act` | A clone whose create really fails: its default's seed snapshot is renamed away while the engine copies it, so the create fails with its Instance kept for a destroy. The snapshot gets its name back at once. |"],
+    [1, "| `clone_fleet` | `act` | instance:fleet on a clone of a nested-fleet default (`name`, `sibling`, `answer`). Not built yet: its fixture needs such a default in the proof fleet, so its cases wait in the `fleet-deferred` batch. |"],
+    [15, "| `prod_clone_fixture` | `setup` | Adopt the copy's bus, turn `instance.clone` on in the Rust plan, and make a Project (`project_type`, `root`; default `laravel-app` with web root `src`) with one host candidate on app-dev. Runs alone ([production clones](#signed-clone-lifecycle)). |"],
+    [16, "| `prod_clone` | `act` | Clone the candidate onto app-prod as `name` through the public API on the Rust plan, to `expect` (default succeeded) with `code`; `branch`, a `local_branch` candidate and `fault: probe` are optional. |"],
+    [17, "| `prod_clone_refused` | `act` | With `family` off on app-prod, require `409 instance.executor_unavailable` and nothing recorded. |"],
+    [18, "| `prod_preview_withdraw` | `act` | Require `instance:destroy` to refuse the production Instance and `route:destroy` to remove the failed preview's site and Route. |"],
+    [19, "| `prod_foreign_account` | `act` | Plant an account of the Project's production name that Orbit did not make (case input). |"],
+    [20, "| `prod_foreign_untouched` | `expect` | Require the foreign account unchanged, with no marker and no `.env`. |"],
+    [21, "| `prod_failed_site_recorded` | `act`, `expect` | Require the failed clone's pending Route recorded as published, with its site on app-prod. |"],
+    [22, "| `prod_clone_cleanup` | `expect` | Put back the probe fault, the executor family, the Gateway `.env` and the executors; a production target stays for the batch reset. |"]
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "vault-steps": [
+    [0, "| `vault_credentials` | `setup` | Binds the fixture account for the case's requests: `${vault_url}`, `${vault_client_id}`, `${vault_client_secret}`, `${vault_master_password}`, `${vault_organization}` and `${vault_collection}`. The api evidence stores `client_secret` and `master_password` as `[REDACTED]`. |"],
+    [1, "| `vault_facts` | `setup`, `expect` | Reads what vault:setup left (`tools/swamp-proof-guest/vault-facts.php` on the nested Gateway): the stored configuration's public fields and whether its secrets are the fixture account's, the verification time, the last error and the count of sealed snapshots. With `operation`, it also reads that Operation's owner, plan and status. With `activity: latest`, it reads the newest vault:setup Activity row. `vault_items` counts the ciphers, and `vault_devices` the devices the account logged in from, in Vaultwarden's own store. `leaks` says where a fixture secret, or a `wrong` text the case sent, appears: the Gateway's tables (apart from its encrypted settings), its journal, the kept Reverb events and its logs. No secret leaves the guests. |"],
+    [2, "| `vault_fixture` | Batch setup | The [Vault fixture](#the-vault-fixture). |"]
+  ]
+}

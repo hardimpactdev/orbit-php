@@ -1,0 +1,15 @@
+{
+  "analytics-steps": [
+    [0, "| `analytics_disable_access` | `act` | Grant and revoke access through the API. A peer can detach the Instance while granted and cannot replay after revocation. |"],
+    [1, "| `analytics_disable_facts` | `setup`, `expect` | Read the tracking host and leaf on serving Nodes, VPN records and catalog format, stored ownership and provider site. |"],
+    [2, "| `analytics_disable_input` | `setup` | Use product enable and converge for published artifacts, including the canonical DNS catalog from role convergence. Label bindings from older runs, failed publications, previous placements and foreign files as inputs. |"],
+    [3, "| `analytics_disable_receipt` | `act` | Hold the Caddy write until dispatch. Pause engine receipt delivery and the engine, release the write, drop only its applied receipt, then resume both. The busy and drift cases use the same write boundary. |"]
+  ],
+  "instance-analytics-disable-cases": [
+    [0, "| Real tracking site | Product enable issues the leaf and publishes the tracking host. Disable withdraws its files and records while its Plausible site stays. |"],
+    [1, "| Earlier publication failure | A failed enable's confirmed Caddy revision stays in the shared snapshot. An ordinary sibling Route can publish before disable. |"],
+    [2, "| Private, public and transitioning placements | The Router, a separate Ingress and the VPN retain only the sibling configuration. The recorded transition participates even after its older site has left. |"],
+    [3, "| Receipt lost after Caddy applies | The test waits for the signed write behind the Caddy lock, drops its receipt after application and checks that retry holds the publication and verifies the live file. |"],
+    [4, "| Foreign revision and changed placement | The foreign Caddyfile blocks publication. Placement drift leaves the Route, binding and leaf intact. |"]
+  ]
+}
