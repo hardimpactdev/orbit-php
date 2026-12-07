@@ -142,14 +142,20 @@ def conn_cleanup_fixture(run, args):
     return []
 
 
-def plant_blocker(run, row):
+def plant_blocker(run, row, *, bump_revision=False):
     run.evidence_text('blocked-case-input.txt', 'Labelled historical open conn.pairing_create\n')
     env = int(row['id'])
     node = int(run.fleet.nodes['gateway']['node_id'])
-    return sql(run, f"""INSERT INTO operations (kind, target_type, target_id, node_id, status, input, created_at, updated_at)
-                        VALUES ('conn.pairing_create', 'conn_environment', {env}, {node}, 'queued',
-                        json_object('conn_environment_id',{env},'proof_case_input',true), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                        RETURNING id""")[0]['id']
+    insert = f"""INSERT INTO operations (kind, target_type, target_id, node_id, status, input, created_at, updated_at)
+                 VALUES ('conn.pairing_create', 'conn_environment', {env}, {node}, 'queued',
+                 json_object('conn_environment_id',{env},'proof_case_input',true), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                 RETURNING id;"""
+    if bump_revision:
+        insert = f"""BEGIN IMMEDIATE;
+                    {insert}
+                    UPDATE conn_environments SET cleanup_version=cleanup_version+1 WHERE id={env};
+                    COMMIT;"""
+    return sql(run, insert)[0]['id']
 
 
 def operations(run):
@@ -250,8 +256,7 @@ def conn_cleanup_run(run, args):
         try:
             private_channel_ready(run, op['id'])
             # Labelled input for a revision changed after the old write but before its receipt.
-            run.conn_blocker = plant_blocker(run, row)
-            sql(run, f"UPDATE conn_environments SET cleanup_version=cleanup_version+1 WHERE id={int(row['id'])}")
+            run.conn_blocker = plant_blocker(run, row, bump_revision=True)
         finally:
             stub(run, '/fixture/input', {'release': ['old-admin']})
     else:

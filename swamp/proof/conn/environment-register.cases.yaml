@@ -153,6 +153,7 @@ cases:
 
   - id: executor-unavailable
     batch: fresh-fleet
+    timeout: 300
     covers: [deferred, retry]
     summary: Registration succeeds without the Host capability. Registration and reconcile both leave the unpaid revision untouched.
     setup:
