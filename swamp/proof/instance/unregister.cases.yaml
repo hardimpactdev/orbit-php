@@ -61,6 +61,7 @@ fixtures:
   cluster-members:
     params:
       router: '${app-prod.id}'
+      key: ''
     steps:
       - api:
           method: POST
@@ -79,7 +80,7 @@ fixtures:
       - api:
           method: PUT
           path: clusters/${cluster}/router/${router}
-          key: u2-cluster-router
+          key: '${key}'
           expect: {status: 202, operation: [{path: status, equals: succeeded}]}
 
 cases:
@@ -388,6 +389,13 @@ cases:
           key: u2-private-local-withdraw
           expect: {status: 202, json: [{path: data.id, equals: '${op}'}]}
       - unregister_refusal: {instance: '${checkout}', key: u2-private-local-new, status: 404, code: http.404}
+      - unregister_refusal: {instance: '${sibling}', key: u2-private-local-withdraw, status: 409, code: operation.idempotency_conflict}
+      - api:
+          method: POST
+          path: 'instances/${sibling}/unregister'
+          key: u2-private-local-options
+          body: {force: true}
+          expect: {status: 422, code: validation.failed}
     expect:
       - unregister_route_site_facts: {'on': app-dev, domain: 'u2-private.proof.test', expect: [{path: loaded, equals: false}, {path: configured, equals: false}, {path: load_readable, equals: true}]}
       - unregister_route_artifacts: {'on': app-dev, domain: 'u2-private.proof.test', scope: 'app-instance-${checkout}', present: false, dns: true, pool: false}
@@ -610,7 +618,7 @@ cases:
     timeout: 900
     summary: Publish a real private Cluster Route with a Router distinct from the workload.
     setup:
-      - use: cluster-members
+      - use: {fixture: cluster-members, key: u2-cluster-router-assign}
       - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-cluster-router-activate}
       - use: {fixture: private-checkout, domain: u2-router.u2proof}
       - unregister_route_site_facts: {'on': app-prod, domain: u2-router.u2proof, expect: [{path: configured, equals: true}]}
@@ -648,7 +656,7 @@ cases:
     setup:
       - unregister_route_record_lan: {'on': app-dev}
       - unregister_route_record_lan: {'on': app-prod}
-      - use: cluster-members
+      - use: {fixture: cluster-members, key: u2-lan-shared-assign}
       - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-lan-shared-activate}
       - use: {fixture: private-checkout, domain: u2-lan.u2proof}
       - use: {fixture: sibling, domain: u2-lan-sibling.u2proof}
@@ -709,7 +717,7 @@ cases:
     timeout: 1200
     summary: Converge the Ingress for an older public app-dev Route attachment.
     setup:
-      - use: {fixture: cluster-members, router: '${app-dev.id}'}
+      - use: {fixture: cluster-members, router: '${app-dev.id}', key: u2-ingress-public-assign}
       - api:
           method: POST
           path: nodes/${app-prod.id}/roles
@@ -758,7 +766,7 @@ cases:
     timeout: 900
     summary: Model a labelled older shared Route attachment to an active second target.
     setup:
-      - use: cluster-members
+      - use: {fixture: cluster-members, key: u2-shared-target-assign}
       - unregister_route_cluster_activate: {cluster: '${cluster}', key: u2-shared-target-activate}
       - use: {fixture: private-checkout, domain: u2-shared.u2proof}
       - unregister_checkout: {name: production, save: sibling, production: true}
@@ -883,7 +891,11 @@ cases:
           save: {data.id: first}
           expect:
             status: 202
-            operation: [{path: status, equals: failed}, {path: result.failed_step, equals: 'route-apply-${app-dev.id}'}]
+            operation:
+              - {path: status, equals: failed}
+              - {path: error_code, equals: route.withdrawal_failed}
+              - {path: result.removed, equals: false}
+              - {path: result.failed_step, equals: 'route-apply-${app-dev.id}'}
       - caddy_validate_fault: {'on': app-dev, clear: true}
       - use: {fixture: sibling, domain: u2-retry-sibling.proof.test}
       - events_listen: {operation_kind: instance.unregister}

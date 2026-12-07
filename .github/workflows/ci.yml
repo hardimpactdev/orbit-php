@@ -468,16 +468,19 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
-          DOCS_IMPACT_BASE: ${{ needs.changes.outputs.delivery_base || 'HEAD^1' }}
+          QUEUE_TARGET: ${{ github.event.merge_group.base_ref }}
+          DOCS_IMPACT_BASE: ${{ (github.event_name != 'merge_group' || github.event.merge_group.base_ref == 'refs/heads/main') && needs.changes.outputs.delivery_base || 'HEAD^1' }}
         run: |
           python3 - <<'PYTHON'
           import json, os, re, subprocess
           from pathlib import Path
           number = os.environ['PR_NUMBER']
           if not number:
-              # A merge group holds one pull request, and its branch names it.
-              group = re.fullmatch(r'refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]{40}', os.environ['QUEUE_REF'])
-              if group is None:
+              # Check the pull request named by this queue entry against its own changes.
+              target = os.environ['QUEUE_TARGET'].removeprefix('refs/heads/')
+              prefix = f'refs/heads/gh-readonly-queue/{target}/'
+              group = re.fullmatch(r'pr-([0-9]+)-[0-9a-f]{40}', os.environ['QUEUE_REF'].removeprefix(prefix))
+              if not target or not os.environ['QUEUE_REF'].startswith(prefix) or group is None:
                   raise SystemExit('The merge group branch names no pull request.')
               number = group[1]
           pr = json.loads(subprocess.check_output([
@@ -725,10 +728,10 @@ jobs:
       swamp_checks: ${{ steps.plan.outputs.swamp_checks }}
       gateway_release: ${{ steps.plan.outputs.gateway_release }}
       swamp_base_ref: ${{ steps.plan.outputs.swamp_base_ref }}
-      # Phase 1 of the Rust Gateway migration proves each operation in its own fresh-clone job, so pull requests into
-      # its branch select no CI proof: the eligibility and proof jobs skip and Required checks does not wait for them.
+      # Phase 1 uses the standalone proof selection for the release rehearsal. Its PRs and queue entries
+      # suppress legacy CI proof execution while retaining case selection and the proof runner tests.
       # A retarget to main does not rerun CI; see "The proof run job" in docs/reference/implementation-loop.md.
-      proof_run: ${{ github.base_ref == 'feat/gateway-rust-migration' && 'false' || steps.plan.outputs.proof_run }}
+      proof_run: ${{ (github.base_ref == 'feat/gateway-rust-migration' || github.event.merge_group.base_ref == 'refs/heads/feat/gateway-rust-migration') && 'false' || steps.plan.outputs.proof_run }}
       proof_base: ${{ steps.plan.outputs.proof_base }}
       # The standalone proof (ADR 0277) reads the same selection, including pull requests into the migration branch.
       proof_cases: ${{ steps.plan.outputs.proof_cases }}
@@ -768,6 +771,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
           MAIN: ${{ github.ref == 'refs/heads/main' }}
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_TARGET: ${{ github.event.merge_group.base_ref }}
           GH_TOKEN: ${{ github.token }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -792,9 +796,13 @@ jobs:
             # The proof range starts where the planner's does: the merge base, which the Gateway requires to be an ancestor of the head.
             echo "proof_base=$(git merge-base "$BASE" "$HEAD")" >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            # The group's parent is the group ahead of it, or main. The baseline is the newest verified commit below it.
             args+=(--merge-group)
-            BASE="$(python3 bin/ci-tree-receipt baseline)"
+            if [ "$QUEUE_TARGET" = refs/heads/main ]; then
+              # Main delivery also covers changes since its newest verified commit.
+              BASE="$(python3 bin/ci-tree-receipt baseline)"
+            else
+              BASE="${QUEUE_BASE:?Missing merge group base SHA}"
+            fi
             echo "Merge group baseline: $BASE"
             echo "delivery_base=$BASE" >> "$GITHUB_OUTPUT"
           fi
@@ -1249,13 +1257,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          QUEUE_TARGET: ${{ github.event.merge_group.base_ref }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # Bounded: a stalled download must not use the time of the job, whose gate has already answered.
           timeout 30 gh run download "$GITHUB_RUN_ID" --pattern 'ci-unit-times-*' --dir "$RUNNER_TEMP/unit-times" || exit 0
           bin/ci-units cuts --times "$RUNNER_TEMP/unit-times" > "$RUNNER_TEMP/cuts.md"
           [ -s "$RUNNER_TEMP/cuts.md" ] || exit 0
-          number=${PR_NUMBER:-$(printf '%s' "$QUEUE_REF" | sed -n 's|^refs/heads/gh-readonly-queue/main/pr-\([0-9]*\)-.*|\1|p')}
+          queue_entry=${QUEUE_REF#"refs/heads/gh-readonly-queue/${QUEUE_TARGET#refs/heads/}/"}
+          number=$PR_NUMBER
+          if [[ -z "$number" && "$queue_entry" =~ ^pr-([0-9]+)-[0-9a-f]{40}$ ]]; then number=${BASH_REMATCH[1]}; fi
           [ -n "$number" ] || exit 0
           printf '\n\n[CI run](%s), %s.\n' "$RUN_URL" "$GITHUB_EVENT_NAME" >> "$RUNNER_TEMP/cuts.md"
           timeout 20 gh pr comment "$number" --body-file "$RUNNER_TEMP/cuts.md"
