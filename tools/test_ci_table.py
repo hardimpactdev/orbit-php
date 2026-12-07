@@ -300,5 +300,9 @@ class CiBudgetTest(unittest.TestCase):
         self.assertEqual('${{ steps.plan.outputs.swamp_checks }}', caller['changes']['outputs']['swamp_checks'])
         for name in ('shape', 'validate', 'tests'):
             self.assertEqual('${{ fromJSON(needs.changes.outputs.swamp_checks).' + name + ' }}', caller['swamp']['with'][name])
-            self.assertEqual('${{ !inputs.changed-only || inputs.' + name + ' }}', self.workflows['swamp-shape.yml']['jobs'][name]['if'])
+            # Dependabot runs never get the Swamp credential, so validation alone also skips for that actor.
+            condition = '!inputs.changed-only || inputs.' + name
+            if name == 'validate':
+                condition = f"({condition}) && github.actor != 'dependabot[bot]'"
+            self.assertEqual('${{ ' + condition + ' }}', self.workflows['swamp-shape.yml']['jobs'][name]['if'])
         self.assertEqual('${{ needs.changes.outputs.swamp_base_ref }}', caller['swamp']['with']['base-ref'])
