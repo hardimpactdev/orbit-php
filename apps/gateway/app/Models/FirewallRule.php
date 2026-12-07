@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property int $id
  * @property int $node_id
  * @property string|null $label
+ * @property string|null $origin `ufw-adopted` for a rule `firewall:migrate` adopted from ufw
  * @property FirewallAction $action
  * @property string $source
  * @property string $protocol

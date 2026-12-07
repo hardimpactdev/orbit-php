@@ -827,6 +827,14 @@ async fn report_facts(
                 .await
                 .unwrap_or_else(|_| facts::ufw_data(None, &[]));
                 reporter.report("ufw", None, &ufw).await;
+                // Orbit's nftables table rides the host tick too, from the status file the executor keeps.
+                let firewall = tokio::task::spawn_blocking(|| {
+                    let read = |path: &str| std::fs::read_to_string(path).ok();
+                    facts::firewall_data(read(facts::FIREWALL_STATUS).as_deref(), read(facts::FIREWALL_BACKEND).as_deref())
+                })
+                .await
+                .unwrap_or_else(|_| facts::firewall_data(None, None));
+                reporter.report("firewall", None, &firewall).await;
                 // The local accounts ride the host tick too; the agent reads two files and starts no program.
                 // A file that cannot be read reports nothing, so a good fact is never replaced by an empty one.
                 let accounts = tokio::task::spawn_blocking(|| {

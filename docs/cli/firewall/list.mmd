@@ -12,6 +12,7 @@ sequenceDiagram
   participant A as Node agent<br/>orbit-agent
   loop every 60 s, sent on change
     A->>GW: Report ufw<br/>with observed_at
+    %%> - on a Node on Orbit's nftables table the agent reports the `firewall` fact instead: the executor's status, with the Gateway's rules read back from the table in the shape of the `ufw` fact's rules; the comparison names an operator rule `orbit:rule-<id>` ([The live view](/reference/firewall-nftables#the-live-view))
     %%> What it does:
     %%> - the agent reads the UFW rules files on its 60 s host tick and sends them only when they changed, plus a full resend every 10 minutes; it does not listen for file changes
     %%> - so a new rule can take up to 60 s to show in `--live`

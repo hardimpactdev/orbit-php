@@ -1,7 +1,7 @@
 ---
 title: "firewall"
 sidebarTitle: "Overview"
-description: "Allow, deny, list, and remove UFW rules on one Node through the Gateway."
+description: "Allow, deny, list, and remove firewall rules on one Node through the Gateway, on ufw or on Orbit's nftables table."
 covers:
   - apps/cli/app/Commands/Firewall/**
   - apps/gateway/app/{Actions,Domain,Infrastructure}/Firewall/**
@@ -180,7 +180,7 @@ The CLI validates the port, source, and protocol before it sends a request. Orbi
 | Error code | Meaning |
 | --- | --- |
 | `input.cancelled` | Ctrl-C or end of input at a prompt. The command exits 1 and sends no request. |
-| `firewall.executor_unavailable` | HTTP 409. `details.reason` is `no_report` for a missing or expired report, or `unsupported` when the report lacks `ufw.ensure_rule`. |
+| `firewall.executor_unavailable` | HTTP 409. `details.reason` is `no_report` for a missing or expired report, or `unsupported` when the report lacks the action the Node's backend needs: `ufw.ensure_rule` on ufw, `firewall.policy.apply` on nftables ([Firewall on nftables](/reference/firewall-nftables)). |
 | `firewall.node_id_invalid` | `--node` is not a positive integer. |
 | `firewall.source_invalid` | The source is not `any`, an IP address, or a valid CIDR. |
 | `firewall.protocol_invalid` | The protocol is not `tcp` or `udp`. |
@@ -188,7 +188,7 @@ The CLI validates the port, source, and protocol before it sends a request. Orbi
 | `firewall.rule_exists` | Successful skip reason for an already-correct rule. |
 | `firewall.rule_conflict` | An allow and a deny would have the same port, protocol, and source. |
 | `firewall.rule_overlap` | A rule for both protocols overlaps a `tcp` or `udp` rule on the same port and source. |
-| `firewall.rule_absent` | Successful skip reason for a removal whose lines are already gone. |
+| `firewall.rule_absent` | Successful skip reason for a removal whose lines are already gone (ufw only; a removal on nftables always renders the policy again). |
 | `firewall.rule_not_found` | No rule matches the removal. |
 | `firewall.rule_ambiguous` | More than one rule matches the removal; `details.matches` lists them. |
 | `gateway.release_in_progress` | A Gateway release is draining removals. Retry the Rust removal requiring different TCP and UDP handling after the release finishes. |
@@ -197,6 +197,14 @@ The CLI validates the port, source, and protocol before it sends a request. Orbi
 | `firewall.platform_unsupported` | The Node is not a Linux Node. Orbit refuses macOS before recording a rule. |
 | `firewall.apply_failed`, `firewall.verify_failed` | UFW did not accept the rule, or the check did not find its lines in the required order. |
 | `firewall.remove_failed`, `firewall.remove_verify_failed` | UFW did not remove the rule or the verification still found it. |
+| `firewall.policy_unrenderable` | HTTP 409, on nftables. A rule of the Node's catalog cannot be expressed on the table; `details.rule` names it. |
+| `firewall.wireguard_port_unknown`, `firewall.generation_stale`, `firewall.generation_conflict`, `firewall.table_conflict` | On nftables, the executor refused the policy ([The nftables policy](/reference/executor#the-nftables-policy)). |
+| `firewall.backend_nft` | A ufw write reached a Node whose firewall is Orbit's nftables table. |
+| `firewall.migration_unsupported_rule` | HTTP 409 from `firewall:migrate`. The Node has ufw rules the table cannot express; `details.rules` lists them and ufw stays ([Migration](/reference/firewall-nftables#migration)). |
+| `firewall.migration_fact_missing` | HTTP 409 from `firewall:migrate`. The Node's agent has not reported its ufw rules. |
+| `firewall.migration_not_allowed` | HTTP 409 from `firewall:migrate`. The Node is not on the migration list (in phase 1, the nested proof fleet's network). Nothing is recorded. |
+| `firewall.migration_would_drop` | `firewall:migrate` failed at `enforce`: the shadow policy recorded traffic it would drop. |
+| `firewall.migration_ssh_unreachable` | `firewall:migrate` failed at `confirm`: a new SSH connection over `WireGuard` did not open, so the executor restores the shadow policy. |
 
 ## Why it works this way
 

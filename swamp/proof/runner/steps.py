@@ -45,7 +45,7 @@ LIST_ROWS = {'firewall:list': 'rules'}
 # The parts of a list answer that `record` reads, per Node: `rules` and `managed` are lists, `unmatched` is the list under `live`,
 # and `live` is the one object that holds the state of the report.
 RECORD_SECTIONS = ('rules', 'managed', 'unmatched', 'live')
-BASELINE_PROVIDERS = ('ufw', 'firewall_records', 'operations', 'listeners', 'node_records')
+BASELINE_PROVIDERS = ('ufw', 'rules', 'firewall_records', 'operations', 'listeners', 'node_records')
 
 
 class Infra(Exception):
@@ -149,7 +149,7 @@ def local_refusals(run, node, proto, family, numbers):
     return run.fleet.sh(node, f"for port in {' '.join(map(str, numbers))}; do {check} || echo $port; done").stdout.split()
 
 
-@registry.step('ufw_rule', ('setup',), {'on', 'action', 'proto', 'port'}, {'as', 'from', 'above', 'below', 'family', 'comment'}, names_node=True, expand=('proto', 'family'))
+@registry.step('ufw_rule', ('setup',), {'on', 'action', 'proto', 'port'}, {'as', 'from', 'above', 'below', 'family', 'comment', 'in_interface'}, names_node=True, expand=('proto', 'family'))
 def ufw_rule(run, args):
     family_of(args, 'ufw_rule', (4,))
     node, port, proto = args['on'], args['port'], protocols(args)[0]
@@ -157,6 +157,9 @@ def ufw_rule(run, args):
     comment = args.get('comment') or 'proof:' + name
     if "'" in comment:
         raise Infra('ufw_rule comment holds no quote')
+    in_interface = args.get('in_interface')
+    if in_interface is not None and not re.fullmatch(r'[A-Za-z0-9._-]+', str(in_interface)):
+        raise Infra(f'ufw_rule invalid in_interface: {in_interface!r}')
     source = args.get('from', 'any')
     anchor = args.get('above') or args.get('below')
     if anchor in run.rules and proto not in run.rules[anchor]:
@@ -169,13 +172,15 @@ def ufw_rule(run, args):
         if not found:
             raise Unrun(f'ufw_rule {name}: no row to place it relative to: {anchor}')
         position = found[0] if args.get('above') else found[0] + 1
-    words = f"{args['action']} proto {proto} from {source} to any port {port} comment '{comment}'"
+    iface = f'in on {in_interface} ' if in_interface else ''
+    words = f"{args['action']} {iface}proto {proto} from {source} to any port {port} comment '{comment}'"
     inserted = run.fleet.sh(node, f'ufw insert {position} {words}' if position else f'ufw {words}')
     if inserted.returncode:
         return [f'ufw_rule {name} failed: {(inserted.stdout + inserted.stderr).strip()[-200:]}']
-    run.rules.setdefault(name, {})[proto] = {'to': f'{port}/{proto}', 'action': args['action'].upper(), 'from': 'Anywhere' if source == 'any' else source, 'comment': comment}
+    to = f'{port}/{proto} on {in_interface}' if in_interface else f'{port}/{proto}'
+    run.rules.setdefault(name, {})[proto] = {'to': to, 'action': args['action'].upper(), 'from': 'Anywhere' if source == 'any' else source, 'comment': comment}
     rows = family_rows(ufw_rows(run, node)[1], 4)
-    mine = [row['n'] for row in rows if row['comment'] == comment and row['to'] == f'{port}/{proto}']  # one name may stand for a row per protocol
+    mine = [row['n'] for row in rows if row['comment'] == comment and row['to'] == to]  # one name may stand for a row per protocol
     if len(mine) != 1:
         return [f'ufw_rule {name}: expected one row with the comment, found {len(mine)}']
     if anchor:
@@ -1063,6 +1068,8 @@ def snapshot(run, provider):
     node = run.target
     if provider == 'ufw':
         return [(row['to'], row['action'], row['from'], row['comment']) for row in ufw_rows(run, node)[1]]
+    if provider == 'rules':
+        return [(row['to'], row['action'], row['from'], row['comment']) for row in node_rows(run, node)[1]]
     if provider == 'firewall_records':
         return [json.dumps(row, sort_keys=True) for row in record_rows(run, 'firewall:list', node)]
     if provider == 'listeners':
@@ -1076,7 +1083,7 @@ def snapshot(run, provider):
 def without_port(provider, entries, port):
     if port is None:
         return sorted(entries)
-    if provider == 'ufw':
+    if provider in ('ufw', 'rules'):
         return sorted(entry for entry in entries if not re.match(rf'{port}(/|:|$)', entry[0]))
     if provider == 'firewall_records':
         return sorted(entry for entry in entries if str(json.loads(entry).get('port')) != str(port))
@@ -1177,7 +1184,9 @@ def install_shim(run, node):
 
 def release_lock(run, node):
     """End the lock that `busy_node` holds (its holder leads its own process group): the stalled writes go on."""
-    run.fleet.sh(node, f'kill -- -$(cat {SHIM_DIR}/holder.pid) 2>/dev/null; true')
+    run.fleet.sh(node, f'kill -- -$(cat {SHIM_DIR}/holder.pid) 2>/dev/null; '
+                       # On an nft Node the holder paused the executor: resume it even if the holder is gone.
+                       'p=$(systemctl show -p MainPID --value orbit-executor 2>/dev/null); [ "${p:-0}" -gt 0 ] && kill -CONT "$p"; true')
 
 
 def remove_shim(run, node):
@@ -1251,7 +1260,15 @@ def busy_node(run, args):
         raise NotBuilt(f'busy_node of {command} is not built')
     seconds = int(args.get('seconds', BUSY_SECONDS))
     install_shim(run, node)
-    holder = f'setsid nohup flock -x {SHIM_DIR}/stall sleep {seconds} >/dev/null 2>&1 </dev/null & echo $! > {SHIM_DIR}/holder.pid'
+    if node_backend(run, node) == 'nft':
+        # Orbit's nftables table runs no ufw program to stall: pause the executor instead, so the order stays in flight and the
+        # Operation holds the Node. The holder resumes it when it ends, at the timeout or when the case's cleanup ends it.
+        # By the unit's main PID: a `pkill -f` pattern would match this holder's own command line and stop it too.
+        script = (f'p=$(systemctl show -p MainPID --value orbit-executor); [ "$p" -gt 0 ] || exit 1; '
+                  f'kill -STOP "$p"; trap \'kill -CONT "$p"\' EXIT TERM; sleep {seconds}')
+        holder = f'setsid nohup sh -c {shlex.quote(script)} >/dev/null 2>&1 </dev/null & echo $! > {SHIM_DIR}/holder.pid'
+    else:
+        holder = f'setsid nohup flock -x {SHIM_DIR}/stall sleep {seconds} >/dev/null 2>&1 </dev/null & echo $! > {SHIM_DIR}/holder.pid'
     run.fleet.sh(node, f'touch {SHIM_DIR}/stall; {holder}')
     port = free_run(run.fleet.sh(node, 'ss -Htlun').stdout, {int(value) for value in run.names.values() if str(value).isdigit()}, 1)
     process = run.fleet.cli_background([command, str(port), '--node=' + str(run.fleet.nodes[node]['node_id']), '--protocol=tcp', '--label=proof-busy'])
@@ -1613,6 +1630,9 @@ def cleanup(run):
         role_firewall_fault(run, node, clear=True)
     for node in sorted(getattr(run, 'caddy_faults', ())):
         restore_caddy(run, node)
+    for node in sorted(getattr(run, 'nft_apply_faults', ())):
+        from step_ops.firewall_nftables import restore_nft_fault
+        restore_nft_fault(run, node)
     for node in sorted(getattr(run, 'dnsmasq_faults', ())):
         restore_dnsmasq(run, node)
     for node in sorted(getattr(run, 'dns_listener_faults', ())):
@@ -3453,6 +3473,83 @@ registry.register('restart_replay', clone_step('replay'), ('act',), {'name'}, {'
 registry.register('restart_retry', clone_step('retry'), ('act',), {'name'}, set())
 registry.register('restart_lost_read', clone_step('read_replay'), ('act',), {'name'}, {'sibling'})
 registry.register('restart_refused', clone_step('refused'), ('act',), {'name'}, set())
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Orbit's nftables table (docs/reference/firewall-nftables.md). A migrated Node's rules come from the Gateway alone, so a fixture
+# makes a rule through the product API (`rule`), the assertions read the table as rows of the shape `ufw` uses (`rules`), and a
+# negative removes one rule by hand from the table (`rule_delete`). On a ufw Node the same steps read and change ufw. The steps
+# live in step_ops/firewall_nftables.py; these helpers serve them and the shared steps (busy_node, the `rules` baseline).
+
+NFT_TABLE = 'orbit_firewall'
+# The executor refreshes its status file every 5 s; a hand edit waits for one refresh before the agent reports it.
+NFT_STATUS_SECONDS = 6
+
+
+def node_backend(run, node):
+    """`nft` once `firewall:migrate` moved the Node, else `ufw` (the flag the migration writes last)."""
+    return run.fleet.sh(node, 'cat /etc/orbit/firewall-backend 2>/dev/null').stdout.strip() or 'ufw'
+
+
+def nft_rows(run, node):
+    """The input hook of Orbit's table, in order, as rows: `to` (port/protocol), `action` (ALLOW or DENY), `from` (address, CIDR or
+    Anywhere), `comment`, `family` (4, 6 or None for both) and `handle`. A rule without a TCP or UDP port is not a row."""
+    done = run.fleet.sh(node, f'nft -j list table inet {NFT_TABLE}')
+    if done.returncode:
+        raise Infra(f'nft on {node}: {done.stderr.strip()[-200:]}')
+    try:
+        document = json.loads(done.stdout)
+    except ValueError as error:
+        raise Infra(f'nft on {node}: no JSON') from error
+    rows = []
+    for item in document.get('nftables', []):
+        rule = item.get('rule') if isinstance(item, dict) else None
+        if not rule or rule.get('chain') != 'input':
+            continue
+        source, family, proto, port, verdict = None, None, None, None, None
+        for expr in rule.get('expr', []):
+            match = expr.get('match') if isinstance(expr, dict) else None
+            if match:
+                left, right = match.get('left') or {}, match.get('right')
+                payload = left.get('payload') if isinstance(left, dict) else None
+                meta = left.get('meta') if isinstance(left, dict) else None
+                if payload and payload.get('field') == 'saddr' and payload.get('protocol') in ('ip', 'ip6'):
+                    family = 6 if payload['protocol'] == 'ip6' else 4
+                    source = (f"{right['prefix']['addr']}/{right['prefix']['len']}" if isinstance(right, dict) and 'prefix' in right
+                              else str(right))
+                elif payload and payload.get('field') == 'dport' and payload.get('protocol') in ('tcp', 'udp'):
+                    proto = payload['protocol']
+                    port = (f"{right['range'][0]}:{right['range'][1]}" if isinstance(right, dict) and 'range' in right else str(right))
+                elif meta and meta.get('key') == 'nfproto':
+                    family = 6 if right == 'ipv6' else 4
+            elif isinstance(expr, dict) and 'accept' in expr:
+                verdict = 'ALLOW'
+            elif isinstance(expr, dict) and 'drop' in expr:
+                verdict = 'DENY'
+        if proto is None or verdict is None:
+            continue
+        rows.append({'n': len(rows) + 1, 'to': f'{port}/{proto}', 'action': verdict, 'from': source or 'Anywhere',
+                     'comment': rule.get('comment', ''), 'family': family, 'handle': rule.get('handle')})
+    return done.stdout, rows
+
+
+def node_rows(run, node):
+    """The Node's rules as rows, from its table: Orbit's nftables table on an `nft` Node, ufw elsewhere."""
+    return nft_rows(run, node) if node_backend(run, node) == 'nft' else ufw_rows(run, node)
+
+
+def rows_of(rows, family):
+    """The rows of one family. An nftables row names its family, or none for both; ufw rows go through family_rows."""
+    if family is None:
+        return rows
+    if rows and 'family' in rows[0]:
+        kept = [row for row in rows if row['family'] in (None, int(family))]
+        if int(family) != 6:
+            return kept
+        # ufw spells the IPv6 twin of a rule from anywhere `<port>/<proto> (v6)` from `Anywhere (v6)`; an inet rule without an
+        # address is both twins at once.
+        return [{**row, 'to': row['to'] + ' (v6)', 'from': 'Anywhere (v6)'} if row['from'] == 'Anywhere' else row for row in kept]
+    return family_rows(rows, family)
+
 
 # Each operation's own steps live in step_ops/<family>_<command>.py and declare themselves on import.
 for _module in sorted(Path(__file__).resolve().parent.glob('step_ops/*.py')):

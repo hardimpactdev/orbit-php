@@ -129,6 +129,42 @@ describe('ListFirewallRulesAction', function (): void {
         expect($entry['live']['unmatched'][0])->toMatchArray(['source' => '10.98.0.9', 'match' => 'drift']);
     });
 
+    it('reads the firewall fact on an nftables Node and names its operator rules by id', function (): void {
+        $node = list_node('app-dev', '10.44.0.2');
+        $node->forceFill(['firewall_backend' => 'nft'])->saveQuietly();
+        list_rule($node, 'allow', '5432', '10.99.1.7', 'office');
+        list_rule($node, 'deny', '25');
+        list_rule($node, 'allow', '8080', '10.99.1.8');
+        $ids = $node->firewallRules()->pluck('id', 'port');
+        $rule = static fn (string $action, string $port, string $source, string $comment): array => [
+            'action' => $action, 'direction' => 'in', 'protocol' => 'tcp', 'port' => $port, 'source' => $source,
+            'destination' => 'any', 'comment' => $comment, 'family' => 'v4', 'in_interface' => null, 'out_interface' => null,
+        ];
+        // The stale ufw fact from before the migration must not count.
+        NodeFact::query()->create([
+            'node_id' => $node->id, 'kind' => NodeFactKind::Ufw, 'digest' => 'u', 'observed_at' => now(), 'received_at' => now(),
+            'data' => ['installed' => true, 'enabled' => false, 'rules' => [$rule('allow', '22', 'any', 'proof-network')]],
+        ]);
+        NodeFact::query()->create([
+            'node_id' => $node->id, 'kind' => NodeFactKind::Firewall, 'digest' => 'f', 'observed_at' => now(), 'received_at' => now(),
+            'data' => ['backend' => 'nft', 'state' => 'applied', 'live_present' => true, 'rules' => [
+                $rule('allow', '5432', '10.99.1.7', 'orbit:rule-'.$ids['5432']),
+                $rule('allow', '8080', '10.98.0.9', 'orbit:rule-'.$ids['8080']),
+                $rule('allow', '9999', 'any', 'by hand'),
+            ]],
+        ]);
+
+        $entry = app(ListFirewallRulesAction::class)->execute([$node->id], managed: false, live: true)[0];
+
+        $matches = array_column($entry['rules'], 'match', 'port');
+        $unmatched = array_column($entry['live']['unmatched'], 'match', 'port');
+        ksort($matches);
+        ksort($unmatched);
+        expect($matches)->toBe([25 => 'missing', 5432 => 'exact', 8080 => 'drift'])
+            ->and($entry['live']['backend_status'])->toBe('active')
+            ->and($unmatched)->toBe([8080 => 'drift', 9999 => 'unmanaged']);
+    });
+
     it('counts every rule as missing while UFW is off', function (): void {
         $node = list_node('app-dev', '10.44.0.2');
         list_rule($node, 'allow', '5432');

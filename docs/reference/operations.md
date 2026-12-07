@@ -19,7 +19,7 @@ Long-running work in Orbit (such as deployments, provisioning, Route changes, an
 Operations execute on one of these backends depending on kind and configuration:
 
 - **Swamp workflows:** The default backend for most fleet, Instance, Route, and task Operations ([Swamp execution](#swamp-execution)).
-- **Gateway engine:** Runs firewall allow, deny and remove over NATS JetStream. Other opt-in kinds use `ORBIT_ENGINE_KINDS` ([Gateway engine](/reference/gateway-engine)).
+- **Gateway engine:** Runs firewall allow, deny, remove and migrate over NATS JetStream. Other opt-in kinds use `ORBIT_ENGINE_KINDS` ([Gateway engine](/reference/gateway-engine)).
 - **Database reads:** The Rust Gateway runs `database.read` on an executor; it has no Swamp workflow ([Database reads](/reference/executor#database-reads)).
 - **Node role removal:** The Rust Gateway runs `node.role_remove` as a receipt plan of typed executor orders on each Node it names ([Gateway engine](/reference/gateway-engine#node-role-removal)).
 - **Metrics reset:** The Rust Gateway runs `metrics.credentials_reset` as one `grafana.admin_password.rotate` order on the Metrics Node.

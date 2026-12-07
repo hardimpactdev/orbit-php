@@ -255,6 +255,8 @@ pub enum Expr {
         /// The prefix.
         prefix: String,
     },
+    /// An expression this crate does not write, read back by its name.
+    Other(String),
 }
 
 codes! {
@@ -380,6 +382,7 @@ fn expr(w: &mut Writer, e: &Expr) {
         Expr::Dynset { .. } => "dynset",
         Expr::Limit { .. } => "limit",
         Expr::Log { .. } => "log",
+        Expr::Other(name) => name.as_str(),
     };
     w.string(EXPR_NAME, name);
     w.open(EXPR_DATA);
@@ -460,6 +463,7 @@ fn expr(w: &mut Writer, e: &Expr) {
         }
         // NFTA_LOG_PREFIX 2.
         Expr::Log { prefix } => w.string(2, prefix),
+        Expr::Other(_) => {}
     }
     w.close();
     w.close();
@@ -584,7 +588,8 @@ pub enum Dumped {
         /// The name.
         name: String,
     },
-    /// A rule: its chain, handle, comment, and the packets of its first counter.
+    /// A rule: its chain, handle, comment, the packets of its first counter, and its expressions as far as this crate
+    /// reads them back.
     Rule {
         /// The chain.
         chain: String,
@@ -594,9 +599,77 @@ pub enum Dumped {
         comment: Option<String>,
         /// The first counter's packets, when it has one.
         packets: Option<u64>,
+        /// The expressions, in order.
+        exprs: Vec<Expr>,
     },
     /// The keys of a set's elements.
     Elements(Vec<Vec<u8>>),
+}
+
+/// The value of a nested `NFTA_DATA_VALUE`.
+fn data_value(attrs: &[(u16, &[u8])], kind: u16) -> Result<Vec<u8>, &'static str> {
+    let nested = nl::attrs(nl::find(attrs, kind).unwrap_or_default())?;
+    Ok(nl::find(&nested, DATA_VALUE).unwrap_or_default().to_vec())
+}
+
+/// One expression read back, in the IR [`expr`] writes. An expression this crate does not write is [`Expr::Other`].
+fn decode(name: &str, data: &[(u16, &[u8])]) -> Result<Expr, &'static str> {
+    let num = |kind| nl::find(data, kind).and_then(nl::be32).unwrap_or(0);
+    Ok(match name {
+        "meta" => match num(2) {
+            6 => Expr::Meta { key: MetaKey::IIFNAME, dreg: num(1) },
+            7 => Expr::Meta { key: MetaKey::OIFNAME, dreg: num(1) },
+            15 => Expr::Meta { key: MetaKey::NFPROTO, dreg: num(1) },
+            16 => Expr::Meta { key: MetaKey::L4PROTO, dreg: num(1) },
+            _ => Expr::Other("meta".to_owned()),
+        },
+        "cmp" => {
+            let op = match num(2) {
+                0 => CmpOp::EQ,
+                1 => CmpOp::NEQ,
+                3 => CmpOp::LTE,
+                5 => CmpOp::GTE,
+                _ => return Ok(Expr::Other("cmp".to_owned())),
+            };
+            Expr::Cmp { sreg: num(1), op, data: data_value(data, 3)? }
+        }
+        "payload" => {
+            let base = match num(2) {
+                1 => Base::NETWORK,
+                2 => Base::TRANSPORT,
+                _ => return Ok(Expr::Other("payload".to_owned())),
+            };
+            Expr::Payload { dreg: num(1), base, offset: num(3), len: num(4) }
+        }
+        "bitwise" => Expr::Bitwise { reg: num(2), mask: data_value(data, 4)?, xor: data_value(data, 5)? },
+        "ct" => {
+            let key = match num(2) {
+                0 => CtKey::STATE,
+                2 => CtKey::STATUS,
+                10 => CtKey::PROTOCOL,
+                12 => CtKey::PROTO_DST,
+                19 => CtKey::SRC_IP,
+                21 => CtKey::SRC_IP6,
+                _ => return Ok(Expr::Other("ct".to_owned())),
+            };
+            Expr::Ct { dreg: num(1), key, direction: nl::find(data, 3).and_then(|d| d.first().copied()) }
+        }
+        "counter" => Expr::Counter,
+        "immediate" if num(1) == REG_VERDICT => {
+            let nested = nl::attrs(nl::find(data, 2).unwrap_or_default())?;
+            let verdict = nl::attrs(nl::find(&nested, DATA_VERDICT).unwrap_or_default())?;
+            match nl::find(&verdict, VERDICT_CODE).and_then(nl::be32) {
+                Some(1) => Expr::Verdict(Verdict::Accept),
+                Some(0) => Expr::Verdict(Verdict::Drop),
+                Some(code) if code == u32::from_ne_bytes((-4i32).to_ne_bytes()) => {
+                    Expr::Verdict(Verdict::Goto(nl::find(&verdict, VERDICT_CHAIN).and_then(nl::string).unwrap_or_default()))
+                }
+                _ => Expr::Other("immediate".to_owned()),
+            }
+        }
+        "immediate" => Expr::Immediate { dreg: num(1), data: data_value(data, 2)? },
+        other => Expr::Other(other.to_owned()),
+    })
 }
 
 /// Reads one dump message (after its `nfgenmsg`) of `kind`.
@@ -615,14 +688,16 @@ pub fn parse(kind: u16, payload: &[u8]) -> Result<Option<Dumped>, &'static str> 
         MSG_NEWCHAIN => Some(Dumped::Chain { table: text(CHAIN_TABLE), name: text(CHAIN_NAME) }),
         MSG_NEWRULE => {
             let mut packets = None;
+            let mut exprs = Vec::new();
             if let Some(list) = nl::find(&attrs, RULE_EXPRESSIONS) {
                 for (_, element) in nl::attrs(list)? {
                     let fields = nl::attrs(element)?;
-                    if nl::find(&fields, EXPR_NAME).and_then(nl::string).as_deref() == Some("counter") {
-                        let counter = nl::attrs(nl::find(&fields, EXPR_DATA).unwrap_or_default())?;
-                        packets = nl::find(&counter, 2).and_then(nl::be64);
-                        break;
+                    let name = nl::find(&fields, EXPR_NAME).and_then(nl::string).unwrap_or_default();
+                    let data = nl::attrs(nl::find(&fields, EXPR_DATA).unwrap_or_default())?;
+                    if name == "counter" && packets.is_none() {
+                        packets = nl::find(&data, 2).and_then(nl::be64);
                     }
+                    exprs.push(decode(&name, &data)?);
                 }
             }
             Some(Dumped::Rule {
@@ -630,6 +705,7 @@ pub fn parse(kind: u16, payload: &[u8]) -> Result<Option<Dumped>, &'static str> 
                 handle: nl::find(&attrs, RULE_HANDLE).and_then(nl::be64).unwrap_or(0),
                 comment: nl::find(&attrs, RULE_USERDATA).and_then(comment_of),
                 packets,
+                exprs,
             })
         }
         k if k == MSG_GETSETELEM - 1 => {
@@ -739,7 +815,7 @@ mod tests {
         let message = &nl::messages(&buf).unwrap()[0];
         assert_eq!(
             parse(message.kind, message.payload).unwrap(),
-            Some(Dumped::Rule { chain: "input".into(), handle: 42, comment: Some("orbit:x".into()), packets: Some(7) })
+            Some(Dumped::Rule { chain: "input".into(), handle: 42, comment: Some("orbit:x".into()), packets: Some(7), exprs: vec![Expr::Counter] })
         );
     }
 }

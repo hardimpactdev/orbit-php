@@ -33,6 +33,12 @@ enum NodeFactKind: string
 
     /** Whether UFW is installed and enabled, and its rules, read from its configuration and rules files. */
     case Ufw = 'ufw';
+    /**
+     * Orbit's nftables table as the executor last read it: the Node's backend, the policy's lifecycle state and generation,
+     * whether the live table carries it, the would-drop count, and whether ufw's chains are still loaded
+     * (docs/reference/executor.md#the-nftables-policy).
+     */
+    case Firewall = 'firewall';
 
     /**
      * The key names of one Instance `.env`, named by its path in `subject`; never a value. `keys` is null when the agent
@@ -130,6 +136,37 @@ enum NodeFactKind: string
                 'env.kind' => ['required_with:env', 'string', 'in:regular,symlink,other'],
                 'env.mode' => ['required_with:env', 'string', 'regex:/\A0[0-7]{3}\z/'],
                 'env.owner' => ['present_with:env', 'nullable', 'string', 'max:64'],
+            ],
+            self::Firewall => [
+                'backend' => ['required', 'string', 'in:ufw,nft'],
+                'state' => ['required', 'string', 'in:absent,applied,pending,rolled_back,fallback,drift'],
+                'generation' => ['required', 'integer', 'min:0'],
+                'mode' => ['present', 'nullable', 'string', 'in:enforce,shadow'],
+                'hash' => ['present', 'nullable', 'string', 'regex:/\A[a-f0-9]{64}\z/'],
+                'live_matches' => ['required', 'boolean:strict'],
+                'live_present' => ['required', 'boolean:strict'],
+                'live_generation' => ['present', 'nullable', 'integer', 'min:0'],
+                'would_drop_packets' => ['required', 'integer', 'min:0'],
+                'ufw_loaded' => ['required', 'boolean:strict'],
+                'rolled_back' => ['present', 'nullable', 'array:generation,restored,reason,at'],
+                'rolled_back.generation' => ['required_with:data.rolled_back', 'integer', 'min:1'],
+                'rolled_back.restored' => ['required_with:data.rolled_back', 'integer', 'min:0'],
+                'rolled_back.reason' => ['required_with:data.rolled_back', 'string', 'in:confirm_expired,executor_restart,boot'],
+                'rolled_back.at' => ['required_with:data.rolled_back', 'integer', 'min:0'],
+                // Agents before the nftables live view report no `rules`.
+                'rules' => ['sometimes', 'array', 'list', 'max:512'],
+                'rules.*.action' => ['required', 'string', 'in:allow,deny'],
+                'rules.*.protocol' => ['required', 'string', 'max:8'],
+                'rules.*.port' => ['required', 'string', 'max:16'],
+                'rules.*.destination' => ['required', 'string', 'max:64'],
+                'rules.*.source_port' => ['required', 'string', 'max:16'],
+                'rules.*.source' => ['required', 'string', 'max:64'],
+                'rules.*.direction' => ['required', 'string', 'in:in,fwd'],
+                'rules.*.in_interface' => ['present', 'nullable', 'string', 'max:16'],
+                'rules.*.out_interface' => ['present', 'nullable', 'string', 'max:16'],
+                'rules.*.family' => ['present', 'nullable', 'string', 'in:v4,v6'],
+                'rules.*.comment' => ['required', 'string', 'max:96'],
+                'at' => ['required', 'integer', 'min:0'],
             ],
             self::Checkouts => [
                 'paths' => ['present', 'array', 'list', 'max:4096'],

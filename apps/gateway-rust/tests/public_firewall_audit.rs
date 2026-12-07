@@ -47,8 +47,10 @@ impl Gateway {
                 status TEXT, sequence INTEGER, current_step TEXT, cancel_requested_at TEXT);
              CREATE TABLE firewall_rules (id INTEGER PRIMARY KEY);
              CREATE TABLE nodes (id INTEGER PRIMARY KEY, name TEXT, wireguard_ip TEXT, status TEXT,
-                platform TEXT, public_ssh_port INTEGER);
-             INSERT INTO nodes VALUES (1,'caller','127.0.0.1','active','linux',22);
+                platform TEXT, public_ssh_port INTEGER, firewall_backend TEXT NOT NULL DEFAULT 'ufw',
+                firewall_generation INTEGER NOT NULL DEFAULT 0, firewall_policy_sha TEXT);
+             INSERT INTO nodes (id, name, wireguard_ip, status, platform, public_ssh_port)
+                VALUES (1,'caller','127.0.0.1','active','linux',22);
              CREATE TABLE activity_log (id INTEGER PRIMARY KEY, log_name TEXT, description TEXT, event TEXT,
                 properties TEXT, request_id TEXT, command TEXT, caller_node_id INTEGER, caller_ip TEXT, status TEXT,
                 created_at TEXT, updated_at TEXT, duration_ms INTEGER, error_code TEXT, subject_type TEXT,
@@ -365,6 +367,69 @@ async fn firewall_mutations_refuse_an_empty_cidr_prefix() {
             "{action}"
         );
     }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM operations")
+            .fetch_one(&mut gateway.db)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn firewall_migrate_refuses_nodes_off_the_migration_list_with_nothing_changed() {
+    let mut gateway = Gateway::start().await;
+    sqlx::raw_sql(
+        "CREATE TABLE node_roles (node_id INTEGER, role TEXT, status TEXT);
+         INSERT INTO node_roles VALUES (1,'gateway','active');
+         INSERT INTO nodes (id, name, wireguard_ip, status, platform, public_ssh_port)
+            VALUES (2,'real-node','10.44.0.7','active','linux',22);",
+    )
+    .execute(&mut gateway.db)
+    .await
+    .unwrap();
+    let input = br#"{"soak_seconds":5}"#;
+    let mut stream = gateway
+        .request("/api/v1/nodes/2/firewall/migrate", "127.0.0.1", input.len())
+        .await;
+    stream.write_all(input).await.unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(3), stream.read_to_string(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 409 "), "{response}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        serde_json::json!({"error": {
+            "code": "firewall.migration_not_allowed",
+            "message": "The Node is not on the firewall migration list.",
+            "details": {}
+        }})
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM operations")
+            .fetch_one(&mut gateway.db)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM firewall_rules")
+            .fetch_one(&mut gateway.db)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT firewall_backend FROM nodes WHERE id = 2")
+            .fetch_one(&mut gateway.db)
+            .await
+            .unwrap(),
+        "ufw"
+    );
 }
 
 #[tokio::test]

@@ -200,6 +200,7 @@ The observer posts structured facts to `POST /api/v1/agent/facts` using its [age
 | `checkouts` | none | Index of all checkout paths found under `apps_root` (prunes removed `checkout` rows) | on change |
 | `packages` | manager | Installed packages, sources, and keys for one Tool Manager; identical samples renew confirmation for Doctor | 60 seconds |
 | `ufw` | none | `installed`, `enabled`, and parsed rules from `/etc/ufw/user*.rules` (no `ufw` subprocess) | 60 seconds |
+| `firewall` | none | The backend (`ufw` or `nft`) and the executor's status of [Orbit's nftables table](/reference/firewall-nftables#the-live-view): state, generation, mode, hash and rollback; an absent table without a status file | 60 seconds |
 | `env_keys` | path | `.env` file `kind`, sorted key names (never values), and `testing_tracked` | 60 seconds |
 | `accounts` | none | Local `/etc/passwd` and `/etc/group` entries (up to 512) | 60 seconds |
 

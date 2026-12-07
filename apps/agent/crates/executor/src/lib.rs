@@ -686,7 +686,7 @@ fn policy_input(
 }
 
 /// At executor start: a pending firewall policy is rolled back and a drifted table reloaded; then one thread rolls back
-/// a pending policy at its deadline (every second) and refreshes the `firewall` status file (every 30 s).
+/// a pending policy at its deadline (every second) and refreshes the `firewall` status file (every 5 s).
 fn firewall_start() {
     let store = firewall_store();
     if let Err(failure) = store.recover() {
@@ -700,7 +700,7 @@ fn firewall_start() {
                 log("firewall: a pending policy was not confirmed in time; the applied one is restored");
             }
             tick = tick.wrapping_add(1);
-            if tick.is_multiple_of(30) {
+            if tick.is_multiple_of(5) {
                 store.refresh();
             }
         }

@@ -341,13 +341,24 @@ async fn for_node(node: &ListedNode, managed: bool, live: bool) -> Result<Value,
         ));
     }
     let agent = liveness(node);
-    let fact = if node.platform.as_deref() == Some("linux") {
+    let linux = node.platform.as_deref() == Some("linux");
+    // On Orbit's nftables table the live rules come from the `firewall` fact, in the `ufw` fact's shape
+    // (docs/reference/firewall-nftables.md#the-live-view); on ufw, from the `ufw` fact.
+    let nft = linux && crate::firewall_policy::backend_of(node.id).await? == "nft";
+    let fact = if linux {
         // FirewallInspectionInput::expected() lists the operator rules by port, protocol and source.
-        gateway_db()?
-            .query("select data, observed_at from node_facts where node_id = ? and kind = 'ufw' limit 1")
+        let mut fact = gateway_db()?
+            .query(
+                "select data, observed_at from node_facts where node_id = ? and kind = ? limit 1",
+            )
             .bind(node.id)
+            .bind(if nft { "firewall" } else { "ufw" })
             .select_one_as::<FactRow>()
-            .await?
+            .await?;
+        if nft && let Some(row) = fact.as_mut() {
+            row.data = nft_fact(&row.data).to_string();
+        }
+        fact
     } else {
         None
     };
@@ -367,6 +378,7 @@ async fn for_node(node: &ListedNode, managed: bool, live: bool) -> Result<Value,
     });
     let read = LiveInput {
         linux: node.platform.as_deref() == Some("linux"),
+        nft,
         fact: fact.as_ref().map(|(d, o)| (d, o.clone())),
         desired: &desired,
         by_tuple: &by_tuple,
@@ -378,6 +390,21 @@ async fn for_node(node: &ListedNode, managed: bool, live: bool) -> Result<Value,
         managed.then_some(&desired),
         Some((agent, read)),
     ))
+}
+
+/// The `firewall` fact of an nftables Node as the `ufw` fact the comparison reads: the table is the backend, active while
+/// it is loaded, and its rules are the ones the executor read back (excluding the Gateway's internal Docker bridge hand-off).
+fn nft_fact(data: &str) -> Value {
+    let fact = serde_json::from_str::<Value>(data).unwrap_or(Value::Null);
+    let loaded = fact["live_present"] == true && fact["state"] != "absent";
+    let rules: Vec<Value> = fact["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|rule| rule["comment"].as_str() != Some("orbit:docker-bridges"))
+        .cloned()
+        .collect();
+    json!({"installed": true, "enabled": loaded, "rules": rules})
 }
 
 /// `observed_at->toIso8601ZuluString()` of a stored UTC datetime.
@@ -406,6 +433,8 @@ fn rule_data(rule: &RuleRow, node: &str) -> Map<String, Value> {
 
 pub(crate) struct LiveInput<'a> {
     pub linux: bool,
+    /// The Node runs Orbit's nftables table: an operator rule is named `orbit:rule-<id>` there.
+    pub nft: bool,
     pub fact: Option<(&'a Value, String)>,
     pub desired: &'a [DesiredRule],
     pub by_tuple: &'a [RuleRow],
@@ -451,7 +480,10 @@ pub(crate) fn entry(
             .map(|r| {
                 (
                     r.id,
-                    data.map_or_else(|| "unverifiable".to_owned(), |d| rule_comparison(d, r)),
+                    data.map_or_else(
+                        || "unverifiable".to_owned(),
+                        |d| rule_comparison(d, r, input.nft),
+                    ),
                 )
             })
             .collect()
@@ -462,12 +494,12 @@ pub(crate) fn entry(
         .live
         .iter()
         .filter(|row| {
+            // Orbit's own rules show only with --managed; `orbit:rule-<id>` names an operator rule on nftables.
+            let comment = row["comment"].as_str().unwrap_or_default();
             matches!(row["match"].as_str(), Some("unmanaged" | "drift"))
                 && (managed.is_some()
-                    || !row["comment"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .starts_with("orbit:"))
+                    || !comment.starts_with("orbit:")
+                    || comment.starts_with("orbit:rule-"))
         })
         .cloned()
         .collect();
@@ -741,6 +773,15 @@ fn source_family(source: &str) -> &'static str {
     }
 }
 
+/// One rule's lines on Orbit's nftables table, where the table names it `orbit:rule-<id>` rather than by its label.
+pub(crate) fn rule_lines_named(rule: &RuleRow) -> Vec<Intended> {
+    let mut lines = rule_lines(rule);
+    for line in &mut lines {
+        line.shape.comment = format!("orbit:rule-{}", rule.id);
+    }
+    lines
+}
+
 /// FirewallInspectionInput::forRule(): one line per protocol, named by the rule's identity.
 pub(crate) fn rule_lines(rule: &RuleRow) -> Vec<Intended> {
     let protocols: &[&str] = if rule.protocol == "any" {
@@ -794,7 +835,11 @@ pub(crate) fn live_read(input: &LiveInput<'_>) -> LiveRead {
     }
     let mut expected: Vec<Intended> = input.desired.iter().map(Intended::from).collect();
     for rule in input.by_tuple {
-        expected.extend(rule_lines(rule));
+        expected.extend(if input.nft {
+            rule_lines_named(rule)
+        } else {
+            rule_lines(rule)
+        });
     }
     let observed_at = input.fact.as_ref().map(|(_, at)| at.clone());
     if let Some((data, _)) = &input.fact
@@ -828,8 +873,13 @@ pub(crate) fn live_read(input: &LiveInput<'_>) -> LiveRead {
 }
 
 /// ListLiveFirewallRulesAction::matchRules() for one rule against an active report.
-fn rule_comparison(data: &Value, rule: &RuleRow) -> String {
-    comparison(data, &rule_lines(rule)).unwrap_or_else(|_| "unverifiable".to_owned())
+fn rule_comparison(data: &Value, rule: &RuleRow, nft: bool) -> String {
+    let lines = if nft {
+        rule_lines_named(rule)
+    } else {
+        rule_lines(rule)
+    };
+    comparison(data, &lines).unwrap_or_else(|_| "unverifiable".to_owned())
 }
 
 pub(crate) struct Snapshot {
@@ -1353,6 +1403,40 @@ impl Unserialize<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_nftables_node_matches_operator_rules_by_their_table_name() {
+        let live = |comment: &str, source: &str, port: &str| {
+            json!({"action": "allow", "protocol": "tcp", "port": port, "destination": "any", "source_port": "any", "source": source,
+                "direction": "in", "in_interface": null, "out_interface": null, "family": "v4", "comment": comment})
+        };
+        let fact = |rules: Vec<Value>| {
+            nft_fact(&json!({"backend": "nft", "state": "applied", "live_present": true, "rules": rules}).to_string())
+        };
+        let recorded = rule(7, "6100", "10.45.0.1", "tcp");
+        let exact = fact(vec![
+            live("orbit:rule-7", "10.45.0.1", "6100"),
+            live("proof:stray", "10.45.0.1", "6200"),
+        ]);
+        assert_eq!(rule_comparison(&exact, &recorded, true), "exact");
+        let snapshot = inspect(&exact, &rule_lines_named(&recorded)).unwrap();
+        assert_eq!(
+            snapshot
+                .live
+                .iter()
+                .map(|r| r["match"].as_str().unwrap_or(""))
+                .collect::<Vec<_>>(),
+            ["exact", "unmanaged"]
+        );
+        let drifted = fact(vec![live("orbit:rule-7", "10.98.0.9", "6100")]);
+        assert_eq!(rule_comparison(&drifted, &recorded, true), "drift");
+        assert_eq!(rule_comparison(&fact(vec![]), &recorded, true), "missing");
+        let absent = nft_fact(
+            &json!({"backend": "nft", "state": "absent", "live_present": false, "rules": []})
+                .to_string(),
+        );
+        assert_eq!(inspect(&absent, &[]).unwrap().backend, "inactive");
+    }
+
     fn rule(id: i64, port: &str, source: &str, protocol: &str) -> RuleRow {
         RuleRow {
             id,
@@ -1730,6 +1814,7 @@ mod tests {
         });
         let input = LiveInput {
             linux: true,
+            nft: false,
             fact: fact.map(|f| (f, "2026-12-01T00:00:00Z".to_owned())),
             desired: &d,
             by_tuple: &by_tuple,

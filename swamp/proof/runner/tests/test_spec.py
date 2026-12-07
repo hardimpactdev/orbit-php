@@ -52,7 +52,7 @@ class FixtureFileTest(unittest.TestCase):
 
     def test_failed_list_rule_can_fail_after_its_first_allow(self):
         case = spec.load(PROOF / 'firewall' / 'list.cases.yaml', BATCHES).case('failed-rule')
-        self.assertEqual([step.name for step in case.setup], ['listener', 'ufw_rule', 'fault', 'cli'])
+        self.assertEqual([step.name for step in case.setup], ['listener', 'rule', 'fault', 'cli'])
         self.assertEqual(case.setup[0].args['proto'], ['tcp', 'udp'])
         self.assertEqual(case.setup[1].args['proto'], ['tcp', 'udp'])
         self.assertEqual(case.setup[2].args['fail_after'], {'match': 'allow', 'count': 1})

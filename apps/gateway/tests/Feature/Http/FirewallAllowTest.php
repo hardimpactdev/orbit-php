@@ -81,11 +81,37 @@ it('refuses invalid allow input without recording a rule or Operation', function
     'high port' => [['port' => '65536']],
     'reversed range' => [['port' => '8100:8000']],
     'empty source' => [['port' => '443', 'source' => '']],
+    'empty CIDR prefix' => [['port' => '443', 'source' => '10.0.0.1/']],
     'bad IPv4' => [['port' => '443', 'source' => '192.0.2.999']],
     'bad IPv6 CIDR' => [['port' => '443', 'source' => '2001:db8::/129']],
     'explicit any protocol' => [['port' => '443', 'protocol' => 'any']],
     'long label' => [['port' => '443', 'label' => str_repeat('a', 256)]],
 ]);
+
+it('refuses an empty CIDR prefix with 422 validation.failed on allow, deny, remove HTTP and MCP routes', function (string $action): void {
+    $this->postJson('/api/v1/nodes/'.$this->node->id.'/firewall-rules/'.$action, ['port' => '443', 'source' => '10.0.0.1/'])
+        ->assertUnprocessable()
+        ->assertJsonPath('error.code', 'validation.failed')
+        ->assertJsonPath('error.details.source.0', 'The source must be any or a valid IPv4 or IPv6 CIDR.');
+
+    $mcp = $this->postJson('/mcp', [
+        'jsonrpc' => '2.0',
+        'id' => 1,
+        'method' => 'tools/call',
+        'params' => [
+            'name' => 'firewall-'.$action,
+            'arguments' => ['node' => $this->node->id, 'port' => '443', 'source' => '10.0.0.1/'],
+        ],
+    ])->assertOk();
+
+    expect($mcp->json('result.isError'))->toBeTrue();
+    $payload = json_decode((string) $mcp->json('result.content.0.text'), true, 512, JSON_THROW_ON_ERROR);
+    expect($payload['status'])->toBe(422)
+        ->and($payload['error']['code'])->toBe('validation.failed')
+        ->and($payload['error']['details']['source'][0])->toBe('The source must be any or a valid IPv4 or IPv6 CIDR.')
+        ->and(FirewallRule::query()->count())->toBe(0)
+        ->and(Operation::query()->count())->toBe(0);
+})->with(['allow', 'deny', 'remove']);
 
 it('requires access even for a protected-access skip', function (): void {
     $this->caller->accessibleNodes()->detach();

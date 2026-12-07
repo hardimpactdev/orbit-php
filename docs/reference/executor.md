@@ -18,7 +18,7 @@ covers:
 
 ## Where it runs
 
-Convergence installs the executor on active Linux Nodes with a WireGuard address and a pinned SSH host fingerprint. Every such Node enables `proof` for signed proof orders, including Nodes with no role. Agent `0.16.0` adds the [firewall family](#the-firewall-family) to this baseline, and agent `0.36.0` adds `host`. Any Linux Node can be a Metrics exporter member, and [role removal](/reference/node-provisioning#remove-a-role) reads and withdraws units and files on it, so `host` doesn't depend on a role.
+Convergence installs the executor on active Linux Nodes with a WireGuard address and a pinned SSH host fingerprint. Every such Node enables `proof` for signed proof orders, including Nodes with no role. Agent `0.16.0` adds the [firewall family](#the-firewall-family) to this baseline, and agent `0.36.0` adds `host`. Any Linux Node can be a Metrics exporter member, and [role removal](/reference/node-provisioning#remove-a-role) reads and withdraws units and files on it, so `host` doesn't depend on a role. Moving a Node's firewall to Orbit's nftables table composes host primitives on any Linux Node too ([Migration](/reference/firewall-nftables#migration)).
 
 Roles add their own families, one row a role (`NodeExecutorInput::RoleFamilies`). A Node with no role, or only roles not listed here, uses the baseline.
 
@@ -648,7 +648,7 @@ A pending policy rolls back to `applied.json`. Without one, a ufw Node loses the
 
 `firewall.policy.confirm` takes `{"generation": n}`. It answers `1` when it promotes the pending policy, `0` when that generation is already applied, `firewall.confirm_expired` when it was rolled back, and `firewall.confirm_unknown` otherwise. The Gateway confirms only after a new connection works: a fresh TCP connection to SSH over `WireGuard` and a new executor connection (phase 1, PR 1b).
 
-At executor start, a table that differs from `applied.json` is reloaded. At boot, a unit that the Gateway installs with the migration runs `orbit-agent execute firewall-restore <table> <interface> <port>` after `nftables.service` (whose `/etc/nftables.conf` flushes the ruleset) and before the network. It drops a pending policy and loads `applied.json`. On an `nft` Node without one, it loads the floor alone with both chains' policy drop, so forwarding stops but SSH over `WireGuard` stays open.
+At executor start, a table that differs from `applied.json` is reloaded. At boot, a unit that the Gateway installs with the migration runs `orbit-agent execute firewall-restore <table> <interface> <port>` after `nftables.service` (whose `/etc/nftables.conf` flushes the ruleset) and before the network. It drops a pending policy and loads `applied.json`. On an `nft` Node without one, or whose applied policy fails to load, it loads the floor alone with both chains' policy drop. Forwarding stops. On the `WireGuard` interface only SSH stays open, not the interface's other traffic.
 
 `firewall.policy.read` answers `{"status": {...}, "live": {"mode", "hash", "rules": {"input": [...], "forward": [...]}}, "would_drop": {"packets", "flow_count", "flows": [...]}}`, with at most 256 flows, each `{chain, iifname, saddr, protocol, dport}` (`dport` 0 for a protocol without ports).
 

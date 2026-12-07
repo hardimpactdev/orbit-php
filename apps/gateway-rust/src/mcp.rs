@@ -1,5 +1,5 @@
 //! `POST /mcp` for the tools `activity-show`, `activity-list`, `operation-show`, the firewall mutations `firewall-allow`,
-//! `firewall-deny` and `firewall-remove` (each admitted as its HTTP route does, with `Idempotency-Key` sent as the header)
+//! `firewall-deny`, `firewall-remove` and `firewall-migrate` (each admitted as its HTTP route does, with `Idempotency-Key` sent as the header)
 //! and the read `firewall-list`, mirroring the PHP Gateway's MCP endpoint (routes/ai.php, OrbitServer,
 //! ExtensionAwareCallTool, ApiOperationTool, ApiDispatcher) as recorded by `http/mcp_probe.py`:
 //!
@@ -40,6 +40,7 @@ const OPERATION: &str = "operation-show";
 const FIREWALL_ALLOW: &str = "firewall-allow";
 const FIREWALL_DENY: &str = "firewall-deny";
 const FIREWALL_REMOVE: &str = "firewall-remove";
+const FIREWALL_MIGRATE: &str = "firewall-migrate";
 const FIREWALL_LIST: &str = "firewall-list";
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
@@ -64,7 +65,19 @@ static TOOLS: LazyLock<Vec<(String, Vec<String>, Value)>> = LazyLock::new(|| {
         .unwrap_or_default();
     tools
         .iter()
-        .filter(|t| [SHOW, LIST, OPERATION, FIREWALL_ALLOW, FIREWALL_DENY, FIREWALL_REMOVE, FIREWALL_LIST].contains(&t["name"].as_str().unwrap_or_default()))
+        .filter(|t| {
+            [
+                SHOW,
+                LIST,
+                OPERATION,
+                FIREWALL_ALLOW,
+                FIREWALL_DENY,
+                FIREWALL_REMOVE,
+                FIREWALL_MIGRATE,
+                FIREWALL_LIST,
+            ]
+            .contains(&t["name"].as_str().unwrap_or_default())
+        })
         .map(|tool| {
             let method = tool["method"].as_str().unwrap_or_default();
             let mut schema = tool["input_schema"].clone();
@@ -295,7 +308,14 @@ pub async fn handle(
                 let query = built.map(|()| (!query.is_empty()).then_some(query.as_str()));
                 let (status, body) = crate::firewall_list::audited(peer, query, &inner).await;
                 api_result(status, body)
-            } else if [FIREWALL_ALLOW, FIREWALL_DENY, FIREWALL_REMOVE].contains(&name) {
+            } else if [
+                FIREWALL_ALLOW,
+                FIREWALL_DENY,
+                FIREWALL_REMOVE,
+                FIREWALL_MIGRATE,
+            ]
+            .contains(&name)
+            {
                 // ApiDispatcher: `node` fills the path, `Idempotency-Key` is the header (a non-scalar sends an empty one), and the
                 // other arguments are the JSON body.
                 match path_argument(arguments.get("node")) {
@@ -331,6 +351,16 @@ pub async fn handle(
                             }
                             FIREWALL_REMOVE => {
                                 crate::firewall_remove::admitted(
+                                    peer,
+                                    &node,
+                                    content.as_bytes(),
+                                    key.into(),
+                                    &inner,
+                                )
+                                .await
+                            }
+                            FIREWALL_MIGRATE => {
+                                crate::firewall_migrate::admitted(
                                     peer,
                                     &node,
                                     content.as_bytes(),

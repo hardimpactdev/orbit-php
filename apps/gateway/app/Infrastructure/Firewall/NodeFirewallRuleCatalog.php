@@ -47,12 +47,15 @@ final readonly class NodeFirewallRuleCatalog
      */
     public const array InstanceInputComments = ['orbit:instances-dhcp', InstanceEgress::Comment, ...InstanceOwnSite::Ports];
 
+    /** The lease input of a production release host's bridge (production-release-host.yml): UDP 67 from any port. */
+    public const string ProductionDhcpComment = 'orbit:production-dhcp';
+
     /** @return list<UfwManagedRule> */
     public function instanceHostInput(Node $node): array
     {
         $role = $node->instance_bridge === null ? null : app(InstanceHostIntent::class)->role($node);
         if ($role === null) {
-            return [];
+            return $this->productionHostInput($node);
         }
         [$gateway] = Ipv4Subnet::from((string) $node->instance_bridge)->usableRange();
 
@@ -60,6 +63,31 @@ final readonly class NodeFirewallRuleCatalog
             $this->dhcpInput(InstanceHostIntent::Network, self::InstanceInputComments[0]),
             InstanceEgress::rule(InstanceHostIntent::Network, $gateway),
             ...($role === RoleName::AppDev ? InstanceOwnSite::rules($gateway) : []),
+        ];
+    }
+
+    /**
+     * A production release host, an active app-prod Node with an Instance bridge (NativeNodeRoleRuntimeInput's
+     * `production_releases`): lease requests and the egress proxy on its bridge.
+     *
+     * @return list<UfwManagedRule>
+     */
+    private function productionHostInput(Node $node): array
+    {
+        $production = $node->instance_bridge !== null && $node->roles()->where('role', RoleName::AppProd->value)
+            ->where('status', LifecycleStatus::Active->value)->exists();
+        if (! $production) {
+            return [];
+        }
+        [$gateway] = Ipv4Subnet::from((string) $node->instance_bridge)->usableRange();
+        $network = InstanceHostIntent::Network;
+
+        return [
+            new UfwManagedRule(
+                new UfwRuleShape(self::ProductionDhcpComment, 'allow', 'in', 'any', 'any', '67', 'udp', $network, null, 'v4'),
+                ['sudo', 'ufw', 'allow', 'in', 'on', $network, 'to', 'any', 'port', '67', 'proto', 'udp', 'comment', self::ProductionDhcpComment],
+            ),
+            InstanceEgress::rule($network, $gateway),
         ];
     }
 

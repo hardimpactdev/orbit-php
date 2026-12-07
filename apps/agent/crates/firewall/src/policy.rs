@@ -793,6 +793,162 @@ pub fn flow(chain: &str, family: Family, key: &[u8]) -> Option<Flow> {
     })
 }
 
+/// One live rule as the Gateway's live view compares it: the shape of the agent's `ufw` fact rules
+/// (docs/reference/firewall-nftables.md#the-live-view).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LiveRule {
+    /// `allow` or `deny`.
+    pub action: String,
+    /// `tcp`, `udp` or `any`.
+    pub protocol: String,
+    /// The destination port, `first:last`, or `any`.
+    pub port: String,
+    /// The destination address or CIDR, or `any`.
+    pub destination: String,
+    /// The source port, or `any`.
+    pub source_port: String,
+    /// The source address or CIDR, or `any`.
+    pub source: String,
+    /// `in` or `fwd`.
+    pub direction: String,
+    /// The input interface.
+    pub in_interface: Option<String>,
+    /// The output interface.
+    pub out_interface: Option<String>,
+    /// `v4`, `v6`, or none for both.
+    pub family: Option<String>,
+    /// The rule's comment.
+    pub comment: String,
+}
+
+/// Comments of the rules the executor adds itself, which the live view leaves out.
+fn internal(comment: &str) -> bool {
+    comment.starts_with("floor:") || comment.starts_with("would-drop") || comment == "policy"
+}
+
+fn interface_text(data: &[u8]) -> String {
+    let end = data.iter().position(|b| *b == 0);
+    let name = String::from_utf8_lossy(&data[..end.unwrap_or(data.len())]).into_owned();
+    if end.is_none() && data.len() < 16 { format!("{name}*") } else { name }
+}
+
+fn address_text(network: &[u8], mask: Option<&[u8]>) -> Option<String> {
+    let ip = match network.len() {
+        4 => IpAddr::from(<[u8; 4]>::try_from(network).ok()?),
+        16 => IpAddr::from(<[u8; 16]>::try_from(network).ok()?),
+        _ => return None,
+    };
+    let bits: u32 = mask.map_or(u32::try_from(network.len() * 8).ok()?, |m| m.iter().map(|b| b.count_ones()).sum());
+    Some(if usize::try_from(bits).ok()? == network.len() * 8 { ip.to_string() } else { format!("{ip}/{bits}") })
+}
+
+fn port_text(value: &[u8]) -> Option<u16> {
+    Some(u16::from_be_bytes(value.try_into().ok()?))
+}
+
+/// What [`describe`] last loaded into the register: a meta key, an address or a port (`true` for the source), or a
+/// conntrack key.
+enum Loaded {
+    None,
+    Meta(MetaKey),
+    Address(bool),
+    Port(bool),
+    Ct,
+}
+
+/// Reads one rule back from its expressions as [`LiveRule`]: the inverse of the matches this crate writes. None for the
+/// executor's own rules, a rule on another hook, the forward twin of an operator rule (its pre-DNAT tuple), and a rule
+/// without an accept or drop verdict.
+#[must_use]
+pub fn describe(chain: &str, comment: &str, exprs: &[Expr]) -> Option<LiveRule> {
+    if internal(comment) || !matches!(chain, "input" | "forward") {
+        return None;
+    }
+    let mut rule = LiveRule {
+        action: String::new(),
+        protocol: "any".into(),
+        port: "any".into(),
+        destination: "any".into(),
+        source_port: "any".into(),
+        source: "any".into(),
+        direction: if chain == "input" { "in".into() } else { "fwd".into() },
+        in_interface: None,
+        out_interface: None,
+        family: None,
+        comment: comment.to_owned(),
+    };
+    let mut loaded = Loaded::None;
+    let mut mask: Option<Vec<u8>> = None;
+    let mut low: Option<u16> = None;
+    for expr in exprs {
+        match expr {
+            Expr::Meta { key, .. } => {
+                loaded = Loaded::Meta(*key);
+                mask = None;
+            }
+            Expr::Payload { base, offset, .. } if *base == Base::NETWORK => {
+                loaded = Loaded::Address(matches!(offset, 12 | 8));
+                mask = None;
+            }
+            Expr::Payload { base, offset, .. } if *base == Base::TRANSPORT => {
+                loaded = Loaded::Port(*offset == 0);
+                low = None;
+            }
+            Expr::Ct { .. } => {
+                if let Expr::Ct { key, direction: Some(0), .. } = expr {
+                    if *key == CtKey::PROTO_DST {
+                        // A container's published port: the forward twin of an operator rule.
+                        return None;
+                    }
+                }
+                loaded = Loaded::Ct;
+            }
+            Expr::Bitwise { mask: m, .. } => mask = Some(m.clone()),
+            Expr::Cmp { op, data, .. } => match &loaded {
+                Loaded::Meta(key) if *key == MetaKey::IIFNAME && *op == CmpOp::EQ => rule.in_interface = Some(interface_text(data)),
+                Loaded::Meta(key) if *key == MetaKey::OIFNAME && *op == CmpOp::EQ => rule.out_interface = Some(interface_text(data)),
+                Loaded::Meta(key) if *key == MetaKey::NFPROTO => {
+                    rule.family = match data.first() {
+                        Some(2) => Some("v4".into()),
+                        Some(10) => Some("v6".into()),
+                        _ => rule.family.take(),
+                    };
+                }
+                Loaded::Meta(key) if *key == MetaKey::L4PROTO && *op == CmpOp::EQ => {
+                    rule.protocol = match data.first() {
+                        Some(6) => "tcp".into(),
+                        Some(17) => "udp".into(),
+                        Some(other) => other.to_string(),
+                        None => "any".into(),
+                    };
+                }
+                Loaded::Address(source) => {
+                    let text = address_text(data, mask.as_deref())?;
+                    rule.family = Some(if data.len() == 16 { "v6".into() } else { "v4".into() });
+                    if *source { rule.source = text } else { rule.destination = text }
+                }
+                Loaded::Port(source) => {
+                    let value = port_text(data)?;
+                    let text = match op {
+                        o if *o == CmpOp::GTE => {
+                            low = Some(value);
+                            continue;
+                        }
+                        o if *o == CmpOp::LTE => format!("{}:{value}", low?),
+                        _ => value.to_string(),
+                    };
+                    if *source { rule.source_port = text } else { rule.port = text }
+                }
+                _ => {}
+            },
+            Expr::Verdict(Verdict::Accept) => rule.action = "allow".into(),
+            Expr::Verdict(Verdict::Drop | Verdict::Goto(_)) => rule.action = "deny".into(),
+            _ => {}
+        }
+    }
+    (!rule.action.is_empty()).then_some(rule)
+}
+
 #[cfg(test)]
 #[path = "policy_tests.rs"]
 mod tests;

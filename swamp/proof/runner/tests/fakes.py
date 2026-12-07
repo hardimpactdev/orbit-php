@@ -114,6 +114,9 @@ class FakeFleet:
             self.fault.pop(node, None)
             self.stalled.discard(node)
             return completed()
+        if command == 'cat /etc/orbit/firewall-backend 2>/dev/null':
+            # The fake fleet's Nodes stay on ufw: no Node was migrated.
+            return completed()
         if command.startswith('touch /var/tmp/proof-ufw/stall'):
             self.stalled.add(node)
             return completed()

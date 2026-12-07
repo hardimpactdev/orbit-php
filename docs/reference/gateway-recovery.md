@@ -293,6 +293,7 @@ Host PHP-FPM releases wait up to 600 seconds (polling every 5 seconds) for activ
 | `instance.mail:update`, `instance.sleep`, `instance.wake`, `instance.complete`, `instance.connection_environment`, `instance.node_service_detach` | Hold active Instance lifecycle or proxy state across cutover |
 | `conn.*`, `process.*` | Build checkout, session, or Process unit state from serving code |
 | `firewall.remove` | Drain older removals that may have recorded separate TCP and UDP `retain` values |
+| `firewall.migrate` | Run the [migration](/reference/firewall-nftables#migration) steps of the release that admitted it; an earlier release has no such kind |
 | `metrics.enable`, `metrics.exporter_enable`, `metrics.exporter_disable` | Validate Prometheus input that includes the ZFS rule file |
 | `node.remove` | Stop the exporter units listed in the admitted footprint |
 

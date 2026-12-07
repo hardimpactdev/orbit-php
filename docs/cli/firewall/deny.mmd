@@ -1,6 +1,6 @@
 sequenceDiagram
   %% Target design: ADR 0244 task, ADR 0241 allowlists, DECISIONS R1-R4 (rules, admission); ADR 0271 and docs/reference/gateway-engine.md (execution). Same shape as firewall.allow.
-  %% Engine flow: admission requires a current executor report listing ufw.ensure_rule. Otherwise return 409 firewall.executor_unavailable before recording the rule or Operation.
+  %% Engine flow: admission requires a current executor report listing the action of the Node's firewall backend (ufw.ensure_rule, or firewall.policy.apply on nftables). Otherwise return 409 firewall.executor_unavailable before recording the rule or Operation.
   %% status: draft
   %% command: firewall:deny
   %% kind: firewall.deny
@@ -27,7 +27,7 @@ sequenceDiagram
   %%> Requirements:
   %%> - the calling Node has an access grant to the target Node
   %%> - the target is an active Linux Node
-  %%> - the target's executor has a current report that lists `ufw.ensure_rule`; otherwise `firewall.executor_unavailable` (HTTP 409, `details.reason` `no_report` or `unsupported`) before any rule is read, with no Swamp fallback; this comes before the protected-port check
+  %%> - the target's executor has a current report that lists the action of its firewall backend (`ufw.ensure_rule`, or `firewall.policy.apply` on a Node on Orbit's nftables table); otherwise `firewall.executor_unavailable` (HTTP 409, `details.reason` `no_report` or `unsupported`) before any rule is read, with no Swamp fallback; this comes before the protected-port check
   %%> - the port and source are valid
   %%> - the port or range includes no protected port, with any `--from`: SSH 22, the recovery SSH port, the WireGuard port or a port one of the target's roles needs (`firewall.protected_port`), so a deny can never cut the Node off
   %%> - no opposite rule for the same port, protocol and source; an allow and a deny for exactly the same scope is refused (`firewall.rule_conflict`)
@@ -46,6 +46,7 @@ sequenceDiagram
   %%> Next:
   %%> - the CLI follows the Operation with `operation:show`
   GW->>N: Send the signed order<br/>ufw.ensure_rule · NATS
+  %%> - on a Node whose backend is `nft` the order is `firewall.policy.apply` with the Node's whole policy, computed in the admitting transaction from the records and the role catalog; the executor replaces Orbit's nftables table in one atomic batch and answers 0 changes when the policy is unchanged ([Firewall on nftables](/reference/firewall-nftables))
   %%> What it does:
   %%> - signs one order for the target Node: operation `<id>:ensure-0`, target the Node itself, so its firewall changes run one at a time
   %%> - publishes it to the Node's durable consumer on the ORDERS stream, over NATS on WireGuard

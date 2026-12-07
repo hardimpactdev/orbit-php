@@ -328,6 +328,7 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
                     "firewall-rules/allow",
                     "firewall-rules/deny",
                     "firewall-rules/remove",
+                    "firewall/migrate",
                 ][..],
             ),
             ("/api/v1/database-connections/", &["query", "import"][..]),

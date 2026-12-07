@@ -805,7 +805,7 @@ fn instance_host_input(input: &CatalogInput) -> Desired<Vec<DesiredRule>> {
     } else if container_node(input)? {
         "app-dev"
     } else {
-        return Ok(Vec::new());
+        return production_host_input(input, bridge);
     };
     let (_, _, start, _) = subnet(bridge)?;
     let gateway = Ipv4Addr::from(start + 1).to_string();
@@ -858,6 +858,46 @@ fn instance_host_input(input: &CatalogInput) -> Desired<Vec<DesiredRule>> {
         }
     }
     Ok(rules)
+}
+
+/// NodeFirewallRuleCatalog::productionHostInput(): an active app-prod Node with an Instance bridge is a production release
+/// host, with lease requests (UDP 67 from any port) and the egress proxy on its bridge.
+fn production_host_input(input: &CatalogInput, bridge: &str) -> Desired<Vec<DesiredRule>> {
+    if !input
+        .roles
+        .iter()
+        .any(|r| r.role == "app-prod" && r.status == "active")
+    {
+        return Ok(Vec::new());
+    }
+    let (_, _, start, _) = subnet(bridge)?;
+    let gateway = Ipv4Addr::from(start + 1).to_string();
+    Ok(vec![
+        shape(
+            "orbit:production-dhcp",
+            "allow",
+            "in",
+            "any",
+            "any",
+            "67",
+            "udp",
+            Some(INSTANCE_BRIDGE),
+            None,
+            Some("v4"),
+        ),
+        shape(
+            "orbit:instances-egress",
+            "allow",
+            "in",
+            "any",
+            &gateway,
+            "3128",
+            "tcp",
+            Some(INSTANCE_BRIDGE),
+            None,
+            Some("v4"),
+        ),
+    ])
 }
 
 /// desiredBaseline(): Err is wireguardIp()'s exception, which forNode() catches.

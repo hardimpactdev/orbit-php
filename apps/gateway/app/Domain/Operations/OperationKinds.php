@@ -26,6 +26,7 @@ final readonly class OperationKinds
         'firewall.allow' => ['executor' => 'gateway'],
         'firewall.deny' => ['executor' => 'gateway'],
         'firewall.remove' => ['executor' => 'gateway'],
+        'firewall.migrate' => ['executor' => 'gateway'],
         'instance.fleet' => ['executor' => 'gateway'],
         'instance.finalize' => ['executor' => 'gateway'],
         'metrics.credentials_reset' => ['executor' => 'gateway'],

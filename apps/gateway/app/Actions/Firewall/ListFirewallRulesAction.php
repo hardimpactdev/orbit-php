@@ -70,7 +70,9 @@ final readonly class ListFirewallRulesAction
         $unmatched = array_values(array_filter(
             $read['live'],
             static fn (array $row): bool => in_array($row['match'], ['unmanaged', 'drift'], true)
-                && ($managed || ! str_starts_with(ValidatedData::string($row['comment']), 'orbit:')),
+                // Orbit's own rules show only with --managed; `orbit:rule-<id>` names an operator rule on nftables.
+                && ($managed || ! str_starts_with(ValidatedData::string($row['comment']), 'orbit:')
+                    || str_starts_with(ValidatedData::string($row['comment']), 'orbit:rule-')),
         ));
 
         return [

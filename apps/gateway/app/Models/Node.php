@@ -38,6 +38,9 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
  * @property string|null $executor_transient_recipient
  * @property string|null $dns_server_override
  * @property string|null $instance_bridge
+ * @property string $firewall_backend `ufw`, or `nft` once `firewall:migrate` moved the Node to Orbit's nftables table
+ * @property int $firewall_generation
+ * @property string|null $firewall_policy_sha
  * @property string|null $ci_bridge
  * @property int|null $seed_sender_id
  * @property string|null $ci_hold_digest

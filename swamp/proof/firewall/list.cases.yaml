@@ -9,7 +9,7 @@ command: firewall:list
 chart: firewall/list          # docs/cli/firewall/list.mmd; `covers` names its `%% path:` ids
 target: app-dev               # the Node under test
 sources: [gateway, app-prod]  # the Nodes that probe it; this command probes nothing
-baseline: [ufw, firewall_records, operations]   # what `unchanged` compares: a list changes none of them
+baseline: [rules, firewall_records, operations]   # what `unchanged` compares: a list changes none of them
 
 vars:
   rule: ["${port}", "--node=${app-dev.id}", "--from=${gateway.src}", "--protocol=tcp"]
@@ -17,11 +17,11 @@ vars:
 
 fixtures:
   blocked-port:
-    summary: Healthy listeners blocked by an unrecorded deny; an allow must add both transports.
+    summary: Healthy listeners blocked by a recorded deny from the probe sources' network; an allow must add both transports.
     params: {proto: [tcp, udp]}
     steps:
       - listener: {on: app-dev, proto: "${proto}", ports: [port]}
-      - ufw_rule: {as: deny, on: app-dev, action: deny, proto: "${proto}", port: "${port}", above: proof-network}
+      - rule: {as: deny, on: app-dev, action: deny, proto: "${proto}", port: "${port}", sources: "${sources}"}
   rules-on-two-nodes:
     summary: One allow on app-dev with a label, and one deny on app-prod with no label and no protocol. Binds port and peer-port.
     steps:
@@ -32,8 +32,14 @@ fixtures:
 
 # Gaps that remain. `bin/check-cases` lists them; each needs a case or a reason.
 uncovered:
-  "match:unverifiable": "No case runs before the agent reported UFW or with a rule Orbit cannot compare. Proposed: a batch that starts the Node agent after the list."
+  "match:unverifiable": "No case runs before the agent reported its firewall or with a rule Orbit cannot compare. Proposed: a batch that starts the Node agent after the list."
   "state:provisioning": "A rule in the provisioning or removing status exists only while a write runs. The failed status has its own case."
+
+batches:
+  nft-node-down:
+    summary: As nft-fleet. A case stops a Node, its agent and SSH, so no other case may share it.
+    setup:
+      - firewall_migrate: {nodes: [gateway, app-dev, app-prod], soak_seconds: 5}
 
 cases:
   # Main path: no flags, several Nodes.
@@ -51,7 +57,7 @@ cases:
     expect:
       - record: {list: firewall:list, where: {node: app-dev, port: "${port}", action: allow, protocol: tcp, source: "${gateway.src}", label: office web, status: active}, count: 1}
       - record: {list: firewall:list, where: {node: app-prod, port: "${peer-port}", action: deny, protocol: any, source: any, label: null, status: active}, count: 1}
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: both-protocols-and-missing-label
     batch: fresh-fleet
@@ -112,7 +118,7 @@ cases:
             - {port: "${port}", source: 10.99.0.0/16}
             - {port: "${port}", source: any}
             - {port: "${other}", source: any}
-      - ufw:
+      - rules:
           on: app-dev
           family: 4
           rows:
@@ -120,7 +126,7 @@ cases:
             - {to: "${port}/tcp", action: DENY, from: 10.99.0.0/16}
             - {to: "${port}/tcp", action: ALLOW, from: Anywhere}
             - {to: "${other}/tcp", action: ALLOW, from: Anywhere}
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: failed-rule
     batch: ufw-fault
@@ -170,17 +176,17 @@ cases:
       - record: {list: firewall:list, args: [--managed], node: app-dev, section: managed, where: {name: "orbit:wireguard-members", role: null}, count: 1}
       - record: {list: firewall:list, args: [--managed], node: app-dev, section: managed, where: {role: app-dev}, count: 0}
       - record: {list: firewall:list, args: [--managed], node: app-dev, section: rules, where: {port: "${port}"}, count: 1}
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   # Option --live.
   - id: live-exact
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [live, agents-online]
-    summary: With --live, a rule on the Node is `exact`, a rule added by hand is `unmanaged`, and the backend and its time show.
+    summary: With --live, a rule on the Node is `exact`, a rule added to the Node's table by hand is `unmanaged`, and the backend and its time show.
     setup:
       - use: rules-on-two-nodes
       - listener: {on: app-dev, proto: tcp, ports: [stray]}
-      - ufw_rule: {as: stray-rule, on: app-dev, action: allow, proto: tcp, port: "${stray}", from: "${gateway.src}", above: proof-network}
+      - rule_add: {on: app-dev, action: allow, proto: tcp, port: "${stray}", from: "${gateway.src}", comment: "proof:stray"}
       - agent_report: {node: [app-dev, app-prod]}
     act:
       - cli:
@@ -192,16 +198,16 @@ cases:
       - record: {list: firewall:list, args: [--live], section: rules, where: {node: app-prod, port: "${peer-port}", match: exact}, count: 1}
       - record: {list: firewall:list, args: [--live], node: app-dev, section: unmatched, where: {port: "${stray}", match: unmanaged}, count: 1}
       - record: {list: firewall:list, args: [--live], node: app-dev, section: live, where: {backend_status: active, possibly_outdated: false, observed_at: present}, count: 1}
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: live-missing
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [live, agents-online]
-    summary: A recorded rule whose line is gone from the Node is `missing`, and the list still exits 0.
+    summary: A recorded rule whose rule is gone from the Node's table is `missing`, and the list still exits 0.
     setup:
       - listener: {on: app-dev, proto: tcp, ports: [port]}
       - cli: {run: [firewall:allow, "@rule"], expect: {exit: 0, status: succeeded}}
-      - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+      - rule_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
       - agent_report: {node: [app-dev]}
     act:
       - cli:
@@ -212,14 +218,14 @@ cases:
       - record: {list: firewall:list, args: [--live], node: app-dev, section: rules, where: {port: "${port}", status: active, match: missing}, count: 1}
 
   - id: live-drift
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [live, agents-online]
-    summary: A line on the Node with the recorded label but another source is `drift`, and the list exits 0.
+    summary: A rule in the Node's table with the recorded rule's name but another source is `drift`, and the list exits 0.
     setup:
       - listener: {on: app-dev, proto: tcp, ports: [port]}
       - cli: {run: [firewall:allow, "@rule", "--label=drift probe"], expect: {exit: 0, status: succeeded}}
-      - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
-      - ufw_rule: {as: drifted, on: app-dev, action: allow, proto: tcp, port: "${port}", from: 10.98.0.9, comment: orbit drift probe, above: proof-network}
+      - rule_delete: {as: drifted, on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+      - rule_add: {on: app-dev, action: allow, proto: tcp, port: "${port}", from: 10.98.0.9, comment: "${drifted.comment}"}
       - agent_report: {node: [app-dev]}
     act:
       - cli:
@@ -231,7 +237,7 @@ cases:
       - record: {list: firewall:list, args: [--live], node: app-dev, section: unmatched, where: {port: "${port}", source: 10.98.0.9, match: drift}, count: 1}
 
   - id: live-managed
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [managed, live, agents-online]
     summary: With --managed and --live, Orbit's own rules are matched too.
     setup:
@@ -245,7 +251,7 @@ cases:
       - record: {list: firewall:list, args: [--managed, --live], node: app-dev, section: managed, where: {name: "orbit:wireguard-members", match: exact}, count: 1}
 
   - id: node-down
-    batch: node-down
+    batch: nft-node-down
     covers: [live, agent-offline]
     summary: With a Node down, the list answers from records, says the agent is offline since a time, and marks that Node's matches possibly outdated. Other Nodes show as normal.
     setup:
@@ -264,7 +270,7 @@ cases:
 
   # Option --json.
   - id: json-all-flags
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [node, managed, live, agents-online]
     summary: With --json and every flag, stdout holds only one JSON document with the rules, Orbit's rules and the live comparison.
     setup:
@@ -289,7 +295,7 @@ cases:
           forms: [human, json]
           expect: {exit: 1, code: firewall.node_id_invalid, request: none}
     expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: node-access-required
     batch: no-grant
@@ -302,4 +308,4 @@ cases:
           forms: [human, json]
           expect: {exit: 1, code: node_access.required, request: none}
     expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}

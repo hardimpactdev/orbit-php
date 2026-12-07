@@ -24,6 +24,14 @@ batches:
     summary: As fresh-fleet, and app-prod has no access grant to app-dev.
     setup:
       - node_access_remove: {consumer: app-prod, serving: app-dev}
+  nft-fleet:
+    summary: >-
+      As fresh-fleet, after `firewall:migrate` moved every Node to Orbit's nftables table (docs/reference/firewall-nftables.md). The
+      proof network's allowance is the adopted operator rule `proof-network`. Only the firewall cases take it; the next batch's fleet
+      reset puts every Node back on ufw.
+    budget_seconds: 4200
+    setup:
+      - firewall_migrate: {nodes: [gateway, app-dev, app-prod], soak_seconds: 5}
   database:
     summary: >-
       As fresh-fleet, with the managed database fixture the base preparation makes: the database family on the Rust Gateway, app-dev's

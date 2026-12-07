@@ -89,7 +89,7 @@ final readonly class FactDoctor
     {
         $agent = $this->liveness->for($node);
         $facts = $agent === null ? [] : NodeFact::query()->where('node_id', $node->id)
-            ->whereIn('kind', [NodeFactKind::Host, NodeFactKind::Units, NodeFactKind::Ufw])->get()
+            ->whereIn('kind', [NodeFactKind::Host, NodeFactKind::Units, NodeFactKind::Ufw, NodeFactKind::Firewall])->get()
             ->mapWithKeys(static fn (NodeFact $fact): array => [$fact->kind->value => $fact->data])->all();
         $managed = $this->eligibility->isManagedForObservation($node);
         $inspect = static fn (DoctorFamily $family): DoctorFamilyInspection => new DoctorFamilyInspection($family, $node, $agent, $facts, $managed);
@@ -382,6 +382,9 @@ final readonly class FactDoctor
         if ($check->agent === null || $node->platform !== 'linux') {
             return $check->report();
         }
+        if ($node->firewall_backend === 'nft') {
+            return $this->nftablesFirewall($check, $node);
+        }
         $check->read("node:{$node->id}", ['firewall.backend_inactive'], function () use ($check, $node, $rules): void {
             $snapshot = LiveFirewallSnapshot::compare($check->fact(NodeFactKind::Ufw), $this->firewall->expected($node));
             // A row names its Orbit rule or operator rule; an Orbit-managed rule has no record, so it names the Node.
@@ -399,6 +402,35 @@ final readonly class FactDoctor
             foreach ($rules as $rule) {
                 $check->observed($rule->id, 'firewall.rule_mismatch', 'firewall.rule_missing');
             }
+        });
+
+        return $check->report();
+    }
+
+    /**
+     * A Node on Orbit's nftables table (docs/reference/executor.md#the-nftables-policy), from the `firewall` fact: the live
+     * table must carry the applied policy, no rollback or boot fallback may stand, and ufw's chains must be gone.
+     */
+    private function nftablesFirewall(DoctorFamilyInspection $check, Node $node): DoctorFamilyReportData
+    {
+        $codes = ['firewall.table_drift', 'firewall.policy_rolled_back', 'firewall.table_fallback', 'firewall.legacy_backend_active'];
+        $check->read("node:{$node->id}", $codes, function () use ($check, $node, $codes): void {
+            $fact = $check->fact(NodeFactKind::Firewall);
+            $state = is_string($fact['state'] ?? null) ? $fact['state'] : 'absent';
+            if (in_array($state, ['drift', 'absent'], true)) {
+                $check->issue('firewall.table_drift', "node:{$node->id}", $node->name, "Orbit's nftables table does not carry the applied policy.", 'applied', $state);
+            }
+            if ($state === 'rolled_back') {
+                $reason = is_array($fact['rolled_back'] ?? null) && is_string($fact['rolled_back']['reason'] ?? null) ? $fact['rolled_back']['reason'] : 'unknown';
+                $check->issue('firewall.policy_rolled_back', "node:{$node->id}", $node->name, 'The executor restored the previous firewall policy.', 'applied', "rolled_back: {$reason}");
+            }
+            if ($state === 'fallback') {
+                $check->issue('firewall.table_fallback', "node:{$node->id}", $node->name, 'The Node booted without its saved policy and runs the lockout floor alone.', 'applied', 'fallback');
+            }
+            if (($fact['ufw_loaded'] ?? false) === true) {
+                $check->issue('firewall.legacy_backend_active', "node:{$node->id}", $node->name, "ufw's chains are loaded beside Orbit's nftables table.", 'absent', 'loaded');
+            }
+            $check->observed("node:{$node->id}", ...$codes);
         });
 
         return $check->report();

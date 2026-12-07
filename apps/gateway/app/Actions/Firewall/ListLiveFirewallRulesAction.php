@@ -14,9 +14,10 @@ use App\Models\NodeFact;
 use UnexpectedValueException;
 
 /**
- * The live UFW rules of a Node, from the `ufw` fact its agent reported, compared with what Orbit intends there. It
- * never reaches the Node. Until the agent reports UFW, or when a rule cannot be read, every intended rule is
- * unverifiable.
+ * The live firewall rules of a Node, from the fact its agent reported, compared with what Orbit intends there. It
+ * never reaches the Node. Until the agent reports, or when a rule cannot be read, every intended rule is unverifiable.
+ * A ufw Node reports the `ufw` fact. A Node on Orbit's nftables table reports the `firewall` fact, whose rules have the
+ * `ufw` fact's shape (docs/reference/firewall-nftables.md#the-live-view).
  */
 final readonly class ListLiveFirewallRulesAction
 {
@@ -29,12 +30,13 @@ final readonly class ListLiveFirewallRulesAction
             return ['backend_status' => 'unverifiable', 'observed_at' => null, 'live' => [], 'missing' => []];
         }
         $expected = $this->desired->expected($node);
-        $fact = NodeFact::query()->where('node_id', $node->id)->where('kind', NodeFactKind::Ufw)->first();
-        if ($fact !== null && ($fact->data['installed'] ?? null) === false) {
+        $fact = self::fact($node);
+        $data = $fact === null ? null : self::data($node, $fact);
+        if ($fact !== null && ($data['installed'] ?? null) === false) {
             return ['backend_status' => LiveFirewallBackendStatus::Absent->value, 'observed_at' => $fact->observed_at->toIso8601ZuluString(), 'live' => [], 'missing' => []];
         }
         try {
-            $snapshot = $fact === null ? null : LiveFirewallSnapshot::compare($fact->data, $expected);
+            $snapshot = $data === null ? null : LiveFirewallSnapshot::compare($data, $expected);
         } catch (UnexpectedValueException) {
             $snapshot = null;
         }
@@ -59,22 +61,54 @@ final readonly class ListLiveFirewallRulesAction
      */
     public function matchRules(Node $node, iterable $rules): array
     {
-        $fact = NodeFact::query()->where('node_id', $node->id)->where('kind', NodeFactKind::Ufw)->first();
+        $fact = self::fact($node);
+        $data = $fact === null ? null : self::data($node, $fact);
+        $nft = $node->firewall_backend === 'nft';
         $matches = [];
 
         foreach ($rules as $rule) {
             try {
-                if ($fact === null) {
+                if ($data === null) {
                     $matches[$rule->id] = 'unverifiable';
 
                     continue;
                 }
-                $matches[$rule->id] = LiveFirewallSnapshot::comparison($fact->data, $this->desired->forRule($rule));
+                $matches[$rule->id] = LiveFirewallSnapshot::comparison($data, $this->desired->forRule($rule, $nft));
             } catch (UnexpectedValueException) {
                 $matches[$rule->id] = 'unverifiable';
             }
         }
 
         return $matches;
+    }
+
+    private static function fact(Node $node): ?NodeFact
+    {
+        $kind = $node->firewall_backend === 'nft' ? NodeFactKind::Firewall : NodeFactKind::Ufw;
+
+        return NodeFact::query()->where('node_id', $node->id)->where('kind', $kind)->first();
+    }
+
+    /**
+     * The fact as the `ufw` fact the comparison reads. On nftables the table is the backend, active while it is loaded,
+     * and its rules are the ones the executor read back from the kernel.
+     *
+     * @return array<string, mixed>
+     */
+    private static function data(Node $node, NodeFact $fact): array
+    {
+        $data = $fact->data;
+        if ($node->firewall_backend !== 'nft') {
+            return $data;
+        }
+        $loaded = ($data['live_present'] ?? null) === true && ($data['state'] ?? null) !== 'absent';
+        $rules = is_array($data['rules'] ?? null)
+            ? array_values(array_filter(
+                $data['rules'],
+                static fn (mixed $rule): bool => ! is_array($rule) || ($rule['comment'] ?? null) !== 'orbit:docker-bridges',
+            ))
+            : [];
+
+        return ['installed' => true, 'enabled' => $loaded, 'rules' => $rules];
     }
 }

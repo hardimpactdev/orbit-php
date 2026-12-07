@@ -33,7 +33,7 @@ A rule's status is `provisioning`, `active`, `failed`, or `removing`. In JSON, a
 
 ## Orbit's own rules
 
-`--managed` adds the `orbit:` rules Orbit intends on each Node: WireGuard member trust, public SSH recovery while no active role has closed it, the rules of each active role, and the Metrics rules. They come after the operator rules, as locked rows with the status `locked`. The LABEL cell names the rule and its role. No command changes these rules.
+On a Node moved to [Orbit's nftables table](/reference/firewall-nftables#the-live-view), an operator rule's line is named `orbit:rule-<id>` and shows without `--managed`. `--managed` adds the `orbit:` rules Orbit intends on each Node: WireGuard member trust, public SSH recovery while no active role has closed it, the rules of each active role, and the Metrics rules. They come after the operator rules, as locked rows with the status `locked`. The LABEL cell names the rule and its role. No command changes these rules.
 
 ## Compare with the live firewall
 

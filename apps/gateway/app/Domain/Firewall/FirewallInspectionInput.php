@@ -18,22 +18,24 @@ final readonly class FirewallInspectionInput
         $expected = array_map(static fn (DesiredFirewallRule $rule): array => [
             'name' => $rule->name, 'shape' => $rule->shape->toAgentInput(),
         ], app(NodeFirewallDesiredRules::class)->forNode($node));
+        $nft = $node->firewall_backend === 'nft';
         foreach ($node->firewallRules()->orderBy('port')->orderBy('protocol')->orderBy('source')->get() as $rule) {
-            array_push($expected, ...$this->forRule($rule));
+            array_push($expected, ...$this->forRule($rule, $nft));
         }
 
         return $expected;
     }
 
     /**
-     * The lines one operator rule intends: one per protocol and address family.
+     * The lines one operator rule intends: one per protocol and address family. On Orbit's nftables table (`$nft`) the
+     * table names the rule `orbit:rule-<id>` rather than by its label.
      *
      * @return list<array{name:string,shape:array<string,mixed>}>
      */
-    public function forRule(FirewallRule $rule): array
+    public function forRule(FirewallRule $rule, bool $nft = false): array
     {
         return array_map(static fn (FirewallInspectionTarget $target): array => ['name' => $rule->identity(), 'shape' => [
-            'comment' => $target->shape->comment, 'action' => $target->shape->action,
+            'comment' => $nft ? 'orbit:rule-'.$rule->id : $target->shape->comment, 'action' => $target->shape->action,
             'direction' => $target->shape->direction, 'source' => $target->shape->source,
             'destination' => $target->shape->destination, 'port' => $target->shape->port,
             'protocol' => $target->shape->protocol, 'in_interface' => $target->shape->inInterface,

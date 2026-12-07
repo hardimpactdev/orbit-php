@@ -20,6 +20,7 @@ final readonly class WaitForGatewayReleaseIdleAction
     /** Inputs that an earlier release cannot safely resume. */
     private const array IncompatibleKindPatterns = [
         'firewall.remove',
+        'firewall.migrate',
         'metrics.enable',
         'metrics.exporter_enable',
         'metrics.exporter_disable',

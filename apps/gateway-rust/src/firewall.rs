@@ -44,6 +44,7 @@ pub enum Kind {
     Allow,
     Deny,
     Remove,
+    Migrate,
 }
 
 impl Kind {
@@ -52,6 +53,7 @@ impl Kind {
             Self::Allow => KIND,
             Self::Deny => "firewall.deny",
             Self::Remove => "firewall.remove",
+            Self::Migrate => crate::firewall_migrate::KIND,
         }
     }
 
@@ -60,7 +62,7 @@ impl Kind {
         match self {
             Self::Allow => Some("allow"),
             Self::Deny => Some("deny"),
-            Self::Remove => None,
+            Self::Remove | Self::Migrate => None,
         }
     }
 
@@ -76,13 +78,11 @@ impl Kind {
         code: Option<&str>,
         error: Option<&laravel::Error>,
     ) {
-        crate::public_http::report_failure(
-            request_id,
-            &format!("/api/v1/nodes/{{node}}/firewall-rules/{}", self.action()),
-            status,
-            code,
-            error,
-        );
+        let route = match self {
+            Self::Migrate => "/api/v1/nodes/{node}/firewall/migrate".to_owned(),
+            _ => format!("/api/v1/nodes/{{node}}/firewall-rules/{}", self.action()),
+        };
+        crate::public_http::report_failure(request_id, &route, status, code, error);
     }
 }
 
@@ -192,6 +192,7 @@ async fn http_command(
         Kind::Allow => "firewall:allow",
         Kind::Deny => "firewall:deny",
         Kind::Remove => "firewall:remove",
+        Kind::Migrate => "firewall:migrate",
     };
     // Commit the running Activity before waiting for the body or starting admission.
     let mut audit =
@@ -220,6 +221,9 @@ async fn http_command(
         }
         Kind::Remove => {
             crate::firewall_remove::admitted(peer, &node, &input.bytes, key, &request_id).await
+        }
+        Kind::Migrate => {
+            crate::firewall_migrate::admitted(peer, &node, &input.bytes, key, &request_id).await
         }
     };
     let target = if body["error"]["code"] == "peer.identity_unknown" {
@@ -690,7 +694,20 @@ pub fn now() -> String {
 /// A failed read authorizes nothing: it counts as no report. Read outside the admission transaction, after the Linux check.
 pub(crate) async fn executor_refusal(node: i64) -> Option<Answer> {
     let report = engine::node_report(node).await.unwrap_or(Value::Null);
-    let reason = refusal_reason(&report)?;
+    // A Node on Orbit's nftables table takes whole policies; a ufw Node, one ufw rule.
+    let action = match crate::firewall_policy::backend_of(node).await {
+        Ok(backend) if backend == "nft" => engine::POLICY_ACTION,
+        Ok(_) => engine::ACTION,
+        Err(_) => {
+            return Some(error(
+                StatusCode::CONFLICT,
+                "firewall.executor_unavailable",
+                "The Node's executor cannot apply firewall rules.",
+                json!({"reason": "no_report"}),
+            ));
+        }
+    };
+    let reason = refusal_reason(&report, action)?;
     Some(error(
         StatusCode::CONFLICT,
         "firewall.executor_unavailable",
@@ -699,19 +716,50 @@ pub(crate) async fn executor_refusal(node: i64) -> Option<Answer> {
     ))
 }
 
-/// The refusal reason for a capability report, or none when it lists `ufw.ensure_rule`.
-fn refusal_reason(report: &Value) -> Option<&'static str> {
+/// The refusal reason for a capability report, or none when it lists the action the Node's backend needs.
+fn refusal_reason(report: &Value, needed: &str) -> Option<&'static str> {
     match report["actions"].as_array() {
-        Some(actions)
-            if actions
-                .iter()
-                .any(|action| action.as_str() == Some(engine::ACTION)) =>
-        {
-            None
-        }
+        Some(actions) if actions.iter().any(|action| action.as_str() == Some(needed)) => None,
         Some(_) => Some("unsupported"),
         None => Some("no_report"),
     }
+}
+
+/// The Node's firewall lock: one firewall Operation at a time.
+pub(crate) fn lock_key(node: i64) -> String {
+    format!("node_firewall:{node}")
+}
+
+/// 409 `operation.target_busy`.
+pub(crate) fn busy() -> Answer {
+    error(
+        StatusCode::CONFLICT,
+        "operation.target_busy",
+        "Another Operation owns this target.",
+        json!({}),
+    )
+}
+
+/// Ends an admitted Operation as succeeded at once, with this result and no run.
+pub(crate) async fn skip(
+    tx: &mut laravel::db::AnyTransaction<'_>,
+    id: i64,
+    result: Value,
+) -> laravel::Result<()> {
+    let at = now();
+    tx.query("update operations set status = 'succeeded', result = ?, started_at = ?, finished_at = ?, lock_key = null,
+              sequence = sequence + 1, updated_at = ? where id = ?")
+        .bind(result.to_string()).bind(at.clone()).bind(at.clone()).bind(at).bind(id)
+        .statement()
+        .await?;
+    crate::firewall_notices::operation(tx, id, false, true).await
+}
+
+/// The Gateway's `WireGuard` hub port (`vpn.port`, default 51820).
+pub(crate) async fn vpn_port(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<String> {
+    Ok(tx
+        .query("select value from settings where scope_type = 'gateway' and scope_id = 0 and key = 'vpn.port' and is_secret = 0 limit 1")
+        .scalar::<String>().await?.unwrap_or_else(|| "51820".to_owned()))
 }
 
 /// Reserve SQLite's writer before reading role and rule state. A deferred read
@@ -762,15 +810,7 @@ pub async fn store_rule(
         tx.rollback().await?;
         return Ok((answer, None));
     }
-    let lock_key = format!("node_firewall:{}", node.id);
-    let busy = || {
-        error(
-            StatusCode::CONFLICT,
-            "operation.target_busy",
-            "Another Operation owns this target.",
-            json!({}),
-        )
-    };
+    let lock_key = lock_key(node.id);
     let vpn_port = tx
         .query("select value from settings where scope_type = 'gateway' and scope_id = 0 and key = 'vpn.port' and is_secret = 0 limit 1")
         .scalar::<String>().await?.unwrap_or_else(|| "51820".to_owned());
@@ -940,7 +980,10 @@ pub async fn store_rule(
             return Ok((answer, None));
         }
     };
-    engine::record_start(&mut tx, id, node.id).await?;
+    if let Some(refused) = crate::firewall_policy::start(&mut tx, id, node.id).await? {
+        tx.rollback().await?;
+        return Ok((refused, None));
+    }
     let body = operation_data(&mut tx, id, false).await?;
     tx.commit().await?;
     Ok((
@@ -1157,6 +1200,10 @@ mod tests {
             "port": ["The port must be from 1 to 65535 or an ordered bounded range."]}))
         );
         assert_eq!(
+            validated(&json!({"port": "443", "source": "10.0.0.1/"})),
+            Err(json!({"source": ["The source must be any or a valid IPv4 or IPv6 CIDR."]}))
+        );
+        assert_eq!(
             validated(&json!({"port": " 443 ", "protocol": "tcp", "source": "192.0.2.1"})),
             Ok(Allow {
                 source: "192.0.2.1".into(),
@@ -1200,7 +1247,11 @@ mod fingerprint_tests {
             ),
             (serde_json::json!({"actions": [7, "ufw.ensure_rule"]}), None),
         ] {
-            assert_eq!(super::refusal_reason(&report), reason, "{report}");
+            assert_eq!(
+                super::refusal_reason(&report, crate::engine::ACTION),
+                reason,
+                "{report}"
+            );
         }
     }
 }

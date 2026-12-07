@@ -1,11 +1,11 @@
 # The cases of firewall:deny. Format: docs/reference/verification-cases.
-# They assert outcomes only: the HTTP and MCP reply, the Operation result, the UFW lines on the target, the rule records (read over the API)
+# They assert outcomes only: the HTTP and MCP reply, the Operation result, the rules of the target's table, the rule records (read over the API)
 # and the Reverb events. The same cases prove the PHP or the Rust Gateway. Unsupported proof capabilities belong under uncovered.
 command: firewall:deny
 chart: firewall/deny
 target: app-dev
 sources: [gateway, app-prod]
-baseline: [ufw, firewall_records, operations]
+baseline: [rules, firewall_records, operations]
 spread: [app-dev, app-prod, gateway]
 parallel: 4
 
@@ -24,9 +24,304 @@ uncovered:
 cases:
 
   - id: deny-blocks-the-source
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [main, changes-needed, succeeded]
     summary: A deny for one source runs one engine order, blocks that source above proof-network, leaves the others reachable and records an active rule.
+    setup:
+      - use: reachable-port
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          save: {data.id: op, data.input.rule_id: rule}
+          expect:
+            status: 202
+            json:
+              - {path: data.kind, equals: firewall.deny}
+              - {path: data.status, equals: queued}
+              - {path: data.input.action, equals: deny}
+              - {path: data.input.firewall.ensure, equals: present}
+            operation:
+              - {path: status, equals: succeeded}
+              - {path: kind, equals: firewall.deny}
+              - {path: error_code, equals: null}
+    expect:
+      - probe: {id: gateway-blocked, from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
+      - probe: {from: app-prod, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${control}", expect: connect}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}, {to: "1:65535/tcp", action: ALLOW, from: 10.232.2.0/24}]}
+      - record: {list: firewall:list, via: api, node: app-dev, where: {id: "${rule}", port: "${port}", action: deny, protocol: tcp, source: "${gateway.src}", status: active}, count: 1}
+      - unchanged: {since: act, except: {port: "${port}"}}
+      - events:
+          has:
+            - {event: operation.created, where: [{path: data.id, equals: "${op}"}]}
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: succeeded}]}
+            - {event: firewall.created, where: [{path: data.id, equals: "${rule}"}, {path: data.data.action, equals: deny}]}
+            - {event: activity.updated, where: [{path: data.data.command, equals: "firewall:deny"}, {path: data.data.target_node_id, equals: "${app-dev.id}"}, {path: data.data.status, equals: succeeded}]}
+    negative:
+      after: act
+      do:
+        - rule_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+      must_fail: [gateway-blocked]
+
+  - id: repeat-deny-reuses-the-rule
+    batch: nft-fleet
+    covers: [already-applied, succeeded]
+    summary: Repeating a stored deny reuses its record in a new Operation, checks the Node and changes no rule on the Node.
+    setup:
+      - use: reachable-port
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          save: {data.id: first, data.input.rule_id: rule}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          expect:
+            status: 202
+            json: [{path: data.input.rule_id, equals: "${rule}"}]
+            operation: [{path: status, equals: succeeded}, {path: result.skipped, equals: firewall.rule_exists}]
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 1}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}]}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
+      - unchanged: {since: act, what: [rules]}
+
+  - id: protected-port-refused
+    batch: nft-fleet
+    covers: []
+    summary: A deny on SSH port 22 is refused with 422 firewall.protected_port; no rule, Operation or rule on the Node, and a failed Activity row.
+    setup:
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "22"}
+          expect: {status: 422, code: firewall.protected_port, request: none}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "22"}, count: 0}
+      - rules: {on: app-dev, family: 4, rows: [], absent: [{to: 22, action: DENY}, {to: 22/tcp, action: DENY}]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+      - events:
+          has:
+            - {event: activity.updated, where: [{path: data.data.command, equals: "firewall:deny"}, {path: data.data.status, equals: failed}, {path: data.data.error_code, equals: firewall.protected_port}]}
+
+  - id: protected-range-refused
+    batch: nft-fleet
+    covers: []
+    summary: A range that covers the WireGuard port is refused with 422 firewall.protected_port and changes nothing.
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "51800:51830", protocol: udp}
+          expect: {status: 422, code: firewall.protected_port, request: none}
+    expect:
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+
+  - id: opposite-action-conflicts
+    batch: nft-fleet
+    covers: []
+    summary: A deny on the exact scope of an allow is refused with 409 firewall.rule_conflict and keeps the allow.
+    setup:
+      - use: reachable-port
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/allow"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          expect: {status: 409, code: firewall.rule_conflict, request: none}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}", action: allow, status: active}, count: 1}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+      - unchanged: {since: act, what: [rules, firewall_records]}
+
+  - id: both-protocols-overlap-one
+    batch: nft-fleet
+    covers: []
+    summary: A deny for both protocols beside a udp deny on the same port and source is refused with 409 firewall.rule_overlap.
+    setup:
+      - use: reachable-port
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", protocol: udp, source: "${gateway.src}"}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", source: "${gateway.src}"}
+          expect: {status: 409, code: firewall.rule_overlap, request: none}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 1}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+
+  - id: invalid-input
+    batch: nft-fleet
+    covers: []
+    summary: Invalid input is a 422 validation.failed naming the field, with nothing recorded.
+    variants:
+      - {name: port-high, body: {port: "70000"}, field: port}
+      - {name: empty-cidr-prefix, body: {port: "9443", source: "10.0.0.1/"}, field: source}
+      - {name: protocol, body: {port: "9443", protocol: icmp}, field: protocol}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: "${body}"
+          expect: {status: 422, code: validation.failed, request: none, json: [{path: "error.details.${field}", present: true}]}
+    expect:
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+
+  - id: busy-node-refused
+    batch: nft-fleet
+    covers: []
+    summary: A Node whose firewall another Operation holds refuses the deny with 409 operation.target_busy and records nothing.
+    setup:
+      - listener: {on: app-dev, proto: tcp, ports: [port]}
+      - busy_node: {on: app-dev}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          expect: {status: 409, code: operation.target_busy, request: none}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}", action: deny}, count: 0}
+
+  - id: key-replays-the-same-operation
+    batch: nft-fleet
+    covers: [main]
+    summary: The same Idempotency-Key and body answer the first Operation; the same key with another body is 409 operation.idempotency_conflict.
+    setup:
+      - listener: {on: app-dev, proto: tcp, ports: [port, other]}
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          key: "proof-deny-${port}"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          save: {data.id: first}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          key: "proof-deny-${port}"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          expect: {status: 202, request: none, json: [{path: data.id, equals: "${first}"}, {path: data.kind, equals: firewall.deny}]}
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          key: "proof-deny-${port}"
+          body: {port: "${other}", protocol: tcp, source: "${gateway.src}"}
+          expect: {status: 409, code: operation.idempotency_conflict, request: none}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 1}
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${other}"}, count: 0}
+
+  - id: mcp-deny-starts-the-operation
+    batch: nft-fleet
+    covers: [main, changes-needed, succeeded]
+    summary: The firewall-deny MCP tool answers the same Operation handle as HTTP, and the Operation blocks the source.
+    setup:
+      - use: reachable-port
+    act:
+      - mcp:
+          tool: firewall-deny
+          arguments: {node: "${app-dev.id}", port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          is_error: false
+          expect:
+            json: [{path: operation.kind, equals: firewall.deny}]
+            operation: [{path: status, equals: succeeded}]
+    expect:
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}", action: deny, status: active}, count: 1}
+
+  - id: executor-without-report-refused
+    batch: nft-fleet
+    covers: []
+    summary: A Linux Node with no executor report is refused with 409 firewall.executor_unavailable, reason no_report, and nothing is recorded.
+    setup:
+      - node_fixture: {kind: managed, as: bare, consumer: gateway}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${bare.id}/firewall-rules/deny"
+          body: {port: "9443", protocol: tcp}
+          expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: no_report}]}
+      - api:
+          method: GET
+          path: "firewall-rules?node=${bare.id}"
+          expect: {status: 200, json: [{path: "data[0].rules", equals: []}]}
+    expect:
+      - unchanged: {since: act, what: [operations]}
+
+  - id: executor-without-the-action-refused
+    batch: nft-fleet
+    node: app-dev
+    covers: []
+    summary: A Node whose current report lacks the action its firewall backend needs (firewall.policy.apply) is refused with 409 firewall.executor_unavailable, reason unsupported, before the protected-port guard.
+    setup:
+      - listener: {on: app-dev, proto: tcp, ports: [port]}
+      - executor_families: {on: app-dev, without: [firewall]}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "22"}
+          expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 0}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+
+  - id: nft-failed-apply-fails-the-rule
+    batch: nft-fleet
+    node: app-dev
+    covers: [changes-needed, failed]
+    summary: On an nft Node, a failed firewall.policy.apply ends the Operation failed and marks the rule failed, broadcasts no firewall.created, and leaves the table unchanged.
+    setup:
+      - use: reachable-port
+      - nft_apply_fault: {on: app-dev}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/deny"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          save: {data.id: op, data.input.rule_id: rule}
+          expect: {status: 202, operation: [{path: status, equals: failed}, {path: error_code, equals: firewall.generation_stale}]}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {id: "${rule}", status: failed}, count: 1}
+      - rules: {on: app-dev, family: 4, rows: [], absent: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}]}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+      - events:
+          has:
+            - {event: operation.updated, where: [{path: data.id, equals: "${op}"}, {path: data.data.status, equals: failed}]}
+          none:
+            - {event: firewall.created, where: [{path: data.id, equals: "${rule}"}]}
+
+  - id: ufw-deny-blocks-the-source
+    batch: fresh-fleet
+    covers: [main, changes-needed, succeeded]
+    summary: On a ufw Node, a deny for one source runs one engine order, blocks that source above proof-network, leaves the others reachable and records an active rule.
     setup:
       - use: reachable-port
       - events_listen: {}
@@ -66,194 +361,32 @@ cases:
         - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
       must_fail: [gateway-blocked]
 
-  - id: repeat-deny-reuses-the-rule
+  - id: ufw-partial-application
     batch: fresh-fleet
-    covers: [already-applied, succeeded]
-    summary: Repeating a stored deny reuses its record in a new Operation, checks the Node and changes no UFW line.
+    covers: [changes-needed, succeeded]
+    summary: On a ufw Node, an existing TCP deny is kept and the missing UDP deny is added instead of reporting a skip.
     setup:
-      - use: reachable-port
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
-          save: {data.id: first, data.input.rule_id: rule}
-          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
-    act:
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
-          expect:
-            status: 202
-            json: [{path: data.input.rule_id, equals: "${rule}"}]
-            operation: [{path: status, equals: succeeded}, {path: result.skipped, equals: firewall.rule_exists}]
-    expect:
-      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}]}
+      - listener: {on: app-dev, proto: [tcp, udp], ports: [port, control]}
+      - ufw_rule: {as: existing, on: app-dev, action: deny, proto: tcp, port: "${port}", from: "${gateway.src}", above: proof-network}
       - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
-      - unchanged: {since: act, what: [ufw]}
-
-  - id: protected-port-refused
-    batch: fresh-fleet
-    covers: []
-    summary: A deny on SSH port 22 is refused with 422 firewall.protected_port; no rule, Operation or UFW line, and a failed Activity row.
-    setup:
-      - events_listen: {}
-    act:
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          body: {port: "22"}
-          expect: {status: 422, code: firewall.protected_port, request: none}
-    expect:
-      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "22"}, count: 0}
-      - ufw: {on: app-dev, family: 4, rows: [], absent: [{to: 22, action: DENY}, {to: 22/tcp, action: DENY}]}
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
-      - events:
-          has:
-            - {event: activity.updated, where: [{path: data.data.command, equals: "firewall:deny"}, {path: data.data.status, equals: failed}, {path: data.data.error_code, equals: firewall.protected_port}]}
-
-  - id: protected-range-refused
-    batch: fresh-fleet
-    covers: []
-    summary: A range that covers the WireGuard port is refused with 422 firewall.protected_port and changes nothing.
-    act:
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          body: {port: "51800:51830", protocol: udp}
-          expect: {status: 422, code: firewall.protected_port, request: none}
-    expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
-
-  - id: opposite-action-conflicts
-    batch: fresh-fleet
-    covers: []
-    summary: A deny on the exact scope of an allow is refused with 409 firewall.rule_conflict and keeps the allow.
-    setup:
-      - use: reachable-port
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/allow"
-          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
-          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
-    act:
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
-          expect: {status: 409, code: firewall.rule_conflict, request: none}
-    expect:
-      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}", action: allow, status: active}, count: 1}
-      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
-      - unchanged: {since: act, what: [ufw, firewall_records]}
-
-  - id: both-protocols-overlap-one
-    batch: fresh-fleet
-    covers: []
-    summary: A deny for both protocols beside a udp deny on the same port and source is refused with 409 firewall.rule_overlap.
-    setup:
-      - use: reachable-port
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          body: {port: "${port}", protocol: udp, source: "${gateway.src}"}
-          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
+      - probe: {from: gateway, to: app-dev, proto: udp, port: "${port}", expect: connect}
     act:
       - api:
           method: POST
           path: "nodes/${app-dev.id}/firewall-rules/deny"
           body: {port: "${port}", source: "${gateway.src}"}
-          expect: {status: 409, code: firewall.rule_overlap, request: none}
+          expect: {status: 202, operation: [{path: status, equals: succeeded}, {path: result.backend, equals: active}]}
     expect:
-      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 1}
-      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
-
-  - id: invalid-input
-    batch: fresh-fleet
-    covers: []
-    summary: Invalid input is a 422 validation.failed naming the field, with nothing recorded.
-    variants:
-      - {name: port-high, body: {port: "70000"}, field: port}
-      - {name: empty-cidr-prefix, body: {port: "9443", source: "10.0.0.1/"}, field: source}
-      - {name: protocol, body: {port: "9443", protocol: icmp}, field: protocol}
-    act:
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          body: "${body}"
-          expect: {status: 422, code: validation.failed, request: none, json: [{path: "error.details.${field}", present: true}]}
-    expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
-
-  - id: busy-node-refused
-    batch: fresh-fleet
-    covers: []
-    summary: A Node whose firewall another Operation holds refuses the deny with 409 operation.target_busy and records nothing.
-    setup:
-      - listener: {on: app-dev, proto: tcp, ports: [port]}
-      - busy_node: {on: app-dev}
-    act:
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
-          expect: {status: 409, code: operation.target_busy, request: none}
-    expect:
-      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}", action: deny}, count: 0}
-
-  - id: key-replays-the-same-operation
-    batch: fresh-fleet
-    covers: [main]
-    summary: The same Idempotency-Key and body answer the first Operation; the same key with another body is 409 operation.idempotency_conflict.
-    setup:
-      - listener: {on: app-dev, proto: tcp, ports: [port, other]}
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          key: "proof-deny-${port}"
-          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
-          save: {data.id: first}
-          expect: {status: 202, operation: [{path: status, equals: succeeded}]}
-    act:
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          key: "proof-deny-${port}"
-          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
-          expect: {status: 202, request: none, json: [{path: data.id, equals: "${first}"}, {path: data.kind, equals: firewall.deny}]}
-      - api:
-          method: POST
-          path: "nodes/${app-dev.id}/firewall-rules/deny"
-          key: "proof-deny-${port}"
-          body: {port: "${other}", protocol: tcp, source: "${gateway.src}"}
-          expect: {status: 409, code: operation.idempotency_conflict, request: none}
-    expect:
-      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 1}
-      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${other}"}, count: 0}
-
-  - id: mcp-deny-starts-the-operation
-    batch: fresh-fleet
-    covers: [main, changes-needed, succeeded]
-    summary: The firewall-deny MCP tool answers the same Operation handle as HTTP, and the Operation blocks the source.
-    setup:
-      - use: reachable-port
-    act:
-      - mcp:
-          tool: firewall-deny
-          arguments: {node: "${app-dev.id}", port: "${port}", protocol: tcp, source: "${gateway.src}"}
-          is_error: false
-          expect:
-            json: [{path: operation.kind, equals: firewall.deny}]
-            operation: [{path: status, equals: succeeded}]
-    expect:
-      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: blocked}
-      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}", action: deny, status: active}, count: 1}
+      - probe: {from: gateway, to: app-dev, proto: [tcp, udp], port: "${port}", expect: blocked}
+      - probe: {from: app-prod, to: app-dev, proto: [tcp, udp], port: "${port}", expect: connect}
+      - ufw: {on: app-dev, family: 4, rows: [{ref: existing}, {action: ALLOW, comment: proof-network}]}
+      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/udp", action: DENY, from: "${gateway.src}"}, {action: ALLOW, comment: proof-network}]}
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}", action: deny, protocol: any, status: active}, count: 1}
 
   - id: failed-apply-fails-the-rule
     batch: fresh-fleet
     covers: [changes-needed, failed]
-    summary: A ufw failure on the Node ends the Operation failed and the rule failed, broadcasts no firewall.created, and opens no line.
+    summary: On a ufw Node, a ufw failure ends the Operation failed and marks the rule failed, broadcasts no firewall.created, and opens no line.
     setup:
       - use: reachable-port
       - fault: {on: app-dev, command: ufw, fail_after: {match: deny, count: 0}}
@@ -275,30 +408,11 @@ cases:
           none:
             - {event: firewall.created, where: [{path: data.id, equals: "${rule}"}]}
 
-  - id: executor-without-report-refused
-    batch: fresh-fleet
-    covers: []
-    summary: A Linux Node with no executor report is refused with 409 firewall.executor_unavailable, reason no_report, and nothing is recorded.
-    setup:
-      - node_fixture: {kind: managed, as: bare, consumer: gateway}
-    act:
-      - api:
-          method: POST
-          path: "nodes/${bare.id}/firewall-rules/deny"
-          body: {port: "9443", protocol: tcp}
-          expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: no_report}]}
-      - api:
-          method: GET
-          path: "firewall-rules?node=${bare.id}"
-          expect: {status: 200, json: [{path: "data[0].rules", equals: []}]}
-    expect:
-      - unchanged: {since: act, what: [operations]}
-
-  - id: executor-without-the-action-refused
+  - id: ufw-executor-without-the-action-refused
     batch: fresh-fleet
     node: app-dev
     covers: []
-    summary: A Node whose current report lacks ufw.ensure_rule is refused with 409 firewall.executor_unavailable, reason unsupported, before the protected-port guard.
+    summary: On a ufw Node, a report lacking ufw.ensure_rule is refused with 409 firewall.executor_unavailable, reason unsupported, before the protected-port guard.
     setup:
       - listener: {on: app-dev, proto: tcp, ports: [port]}
       - executor_families: {on: app-dev, without: [firewall]}
@@ -315,4 +429,4 @@ cases:
           expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
     expect:
       - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 0}
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}

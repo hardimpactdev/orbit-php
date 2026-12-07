@@ -145,6 +145,25 @@ fn bridge_health_data(body: &[u8]) -> Value {
 pub const AWAKE_MARKER_DIRECTORY: &str = "/dev/shm/orbit/hibernation/";
 /// The UFW configuration and the rules files UFW writes, IPv4 then IPv6.
 pub const UFW_CONF: &str = "/etc/ufw/ufw.conf";
+/// The status the executor writes for Orbit's nftables table (docs/reference/executor.md#the-nftables-policy).
+pub const FIREWALL_STATUS: &str = "/var/lib/orbit/executor/firewall/status.json";
+/// The Node's firewall backend flag: `nft` once ufw is retired.
+pub const FIREWALL_BACKEND: &str = "/etc/orbit/firewall-backend";
+const MAX_FIREWALL_STATUS: usize = 64 * 1024;
+
+/// The `firewall` fact: the executor's status file as it wrote it, or, without a readable one, an absent table under the
+/// backend the flag names. The agent reads two files and starts no program.
+pub fn firewall_data(status: Option<&str>, backend: Option<&str>) -> Value {
+    if let Some(Value::Object(status)) = status
+        .filter(|text| text.len() <= MAX_FIREWALL_STATUS)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+    {
+        return Value::Object(status);
+    }
+    let backend = if backend.is_some_and(|text| text.trim() == "nft") { "nft" } else { "ufw" };
+    json!({"backend": backend, "state": "absent", "generation": 0, "mode": null, "hash": null, "live_matches": false,
+        "live_present": false, "live_generation": null, "would_drop_packets": 0, "ufw_loaded": false, "rolled_back": null, "at": 0})
+}
 pub const UFW_RULES: [(&str, &str); 2] = [
     ("/etc/ufw/user.rules", "v4"),
     ("/etc/ufw/user6.rules", "v6"),
@@ -945,6 +964,16 @@ mod tests {
         assert!(!valid_awake_marker("/dev/shm/orbit/hibernation/../secret"));
         assert!(!valid_awake_marker("/dev/shm/orbit/hibernation/a/b"));
         assert!(!valid_awake_marker("/etc/shadow"));
+    }
+
+    #[test]
+    fn firewall_data_passes_the_executor_status_and_falls_back_to_an_absent_table() {
+        let status = r#"{"backend":"nft","state":"applied","generation":4,"mode":"enforce","hash":null,"live_matches":true,"live_present":true,"live_generation":4,"would_drop_packets":0,"ufw_loaded":false,"rolled_back":null,"at":9}"#;
+        assert_eq!(firewall_data(Some(status), None)["state"], json!("applied"));
+        let missing = firewall_data(None, Some("nft\n"));
+        assert_eq!((missing["backend"].clone(), missing["state"].clone()), (json!("nft"), json!("absent")));
+        assert_eq!(firewall_data(Some("not json"), None)["backend"], json!("ufw"));
+        assert_eq!(firewall_data(Some("[1]"), None)["state"], json!("absent"));
     }
 
     #[test]

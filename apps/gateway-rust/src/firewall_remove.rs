@@ -25,7 +25,7 @@ use laravel::axum::response::Response;
 use serde_json::{Map, Value, json};
 
 use crate::activity_http::{Answer, error};
-use crate::engine::{self, WRITER};
+use crate::engine::WRITER;
 #[cfg(test)]
 use crate::firewall::fingerprint_for;
 use crate::firewall::{self, Admission, Created, Kind};
@@ -180,7 +180,10 @@ async fn admit(
         .bind(rule.id)
         .statement()
         .await?;
-    engine::record_start(&mut tx, id, target.id).await?;
+    if let Some(refused) = crate::firewall_policy::start(&mut tx, id, target.id).await? {
+        tx.rollback().await?;
+        return Ok((refused, None));
+    }
     let body = firewall::operation_data(&mut tx, id, false).await?;
     tx.commit().await?;
     Ok((
@@ -382,6 +385,10 @@ mod tests {
             Err(json!({"source": ["The source must be any or a valid IPv4 or IPv6 CIDR."]}))
         );
         assert_eq!(
+            validated(&json!({"port": "8443", "source": "10.0.0.1/"})),
+            Err(json!({"source": ["The source must be any or a valid IPv4 or IPv6 CIDR."]}))
+        );
+        assert_eq!(
             validated(&json!({"port": " 08443 ", "source": "10.231.0.9/24"})),
             Ok(Filters {
                 port: "8443".into(),
@@ -545,7 +552,7 @@ mod tests {
 
             let mut expected_order = case["intent"]["rule"].clone();
             expected_order["ensure"] = case["intent"]["ensure"].clone();
-            let order = engine::rule_input(&input).unwrap();
+            let order = crate::engine::rule_input(&input).unwrap();
             assert_eq!(order, expected_order, "{name}");
 
             let node_rule = plan::validated(serde_json::from_value(order).unwrap()).unwrap();

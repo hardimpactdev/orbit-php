@@ -17,7 +17,7 @@ SECTIONS = ('setup', 'act', 'expect', 'negative')
 PLACEHOLDER = re.compile(r'\$\{([^}]+)\}')
 NODE_VALUE = re.compile(r'(%s)\.(id|src|src6|wg)$' % '|'.join(NODES))
 # Step keys whose value is a Node name, or a list of them.
-NODE_KEYS = {'on', 'from', 'to', 'node', 'nodes', 'consumer', 'serving', 'choose'}
+NODE_KEYS = {'on', 'from', 'to', 'node', 'nodes', 'sources', 'consumer', 'serving', 'choose'}
 NODE_PLACEHOLDER = re.compile(r'\$\{(%s)\.(id|src|src6|wg)\}' % '|'.join(NODES))
 FILE_KEYS = {'command', 'chart', 'target', 'sources', 'baseline', 'vars', 'fixtures', 'uncovered', 'waits', 'cases', 'spread', 'parallel',
              'batches', 'rust_families'}
@@ -241,6 +241,10 @@ def bound_names(steps, extra):
         saved = step.args.get('save')
         if isinstance(saved, dict):
             names.update(saved.values())
+        if step.name == 'rule_delete' and step.args.get('as'):
+            names.add(f"{step.args['as']}.comment")
+        if step.name == 'rule' and step.args.get('as'):
+            names.add(f"{step.args['as']}.source")
         if step.name in ('env_host_fixture', 'env_prod_fixture'):
             names.add(step.args['save'])
         if step.name == 'env_host_fixture':

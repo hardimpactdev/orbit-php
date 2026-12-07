@@ -106,7 +106,8 @@ final readonly class NodeExecutorInput
         'firewall',
         // The host-resource primitives: every eligible managed Linux Node can be a Metrics exporter member (its package, units, files
         // and pools), and the Metrics Node itself runs the Grafana credential reset, whatever their roles. node.role_remove reads and
-        // withdraws a role's units, files and publications with them, on the departing Node and on every exporter member.
+        // withdraws a role's units, files and publications with them, on the departing Node and on every exporter member. Moving a
+        // Node's firewall to Orbit's nftables table composes host primitives too (docs/reference/firewall-nftables.md#migration).
         'host',
         // Every managed Node runs signed proof orders.
         'proof',

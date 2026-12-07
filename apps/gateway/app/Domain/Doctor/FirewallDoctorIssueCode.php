@@ -11,6 +11,10 @@ enum FirewallDoctorIssueCode: string implements DoctorIssueCode
     case RuleMissing = 'firewall.rule_missing';
     case RuleMismatch = 'firewall.rule_mismatch';
     case InspectionFailed = 'firewall.inspection_failed';
+    case TableDrift = 'firewall.table_drift';
+    case PolicyRolledBack = 'firewall.policy_rolled_back';
+    case TableFallback = 'firewall.table_fallback';
+    case LegacyBackendActive = 'firewall.legacy_backend_active';
     case NodeUnreachable = 'firewall.node_unreachable';
 
     public function code(): string

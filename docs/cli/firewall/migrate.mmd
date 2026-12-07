@@ -1,0 +1,51 @@
+sequenceDiagram
+  %% Phase 1 firewall on nftables: docs/reference/firewall-nftables.md#migration.
+  %% status: built
+  %% command: firewall:migrate
+  %% kind: firewall.migrate
+  autonumber
+  %% lane API icon=terminal pill=caller tone=gray
+  %% lane GW icon=gateway pill=executes tone=blue
+  %% lane N icon=server pill=target tone=amber
+  participant API as HTTP / MCP<br/>API · MCP tool
+  participant GW as Gateway<br/>state machine
+  participant N as Target Node<br/>agent executor
+  API->>GW: POST firewall/migrate<br/>soak_seconds
+  %%> Input:
+  %%> - `soak_seconds`: integer from 1 to 86400 (default 86400)
+  %%> - `Idempotency-Key` header for safe replay
+  Note over GW: Admit and sort ufw rules
+  %%> Requirements:
+  %%> - the calling Node has an access grant to the target Linux Node
+  %%> - the Node is on the phase 1 migration list (`10.45.0.0/24`); otherwise 409 `firewall.migration_not_allowed`
+  %%> - the Node's executor reports `firewall.policy.apply`, `firewall.policy.read` and `firewall.policy.confirm`; otherwise 409 `firewall.executor_unavailable`
+  %%> - no other firewall Operation holds the Node's lock (409 `operation.target_busy`)
+  %%> Complete-diff gate:
+  %%> - every live ufw rule in the agent's `ufw` fact is classified as catalog, row, floor, retire, adopt or unsupported
+  %%> - any unsupported rule or order difference refuses with 409 `firewall.migration_unsupported_rule` and records nothing
+  alt already on nft
+    Note over GW: Skipped — already nft<br/>firewall.backend_nft
+    GW-->>API: 202 Accepted<br/>succeeded · skipped
+  else migrate from ufw
+    Note over GW: Adopt rules, plan steps<br/>orbit.engine.start
+    GW-->>API: 202 Accepted<br/>Operation ID
+    GW->>N: Install boot unit<br/>file.ensure · systemd
+    N-->>GW: Receipt: ready
+    GW->>N: Apply shadow policy<br/>firewall.policy.apply
+    N-->>GW: Receipt: shadow applied
+    Note over GW: Wait soak_seconds
+    GW->>N: Read would-drop record<br/>firewall.policy.read
+    N-->>GW: Receipt: would-drop 0
+    alt soak saw would-drop
+      Note over GW: Fail migration<br/>firewall.migration_would_drop
+    else quiet soak
+      GW->>N: Apply enforcing policy<br/>pending 60 s rollback
+      N-->>GW: Receipt: pending
+      Note over GW: Probe SSH over WireGuard
+      GW->>N: Confirm enforcing policy<br/>firewall.policy.confirm
+      N-->>GW: Receipt: confirmed
+      GW->>N: Stop ufw, write flag<br/>systemd · file.ensure
+      N-->>GW: Receipt: backend nft
+      Note over GW: Mark Node backend nft<br/>Operation succeeded
+    end
+  end

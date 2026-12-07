@@ -43,6 +43,8 @@ pub static WRITER: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sy
 
 const STEP: &str = "ensure-0";
 pub(crate) const ACTION: &str = "ufw.ensure_rule";
+/// The step action of a firewall change on a Node whose backend is `nft` (crate::firewall_policy).
+pub(crate) const POLICY_ACTION: &str = "firewall.policy.apply";
 const BUDGET_MS: i64 = 120_000;
 const RESEND_MS: i64 = 10_000;
 /// ExecutorOrderSigner::StepExpiresAfterMs; the executor refuses more than MAX_EXPIRY_AHEAD_MS.
@@ -399,7 +401,7 @@ fn owns(row: &OpRow) -> bool {
     let state = state_of(row);
     (matches!(
         row.kind.as_str(),
-        "firewall.allow" | "firewall.deny" | "firewall.remove"
+        "firewall.allow" | "firewall.deny" | "firewall.remove" | "firewall.migrate"
     ) || route_engine::for_kind(&row.kind)
         || host_control(&row.kind))
         && state["engine"]["owner"] == "rust"
@@ -450,13 +452,34 @@ pub async fn record_start(
     id: i64,
     node: i64,
 ) -> laravel::Result<()> {
+    record_start_with(tx, id, node, &[(STEP, ACTION)], None).await
+}
+
+/// A firewall run of named steps, each after the one before it. `inputs` names each step's order input
+/// (`state.firewall_steps`), which every send of that step signs again unchanged: a policy is computed once, in the
+/// admitting transaction, from committed state.
+pub async fn record_start_with(
+    tx: &mut laravel::db::AnyTransaction<'_>,
+    id: i64,
+    node: i64,
+    steps: &[(&str, &str)],
+    inputs: Option<Value>,
+) -> laravel::Result<()> {
     let at = now();
-    tx.query("insert into operation_engine_steps (operation_id, name, node_id, action, target, after, status, sends, budget_ms, resend_ms,
-              on_failure, optional, created_at, updated_at) values (?, ?, ?, ?, ?, '[]', 'pending', 0, ?, ?, 0, 0, ?, ?)")
-        .bind(id).bind(STEP).bind(node).bind(ACTION).bind(node.to_string()).bind(BUDGET_MS).bind(RESEND_MS).bind(at.clone()).bind(at.clone())
-        .statement()
-        .await?;
-    let state = json!({"swamp_run_id": format!("engine-{id}"), "engine": {"owner": "rust", "admitted_ms": now_ms(), "finished_ms": null}});
+    let mut after: Vec<&str> = Vec::new();
+    for (name, action) in steps {
+        tx.query("insert into operation_engine_steps (operation_id, name, node_id, action, target, after, status, sends, budget_ms, resend_ms,
+                  on_failure, optional, created_at, updated_at) values (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, 0, 0, ?, ?)")
+            .bind(id).bind((*name).to_owned()).bind(node).bind((*action).to_owned()).bind(node.to_string()).bind(json!(after).to_string())
+            .bind(BUDGET_MS).bind(RESEND_MS).bind(at.clone()).bind(at.clone())
+            .statement()
+            .await?;
+        after = vec![*name];
+    }
+    let mut state = json!({"swamp_run_id": format!("engine-{id}"), "engine": {"owner": "rust", "admitted_ms": now_ms(), "finished_ms": null}});
+    if let Some(inputs) = inputs {
+        state["firewall_steps"] = inputs;
+    }
     tx.query("update operations set state = ? where id = ?")
         .bind(state.to_string())
         .bind(id)
@@ -562,6 +585,40 @@ struct Dispatch {
     route_input: Option<laravel::Result<Value>>,
 }
 
+/// Merges fields into an Operation's state in the admitting transaction.
+pub(crate) async fn merge_state(
+    tx: &mut laravel::db::AnyTransaction<'_>,
+    id: i64,
+    fields: Value,
+) -> laravel::Result<()> {
+    let current: Option<String> = tx
+        .query("select state from operations where id = ?")
+        .bind(id)
+        .scalar::<String>()
+        .await?;
+    let mut state = current
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let (Some(state), Value::Object(fields)) = (state.as_object_mut(), fields) {
+        state.extend(fields);
+    }
+    tx.query("update operations set state = ? where id = ?")
+        .bind(state.to_string())
+        .bind(id)
+        .statement()
+        .await?;
+    Ok(())
+}
+
+/// The outputs of an Operation's finished steps, by step name.
+pub(crate) async fn outputs_of(id: i64) -> laravel::Result<Outputs> {
+    let mut tx = gateway_db()?.begin().await?;
+    let all = steps(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(completed_outputs(&all))
+}
+
 pub(crate) fn completed_outputs(steps: &[StepRow]) -> Outputs {
     steps
         .iter()
@@ -596,15 +653,35 @@ async fn reserve_ready_steps(
         .map(|_| completed_outputs(&previous))
         .unwrap_or_default();
     let mut sends = Vec::new();
+    // A firewall migration's soak: a step that waits this long after the step before it finished.
+    let delays = state_of(row)["firewall_delays"].clone();
     for index in 0..previous.len() {
         let step = &previous[index];
         let spec = step.spec()?;
-        let ready = step.status == "pending"
+        let mut ready = step.status == "pending"
             && spec.after.iter().all(|dependency| {
                 previous
                     .iter()
                     .any(|row| row.name == *dependency && row.status == "done")
             });
+        if ready && let Some(delay) = delays.get(&step.name).and_then(Value::as_i64) {
+            let after = spec
+                .after
+                .iter()
+                .filter_map(|dependency| {
+                    previous
+                        .iter()
+                        .find(|row| row.name == *dependency)
+                        .and_then(|row| row.done_ms)
+                })
+                .max()
+                .unwrap_or(now);
+            let due = after.saturating_add(delay);
+            if now < due {
+                schedule_deadline(row.id, &step.name, step.sends, due).await?;
+                ready = false;
+            }
+        }
         let overdue =
             deadline && step.status == "sent" && now >= step.resend_at_ms.unwrap_or(i64::MAX);
         if (!ready && !overdue)
@@ -902,11 +979,12 @@ pub(crate) async fn advance_core(id: i64, deadline: bool) -> laravel::Result<()>
 /// Engine::send: the deadline first, then the signed order. An order that cannot be made fails its step; a publish that
 /// fails returns it to pending and fails the event, which comes back.
 async fn send(id: i64, sends: Vec<Dispatch>) -> laravel::Result<bool> {
-    let (input, outputs, kind, fence) = {
+    let (input, outputs, kind, fence, firewall_steps) = {
         let mut tx = gateway_db()?.begin().await?;
         let row = operation(&mut tx, id)
             .await?
             .ok_or_else(|| fail("engine.operation_missing"))?;
+        let firewall_steps = state_of(&row)["firewall_steps"].clone();
         let outputs = if route_engine::for_kind(&row.kind) {
             completed_outputs(&steps(&mut tx, id).await?)
         } else {
@@ -918,6 +996,7 @@ async fn send(id: i64, sends: Vec<Dispatch>) -> laravel::Result<bool> {
             outputs,
             row.kind,
             row.lock_key,
+            firewall_steps,
         )
     };
     let mut invalid = false;
@@ -997,6 +1076,23 @@ async fn send(id: i64, sends: Vec<Dispatch>) -> laravel::Result<bool> {
                     sign(id, step, input).await
                 }
                 Err(error) => Err(error),
+            }
+        } else if let Some(order) = firewall_steps
+            .get(&step.name)
+            .filter(|order| order.is_object())
+        {
+            match crate::firewall_migrate::order_input(id, step, order, &outputs_of(id).await?)
+                .await?
+            {
+                Ok(order) => sign(id, step, order).await,
+                Err(code) => {
+                    tracing::warn!(operation = id, step = %step.name, code, "firewall step refused before its order");
+                    let _writer = WRITER.lock().await;
+                    gateway_db()?.query("update operation_engine_steps set status = 'failed', done_ms = ?, error_code = ? where id = ? and status = 'sent'")
+                        .bind(now_ms()).bind(code).bind(step.id).statement().await?;
+                    invalid = true;
+                    continue;
+                }
             }
         } else {
             match rule_input(&input) {
@@ -1642,6 +1738,13 @@ async fn finish(id: i64) -> laravel::Result<()> {
             }
         };
         terminal(&mut tx, &row, "succeeded", None, None, &result, Some(times)).await?;
+    } else if row.kind == crate::firewall_migrate::KIND {
+        let node = serde_json::from_str::<Value>(&row.input)
+            .ok()
+            .and_then(|input| input["node_id"].as_i64())
+            .ok_or_else(|| fail("firewall.migration_node_missing"))?;
+        let result = crate::firewall_migrate::succeeded(&mut tx, node, &state).await?;
+        terminal(&mut tx, &row, "succeeded", None, None, &result, Some(times)).await?;
     } else {
         // FirewallEngineFlow::finish: an absent intent (remove) ends `absent`, any other `active`; zero changes is a skip.
         let absent = serde_json::from_str::<Value>(&row.input)
@@ -1929,7 +2032,7 @@ async fn reconcile_graph_runs() -> laravel::Result<()> {
     let runs = gateway_db()?.query(
         "select id,status,updated_at,kind from operations where status in ('queued','running')
          and json_extract(state,'$.engine.owner')='rust' and json_extract(state,'$.swamp_run_id')='engine-'||id
-         and (kind in ('route.create','route.update','route.destroy',?,?,?)
+         and (kind in ('route.create','route.update','route.destroy','firewall.migrate',?,?,?)
               or json_extract(state,'$.engine.plan') in ('schedule.first-timer-enable')
               or (kind in ('analytics.update','conn.gateway_sessions_revoke') and json_extract(state,'$.engine.receipt_plan.kind') = kind)
               or (kind in ('metrics.credentials_reset','project.detect','project.observe') and json_extract(state,'$.engine.local_plan') = kind))

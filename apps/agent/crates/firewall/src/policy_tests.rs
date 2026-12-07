@@ -228,3 +228,33 @@ fn the_hash_is_the_policys_identity() {
     assert_ne!(a.hash(), b.hash());
     assert_eq!(a.hash().len(), 64);
 }
+
+
+#[test]
+fn a_rule_reads_back_as_the_live_shape_it_was_written_from() {
+    let written: Rule = serde_json::from_value(rule(json!({
+        "action": "drop", "iifname": "eth0", "saddr": "203.0.113.0/24", "daddr": "10.45.0.2", "protocol": "udp", "sport": "53", "dport": "1000:2000",
+    })))
+    .unwrap();
+    let mut exprs = matches(&written);
+    exprs.push(Expr::Counter);
+    exprs.push(Expr::Verdict(V::Drop));
+    assert_eq!(describe("input", "orbit:rule-9", &exprs), Some(LiveRule {
+        action: "deny".into(), protocol: "udp".into(), port: "1000:2000".into(), destination: "10.45.0.2".into(), source_port: "53".into(),
+        source: "203.0.113.0/24".into(), direction: "in".into(), in_interface: Some("eth0".into()), out_interface: None,
+        family: Some("v4".into()), comment: "orbit:rule-9".into(),
+    }));
+    let any: Rule = serde_json::from_value(rule(json!({"oifname": "br-*"}))).unwrap();
+    let mut exprs = matches(&any);
+    exprs.push(Expr::Verdict(V::Accept));
+    let live = describe("forward", "orbit:x", &exprs).unwrap();
+    assert_eq!((live.out_interface.as_deref(), live.direction.as_str(), live.port.as_str()), (Some("br-*"), "fwd", "any"));
+}
+
+#[test]
+fn the_executors_own_rules_and_container_twins_are_not_live_rules() {
+    let p = Policy::from_input(&policy("enforce", json!([]), json!([rule(json!({"comment": "orbit:rule-3", "original": {"protocol": "tcp", "dport": "8080"}}))]))).unwrap();
+    let rs = render(&p, &[51820]);
+    let described: Vec<_> = rs.rules.iter().filter_map(|r| describe(&r.chain, &r.comment, &r.exprs)).collect();
+    assert!(described.is_empty(), "{described:?}");
+}

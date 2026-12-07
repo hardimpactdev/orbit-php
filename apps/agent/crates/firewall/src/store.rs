@@ -25,6 +25,8 @@ use crate::Failure;
 
 
 static LOCK: Mutex<()> = Mutex::new(());
+/// The most live rules a status carries.
+const MAX_LIVE_RULES: usize = 512;
 /// The most would-drop flows a read returns, so its answer fits one receipt; `flow_count` gives the total.
 const MAX_FLOWS: usize = 256;
 
@@ -47,6 +49,8 @@ pub struct Live {
     pub identity: Option<(u64, String, String)>,
     /// The rule comments of each chain, in order.
     pub rules: Vec<(String, String)>,
+    /// The Gateway's rules as the table holds them, read back from their expressions (`policy::describe`).
+    pub described: Vec<policy::LiveRule>,
     /// Packets counted by each chain's would-drop counter.
     pub would_drop_packets: u64,
     /// The recorded would-drop flows.
@@ -154,6 +158,8 @@ pub struct Status {
     pub ufw_loaded: bool,
     /// The last rollback.
     pub rolled_back: Option<RolledBack>,
+    /// The Gateway's rules as the live table holds them, at most 512 (the live view of `firewall:list`).
+    pub rules: Vec<policy::LiveRule>,
     /// When this status was read.
     pub at: u64,
 }
@@ -364,7 +370,7 @@ impl<N: Netfilter, C: Clock> Store<N, C> {
     }
 
     /// At boot: drops an unconfirmed pending policy, loads the applied one, and on an `nft` Node without a readable
-    /// applied policy loads the fallback floor with both policies drop. On a ufw Node without an applied policy it
+    /// applied policy, or whose applied policy fails to load, loads the fallback floor with both policies drop. On a ufw Node without an applied policy it
     /// changes nothing. `unit` is the floor the boot unit names, used when the last apply left none.
     ///
     /// # Errors
@@ -382,16 +388,22 @@ impl<N: Netfilter, C: Clock> Store<N, C> {
             })?;
             self.drop_file("pending.json")?;
         }
-        let state = if let Some(applied) = self.load::<Record>("applied.json") {
+        let loaded = self.load::<Record>("applied.json").map(|applied| {
             let ports = self.ports_with_saved(&applied.policy);
-            self.net.replace(&policy::render(&applied.policy, &ports))?;
-            "applied"
-        } else if self.backend_is_nft() {
-            let floor: Floor = self.load("floor.json").unwrap_or_else(|| unit.clone());
-            self.load_fallback(floor, &unit.ports)?;
-            "fallback"
-        } else {
-            "absent"
+            self.net.replace(&policy::render(&applied.policy, &ports))
+        });
+        let state = match loaded {
+            Some(Ok(())) => "applied",
+            // An nft Node whose applied policy is unreadable or no longer loads must not boot without a firewall.
+            Some(Err(_)) | None if self.backend_is_nft() => {
+                let floor: Floor = self.load("floor.json").unwrap_or_else(|| unit.clone());
+                self.load_fallback(floor, &unit.ports)?;
+                "fallback"
+            }
+            Some(Err(failure)) => return Err(failure),
+            None => {
+                "absent"
+            }
         };
         self.refresh_locked();
         Ok(state)
@@ -494,6 +506,7 @@ impl<N: Netfilter, C: Clock> Store<N, C> {
             would_drop_packets: live.would_drop_packets,
             ufw_loaded: live.ufw_loaded,
             rolled_back,
+            rules: live.described.iter().take(MAX_LIVE_RULES).cloned().collect(),
             at: self.clock.now(),
         }
     }

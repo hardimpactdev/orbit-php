@@ -116,11 +116,12 @@ impl Netfilter for NodeNetfilter {
         }
         if live.present {
             for dumped in Self::dump(nft::MSG_GETRULE, nft::FAMILY_INET, Some(table), None)? {
-                if let Dumped::Rule { chain, comment, packets, .. } = dumped {
+                if let Dumped::Rule { chain, comment, packets, exprs, .. } = dumped {
                     let comment = comment.unwrap_or_default();
                     if chain.starts_with("would_drop_") && comment == policy::WOULD_DROP_COUNTER {
                         live.would_drop_packets += packets.unwrap_or(0);
                     } else if !chain.starts_with("would_drop_") {
+                        live.described.extend(policy::describe(&chain, &comment, &exprs));
                         live.rules.push((chain, comment));
                     }
                 }

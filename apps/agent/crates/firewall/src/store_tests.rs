@@ -10,6 +10,8 @@ use crate::nft::Ruleset;
 struct Fake {
     table: RefCell<Option<Ruleset>>,
     fail: Cell<bool>,
+    /// Fail only this many of the next loads.
+    fail_loads: Cell<u32>,
     port: Cell<Option<u16>>,
     loads: Cell<u32>,
 }
@@ -17,6 +19,10 @@ struct Fake {
 impl Netfilter for &Fake {
     fn replace(&self, ruleset: &Ruleset) -> Result<(), Failure> {
         if self.fail.get() {
+            return Err(Failure::from("firewall.apply_failed"));
+        }
+        if self.fail_loads.get() > 0 {
+            self.fail_loads.set(self.fail_loads.get() - 1);
             return Err(Failure::from("firewall.apply_failed"));
         }
         self.loads.set(self.loads.get() + 1);
@@ -189,6 +195,32 @@ fn a_boot_drops_the_pending_policy_and_loads_the_applied_one() {
     assert_eq!(s.boot(&unit()).unwrap(), "applied");
     assert_eq!(f.live_generation(), Some(1));
     assert_eq!(s.refresh().rolled_back.map(|r| r.reason), Some("boot".to_owned()));
+}
+
+#[test]
+fn a_boot_whose_applied_policy_fails_to_load_falls_back_to_the_floor_on_an_nft_node() {
+    let f = Fixture::new();
+    f.flag("nft\n");
+    f.fake.port.set(Some(51820));
+    let s = f.store();
+    s.apply(&input(1, None)).unwrap();
+    *f.fake.table.borrow_mut() = None;
+    f.fake.fail_loads.set(1);
+    assert_eq!(s.boot(&unit()).unwrap(), "fallback");
+    let table = f.fake.table.borrow().clone().unwrap();
+    assert!(table.chains.iter().all(|c| c.base.is_some_and(|(_, _, drop)| drop)), "input and forward drop");
+    assert!(table.rules.iter().any(|r| r.comment == "floor:ssh-wireguard"));
+    assert_eq!(s.refresh().state, "fallback");
+}
+
+#[test]
+fn a_boot_whose_applied_policy_fails_to_load_reports_the_failure_on_a_ufw_node() {
+    let f = Fixture::new();
+    let s = f.store();
+    s.apply(&input(1, None)).unwrap();
+    *f.fake.table.borrow_mut() = None;
+    f.fake.fail_loads.set(1);
+    assert!(s.boot(&unit()).is_err());
 }
 
 #[test]

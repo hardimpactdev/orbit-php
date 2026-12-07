@@ -107,6 +107,17 @@ final class FirewallRulesController extends Controller
         return response()->json(['data' => OperationData::fromModel($operation)->toArray(), 'meta' => $this->meta($request)], 202);
     }
 
+    /**
+     * Moves the Node from ufw to Orbit's nftables table (docs/reference/firewall-nftables.md#migration). Only the Rust
+     * Gateway runs it: there is no PHP or Swamp path.
+     */
+    #[StartsOperation('firewall.migrate')]
+    public function migrate(Node $node): JsonResponse
+    {
+        throw new ResourceOperationException('firewall.executor_unavailable', "Node [{$node->name}] can be migrated only by the Rust Gateway.", 409,
+            details: ['reason' => 'rust_required']);
+    }
+
     /** @return array{request_id: string} */
     private function meta(Request $request): array
     {

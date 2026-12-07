@@ -4,7 +4,7 @@ command: firewall:allow
 chart: firewall/allow
 target: app-dev
 sources: [gateway, app-prod]
-baseline: [ufw, firewall_records, operations, listeners]
+baseline: [rules, firewall_records, operations, listeners]
 # Cases that need the whole fleet stay on the target and run alone. The others take these Nodes in turn: readers may share a Node,
 # writers hold their Node, and at most `parallel` cases run at once (docs/reference/verification-cases).
 spread: [app-dev, app-prod, gateway]
@@ -17,7 +17,15 @@ vars:
 
 fixtures:
   blocked-port:
-    summary: Healthy listeners blocked by an unrecorded broad deny, with a reachable control port.
+    summary: Healthy listeners blocked by a recorded deny from the probe sources' network, with a reachable control port.
+    params: {proto: [tcp], family: 4}
+    steps:
+      - listener: {on: app-dev, proto: "${proto}", family: "${family}", ports: [port, control]}
+      - rule: {as: deny, on: app-dev, action: deny, proto: "${proto}", port: "${port}", sources: "${sources}", family: "${family}"}
+      - probe: {from: "${sources}", to: app-dev, family: "${family}", proto: "${proto}", port: "${control}", expect: connect}
+      - probe: {from: "${sources}", to: app-dev, family: "${family}", proto: "${proto}", port: "${port}", expect: blocked}
+  ufw-blocked-port:
+    summary: Healthy listeners blocked by a test-owned UFW deny above proof-network, with a reachable control port.
     params: {proto: [tcp], family: 4}
     steps:
       - listener: {on: app-dev, proto: "${proto}", family: "${family}", ports: [port, control]}
@@ -50,10 +58,19 @@ uncovered:
   "case:node-down": "Need a wait past the capability bucket's five minutes after stopping a live Node's executor to prove its report expires and an allow answers firewall.executor_unavailable with reason no_report. executor-without-report-refused proves the refusal on a Node that never reported."
   "case:node-access-required": "Need cli.as and node_access_remove, which the current runner lacks, to execute as a caller without a grant and prove refusal leaves UFW, rules and Operations unchanged."
 
+batches:
+  nft-dual-stack:
+    summary: As nft-fleet, and every Node also has an IPv6 address on the proof bridge.
+    setup:
+      - ipv6_addresses: {nodes: [gateway, app-dev, app-prod]}
+      # The IPv6 proof-network rule must be in the agents' ufw fact, or the migration does not adopt it.
+      - agent_report: {node: [gateway, app-dev, app-prod]}
+      - firewall_migrate: {nodes: [gateway, app-dev, app-prod], soak_seconds: 5}
+
 cases:
 
   - id: new-restricted-allow
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [main, operator-rule, changes-needed, succeeded]
     summary: An address opens the port only for that source, ahead of a broad deny; matching uses the normalized source.
     setup:
@@ -65,19 +82,19 @@ cases:
       - probe: {from: app-prod, to: app-dev, port: "${port}", expect: blocked}
       - probe: {from: "${sources}", to: app-dev, port: "${control}", expect: connect}
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: tcp, source: "${gateway.src}", status: active}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
       - unchanged: {since: act, except: {port: "${port}"}}
       - doctor: {node: app-dev, drift: 0}
     negative:
       after: act
       do:
-        - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+        - rule_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
       must_fail: [gateway-connects]
 
   - id: already-applied
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [already-applied, succeeded]
-    summary: A repeat checks the Node, succeeds as skipped in both renderings, and changes no rule or UFW line.
+    summary: A repeat checks the Node, succeeds as skipped in both renderings, and changes no rule or rule on the Node.
     setup:
       - use: blocked-port
       - cli: {run: [firewall:allow, "@tcp_rule"], expect: {exit: 0, status: succeeded}}
@@ -89,66 +106,18 @@ cases:
           expect: {exit: 0, status: succeeded, skipped: firewall.rule_exists, human: "Skipped — already applied (firewall.rule_exists)"}
     expect:
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, status: active}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
       - probe: {id: gateway-connects, from: gateway, to: app-dev, port: "${port}", expect: connect}
       - probe: {from: app-prod, to: app-dev, port: "${port}", expect: blocked}
-      - unchanged: {since: act, what: [ufw, firewall_records]}
+      - unchanged: {since: act, what: [rules, firewall_records]}
     negative:
       after: act
       do:
-        - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+        - rule_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
       must_fail: [gateway-connects]
-
-  - id: partial-application
-    batch: fresh-fleet
-    covers: [changes-needed, succeeded]
-    summary: An existing TCP allow is kept and the missing UDP allow is added instead of reporting a skip.
-    setup:
-      - use: {fixture: blocked-port, proto: [tcp, udp]}
-      - ufw_rule: {as: existing, on: app-dev, action: allow, proto: tcp, port: "${port}", from: "${gateway.src}", above: deny}
-      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
-      - probe: {from: gateway, to: app-dev, proto: udp, port: "${port}", expect: blocked}
-    act:
-      - cli: {run: [firewall:allow, "@rule"], expect: {exit: 0, status: succeeded, steps: {name: ensure-0, count: 1}}}
-    expect:
-      - probe: {id: gateway-connects, from: gateway, to: app-dev, proto: [tcp, udp], port: "${port}", expect: connect}
-      - probe: {from: app-prod, to: app-dev, proto: [tcp, udp], port: "${port}", expect: blocked}
-      - ufw: {on: app-dev, family: 4, rows: [{ref: existing}, {ref: deny}]}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/udp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
-      - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: any, status: active}, count: 1}
-      - unchanged: {since: act, except: {port: "${port}"}}
-    negative:
-      after: act
-      do:
-        - ufw_delete: {on: app-dev, to: "${port}/udp", from: "${gateway.src}"}
-      must_fail: [gateway-connects]
-
-  - id: interrupted-reorder
-    batch: fresh-fleet
-    covers: [changes-needed, failed, succeeded]
-    summary: The command stops after it deleted a misplaced line. The failure stays visible and a repeat puts the line back in place.
-    setup:
-      - use: blocked-port
-      - ufw_rule: {as: misplaced, on: app-dev, action: allow, proto: tcp, port: "${port}", from: "${gateway.src}", below: deny}
-      - fault: {on: app-dev, command: ufw, fail_after: {match: delete, count: 1}}
-    stages:
-      - act:
-          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {status: failed}}
-        expect:
-          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: failed}, count: 1}
-          - ufw: {on: app-dev, family: 4, rows: [{ref: deny}], absent: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}]}
-          - unchanged: {since: act, except: {port: "${port}"}}
-      - act:
-          - fault: {clear: true}
-          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {exit: 0, status: succeeded}}
-        expect:
-          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: active}, count: 1}
-          - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
-          - probe: {from: gateway, to: app-dev, port: "${port}", expect: connect}
-          - unchanged: {since: act, except: {port: "${port}"}}
 
   - id: conflict
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: A deny with exactly the same normalized scope refuses the allow without a new record or Operation.
     setup:
@@ -158,10 +127,10 @@ cases:
       - cli: {run: [firewall:allow, "@main_rule", "--from=${gateway.src}/32", --protocol=tcp], expect: {exit: 1, code: firewall.rule_conflict, request: none}}
     expect:
       - probe: {from: "${sources}", to: app-dev, port: "${port}", expect: blocked}
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: busy-target
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: While another firewall write runs on the Node, a second one is refused and touches nothing.
     setup:
@@ -171,10 +140,10 @@ cases:
       - cli: {run: [firewall:allow, "@tcp_rule"], expect: {exit: 1, code: operation.target_busy, request: none}}
     expect:
       - probe: {from: gateway, to: app-dev, port: "${port}", expect: blocked}
-      - unchanged: {since: act, what: [ufw, firewall_records]}
+      - unchanged: {since: act, what: [rules, firewall_records]}
 
   - id: protocols
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [changes-needed, succeeded]
     summary: TCP, UDP and omitted protocol open exactly the selected transports for one source; the other source stays blocked.
     variants:
@@ -189,16 +158,16 @@ cases:
       - probe: {id: gateway-connects, from: gateway, to: app-dev, proto: "${opened}", port: "${port}", expect: connect}
       - probe: {from: app-prod, to: app-dev, proto: [tcp, udp], port: "${port}", expect: blocked}
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: "${stored}", source: "${gateway.src}", status: active}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/${opened}", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/${opened}", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
       - probe: {from: "${sources}", to: app-dev, proto: [tcp, udp], port: "${control}", expect: connect}
     negative:
       after: act
       do:
-        - ufw_delete: {on: app-dev, to: "${port}/${opened}", from: "${gateway.src}"}
+        - rule_delete: {on: app-dev, to: "${port}/${opened}", from: "${gateway.src}"}
       must_fail: [gateway-connects]
 
   - id: family-ipv6
-    batch: dual-stack
+    batch: nft-dual-stack
     covers: [changes-needed, succeeded]
     summary: An IPv6 address opens that IPv6 source only and creates no IPv4 allow.
     setup:
@@ -210,18 +179,18 @@ cases:
       - probe: {from: app-prod, to: app-dev, family: 6, port: "${port}", expect: blocked}
       - probe: {from: "${sources}", to: app-dev, family: 6, port: "${control}", expect: connect}
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", source: "${gateway.src6}", status: active}, count: 1}
-      - ufw: {on: app-dev, family: 6, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src6}"}, {ref: deny}]}
-      - ufw: {on: app-dev, family: 4, rows: [], absent: [{to: "${port}/tcp", action: ALLOW}]}
+      - rules: {on: app-dev, family: 6, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src6}"}, {ref: deny}]}
+      - rules: {on: app-dev, family: 4, rows: [], absent: [{to: "${port}/tcp", action: ALLOW}]}
 
   - id: port-range
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [changes-needed, succeeded]
     summary: Both endpoints and the middle of a range open for one source; an outside port and the other source remain blocked.
     setup:
       - listener: {on: app-dev, proto: tcp, block: {as: range, size: 5}}
       - listener: {on: app-dev, proto: tcp, ports: [outside, control]}
-      - ufw_rule: {as: deny-range, on: app-dev, action: deny, proto: tcp, port: "${range.spec}", above: proof-network}
-      - ufw_rule: {as: deny-outside, on: app-dev, action: deny, proto: tcp, port: "${outside}", above: proof-network}
+      - rule: {as: deny-range, on: app-dev, action: deny, proto: tcp, port: "${range.spec}", sources: "${sources}"}
+      - rule: {as: deny-outside, on: app-dev, action: deny, proto: tcp, port: "${outside}", sources: "${sources}"}
       - probe: {from: "${sources}", to: app-dev, port: ["${range.lo}", "${range.mid}", "${range.hi}", "${outside}"], expect: blocked}
       - probe: {from: "${sources}", to: app-dev, port: "${control}", expect: connect}
     act:
@@ -231,44 +200,17 @@ cases:
       - probe: {from: gateway, to: app-dev, port: "${outside}", expect: blocked}
       - probe: {from: app-prod, to: app-dev, port: ["${range.lo}", "${range.mid}", "${range.hi}"], expect: blocked}
       - probe: {from: "${sources}", to: app-dev, port: "${control}", expect: connect}
-      - record: {list: firewall:list, node: app-dev, where: {port: "${range.spec}", status: active}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${range.spec}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny-range}]}
+      - record: {list: firewall:list, node: app-dev, where: {action: allow, port: "${range.spec}", status: active}, count: 1}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${range.spec}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny-range}]}
       - unchanged: {since: act, except: {port: "${range.spec}"}}
     negative:
       after: act
       do:
-        - ufw_delete: {on: app-dev, to: "${range.spec}/tcp", from: "${gateway.src}"}
+        - rule_delete: {on: app-dev, to: "${range.spec}/tcp", from: "${gateway.src}"}
       must_fail: [gateway-connects]
 
-  - id: failure-after-partial-change
-    batch: fresh-fleet
-    covers: [changes-needed, failed, succeeded]
-    summary: A partial failure keeps the failed record and applied line; an ordinary repeat completes the rule without duplicates.
-    setup:
-      - use: {fixture: blocked-port, proto: [tcp, udp]}
-      - fault: {on: app-dev, command: ufw, fail_after: {match: allow, count: 1}}
-    stages:
-      - act:
-          - cli: {run: [firewall:allow, "@rule"], expect: {exit: 1, status: failed, code: firewall.apply_failed}}
-        expect:
-          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: failed}, count: 1}
-          - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}], absent: [{to: "${port}/udp", action: ALLOW, from: "${gateway.src}"}]}
-          - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
-          - probe: {from: gateway, to: app-dev, proto: udp, port: "${port}", expect: blocked}
-          - unchanged: {since: act, except: {port: "${port}"}}
-      - act:
-          - fault: {clear: true}
-          - cli: {run: [firewall:allow, "@rule"], expect: {exit: 0, status: succeeded}}
-        expect:
-          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: active}, count: 1}
-          - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {to: "${port}/udp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
-          - probe: {from: gateway, to: app-dev, proto: [tcp, udp], port: "${port}", expect: connect}
-          - probe: {from: app-prod, to: app-dev, proto: [tcp, udp], port: "${port}", expect: blocked}
-          - probe: {from: "${sources}", to: app-dev, proto: [tcp, udp], port: "${control}", expect: connect}
-          - unchanged: {since: act, except: {port: "${port}"}}
-
   - id: protected-port
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [main, protected-port-skip]
     summary: An allow contained in SSH 22 repeats protected access, succeeds as skipped in both forms, and creates no operator rule.
     act:
@@ -279,12 +221,12 @@ cases:
     expect:
       - probe: {from: gateway, to: app-dev, port: 22, expect: connect}
       - record: {list: firewall:list, node: app-dev, where: {port: '22', action: allow}, count: 0}
-      - unchanged: {since: act, what: [ufw, firewall_records]}
+      - unchanged: {since: act, what: [rules, firewall_records]}
 
   - id: busy-protected-port
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
-    summary: Protected SSH access cannot bypass another firewall write holding the Node; refusal adds no rule or Operation and changes no UFW line.
+    summary: Protected SSH access cannot bypass another firewall write holding the Node; refusal adds no rule or Operation and changes no rule on the Node.
     setup:
       - busy_node: {on: app-dev}
     act:
@@ -292,10 +234,10 @@ cases:
     expect:
       - probe: {from: gateway, to: app-dev, port: 22, expect: connect}
       - record: {list: firewall:list, node: app-dev, where: {port: '22', action: allow}, count: 0}
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: missing-input-prompts
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: In a terminal, omitted input is prompted. An invalid port is asked again.
     setup:
@@ -317,7 +259,7 @@ cases:
       - record: {list: firewall:list, node: app-dev, where: {port: ["${port}", "${port2}"], status: active}, count: 2}
 
   - id: missing-input-cancel
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: Ctrl-C at a prompt ends the command without a request.
     act:
@@ -327,19 +269,19 @@ cases:
             - {see: port, send: "^C"}
           expect: {exit: 1, code: input.cancelled, request: none}
     expect:
-      - unchanged: {since: act, what: [ufw, firewall_records]}
+      - unchanged: {since: act, what: [rules, firewall_records]}
 
   - id: missing-input-noninteractive
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: An omitted Node fails in both noninteractive forms instead of inferring a target.
     act:
       - cli: {run: [firewall:allow, '5432'], forms: [human, json], expect: {exit: 1, code: firewall.node_id_invalid, request: none}}
     expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: required-only
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [main, operator-rule, changes-needed, succeeded]
     summary: Required inputs alone record an any-source both-protocol allow and produce IPv4 and IPv6 lines; traffic causality is uncovered above.
     setup:
@@ -349,13 +291,13 @@ cases:
     expect:
       - probe: {from: "${sources}", to: app-dev, proto: [tcp, udp], port: ["${port}", "${control}"], expect: connect}
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: any, source: any, status: active}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: Anywhere}, {to: "${port}/udp", action: ALLOW, from: Anywhere}]}
-      - ufw: {on: app-dev, family: 6, rows: [{to: "${port}/tcp (v6)", action: ALLOW, from: "Anywhere (v6)"}, {to: "${port}/udp (v6)", action: ALLOW, from: "Anywhere (v6)"}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: Anywhere}, {to: "${port}/udp", action: ALLOW, from: Anywhere}]}
+      - rules: {on: app-dev, family: 6, rows: [{to: "${port}/tcp (v6)", action: ALLOW, from: "Anywhere (v6)"}, {to: "${port}/udp (v6)", action: ALLOW, from: "Anywhere (v6)"}]}
       - unchanged: {since: act, except: {port: "${port}"}}
       - doctor: {node: app-dev, drift: 0}
 
   - id: protocol-isolation
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [changes-needed, succeeded]
     summary: Selecting one protocol leaves the other blocked for the allowed source too.
     variants:
@@ -370,15 +312,15 @@ cases:
       - probe: {from: gateway, to: app-dev, proto: "${blocked}", port: "${port}", expect: blocked}
       - probe: {from: app-prod, to: app-dev, proto: [tcp, udp], port: "${port}", expect: blocked}
       - probe: {from: "${sources}", to: app-dev, proto: [tcp, udp], port: "${control}", expect: connect}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/${opened}", action: ALLOW, from: "${gateway.src}"}], absent: [{to: "${port}/${blocked}", action: ALLOW, from: "${gateway.src}"}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/${opened}", action: ALLOW, from: "${gateway.src}"}], absent: [{to: "${port}/${blocked}", action: ALLOW, from: "${gateway.src}"}]}
     negative:
       after: act
       do:
-        - ufw_delete: {on: app-dev, to: "${port}/${opened}", from: "${gateway.src}"}
+        - rule_delete: {on: app-dev, to: "${port}/${opened}", from: "${gateway.src}"}
       must_fail: [gateway-connects]
 
   - id: broad-allow-keeps-narrow-deny
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [changes-needed, succeeded]
     summary: An explicit any-source allow preserves an existing narrower deny and sits below it.
     setup:
@@ -392,18 +334,18 @@ cases:
       - probe: {id: gateway-blocked, from: gateway, to: app-dev, port: "${port}", expect: blocked}
       - probe: {from: app-prod, to: app-dev, port: "${port}", expect: connect}
       - probe: {from: "${sources}", to: app-dev, port: "${control}", expect: connect}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}, {to: "${port}/tcp", action: ALLOW, from: Anywhere}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: DENY, from: "${gateway.src}"}, {to: "${port}/tcp", action: ALLOW, from: Anywhere}]}
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, source: any, status: active}, count: 1}
     negative:
       after: act
       do:
-        - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+        - rule_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
       must_fail: [gateway-blocked]
 
   - id: label
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [changes-needed, succeeded]
-    summary: A label is recorded verbatim and new UFW comments use the sanitized label, not rule identity.
+    summary: A label is recorded verbatim; the Node's table names the rule by its record, so the label never reaches the Node.
     setup:
       - use: blocked-port
     act:
@@ -412,17 +354,17 @@ cases:
       - probe: {id: gateway-connects, from: gateway, to: app-dev, port: "${port}", expect: connect}
       - probe: {from: app-prod, to: app-dev, port: "${port}", expect: blocked}
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", label: "office's port", status: active}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}", comment: orbit offices port}, {ref: deny}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
     negative:
       after: act
       do:
-        - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+        - rule_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
       must_fail: [gateway-connects]
 
   - id: label-independent-repeat
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [already-applied, succeeded]
-    summary: Changing only the label reuses one rule and skips correct UFW lines without changing their comments or order.
+    summary: Changing only the label reuses one rule and skips the Node, whose table rules and order stay as they are.
     setup:
       - use: blocked-port
       - cli: {run: [firewall:allow, "@tcp_rule", --label=original], expect: {exit: 0, status: succeeded}}
@@ -433,20 +375,20 @@ cases:
           forms: [json, human]
           expect: {exit: 0, status: succeeded, skipped: firewall.rule_exists, human: "Skipped — already applied (firewall.rule_exists)"}
     expect:
-      - record: {list: firewall:list, node: app-dev, where: {port: "${port}"}, count: 1}
+      - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow}, count: 1}
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: tcp, source: "${gateway.src}", label: revised, status: active}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}", comment: orbit original}, {ref: deny}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
       - probe: {id: gateway-connects, from: gateway, to: app-dev, port: "${port}", expect: connect}
       - probe: {from: app-prod, to: app-dev, port: "${port}", expect: blocked}
-      - unchanged: {since: act, what: [ufw]}
+      - unchanged: {since: act, what: [rules]}
     negative:
       after: act
       do:
-        - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+        - rule_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
       must_fail: [gateway-connects]
 
   - id: any-source-ipv6
-    batch: dual-stack
+    batch: nft-dual-stack
     covers: [main, changes-needed, succeeded]
     summary: Omitting the source produces both IPv6 protocol lines without disrupting listeners; opening traffic remains an explicit proof gap.
     setup:
@@ -455,10 +397,10 @@ cases:
       - cli: {run: [firewall:allow, "@main_rule"], expect: {exit: 0, status: succeeded}}
     expect:
       - probe: {from: "${sources}", to: app-dev, family: 6, proto: [tcp, udp], port: ["${port}", "${control}"], expect: connect}
-      - ufw: {on: app-dev, family: 6, rows: [{to: "${port}/tcp (v6)", action: ALLOW, from: "Anywhere (v6)"}, {to: "${port}/udp (v6)", action: ALLOW, from: "Anywhere (v6)"}]}
+      - rules: {on: app-dev, family: 6, rows: [{to: "${port}/tcp (v6)", action: ALLOW, from: "Anywhere (v6)"}, {to: "${port}/udp (v6)", action: ALLOW, from: "Anywhere (v6)"}]}
 
   - id: range-beyond-protected-port
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [main, operator-rule, changes-needed, succeeded]
     summary: A range extending past SSH 22 is a normal allow, not a protected-access skip or a protected-port refusal.
     variants:
@@ -468,11 +410,11 @@ cases:
       - cli: {run: [firewall:allow, "${port_spec}", "--node=${app-dev.id}", "--from=${gateway.src}", --protocol=tcp], expect: {exit: 0, status: succeeded}}
     expect:
       - record: {list: firewall:list, node: app-dev, where: {port: "${port_spec}", action: allow, source: "${gateway.src}", protocol: tcp, status: active}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port_spec}/tcp", action: ALLOW, from: "${gateway.src}"}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port_spec}/tcp", action: ALLOW, from: "${gateway.src}"}]}
       - unchanged: {since: act, except: {port: "${port_spec}"}}
 
   - id: protocol-overlap
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: Both versus single protocol overlaps are refused for either action and in both creation orders.
     variants:
@@ -486,10 +428,10 @@ cases:
     act:
       - cli: {run: [firewall:allow, "@rule", "@after"], expect: {exit: 1, code: firewall.rule_overlap, request: none}}
     expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: invalid-input
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: Invalid supplied input is refused locally in human and JSON forms without a rule or Operation.
     variants:
@@ -502,16 +444,17 @@ cases:
       - {name: service-name, args: [postgres, "--node=${app-dev.id}"], code: firewall.port_invalid}
       - {name: source-text, args: ['5432', "--node=${app-dev.id}", --from=not-an-address], code: firewall.source_invalid}
       - {name: cidr-v4, args: ['5432', "--node=${app-dev.id}", "--from=${gateway.src}/33"], code: firewall.source_invalid}
+      - {name: empty-cidr-prefix, args: ['5432', "--node=${app-dev.id}", '--from=10.0.0.1/'], code: firewall.source_invalid}
       - {name: cidr-v6, args: ['5432', "--node=${app-dev.id}", '--from=::/129'], code: firewall.source_invalid}
       - {name: protocol, args: ['5432', "--node=${app-dev.id}", --protocol=icmp], code: firewall.protocol_invalid}
       - {name: explicit-any-protocol, args: ['5432', "--node=${app-dev.id}", --protocol=any], code: firewall.protocol_invalid}
     act:
       - cli: {run: [firewall:allow, "@args"], forms: [human, json], expect: {exit: 1, code: "${code}", request: none}}
     expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: invalid-request-input
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: A label over 255 characters is refused before storing a rule.
     variants:
@@ -522,10 +465,28 @@ cases:
     act:
       - cli: {run: [firewall:allow, "@main_rule", "@flags"], expect: {exit: 1, code: validation.failed, request: none}}
     expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+
+  - id: empty-cidr-prefix-refused
+    batch: nft-fleet
+    covers: []
+    summary: A source with an empty CIDR prefix (10.0.0.1/) answers 422 validation.failed on HTTP and MCP without recording anything.
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/allow"
+          body: {port: "9443", source: "10.0.0.1/"}
+          expect: {status: 422, code: validation.failed, request: none, json: [{path: error.details.source, present: true}]}
+      - mcp:
+          tool: firewall-allow
+          arguments: {node: "${app-dev.id}", port: "9443", source: "10.0.0.1/"}
+          is_error: true
+          expect: {code: validation.failed, request: none, json: [{path: error.details.source, present: true}]}
+    expect:
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: missing-node-prompt
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [main, operator-rule, changes-needed, succeeded]
     summary: Supplying the port but no Node prompts for the target instead of inferring it or refusing.
     setup:
@@ -540,7 +501,7 @@ cases:
       - probe: {from: "${sources}", to: app-dev, proto: [tcp, udp], port: "${control}", expect: connect}
 
   - id: source-host-cidr
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [main, operator-rule, changes-needed, succeeded]
     summary: A host CIDR opens the port only for that source, ahead of a broad deny; matching uses the normalized source.
     setup:
@@ -552,17 +513,17 @@ cases:
       - probe: {from: app-prod, to: app-dev, port: "${port}", expect: blocked}
       - probe: {from: "${sources}", to: app-dev, port: "${control}", expect: connect}
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: tcp, source: "${gateway.src}", status: active}, count: 1}
-      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+      - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
       - unchanged: {since: act, except: {port: "${port}"}}
       - doctor: {node: app-dev, drift: 0}
     negative:
       after: act
       do:
-        - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+        - rule_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
       must_fail: [gateway-connects]
 
   - id: family-ipv6-host-cidr
-    batch: dual-stack
+    batch: nft-dual-stack
     covers: [changes-needed, succeeded]
     summary: An IPv6 host CIDR opens that IPv6 source only and creates no IPv4 allow.
     setup:
@@ -574,11 +535,11 @@ cases:
       - probe: {from: app-prod, to: app-dev, family: 6, port: "${port}", expect: blocked}
       - probe: {from: "${sources}", to: app-dev, family: 6, port: "${control}", expect: connect}
       - record: {list: firewall:list, node: app-dev, where: {port: "${port}", source: "${gateway.src6}", status: active}, count: 1}
-      - ufw: {on: app-dev, family: 6, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src6}"}, {ref: deny}]}
-      - ufw: {on: app-dev, family: 4, rows: [], absent: [{to: "${port}/tcp", action: ALLOW}]}
+      - rules: {on: app-dev, family: 6, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src6}"}, {ref: deny}]}
+      - rules: {on: app-dev, family: 4, rows: [], absent: [{to: "${port}/tcp", action: ALLOW}]}
 
   - id: protected-contained-range
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [main, protected-port-skip]
     summary: An allow contained in SSH 22 repeats protected access, succeeds as skipped in both forms, and creates no operator rule.
     act:
@@ -589,10 +550,10 @@ cases:
     expect:
       - probe: {from: gateway, to: app-dev, port: 22, expect: connect}
       - record: {list: firewall:list, node: app-dev, where: {port: '22:22', action: allow}, count: 0}
-      - unchanged: {since: act, what: [ufw, firewall_records]}
+      - unchanged: {since: act, what: [rules, firewall_records]}
 
   - id: protected-source-tcp
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: [main, protected-port-skip]
     summary: An allow contained in SSH 22 repeats protected access, succeeds as skipped in both forms, and creates no operator rule.
     act:
@@ -603,19 +564,19 @@ cases:
     expect:
       - probe: {from: gateway, to: app-dev, port: 22, expect: connect}
       - record: {list: firewall:list, node: app-dev, where: {port: '22', action: allow}, count: 0}
-      - unchanged: {since: act, what: [ufw, firewall_records]}
+      - unchanged: {since: act, what: [rules, firewall_records]}
 
   - id: missing-port-noninteractive
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: An omitted port fails in both noninteractive forms instead of inferring a target.
     act:
       - cli: {run: [firewall:allow, "--node=${app-dev.id}"], forms: [human, json], expect: {exit: 1, code: firewall.port_invalid, request: none}}
     expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: missing-node-cancel
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: Ctrl-C at the Node prompt ends the command without an Operation.
     act:
@@ -624,10 +585,10 @@ cases:
           tty: [{see: Node, send: "^C"}]
           expect: {exit: 1, code: input.cancelled, request: none}
     expect:
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
 
   - id: executor-without-report-refused
-    batch: fresh-fleet
+    batch: nft-fleet
     covers: []
     summary: A Linux Node with no executor report is refused with 409 firewall.executor_unavailable, reason no_report, and nothing is recorded.
     setup:
@@ -646,10 +607,10 @@ cases:
       - unchanged: {since: act, what: [operations]}
 
   - id: executor-without-the-action-refused
-    batch: fresh-fleet
+    batch: nft-fleet
     node: app-dev
     covers: []
-    summary: A Node whose current report lacks ufw.ensure_rule is refused with 409 firewall.executor_unavailable, reason unsupported, before the protected-access skip.
+    summary: A Node whose current report lacks the action its firewall backend needs (firewall.policy.apply) is refused with 409 firewall.executor_unavailable, reason unsupported, before the protected-access skip.
     setup:
       - listener: {on: app-dev, proto: tcp, ports: [port]}
       - executor_families: {on: app-dev, without: [firewall]}
@@ -672,7 +633,165 @@ cases:
           expect: {code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
     expect:
       - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 0}
-      - unchanged: {since: act, what: [ufw, firewall_records, operations]}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
+      - events:
+          has:
+            - {event: activity.updated, where: [{path: data.data.command, equals: "firewall:allow"}, {path: data.data.status, equals: failed}, {path: data.data.error_code, equals: firewall.executor_unavailable}]}
+
+  - id: nft-failed-apply-fails-the-rule
+    batch: nft-fleet
+    node: app-dev
+    covers: [changes-needed, failed, succeeded]
+    summary: On an nft Node, a failed firewall.policy.apply marks the Operation and rule failed with no table change, and a repeat after recovery succeeds.
+    setup:
+      - use: blocked-port
+      - nft_apply_fault: {on: app-dev}
+      - events_listen: {}
+    stages:
+      - act:
+          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {exit: 1, status: failed, code: firewall.generation_stale}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, status: failed}, count: 1}
+          - rules: {on: app-dev, family: 4, rows: [{ref: deny}], absent: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}]}
+          - probe: {from: gateway, to: app-dev, port: "${port}", expect: blocked}
+          - events:
+              has:
+                - {event: operation.updated, where: [{path: data.data.status, equals: failed}]}
+              none:
+                - {event: firewall.created, where: [{path: data.data.port, equals: "${port}"}]}
+      - act:
+          - nft_apply_fault: {on: app-dev, clear: true}
+          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {exit: 0, status: succeeded}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, status: active}, count: 1}
+          - rules: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+          - probe: {from: gateway, to: app-dev, port: "${port}", expect: connect}
+
+  - id: ufw-new-restricted-allow
+    batch: fresh-fleet
+    covers: [main, operator-rule, changes-needed, succeeded]
+    summary: On a ufw Node, an address opens the port only for that source, ahead of a broad deny.
+    setup:
+      - use: ufw-blocked-port
+    act:
+      - cli: {run: [firewall:allow, "@main_rule", "--from=${gateway.src}", --protocol=tcp], expect: {exit: 0, status: succeeded}}
+    expect:
+      - probe: {id: gateway-connects, from: gateway, to: app-dev, port: "${port}", expect: connect}
+      - probe: {from: app-prod, to: app-dev, port: "${port}", expect: blocked}
+      - probe: {from: "${sources}", to: app-dev, port: "${control}", expect: connect}
+      - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: tcp, source: "${gateway.src}", status: active}, count: 1}
+      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+      - unchanged: {since: act, except: {port: "${port}"}}
+      - doctor: {node: app-dev, drift: 0}
+    negative:
+      after: act
+      do:
+        - ufw_delete: {on: app-dev, to: "${port}/tcp", from: "${gateway.src}"}
+      must_fail: [gateway-connects]
+
+  - id: partial-application
+    batch: fresh-fleet
+    covers: [changes-needed, succeeded]
+    summary: On a ufw Node, an existing TCP allow is kept and the missing UDP allow is added instead of reporting a skip.
+    setup:
+      - use: {fixture: ufw-blocked-port, proto: [tcp, udp]}
+      - ufw_rule: {as: existing, on: app-dev, action: allow, proto: tcp, port: "${port}", from: "${gateway.src}", above: deny}
+      - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+      - probe: {from: gateway, to: app-dev, proto: udp, port: "${port}", expect: blocked}
+    act:
+      - cli: {run: [firewall:allow, "@rule"], expect: {exit: 0, status: succeeded, steps: {name: ensure-0, count: 1}}}
+    expect:
+      - probe: {id: gateway-connects, from: gateway, to: app-dev, proto: [tcp, udp], port: "${port}", expect: connect}
+      - probe: {from: app-prod, to: app-dev, proto: [tcp, udp], port: "${port}", expect: blocked}
+      - ufw: {on: app-dev, family: 4, rows: [{ref: existing}, {ref: deny}]}
+      - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/udp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+      - record: {list: firewall:list, node: app-dev, where: {port: "${port}", action: allow, protocol: any, status: active}, count: 1}
+      - unchanged: {since: act, except: {port: "${port}"}}
+    negative:
+      after: act
+      do:
+        - ufw_delete: {on: app-dev, to: "${port}/udp", from: "${gateway.src}"}
+      must_fail: [gateway-connects]
+
+  - id: interrupted-reorder
+    batch: fresh-fleet
+    covers: [changes-needed, failed, succeeded]
+    summary: On a ufw Node, the command stops after deleting a misplaced line; the failure stays visible and a repeat puts the line back in place.
+    setup:
+      - use: ufw-blocked-port
+      - ufw_rule: {as: misplaced, on: app-dev, action: allow, proto: tcp, port: "${port}", from: "${gateway.src}", below: deny}
+      - fault: {on: app-dev, command: ufw, fail_after: {match: delete, count: 1}}
+    stages:
+      - act:
+          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {status: failed}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: failed}, count: 1}
+          - ufw: {on: app-dev, family: 4, rows: [{ref: deny}], absent: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}]}
+          - unchanged: {since: act, except: {port: "${port}"}}
+      - act:
+          - fault: {clear: true}
+          - cli: {run: [firewall:allow, "@tcp_rule"], expect: {exit: 0, status: succeeded}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: active}, count: 1}
+          - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+          - probe: {from: gateway, to: app-dev, port: "${port}", expect: connect}
+          - unchanged: {since: act, except: {port: "${port}"}}
+
+  - id: failure-after-partial-change
+    batch: fresh-fleet
+    covers: [changes-needed, failed, succeeded]
+    summary: On a ufw Node, a partial failure keeps the failed record and applied line; an ordinary repeat completes the rule without duplicates.
+    setup:
+      - use: {fixture: ufw-blocked-port, proto: [tcp, udp]}
+      - fault: {on: app-dev, command: ufw, fail_after: {match: allow, count: 1}}
+    stages:
+      - act:
+          - cli: {run: [firewall:allow, "@rule"], expect: {exit: 1, status: failed, code: firewall.apply_failed}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: failed}, count: 1}
+          - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}], absent: [{to: "${port}/udp", action: ALLOW, from: "${gateway.src}"}]}
+          - probe: {from: gateway, to: app-dev, proto: tcp, port: "${port}", expect: connect}
+          - probe: {from: gateway, to: app-dev, proto: udp, port: "${port}", expect: blocked}
+          - unchanged: {since: act, except: {port: "${port}"}}
+      - act:
+          - fault: {clear: true}
+          - cli: {run: [firewall:allow, "@rule"], expect: {exit: 0, status: succeeded}}
+        expect:
+          - record: {list: firewall:list, node: app-dev, where: {port: "${port}", status: active}, count: 1}
+          - ufw: {on: app-dev, family: 4, rows: [{to: "${port}/tcp", action: ALLOW, from: "${gateway.src}"}, {to: "${port}/udp", action: ALLOW, from: "${gateway.src}"}, {ref: deny}]}
+          - probe: {from: gateway, to: app-dev, proto: [tcp, udp], port: "${port}", expect: connect}
+          - probe: {from: app-prod, to: app-dev, proto: [tcp, udp], port: "${port}", expect: blocked}
+          - probe: {from: "${sources}", to: app-dev, proto: [tcp, udp], port: "${control}", expect: connect}
+          - unchanged: {since: act, except: {port: "${port}"}}
+
+  - id: ufw-executor-without-the-action-refused
+    batch: fresh-fleet
+    node: app-dev
+    covers: []
+    summary: On a ufw Node, a report lacking ufw.ensure_rule is refused with 409 firewall.executor_unavailable, reason unsupported, before the protected-access skip.
+    setup:
+      - listener: {on: app-dev, proto: tcp, ports: [port]}
+      - executor_families: {on: app-dev, without: [firewall]}
+      - events_listen: {}
+    act:
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/allow"
+          body: {port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
+      - api:
+          method: POST
+          path: "nodes/${app-dev.id}/firewall-rules/allow"
+          body: {port: "22"}
+          expect: {status: 409, code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
+      - mcp:
+          tool: firewall-allow
+          arguments: {node: "${app-dev.id}", port: "${port}", protocol: tcp, source: "${gateway.src}"}
+          is_error: true
+          expect: {code: firewall.executor_unavailable, request: none, json: [{path: error.details.reason, equals: unsupported}]}
+    expect:
+      - record: {list: firewall:list, via: api, node: app-dev, where: {port: "${port}"}, count: 0}
+      - unchanged: {since: act, what: [rules, firewall_records, operations]}
       - events:
           has:
             - {event: activity.updated, where: [{path: data.data.command, equals: "firewall:allow"}, {path: data.data.status, equals: failed}, {path: data.data.error_code, equals: firewall.executor_unavailable}]}

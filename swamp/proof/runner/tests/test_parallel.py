@@ -211,7 +211,7 @@ class PlacementTest(unittest.TestCase):
         self.assertTrue(all(case.node == 'app-dev' for case in loaded.cases if case.lock == 'all'))
         self.assertEqual(loaded.case('invalid-input[node-zero]').lock, 'all')
         self.assertEqual(loaded.case('invalid-input[port-zero]').lock, 'read')
-        for case_id in ('conflict', 'busy-target', 'interrupted-reorder', 'failure-after-partial-change'):
+        for case_id in ('conflict', 'busy-target'):
             self.assertEqual(loaded.case(case_id).lock, 'node', case_id)
 
 

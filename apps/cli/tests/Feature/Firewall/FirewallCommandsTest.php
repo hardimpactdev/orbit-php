@@ -348,6 +348,21 @@ it('rejects invalid local input before making a gateway request', function (
         ['port' => '443', '--node' => '7', '--from' => 'example.test'],
         'Firewall source must be any or a valid IPv4 or IPv6 address or CIDR.',
     ],
+    'empty CIDR prefix on allow' => [
+        'firewall:allow',
+        ['port' => '443', '--node' => '7', '--from' => '10.0.0.1/'],
+        'Firewall source must be any or a valid IPv4 or IPv6 address or CIDR.',
+    ],
+    'empty CIDR prefix on deny' => [
+        'firewall:deny',
+        ['port' => '443', '--node' => '7', '--from' => '10.0.0.1/'],
+        'Firewall source must be any or a valid IPv4 or IPv6 address or CIDR.',
+    ],
+    'empty CIDR prefix on remove' => [
+        'firewall:remove',
+        ['port' => '443', '--node' => '7', '--from' => '10.0.0.1/', '--yes' => true],
+        'Firewall source must be any or a valid IPv4 or IPv6 address or CIDR.',
+    ],
     'port range order' => [
         'firewall:deny',
         ['port' => '9000:8000', '--node' => '7'],

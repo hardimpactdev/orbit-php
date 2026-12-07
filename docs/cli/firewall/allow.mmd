@@ -1,6 +1,6 @@
 sequenceDiagram
   %% Target design: docs/cli/firewall/index.mdx; ADR 0244 and ADR 0245 (rules, admission); ADR 0271 and docs/reference/gateway-engine.md (execution).
-  %% Engine flow: admission requires a current executor report listing ufw.ensure_rule. Otherwise return 409 firewall.executor_unavailable before recording the rule or Operation.
+  %% Engine flow: admission requires a current executor report listing the action of the Node's firewall backend (ufw.ensure_rule, or firewall.policy.apply on nftables). Otherwise return 409 firewall.executor_unavailable before recording the rule or Operation.
   %% status: draft
   %% command: firewall:allow
   %% kind: firewall.allow
@@ -18,7 +18,7 @@ sequenceDiagram
   Note over GW: Validate, record the rule
   %%> Requirements:
   %%> - the calling Node has an access grant to the target (`node_access.required`); the target is Linux (`firewall.platform_unsupported`)
-  %%> - the target's executor has a current report that lists `ufw.ensure_rule`; otherwise `firewall.executor_unavailable` (HTTP 409, `details.reason` `no_report` or `unsupported`) before any rule is read, with no Swamp fallback; this comes before the protected-access skip
+  %%> - the target's executor has a current report that lists the action of its firewall backend (`ufw.ensure_rule`, or `firewall.policy.apply` on a Node on Orbit's nftables table); otherwise `firewall.executor_unavailable` (HTTP 409, `details.reason` `no_report` or `unsupported`) before any rule is read, with no Swamp fallback; this comes before the protected-access skip
   %%> - the port, source, protocol and label pass validation; admission refusals create no rule or Operation and change nothing on the Node
   %%> - no other firewall change holds the target (`operation.target_busy`); one lock per Node, including the protected-access skip
   alt repeats protected access
@@ -42,6 +42,7 @@ sequenceDiagram
     %%> - publishes the start event on JetStream; the state machine takes it from there; nothing has happened on the Node yet
     GW-->>CLI: 202 Accepted<br/>Operation ID
     GW->>N: Send the signed order<br/>ufw.ensure_rule · NATS
+    %%> - on a Node whose backend is `nft` the order is `firewall.policy.apply` with the Node's whole policy, computed in the admitting transaction from the records and the role catalog; the executor replaces Orbit's nftables table in one atomic batch and answers 0 changes when the policy is unchanged ([Firewall on nftables](/reference/firewall-nftables))
     %%> What it does:
     %%> - signs one order for the target Node: operation `<id>:ensure-0`, target the Node itself, so its firewall changes run one at a time
     %%> - publishes it to the Node's durable consumer on the ORDERS stream, over NATS on WireGuard

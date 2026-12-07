@@ -21,4 +21,6 @@ Route::middleware([
         ->name('firewall:deny');
     Route::post('nodes/{node}/firewall-rules/remove', [FirewallRulesController::class, 'destroy'])
         ->name('firewall:remove');
+    Route::post('nodes/{node}/firewall/migrate', [FirewallRulesController::class, 'migrate'])
+        ->name('firewall:migrate');
 });
