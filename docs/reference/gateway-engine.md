@@ -650,7 +650,9 @@ The engine admits an update only through `route.create`'s gate (`RouteEngineFlow
 
 ### instance.create
 
-The engine runs container clone creation (including task copies, Conn clones, Processes, and nested-fleet clones) from its admitted `direct_provisioning.container` intent using the executor's [instance family](/reference/executor#the-instance-family). Its steps run in this order:
+The engine runs container clone creation (including task copies, Conn clones, Processes, and nested-fleet clones) from its admitted `direct_provisioning.container` intent using the executor's [instance family](/reference/executor#the-instance-family). Rust admission uses the same `is_fleet_node` helper as firewall planning to set `security.shifted=false` for Btrfs inner volumes on nested App Dev. The helper requires the Gateway's fleet marker and the Node's public SSH address `10.232.2.12`. The start guard compares the copied volume's configuration with that intent.
+
+Its steps run in this order:
 
 | Step | After | What it does |
 | --- | --- | --- |
