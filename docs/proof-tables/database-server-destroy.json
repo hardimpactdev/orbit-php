@@ -1,0 +1,9 @@
+{
+  "database-steps": [
+    [23, "| `server_destroy_lock_input` | `setup` | Plant a labelled open create, destroy, or Process lock for a server the case made through the API. |"],
+    [24, "| `server_destroy_non_docker_input` | `setup` | Change a proof server's recorded Process runtime to model a legacy link that server removal must refuse. |"],
+    [25, "| `server_destroy_records` | `expect` | Read the server status, error code and Process link, check whether the Process row exists, and count removal Activities. |"],
+    [26, "| `server_destroy_reverb_ready` | `act` | Wait for the private Operation subscription while the case holds engine delivery. |"],
+    [27, "| `server_destroy_runtime` | `setup`, `act`, `expect` | Read the exact Docker ID, ownership labels and retained data volume. A labelled outside input may remove the container, replace it with a foreign container and volume, or recreate a legacy owned container with Docker auto-removal enabled. |"]
+  ]
+}

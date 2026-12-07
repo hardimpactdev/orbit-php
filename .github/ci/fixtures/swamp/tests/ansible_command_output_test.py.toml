@@ -11,13 +11,13 @@ cost = 3
 inputs = [
   "apps/gateway/app/Domain/Nodes/NodeDesiredConvergeInput.php",
   "bin/swamp-shape-gate",
-  "swamp/ansible/**/*.yaml",
-  "swamp/ansible/**/*.yml",
-  "swamp/ansible/ansible.cfg",
-  "swamp/ansible/requirements.txt",
-  "swamp/ansible/requirements.yml",
-  "swamp/ansible/shape-gate-requirements.txt",
+  "swamp/ansible/**",
   "swamp/extensions/behaviors/operations/ansible-input/converge_result.ts",
   "swamp/tests/fixtures/command-output/**",
   "swamp/workflows/workflow-operation-node-converge-direct.yaml",
 ]
+
+# Python runs this whole file as one unit. Reserve it for changes to the task tree or its output cases.
+[mandatory_cases]
+"swamp/ansible/**" = ["test_every_regex_is_exercised_or_classified_without_command_output"]
+"swamp/tests/fixtures/command-output/**" = ["test_every_regex_is_exercised_or_classified_without_command_output"]

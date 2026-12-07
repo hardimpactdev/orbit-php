@@ -137,11 +137,10 @@ def configuration(path=TABLE):
         if not isinstance(parsed, list) or any(
             not isinstance(path, str) or Path(path).suffix.lower() not in YAML_SUFFIXES or
             path == file or path in MACHINERY or any(char in path for char in '*?') or
-            not any(selection_regex(pattern).fullmatch(path) for pattern in fixture['inputs']) or
-            any(selection_regex(pattern).fullmatch(path) for pattern in mandatory)
+            not any(selection_regex(pattern).fullmatch(path) for pattern in fixture['inputs'])
             for path in parsed
         ) or len(parsed) != len(set(parsed)):
-            raise ValueError(f'{file}: parsed_yaml_inputs must list unique declared YAML paths without mandatory cases')
+            raise ValueError(f'{file}: parsed_yaml_inputs must list unique declared YAML paths')
         # The host programs the fixture's tests run, such as zip or jq. A check on a host without one names the unit as skipped.
         programs = fixture.get('host_programs', [])
         if not isinstance(programs, list) or 'host_programs' in fixture and not programs or len(programs) != len(set(programs)) or \
@@ -427,6 +426,7 @@ def renamed_input_scopes(base, head, paths, budget, fixtures):
 def plan(paths, budget, fixtures, defaults, inventory_changed=(), registry_changed=(), shared_registry=False,
          comment_only_yaml=(), renamed_inputs=None):
     renamed_inputs = renamed_inputs or {}
+    comment_only_yaml = set(comment_only_yaml)
     selected, unmapped = {}, []
     machinery = shared_registry or any(path in MACHINERY for path in paths)
     for path in paths:
@@ -469,9 +469,10 @@ def plan(paths, budget, fixtures, defaults, inventory_changed=(), registry_chang
         # A machinery change reserves the mandatory cases of the machinery canary files only.
         changed = machinery and file in budget['machinery_canary'] or file in paths or file in inventory_changed or \
             file in registry_changed
+        effective_paths = set(paths) - (comment_only_yaml & set(fixture.get('parsed_yaml_inputs', [])))
         cases = ({name for path in renamed_inputs[file] for name in fixture['mandatory_cases'][path]} if file in renamed_inputs else
                  {name for pattern, names in fixture.get('mandatory_cases', {}).items()
-                  if changed or any(selection_regex(pattern).fullmatch(path) for path in paths) for name in names})
+                  if changed or any(selection_regex(pattern).fullmatch(path) for path in effective_paths) for name in names})
         if not cases:
             continue
         candidates = [(name, cost, selected[file]) for name, cost in units_for(fixture, budget)

@@ -1,0 +1,8 @@
+{
+  "node-steps": [
+    [0, "| `agent_key` | `setup`, `expect` | Compare the agent key of the Node `on` with the Gateway's record (`tools/swamp-proof-guest/agent-key-facts.php`). The facts are `disk` (`current`, `pending`, `other` or `missing`), `pending`, a one-way `pending_tag`, `transfer`, `mode`, the `agent` unit's state, `wireguard_public_key`, `gateway_pub_sha256` and `leaked`, which is true when the key appears in the agent's or executor's journal, in an Operation of the Node or in the Gateway's logs. With `seconds`, it reads again until every assertion holds. No verifier or key reaches the evidence. |"],
+    [1, "| `agent_plant` | `setup` | Plant a case input on the Node `on`: `kind: broken_unit` (an outside change that makes `orbit-agent.service` fail at its next start), `kind: crash_loop` (an outside change that makes the agent exit 3 s after each start while systemd restarts it) or `kind: foreign_key` (someone else's key in `/etc/orbit/agent/secret`). |"],
+    [2, "| `agent_report`, `node_down` | `setup` | Wait for fresh agent facts, or stop agent + SSH until offline. |"],
+    [3, "| `agent_verifier_plant` | `setup` | Plant a case input on the Gateway's record of the Node `on`: the digest of its agent key becomes the pending verifier and a random value the current one, the state a rekey leaves before its key settles. Stop the agent first, or its next login promotes the pending key. The case's cleanup restores the record. |"]
+  ]
+}

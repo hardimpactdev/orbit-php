@@ -1,0 +1,8 @@
+{
+  "metrics-steps": [
+    [1, "| `exporter_disable_events` | `setup` | Subscribe to Reverb's fleet channel and follow each created exporter-disable Operation on its private channel. |"],
+    [2, "| `exporter_disable_facts` | `setup`, `expect` | Read the package, preference, install record and, for an Operation, its Rust owner, receipt Nodes and timestamps. |"],
+    [3, "| `exporter_disable_input` | `setup`, `act` | Supply a labelled case input. Preinstall an operator-managed service or rename or pause the running scraper for a controlled failure. |"],
+    [4, "| `exporter_legacy_fpm_rules` | `setup` | Plant the old FPM allow and deny for `address` on `on`. The allow uses the Metrics Node's `source` address. The enable case checks that both disappear while FPM metrics are inactive. |"]
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "node-steps": [
+    [9, "| `node_fixture`, `recorded_request` | `setup`, `act` | Seed a recorded Node fixture or send a request through the candidate Gateway HTTP kernel. Runs alone. A `managed` fixture runs no executor, so it has no capability report; `consumer` grants that Node access to it, and `rule` records one active firewall rule on it. |"]
+  ]
+}

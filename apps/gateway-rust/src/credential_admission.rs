@@ -22,7 +22,7 @@ use crate::families::core_ops::{
 };
 use crate::families::database::{
     public_create, public_destroy, public_server_create, public_sql, public_update, server_close,
-    server_create, user_create,
+    server_create, server_destroy, user_create,
 };
 use crate::route_publication::{
     contributions::{Contributions, MAX_BYTES},
@@ -110,7 +110,6 @@ pub(crate) enum Operation {
     #[serde(rename = "database_server_destroy")]
     ServerDestroy {
         slug: String,
-        server: i64,
     },
     DatabaseServerCreate {
         input: server_create::Input,
@@ -462,15 +461,9 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                 vault_public::commit(&request.request_id, request.caller, request.replay, input)
                     .await
             }
-            Operation::ServerDestroy { slug, server } => {
-                server_close::destroy(
-                    &request.request_id,
-                    request.caller,
-                    request.replay,
-                    server,
-                    slug,
-                )
-                .await
+            Operation::ServerDestroy { slug } => {
+                server_destroy::commit(&request.request_id, request.caller, request.replay, &slug)
+                    .await
             }
         }
         .unwrap_or_else(|err| {

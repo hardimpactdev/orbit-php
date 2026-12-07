@@ -270,6 +270,9 @@ final readonly class DocsImpact
     {
         $report = $this->report($base, []);
         $changed = array_fill_keys($report['paths'], true);
+        if (array_any($report['paths'], static fn (string $path): bool => str_starts_with($path, 'docs/proof-tables/'))) {
+            $changed['docs/reference/verification-cases.mdx'] = true;
+        }
         $exceptions = [];
         foreach (explode("\n", $prBody) as $note) {
             if (preg_match(self::WAIVER_LINE, rtrim($note, "\r"), $match) === 1) {

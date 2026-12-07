@@ -10,6 +10,8 @@ how to use it.
 
 The same pages publish as the Orbit documentation site through Mintlify. `docs.json` holds the site navigation and theme, `style.css` holds the site styling, and the pages under `cli/` and `api/` exist for the site only. `openapi.json` describes the Gateway API for the site's API tab. [API reference generation](/reference/api-reference) states how `bin/docs-openapi` rebuilds that file.
 
+The verification cases reference keeps operation rows in `docs/proof-tables/<family>-<operation>.json`. Use a table name from the reference template and add Markdown row strings to that list. Use `other-steps` for a family without a table. Existing rows carry an optional number to retain their order. New rows can omit it. To describe a new operation's case table, put its heading, introduction and table in the `case-section` string in the same file. `composer docs-build` generates the reference page; `composer docs-lint` checks that the generated page matches the inputs.
+
 If you are new to Orbit, start with the mission and architecture. Keep the
 concepts page nearby for any Orbit terms you do not know yet.
 

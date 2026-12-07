@@ -74,7 +74,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f docs/docs.json docs/openapi.json docs/flows-data.js
+          cp docs/generated/verification-cases.mdx docs/reference/verification-cases.mdx
+          git add -f docs/docs.json docs/openapi.json docs/flows-data.js docs/reference/verification-cases.mdx
           git commit -q -m "docs-site: build of $SOURCE"
           # Only this step holds the write token; the build steps above run without it.
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:refs/heads/docs-site
