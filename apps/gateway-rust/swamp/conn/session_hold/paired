@@ -32,9 +32,6 @@ capture_held_leg() {
     test -e "$capture/subscribed-private-orbit"
     test -e "$capture/unauthorized-denied"
     python3 "$held_proof/parity.py" capture "$proof" "$address" "$leg"
-    as_gateway env APP_CONFIG_CACHE="$proof/config.php" "$php" "$held_proof/fixture.php" seed-launch-retry "$fixture" "$capture/retry-case.json"
-    as_gateway env APP_CONFIG_CACHE="$proof/config.php" "$php" "$held_proof/fixture.php" seed-launch-retry "$fixture" "$capture/application-retry-case.json"
-    python3 "$held_proof/parity.py" retry-capture "$proof" "$address" "$leg"
     sleep 2
     kill "$subscriber_pid"
     wait "$subscriber_pid" || true

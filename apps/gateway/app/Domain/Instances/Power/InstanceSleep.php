@@ -17,7 +17,6 @@ use App\Models\InstanceRuntime;
 use App\Models\Operation;
 use App\Models\OperationEngineStep;
 use App\Support\ValidatedData;
-use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -36,12 +35,6 @@ final readonly class InstanceSleep extends InstancePower
     /** The closed reason codes of a `skipped` or `unsupported` plan (docs/reference/prepared-restore.md#wake). */
     public const array PreparedReasons = ['no_plan', 'plan_invalid', 'plan_stale', 'unsupported', 'placement_unproven', 'bound_processes',
         'bound_ranges', 'bound_metadata', 'bound_residency', 'prepare_timeout', 'capture_failed', 'stopped'];
-
-    /** @param  Closure(Instance): bool  $guard */
-    public function startIf(Instance $instance, ?string $caller, ?string $requestId, Closure $guard): ?Operation
-    {
-        return $this->startWhen($instance, $caller, $requestId, $guard);
-    }
 
     protected function kind(): string
     {

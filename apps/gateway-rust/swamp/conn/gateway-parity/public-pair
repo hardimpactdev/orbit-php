@@ -115,7 +115,7 @@ for owner in stock rust; do
             SPIKE_NATS_URL=$(php -r 'echo json_decode(file_get_contents($argv[1]), true, flags: JSON_THROW_ON_ERROR)["nats"][0];' "$port_file")
             export ORBIT_RUST_ENGINE_SOCKET="$leg/engine.sock" ORBIT_RUST_SOCKET="$leg/public.sock"
             export ORBIT_RUST_FAMILIES=conn
-            export ORBIT_RUST_EXCLUDED_OPERATIONS=ai_router.task_guard,instance.start,node.add,instance.fleet,conn.session_hold,conn.launch,conn.operation_cancel
+            export ORBIT_RUST_EXCLUDED_OPERATIONS=ai_router.task_guard,instance.start,node.add,instance.fleet,conn.session_hold,conn.operation_cancel
             env -u ORBIT_RUST_CONN_OPERATIONS_SOCKET "$fixture/rust-gateway" engine:worker >"$leg/engine.log" 2>&1 &
             pids+=("$!")
             env -u ORBIT_RUST_CONN_OPERATIONS_SOCKET -u APP_KEY -u APP_PREVIOUS_KEYS \

@@ -390,17 +390,8 @@ def last_http(lane):
 
 @registry.step('sleep_caller_input', ('act',), {'state'}, {'save'})
 def sleep_caller_input(run, args):
-    """Case input: a stale active task or a cancelled Conn launch with an already settled owned wake."""
+    """Case input: a stale active task that still names the Instance."""
     lane = lane_for(run)
-    state = args['state']
-    if state not in ('active-task', 'conn-restore'):
-        raise Infra('sleep_caller_input requires active-task or conn-restore')
-    result = case_input(lane, state, lane.renewed, last_http(lane)) if state == 'conn-restore' else case_input(lane, state, lane.renewed)
-    if state == 'conn-restore':
-        launch = int(result['launch'])
-        op = wait_for(lambda: lane.db(f"""SELECT id FROM operations WHERE kind='instance.sleep'
-            AND target_id={lane.renewed} AND idempotency_key LIKE 'conn-launch:{launch}:restore-wake:%'"""),
-                      'the Conn cleanup worker did not admit its restore-wake sleep', 15)[0]['id']
-        lane.terminal(op)
-        result['operation'] = op
-    return facts(run, args, result)
+    if args['state'] != 'active-task':
+        raise Infra('sleep_caller_input requires active-task')
+    return facts(run, args, case_input(lane, 'active-task', lane.renewed))

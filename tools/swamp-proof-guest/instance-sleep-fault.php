@@ -13,7 +13,6 @@ use App\Domain\Instances\InstanceRuntimePowerState;
 use App\Domain\Instances\NestedFleetInnerVolume;
 use App\Domain\Instances\Power\ContainerIdleSweep;
 use App\Domain\Instances\Power\NodeFileTimes;
-use App\Domain\Operations\OperationKinds;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Schedules\ScheduleTargetType;
 use App\Domain\Shared\ResourceOperationException;
@@ -27,8 +26,6 @@ use App\Models\Task;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\DB;
-use Orbit\Extensions\Conn\Domain\ConnLaunchChild;
-use Orbit\Extensions\Conn\Domain\ConnLaunchSettlement;
 
 function proofId(?string $value): int
 {
@@ -66,34 +63,6 @@ function fixtureHttpTime(Instance $instance, ?string $argument): void
             return $node->id === $this->nodeId && $paths === [$this->path] ? [$this->path => $this->time] : null;
         }
     });
-}
-
-function restoreFixtureWake(Instance $instance): array
-{
-    // Case input: a cancelled launch with its own settled wake, before dispatch. Cleanup is the real Conn worker.
-    $launch = DB::transaction(static function () use ($instance): Operation {
-        $at = now();
-        $caller = 'node:'.$instance->node_id;
-        $launch = Operation::query()->create([
-            'kind' => OperationKinds::ConnLaunch, 'target_type' => 'conn_profile', 'target_id' => 1,
-            'node_id' => $instance->node_id, 'status' => 'running', 'cancel_requested_at' => $at, 'triggered_by' => $caller,
-            'input' => ['project_id' => $instance->project_id, 'instance_id' => $instance->id],
-            'state' => ['launch_phase' => 'cancelling'],
-        ]);
-        $key = 'conn-launch:'.$launch->id.':wake:case-input';
-        $wake = Operation::query()->create([
-            'kind' => 'instance.wake', 'target_type' => 'instance', 'target_id' => $instance->id, 'node_id' => $instance->node_id,
-            'triggered_by' => $caller, 'status' => 'succeeded', 'idempotency_key' => $key, 'input' => [],
-            'started_at' => $at->copy()->subSecond(), 'finished_at' => $at, 'state' => ['conn_launch_owner' => $launch->id],
-        ]);
-        $launch->update(['state' => [...$launch->state,
-            'launch_children' => [ConnLaunchChild::Wake->value => ['id' => $wake->id, 'key' => $key, 'owned' => true]]]]);
-
-        return $launch;
-    });
-    app(ConnLaunchSettlement::class)->advance($launch);
-
-    return ['launch' => $launch->id];
 }
 
 function jetstream(string $subject, array $payload): array
@@ -233,9 +202,6 @@ function sleepCaseInput(string $mode, array $argv): ?array
         });
     }
     fixtureHttpTime($instance, $argv[3] ?? null);
-    if ($mode === 'conn-restore') {
-        return restoreFixtureWake($instance);
-    }
     if ($mode === 'idle-sweep') {
         $sweep = app(ContainerIdleSweep::class);
         $now = CarbonImmutable::now();

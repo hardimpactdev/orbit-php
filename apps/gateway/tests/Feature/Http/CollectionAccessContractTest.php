@@ -26,9 +26,6 @@ function collection_access_policies(): array
             'conn:me:push-device:show' => ServingNode::Collection,
             // extensions/conn/src/Http/Controllers/ConnOperationsController.php:52 checks the Operation's caller.
             'conn:operation:show' => ServingNode::Collection,
-            // extensions/conn/src/Actions/ReadConnLaunchesAction.php and Domain/ConnLaunchAccess.php scope both reads to the current profile and accessible target Nodes.
-            'conn:launch:list' => ServingNode::Collection,
-            'conn:launch:show' => ServingNode::Collection,
             // extensions/conn/src/Http/Controllers/ConnReservationsController.php owned() serves a reservation to the Node that made it only.
             'conn:reservation:show' => ServingNode::Collection,
             // extensions/conn/src/Domain/ConnThreadProjects.php:32 filters ready defaults by accessibleNodeIds.
