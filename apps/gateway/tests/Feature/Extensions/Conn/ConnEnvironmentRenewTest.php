@@ -44,10 +44,10 @@ use Orbit\Extensions\Conn\Data\ConnEnvironmentData;
 use Orbit\Extensions\Conn\Domain\ConnRenewalPlan;
 use Orbit\Extensions\Conn\Domain\ConnRenewalProjection;
 use Orbit\Extensions\Conn\Domain\ConnRenewalSweep;
-use Orbit\Extensions\Conn\Domain\RustConnOperations;
 use Orbit\Extensions\Conn\Models\ConnEnvironment;
 use Orbit\Extensions\Conn\Models\ConnOwedGatewayRevoke;
 use Orbit\Extensions\Conn\Models\ConnPairing;
+use Tests\Support\ConnCleanupWorkerFixture;
 use Tests\Support\MigratedDatabaseCopy;
 use Tests\Support\SwampNodeFixture;
 
@@ -95,6 +95,7 @@ beforeEach(function (): void {
             return new Payload('{"seq":1}');
         }
     };
+    ConnCleanupWorkerFixture::fake();
     $executor = $this->executor;
     app()->instance(EngineBus::class, new EngineBus(static fn (): Client => $executor));
     config(['orbit.executor.signing_key' => base64_encode(sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair()))]);
@@ -328,7 +329,7 @@ it('stores the proven session, clears the last refusal, and only then admits the
         ->and($environment->renewal_error_code)->toBeNull()
         ->and($environment->cleanup_version)->toBe(1)
         ->and($cleanup->input['cleanup_version'])->toBe(1)
-        ->and($cleanup->input['intent']['labels'])->toBe(['Orbit Gateway'])
+        ->and($cleanup->state['engine']['owner'])->toBe('rust')
         ->and($cleanup->id)->toBeGreaterThan($projected->id);
     // The renewed session never enters an Operation input, result or state, and the step's sealed copy is gone.
     foreach (Operation::query()->get() as $record) {
@@ -575,17 +576,16 @@ it('never starts a Swamp run, and refuses a Swamp report for a renewal', functio
     Queue::assertNothingPushed();
 });
 
-it('hands the cleanup run after a renewal its vault reference to the new session, never the session', function (): void {
-    $environment = renewServer($this->project, renewNode(1), 'cleaned', 3);
+it('passes only the environment and caller to cleanup admission after renewal', function (): void {
+    $host = renewNode(1);
+    $environment = renewServer($this->project, $host, 'cleaned', 3);
     renewSettle(renewOperation($environment), $environment, 'succeeded');
-    $cleanup = Operation::query()->where('kind', 'conn.gateway_sessions_revoke')->sole();
-
-    $inputs = app(DirectOperation::class)->workflowInputs($cleanup);
-
-    expect($inputs['kind'])->toBe('conn.gateway_sessions_revoke')
-        ->and($inputs['execution_secrets']['admin_session']['vault'])->toBe('orbit-control-inputs')
-        ->and($inputs['execution_secrets']['admin_session']['key'])->toStartWith('conn-pairing-revoke-')
-        ->and(json_encode($inputs))->not->toContain('renewed-session-sentinel');
+    Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/engine/credential-admission')
+        && $request['caller'] === $host->id
+        && $request['operation']['kind'] === 'conn_gateway_sessions_revoke'
+        && $request['operation']['environment'] === $environment->id
+        && ! str_contains($request->body(), 'renewed-session-sentinel'));
+    expect(app(DirectOperation::class)->definition(AdmitConnCleanupAction::Kind))->toBeNull();
 });
 
 /** A wake's terminal update, as Swamp reports it, for an Instance whose container slept. */
@@ -632,34 +632,32 @@ it('renews nothing at a wake whose session is not due, nor while Conn is off', f
     expect(Operation::query()->where('kind', AdmitConnRenewalAction::Kind)->count())->toBe(0);
 });
 
-it('projects a Rust cleanup receipt only for the admitted revision', function (): void {
+it('projects a signed cleanup receipt only for its admitted revision', function (int $receiptRevision, int $currentRevision, string $status, int $completed): void {
     $host = renewNode(19);
     $environment = renewServer($this->project, $host, 'rust-cleanup', 15);
     $environment->forceFill(['cleanup_version' => 2])->save();
-    config(['orbit.rust_conn_operations_socket' => '/fixture/conn.sock']);
     $operation = app(AdmitConnCleanupAction::class)->execute($environment, $host);
     expect($operation)->toBeInstanceOf(Operation::class);
-    $receipt = ['operation_id' => $operation->id, 'run_id' => $operation->state['swamp_run_id'],
-        'status' => 'succeeded', 'started_at' => now()->toISOString(), 'private_receipt' => [
-            'backend' => 'revoked', 'revision' => 2, 'revoked_sessions' => 0,
-        ]];
-    $http = Http::class;
-    $http::preventStrayRequests();
-    $http::fake([
-        '*/terminal-attempt' => $http::sequence()
-            ->push([...$receipt, 'private_receipt' => [...$receipt['private_receipt'], 'revision' => 1]])
-            ->push($receipt),
-        '*/retire-attempts' => $http::response(status: 204),
-    ]);
-    $worker = app(RustConnOperations::class);
-    expect(fn () => $worker->run($operation->id))->toThrow(RuntimeException::class, 'Invalid Conn Rust cleanup revision.')
-        ->and($environment->refresh()->cleanup_completed_version)->toBe(0);
-    $worker->run($operation->id);
+    $environment->forceFill(['cleanup_version' => $currentRevision])->save();
+    $state = $operation->state;
+    $state['engine'] += ['started_ms' => now()->subSeconds(5)->getTimestampMs(),
+        'finished_ms' => now()->getTimestampMs(), 'receipt_outcome' => ['status' => 'succeeded']];
+    $operation->forceFill(['status' => OperationStatus::Running, 'state' => $state])->save();
+    OperationEngineStep::query()->create(['operation_id' => $operation->id, 'name' => 'revoke-access',
+        'node_id' => $operation->node_id, 'action' => 'conn.access.revoke', 'target' => (string) $operation->node_id,
+        'after' => [], 'status' => 'done', 'budget_ms' => 120_000, 'resend_ms' => 10_000, 'first_order_expires_ms' => now()->getTimestampMs(), 'output' => json_encode([
+            'mode' => 'gateway_cleanup', 'environment_id' => $environment->id, 'revision' => $receiptRevision, 'revoked_sessions' => 0,
+        ], JSON_THROW_ON_ERROR)]);
 
-    expect($operation->refresh()->status)->toBe(OperationStatus::Succeeded)
-        ->and($environment->refresh()->cleanup_completed_version)->toBe(2)
-        ->and($operation->result)->toBe(['backend' => 'revoked', 'revoked_sessions' => 0]);
-});
+    app(RustReceiptSettlement::class)->apply($operation->id);
+
+    expect($operation->refresh()->status->value)->toBe($status)
+        ->and($environment->refresh()->cleanup_completed_version)->toBe($completed);
+})->with([
+    'the current revision' => [2, 2, 'succeeded', 2],
+    'a receipt for another revision' => [1, 2, 'failed', 0],
+    'a new revision owes its own cleanup' => [2, 3, 'succeeded', 0],
+]);
 
 it('lets the reconciler republish the start of a renewal whose start event was lost', function (): void {
     $environment = renewServer($this->project, renewNode(1), 'lost-start', 2);

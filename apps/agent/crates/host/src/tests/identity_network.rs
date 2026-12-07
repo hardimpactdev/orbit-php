@@ -433,65 +433,6 @@ fn platform_and_symlink_evidence_match_only_the_admitted_resource() {
 }
 
 #[test]
-fn private_dns_requires_exact_owner_type_and_answer_and_rejects_public_servers() {
-    let system = Fake::new();
-    let mut query = json!({"server": "100.64.0.2", "name": "site.example", "address": "10.0.0.8"});
-    let answers = |status: &str, flags: &str, records: &str| {
-        system.answers.replace(vec![(
-            "/usr/bin/dig",
-            format!(";; ->>HEADER<<- opcode: QUERY, status: {status}, id: 1\n;; flags: {flags}; QUERY: 1\n{records}"),
-        )]);
-    };
-    let result = |input| {
-        serde_json::to_value(private_dns_query(&system, input).expect("query")).expect("answer")
-    };
-    answers("NOERROR", "qr aa", "SITE.example. IN A 10.0.0.8\n");
-    assert_eq!(
-        result(&query),
-        json!({"matches": true, "rcode": "NOERROR", "authoritative": true})
-    );
-    for records in [
-        "site.example. IN A 10.0.0.8\nsite.example. IN A 10.0.0.9\n",
-        "other.example. IN A 10.0.0.8\n",
-        "site.example. IN A 10.0.0.9\n",
-        "",
-    ] {
-        answers("NOERROR", "qr aa", records);
-        assert_eq!(
-            result(&query),
-            json!({"matches": false, "rcode": "NOERROR", "authoritative": true})
-        );
-    }
-    for flags in ["qr aa", "qr rd ra"] {
-        answers("NXDOMAIN", flags, "");
-        assert_eq!(
-            result(&query),
-            json!({"matches": false, "rcode": "NXDOMAIN", "authoritative": flags == "qr aa"})
-        );
-    }
-    for (status, flags, records) in [
-        (
-            "NXDOMAIN",
-            "qr aa",
-            "site.example. IN CNAME other.example.\n",
-        ),
-        ("NXDOMAIN", "qr aa tc", ""),
-        ("SERVFAIL", "qr", ""),
-        ("REFUSED", "qr", ""),
-    ] {
-        answers(status, flags, records);
-        assert_eq!(
-            private_dns_query(&system, &query).unwrap_err().code,
-            "dns.query_failed"
-        );
-    }
-    let count = system.ran("/usr/bin/dig");
-    query["server"] = json!("8.8.8.8");
-    assert!(private_dns_query(&system, &query).is_err());
-    assert_eq!(system.ran("/usr/bin/dig"), count);
-}
-
-#[test]
 fn wireguard_reconciles_public_peers_and_refuses_a_mismatched_interface_key() {
     let system = std::rc::Rc::new(Fake::new());
     let hub = STANDARD.encode([1; 32]);

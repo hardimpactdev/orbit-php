@@ -95,6 +95,11 @@ pub(crate) enum Operation {
         deadline: Deadline,
         environment_id: String,
     },
+    ConnGatewaySessionsRevoke {
+        environment: i64,
+        deadline: Deadline,
+        deferred: bool,
+    },
     ProjectMergeEvidence {
         project: i64,
         number: i64,
@@ -407,6 +412,24 @@ pub(crate) async fn admit(request: Result<Json<Request>, JsonRejection>) -> Resp
                     &environment_id,
                 )
                 .await
+            }
+            Operation::ConnGatewaySessionsRevoke {
+                environment,
+                deadline,
+                deferred,
+            } => {
+                if environment <= 0 || request.replay.is_some() {
+                    Ok(invalid())
+                } else {
+                    crate::families::conn_tasks::access_revoke::admit_cleanup(
+                        deadline,
+                        &request.request_id,
+                        request.caller,
+                        environment,
+                        deferred,
+                    )
+                    .await
+                }
             }
             Operation::ProjectMergeEvidence {
                 project,

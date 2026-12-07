@@ -127,11 +127,11 @@ Process events track Process definitions and control actions:
 
 | Type | Fires when | Data |
 | --- | --- | --- |
-| `process.created` | A Process is added | `ProcessData` |
-| `process.status` | A Process is started, stopped, or restarted | `ProcessData` |
+| `process.created` | A new Process is provisioned successfully | `ProcessData` |
+| `process.status` | Orbit reports a Process lifecycle change or records a Process failure | `ProcessData` |
 | `process.deleted` | A Process is removed | `{ id, name }` |
 
-`process.status` includes the stored status, desired state, and `runtime_status` observed when the action ended. Subsequent runtime changes arrive on [Node agent channels](#node-agent-channels).
+`process.status` includes the stored status, desired state, and `runtime_status`. If a failed Operation reports no runtime state, Orbit uses the most recent state still in the cache or reports `unknown`. An unsuccessful create reports `failed` through `process.status`, even for a new Process. An unsuccessful destroy reports `removing`. Subsequent runtime changes arrive on [Node agent channels](#node-agent-channels).
 
 ### Process usage
 

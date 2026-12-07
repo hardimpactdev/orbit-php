@@ -1,0 +1,12 @@
+# Registration admits the signed cleanup of earlier Gateway sessions.
+swamp/proof/conn/environment-register.cases.yaml conn:environment:register
+swamp/proof/runner/step_ops/conn_gateway_sessions_revoke.py conn:environment:register
+tools/swamp-proof-guest/conn-revoke-provider.ts conn:environment:register
+apps/gateway/extensions/conn/src/Actions/RegisterConnEnvironmentAction.php conn:environment:register
+apps/gateway/extensions/conn/src/Actions/AdmitConnCleanupAction.php conn:environment:register
+apps/gateway/extensions/conn/src/Domain/ConnCleanupProjection.php conn:environment:register
+apps/gateway/extensions/conn/src/Domain/ConnOwedWork.php conn:environment:register
+apps/gateway-rust/src/families/conn_tasks/access_revoke.rs conn:environment:register
+apps/agent/crates/host/src/conn_access.rs conn:environment:register
+apps/agent/crates/executor-core/src/conn_access.rs conn:environment:register
+apps/agent/crates/executor-core/src/conn_selection.rs conn:environment:register

@@ -2,7 +2,6 @@
 analytics.enable
 cluster.router_set
 cluster.router_unset
-conn.gateway_sessions_revoke
 conn.pairing_create
 conn.pairing_revoke
 conn.session_hold
@@ -17,7 +16,6 @@ instance.restore
 instance.rollback
 instance.run_steps
 instance.transfer
-instance.unregister
 metrics.disable
 metrics.enable
 node.add

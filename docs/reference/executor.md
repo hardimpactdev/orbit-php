@@ -167,6 +167,7 @@ The catalogue is the full set of primitives that the Operations on the engine ne
 | `ca.trust.ensure` | One certificate in a trust store | Built | The trust steps of `route.publish_site` and `instance.prepare` |
 | `cgroup.busy.read` | Whether one cgroup path has a live member process, read only: busy, idle or absent | Built | Partial. A restart still needs the main PID, allowed workers, terminals and a readable child-cgroup layout. |
 | `config.apply` | One set of configuration files that share a lock | Built | `dns.publish_records`; the Caddy and PHP-FPM parts of `route.publish_site` and `route.withdraw_site` |
+| `conn.access.revoke` | One registered Conn provider’s selected sessions and links | Built ([contract](#the-conn-server-primitives)) | Gateway registration cleanup |
 | `conn.guest_project.inspect` | One existing Conn project and provider catalogue in a verified local Incus guest | Built ([contract](#the-conn-server-primitives)) | No Gateway caller |
 | `conn.guest_session.issue` | One Conn Server or T3 session in a verified local Incus guest | Built ([contract](#the-conn-server-primitives)) | The local session issue of `conn.environment_renew` |
 | `conn.guest_thread.read` | The acceptance of one exact first message in a verified guest Conn thread | Built ([contract](#the-conn-server-primitives)) | No Gateway caller |
@@ -777,6 +778,7 @@ A guest `at.identity` supplies the Incus UUID and `last_used_at` captured at adm
 | `hostname.ensure` | `{"hostname": name}`, an RFC 1123 host name, and optionally `at` (feature `hostname.ensure_at`, [Row 2 options](#row-2-options)) | Sets the kernel's host name and `/etc/hostname` where each differs, reads both back, and answers its changes. Runs no command on the Node's own name. |
 | `resolved.link.ensure` | `link`, `servers`, `domains` and `default_route` | Reads one link with `resolvectl`, changes only the servers, routing domains or default-route flag that differ, reads them back, and answers the number of changes. See [One resolved link](#one-resolved-link). |
 | `account.ensure` | `present`: user, uid, group, gid, home, shell and `allow_id_change`, or with `assign` a uid or gid omitted. `group`: one standalone group, present or absent. `absent`: user and group | Changes only what differs with fixed shadow tools and reads it back through `account.read`'s lookup. See below. |
+| `conn.access.revoke` | A provider URL, admitted selector and sealed admin credential | See [The Conn Server primitives](#the-conn-server-primitives). |
 | `conn.session.issue`, `conn.project.ensure`, `conn.pairing.issue` | A Conn Server's binary, home and account, and the session, project or link | See [The Conn Server primitives](#the-conn-server-primitives). |
 | `cgroup.busy.read` | `{"path"}`, one absolute cgroup path | Reads whether that cgroup has a live member. Answers `busy`, `idle` or `absent`. See below. |
 | `tcp.connect.read` | A literal source IP, destination socket address and budget of 1–15000 ms | Reports `connected`, `refused` or `timed_out`. The source must bind locally. No application bytes are sent. |
@@ -871,7 +873,9 @@ These actions take signed orders targeted to the Node itself and require the hos
 | `file.private.match` | `path`, `sha256` | Returns only `matches`. Absence or a different digest or owner/mode gives false. |
 | `platform.read` | `os_release`, the absolute path of a regular OS release file | Returns `id`, `version_id` and the kernel's `architecture`. The executor parses the file as data. |
 | `symlink.digest.read` | `path`, absolute `target_path` and `sha256` | Returns the stored `target` text and verified `sha256`. The link must resolve to the regular file opened for hashing and still resolve to it after hashing. The file limit is 128 MiB. |
-| `dns.private.query` | IP literal `server`, DNS `name`, expected IP `address` | Returns `rcode` as `NOERROR` or `NXDOMAIN` and `authoritative` from the DNS AA flag. The `matches` field is true for a single direct A or AAAA answer with the requested name and address. |
+| `dns.private.query` | IP literal `server`, DNS `name`, expected IP `address` | Reports `rcode` and `authoritative`. The `matches` field requires one direct A or AAAA answer with the requested name and address. |
+
+The `dns.private.query_native` feature accepts `forwarded_refusal: true` and reports `contains_address` for the expected address. An empty non-authoritative `REFUSED` is accepted for a withdrawn name when the private resolver refuses to forward it. Unregister also checks a known private name on the same resolver.
 | `wireguard.device.read` | `interface` | Returns `{"state": "absent"}`, or `present` with `public_key`, `listen_port`, `fwmark` and `peers` by public key (sorted `allowed_ips`, `keepalive`, `endpoint`). See [Router network reads](#router-network-reads). |
 | `wireguard.key.read` | `path` | Derives and returns only `public_key` from the root-owned mode-0600 WireGuard key file. Absence or a different owner/mode gives null. |
 | `wireguard.dns_hook.ensure` | `interface`, `configuration`, `lock`, `recovery_markers`, expected live `public_key`, `from_sha256`, DNS `server` and ordered `domains` | Under the peer lock, checks for pending recovery and updates the managed hook or inserts it after the Interface header (feature `wireguard.dns_hook.insert`). Preserves other bytes and file metadata. |
@@ -1994,6 +1998,10 @@ It meets the [five conditions](#what-a-primitive-may-be). It acts on one resourc
 An executor reports `hostname.ensure` in its actions from agent 0.42.0, so the Gateway admits a flow that uses it only on Nodes that report it. No flow sends it yet.
 
 #### The Conn Server primitives
+
+`conn.access.revoke` acts on the signed provider URL using an admin credential sealed to the Node for that order. It reads a bounded v2 `subscribeAuthAccess` WebSocket snapshot, verifies the authenticating session and sends native HTTP requests to revoke exact selected IDs. Requests use neither redirects nor a proxy.
+
+The `gateway_cleanup` selector names the revision and exact label. Its public receipt contains the environment ID, revision and revoked session count. The pairing selector names subject, pairing windows and admitted link IDs. Its receipt records the session count, answered link slots and any error. The executor journals the result and runs the same step at most once.
 
 `conn.guest_project.inspect` takes the Incus guest in `at`, the absolute `workspace`, and a `server` with its pinned `binary`, state `home`, non-root numeric `uid` and `gid`, expected `environment_id`, and a leaf `witness_folder`. It connects to the server's literal loopback origin inside the verified guest and uses a one-minute session with orchestration read access. It creates an empty mode-0600 marker named for the probe session in the supplied witness folder. The marker is part of the incarnation fence and lives with the database state through recovery. The result returns the existing unarchived project's identity and the witness. The requested `seal_to` key encrypts the bounded provider catalogue.
 

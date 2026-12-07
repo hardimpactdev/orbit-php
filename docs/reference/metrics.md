@@ -92,10 +92,12 @@ Prometheus scrapes `/api/v1/metrics/task-insights` on the active Gateway every 6
 
 Process lists resolve `runtime_status` in priority order:
 
-1. Recent `process.status` broadcast from a Gateway start, stop, or restart (valid for 30 seconds on host/checkout Processes).
+1. A runtime state recently recorded by a Gateway action (valid for 30 seconds on host/checkout Processes).
 2. Fresh [Node agent view](/reference/node-agent#gateway-view).
 3. Prometheus fallback (cached 10 seconds), falling back to SSH if Prometheus is unreachable.
 4. For [container Processes](/reference/development-containers#processes), one batched `incus exec` SSH call per Node (4-second budget) returns `runtime_status`, `observed_at`, and `runtime_error_code`.
+
+A failed Process Operation can use the cached state in its event without refreshing the cache. [Process events](/reference/events#process)
 
 On a container Gateway, Horizon and scheduler Process status reads the serving release's unit and verifies its revision. Sampled status is not a health check; [Doctor](/cli/doctor/doctor#what-each-family-checks) detects `process.crash_loop` directly on the Node.
 

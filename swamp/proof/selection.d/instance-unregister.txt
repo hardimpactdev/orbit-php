@@ -6,3 +6,7 @@ swamp/proof/runner/step_ops/instance_unregister.py instance:unregister
 tools/swamp-proof-guest/instance-unregister.php instance:unregister
 tools/swamp-proof-guest/instance-unregister-host.sh instance:unregister
 apps/gateway/database/migrations/2027_04_08_000000_allow_verified_commitless_instance_unregister.php instance:unregister
+apps/gateway/app/Domain/Instances/InstanceReceiptProjections.php instance:unregister
+apps/gateway/app/Domain/Instances/InstanceUnregisterFirewall.php instance:unregister
+apps/gateway/app/Domain/Instances/InstanceUnregisterRoutes.php instance:unregister
+swamp/proof/runner/step_ops/instance_unregister_u2.py instance:unregister

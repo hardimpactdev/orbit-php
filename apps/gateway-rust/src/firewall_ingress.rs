@@ -420,10 +420,7 @@ async fn original_peer(mut request: Request, next: Next) -> Result<Response, Sta
             .and_then(|path| path.split_once('/'))
             .is_some_and(|(environment, action)| {
                 !environment.is_empty()
-                    && matches!(
-                        action,
-                        "sessions/cleanup" | "pairings" | "pairings/revoke" | "renew"
-                    )
+                    && matches!(action, "pairings" | "pairings/revoke" | "renew")
             });
     let public_conn_instance_alias = request.method() == laravel::axum::http::Method::POST
         && (request

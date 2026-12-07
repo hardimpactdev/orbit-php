@@ -62,7 +62,7 @@ If the database rejects a `GET` or `HEAD` Activity insert, the Gateway sends the
 
 These routes record no Activity, for any method: the Node agent endpoints, the Grafana access check, the two GitHub App registration pages, the Schedule completion report, the Instance wake check, the Conn Project list and Instance name check, the log stream renewals, and the task agent list and stream. An MCP tool call records the Activity of the API request it runs. In an [MCP batch](/reference/mcp#endpoints), a call that starts after the batch has used up its forward time is recorded as `failed` with `command.deadline_exceeded`.
 
-Instance sleep and clone record Activity after their admission responses. If a Node cannot run the selected Rust plan, admission returns `instance.executor_unavailable` without writing Activity.
+Instance sleep, clone, and unregister record Activity after their admission responses. If a required Node cannot run the selected Rust plan, admission returns `instance.executor_unavailable` without writing Activity. Unregister also skips Activity for a shared Route target, a held publication, or a foreign file revision detected during admission.
 
 Instance mail update records Activity after successful admission. An `instance.executor_unavailable` refusal leaves a request ID and records no Activity.
 

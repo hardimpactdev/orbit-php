@@ -9,7 +9,19 @@
     [6, "| `unregister_process_absent` | expect | The unit, boot link and optional Docker ID are absent. |"],
     [7, "| `unregister_fault` | setup, act | A labelled case input that changes the second owned unit while its stop runs, or restores the saved revision. |"],
     [8, "| `unregister_refusal` | act | HTTP status, error code and request ID on a refusal. Removal and dependency records are unchanged. |"],
-    [9, "| `unregister_facts` | act, expect | The removal UUID, retained manifest progress, surviving records and Operation ownership. |"]
+    [9, "| `unregister_facts` | act, expect | The removal UUID, retained manifest progress, surviving records and Operation ownership. |"],
+    "| `unregister_foreign_caddy_revision` | setup | Appends a labelled outside edit to a fixture's published Caddyfile. |",
+    "| `unregister_route_artifacts` | setup, expect | The exact fixture certificate, explicit DNS record and optional pool socket. `dns: observe` records DNS without asserting its presence. |",
+    "| `unregister_route_checkout` | setup, act | A checkout with an older source record. Calls the Project and environment APIs. |",
+    "| `unregister_route_cluster_activate` | setup | Activates the Cluster over its pinned CA and verifies stored Cluster state. If activation returns an Operation, it waits for success. |",
+    "| `unregister_route_history` | setup | Labels an admitted Route as a previous placement, a partial publication or a shared target. |",
+    "| `unregister_route_ingress_rules` | setup, expect | The Ingress role's HTTP and HTTPS rules in UFW. |",
+    "| `unregister_route_lan_facts` | setup, expect | The exact Router-to-workload TCP 443 allowance in UFW. |",
+    "| `unregister_route_record_lan` | setup | Records the real Node LAN address through the Node API. |",
+    "| `unregister_route_shared_pools` | setup | Both fixture pool scopes and sockets share one PHP-FPM version. |",
+    "| `unregister_route_site_facts` | setup, expect | The host's rendered and loaded Caddy site. |",
+    "| `unregister_route_update_open` | setup | The competing Route update is still open. |",
+    "| `unregister_routed` | act | HTTP admission, private Reverb subscription acknowledgment and keyed MCP poll. |"
   ],
   "instance-unregister-cases": [
     [0, "| Legacy checkout | A Git-backed app-dev fixture with no recorded starting commit. MCP starts the Operation, Reverb reports removal, and the checkout hashes stay the same. |"],
@@ -17,6 +29,10 @@
     [2, "| Timer and cron | A retained timer on an independent app-prod host and an Instance cron trigger. Both fire before unregister, then stop firing past their next due time. Timer files, link and manager state are checked. |"],
     [3, "| Refusals | A foreign timer marker, a missing executor on the recorded timer host, and placements with existing refusal contracts. |"],
     [4, "| Partial cleanup | A Process unit changes during stop. The removal stays failed and retains confirmed progress. Retry keeps the same removal ID and sends steps for the unfinished groups. |"],
-    [5, "| Routed checkout | Route withdrawal remains with Swamp through U1. Its Rust proof belongs to U2. |"]
+    "| Private Route and previous Node | Caddy, scoped leaf and exact private DNS records go. The inherited TLD, unrelated sites and sibling records stay. |",
+    "| Shared PHP-FPM pool file | The departing scope and socket go after Caddy withdrawal. The sibling scope and socket keep serving. |",
+    "| Cluster, LAN and Ingress | Verify the workload and edge participants and their exact firewall tuples. The Router, shared LAN, public Ingress and shared-target cases verify Cluster activation before creating Routes. |",
+    "| Ownership and busy refusals | An ambiguous target, held Node, outdated executor or foreign revision refuses before a new removal is recorded. |",
+    "| Retry with a sibling | A failed withdrawal retains its removal UUID. A separately published sibling survives the retry on the unconfirmed Node. |"
   ]
 }

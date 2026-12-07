@@ -3,29 +3,50 @@
 //! inputs use the same millisecond precision as the stock selector.
 use std::collections::HashSet;
 
-pub(crate) const MAX_ROWS: usize = 4096;
+/// Maximum number of entries in one selection or inventory.
+pub const MAX_ROWS: usize = 4096;
 
+/// Why selection or its receipts cannot prove revocation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RevocationError {
+#[non_exhaustive]
+pub enum RevocationError {
+    /// The snapshot or a provider response was invalid.
     Failed,
+    /// No matching session was confirmed revoked.
     Unmatched,
 }
 
-pub(crate) struct Session<'a> {
+/// The verified fields of a provider session used by selection.
+#[derive(Debug)]
+pub struct Session<'a> {
+    /// Exact provider session ID.
     pub id: &'a str,
+    /// Whether the order authenticated as this session.
     pub current: bool,
+    /// The provider subject that issued the session.
     pub subject: &'a str,
+    /// The label stored by the provider.
     pub label: Option<&'a str>,
+    /// The address stored by the provider.
     pub ip_address: Option<&'a str>,
+    /// The issue time recorded by the provider.
     pub issued_at_ms: Option<i64>,
 }
 
-pub(crate) struct Pairing<'a> {
+/// The fields that match an admitted pairing to a provider session.
+#[derive(Debug)]
+pub struct Pairing<'a> {
+    /// The admitted pairing label.
     pub label: &'a str,
+    /// The subject Node’s address for a legacy MCP-client match.
     pub ip_address: &'a str,
+    /// The inclusive start of the admitted legacy window.
     pub issued_after_ms: i64,
+    /// The inclusive end of the admitted legacy window.
     pub expires_at_ms: i64,
+    /// Whether the pairing was delivered to its caller.
     pub delivered: bool,
+    /// Whether the Gateway holds the session on the Node’s behalf.
     pub held: bool,
 }
 
@@ -47,14 +68,17 @@ impl Pairing<'_> {
     }
 }
 
+/// Selected provider sessions and their pairing slots.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct Selection<'a> {
+pub struct Selection<'a> {
+    /// Selected session IDs, in provider reply slot order.
     pub session_ids: Vec<&'a str>,
     delivered_slots: Vec<Vec<usize>>,
     has_pairings: bool,
 }
 
-pub(crate) fn valid_id(id: &str) -> bool {
+/// Accept only bounded opaque provider IDs.
+pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 1024
         && id
@@ -62,7 +86,12 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-pub(crate) fn select<'a>(
+/// Match eligible sessions against one admitted selection.
+///
+/// # Errors
+///
+/// Returns an error for an invalid inventory or input, or when a pairing requires a match and finds none.
+pub fn select<'a>(
     sessions: &[Session<'a>],
     labels: &[&str],
     pairings: &[Pairing<'_>],
@@ -130,10 +159,14 @@ pub(crate) fn select<'a>(
     })
 }
 
+/// Public evidence from the provider’s boolean answers.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct Receipt {
+pub struct Receipt {
+    /// Slots with a verified boolean reply.
     pub completed: Vec<usize>,
+    /// The number of true replies.
     pub revoked: usize,
+    /// The reason the receipt cannot settle revocation.
     pub error: Option<RevocationError>,
 }
 
@@ -153,7 +186,7 @@ fn receipt(replies: &[Option<bool>]) -> Receipt {
 impl Selection<'_> {
     /// Each slot is the provider's boolean on a bounded, successful HTTP
     /// response. Failed requests and malformed bodies have no boolean.
-    pub(super) fn session_receipt(&self, replies: &[Option<bool>]) -> Receipt {
+    pub fn session_receipt(&self, replies: &[Option<bool>]) -> Receipt {
         if replies.len() != self.session_ids.len() {
             return Receipt {
                 completed: Vec::new(),
@@ -175,7 +208,8 @@ impl Selection<'_> {
     }
 }
 
-pub(crate) fn link_receipt(replies: &[Option<bool>]) -> Receipt {
+/// Keep the slots of the verified link replies.
+pub fn link_receipt(replies: &[Option<bool>]) -> Receipt {
     receipt(replies)
 }
 
@@ -183,10 +217,10 @@ pub(crate) fn link_receipt(replies: &[Option<bool>]) -> Receipt {
 mod tests {
     use super::*;
 
-    fn session<'a>(id: &'a str, label: &'a str, current: bool) -> Session<'a> {
+    fn session<'a>(id: &'a str, label: &'a str) -> Session<'a> {
         Session {
             id,
-            current,
+            current: false,
             subject: "one-time-token",
             label: Some(label),
             ip_address: None,
@@ -208,11 +242,14 @@ mod tests {
     #[test]
     fn cleanup_preserves_current_session_and_accepts_zero_revocations() {
         let rows = [
-            session("self", "Gateway", true),
-            session("old", "Gateway", false),
-            session("other", "Other", false),
+            Session {
+                current: true,
+                ..session("self", "Gateway")
+            },
+            session("old", "Gateway"),
+            session("other", "Other"),
         ];
-        let selection = select(&rows, &["Gateway"], &[]).unwrap();
+        let selection = select(&rows, &["Gateway"], &[]).expect("fixture has a valid selection");
         assert_eq!(selection.session_ids, ["old"]);
         assert_eq!(
             selection.session_receipt(&[Some(false)]),
@@ -222,20 +259,18 @@ mod tests {
                 error: None,
             }
         );
-        assert!(
+        let no_sessions: [&str; 0] = [];
+        assert_eq!(
             select(&rows, &["Absent"], &[])
-                .unwrap()
-                .session_ids
-                .is_empty()
+                .expect("fixture has a valid selection")
+                .session_ids,
+            no_sessions
         );
     }
 
     #[test]
     fn duplicate_inventory_fails_closed() {
-        let rows = [
-            session("old", "Gateway", false),
-            session("old", "Other", false),
-        ];
+        let rows = [session("old", "Gateway"), session("old", "Other")];
         assert_eq!(
             select(&rows, &["Gateway"], &[]),
             Err(RevocationError::Failed)
@@ -253,13 +288,14 @@ mod tests {
                 ip_address: Some("192.0.2.1"),
                 issued_at_ms: Some(20),
             },
-            session("linked", "Phone", false),
+            session("linked", "Phone"),
             Session {
                 subject: "orbit-held-session",
-                ..session("orbit-held", "Phone", false)
+                ..session("orbit-held", "Phone")
             },
         ];
-        let normal = select(&rows, &[], &[pairing("Phone")]).unwrap();
+        let normal =
+            select(&rows, &[], &[pairing("Phone")]).expect("fixture has a valid selection");
         assert_eq!(normal.session_ids, ["oauth", "linked"]);
         let held = select(
             &rows,
@@ -269,15 +305,15 @@ mod tests {
                 ..pairing("Phone")
             }],
         )
-        .unwrap();
+        .expect("fixture has a valid selection");
         assert_eq!(held.session_ids, ["linked", "orbit-held"]);
     }
 
     #[test]
     fn each_delivered_pairing_requires_a_confirmed_revocation() {
-        let rows = [session("a", "Phone", false), session("b", "Laptop", false)];
+        let rows = [session("a", "Phone"), session("b", "Laptop")];
         let pairings = [pairing("Phone"), pairing("Laptop")];
-        let selection = select(&rows, &[], &pairings).unwrap();
+        let selection = select(&rows, &[], &pairings).expect("fixture has a valid selection");
         assert_eq!(
             selection.session_receipt(&[Some(true), None]),
             Receipt {

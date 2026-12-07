@@ -81,7 +81,7 @@ cache_config() {
         export APP_CONFIG_CACHE="$1/config.php" ORBIT_RUST_FAMILIES="$2"
         export APP_PACKAGES_CACHE="$1/packages.php" APP_SERVICES_CACHE="$1/services.php"
         export ORBIT_RUST_DIRECT_BROADCAST="$4"
-        if [[ "$5" == broadcast-conn-cleanup || "$5" == broadcast-conn-pairing-create || "$5" == broadcast-conn-pairing-revoke ]]; then
+        if [[ "$5" == broadcast-conn-pairing-create || "$5" == broadcast-conn-pairing-revoke ]]; then
             export ORBIT_RUST_CONN_OPERATIONS_SOCKET="$1/stock-provider.sock"
         fi
         if [[ "$5" == broadcast-parity ]]; then
@@ -153,7 +153,7 @@ for unit in "$web" "$api" "$worker" "$engine"; do
     dir=/run/systemd/system/$unit.d
     install -d "$dir"
     printf '[Service]\nEnvironment=APP_CONFIG_CACHE=%s/config.php APP_PACKAGES_CACHE=%s/packages.php APP_SERVICES_CACHE=%s/services.php\n' "$proof" "$proof" "$proof" >"$dir/90-orbit-proof.conf"
-    if [[ $mode == broadcast-parity || $mode == broadcast-project || $mode == broadcast-conn-held || $mode == broadcast-conn-instance-aliases || $mode == broadcast-conn-instance-destroy || $mode == broadcast-conn-environment-renew || $mode == broadcast-project-merge || $mode == broadcast-conn-cleanup || $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke || $mode == database-query-import ]]; then
+    if [[ $mode == broadcast-parity || $mode == broadcast-project || $mode == broadcast-conn-held || $mode == broadcast-conn-instance-aliases || $mode == broadcast-conn-instance-destroy || $mode == broadcast-conn-environment-renew || $mode == broadcast-project-merge || $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke || $mode == database-query-import ]]; then
         printf 'Environment=ORBIT_TRACE_RECORD_BROADCAST=1\n' >>"$dir/90-orbit-proof.conf"
     fi
     if [[ $mode == broadcast-project-merge && ( $unit == "$web" || $unit == "$worker" ) ]]; then
@@ -216,7 +216,7 @@ wait_web
 systemctl is-active --quiet "$api"
 systemctl is-active --quiet "$worker"
 "$root/apps/gateway-rust/swamp/service-packaging/check-listener"
-if [[ $mode == broadcast-parity || $mode == broadcast-project || $mode == broadcast-project-merge || $mode == broadcast-conn-cleanup || $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke ]]; then
+if [[ $mode == broadcast-parity || $mode == broadcast-project || $mode == broadcast-project-merge || $mode == broadcast-conn-pairing-create || $mode == broadcast-conn-pairing-revoke ]]; then
     source "$root/apps/gateway-rust/swamp/broadcast-parity/pair"
     exit
 elif [[ ${1:-} == broadcast-conn-held ]]; then

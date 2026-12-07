@@ -136,7 +136,7 @@ final readonly class DevelopmentInstanceDestroyProjection implements DirectOpera
         if ($data['status'] === 'succeeded' && ($result['removed'] ?? null) === true) {
             $this->removed($operation, $result);
         } elseif ($data['status'] === 'failed' && $code !== null) {
-            $this->failed($operation, $code, InstanceRemovalStep::RuntimeCleanup);
+            $this->failed($operation, $code, $code === 'route.withdrawal_failed' ? InstanceRemovalStep::RouteTargetClear : InstanceRemovalStep::RuntimeCleanup);
         } elseif ($data['status'] === 'cancelled') {
             $this->failed($operation, $code ?? 'operation.cancelled', InstanceRemovalStep::SourcePreparation);
         } else {

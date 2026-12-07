@@ -6,11 +6,11 @@ import sys
 
 
 host, project, action, key, expected = sys.argv[1:]
-command = {"merge": "project:pr-merge", "cleanup": "conn:environment:cleanup", "pairing-create": "conn:pairing:create", "pairing-revoke": "conn:pairing:revoke"}.get(action, f"project:maintenance:{action}")
+command = {"merge": "project:pr-merge", "pairing-create": "conn:pairing:create", "pairing-revoke": "conn:pairing:revoke"}.get(action, f"project:maintenance:{action}")
 with sqlite3.connect("file:/home/orbit/.orbit/gateway.sqlite?mode=ro", uri=True) as db:
     before = db.execute("SELECT COALESCE(MAX(id), 0) FROM activity_log").fetchone()[0]
     client = HTTPConnection(host, 18080, timeout=4)
-    target = {"environment": project} if action in ("cleanup", "pairing-create", "pairing-revoke") else {"project": int(project)}
+    target = {"environment": project} if action in ("pairing-create", "pairing-revoke") else {"project": int(project)}
     arguments = {**target, "Idempotency-Key": key}
     if action == "inspect":
         arguments["open"] = False

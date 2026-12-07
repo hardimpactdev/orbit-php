@@ -17,7 +17,7 @@ orbit-executor-docker = { path = "../docker" }
 orbit-executor-core = { path = "../executor-core" }
 orbit-executor-incus = { path = "../incus" }
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 libc = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 x509-parser = { version = "0.18", features = ["verify-aws"] }

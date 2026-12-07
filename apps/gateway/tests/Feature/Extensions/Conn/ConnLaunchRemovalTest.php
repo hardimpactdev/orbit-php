@@ -26,7 +26,7 @@ it('serves no durable launch endpoint or contract', function (): void {
         expect(Route::has('conn:launch:'.$name))->toBeFalse();
     }
     expect(Route::has(['conn:reservation:create', 'conn:instance:create', 'conn:instance:complete', 'conn:instance:destroy',
-        'conn:environment:cleanup', 'instance:create', 'instance:wake', 'instance:complete', 'instance:sleep', 'instance:destroy']))->toBeTrue();
+        'instance:create', 'instance:wake', 'instance:complete', 'instance:sleep', 'instance:destroy']))->toBeTrue();
 
     $openApi = json_decode(file_get_contents(base_path('../../docs/openapi.json')), true, flags: JSON_THROW_ON_ERROR);
     $mcp = file_get_contents(resource_path('mcp/tools.json'));

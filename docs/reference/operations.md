@@ -271,7 +271,7 @@ Common Operation error codes across all kinds:
 
 Native workflows live under `swamp/` and are registered per family in `direct-operations.php`. Mutating external steps must declare `writes: true` (enforced by `swamp/tests/writes_declared_test.ts`) so Swamp retries only safe read-only or idempotent steps after a worker loss.
 
-A receipt-only kind has no Swamp workflow and no entry in that registry. It runs only as a Rust receipt plan on a Node's executor, and an extension names it with the projection that settles its receipt (`DirectReceiptContribution`, see [Extensions](/reference/extensions)). The Gateway admits it with no native start, and only the receipt settlement records its result. `conn.environment_renew` is one.
+A receipt-only kind has no Swamp workflow and no entry in that registry. It runs only as a Rust receipt plan on a Node's executor, and an extension names it with the projection that settles its receipt (`DirectReceiptContribution`, see [Extensions](/reference/extensions)). The Gateway admits it with no native start, and only the receipt settlement records its result. `conn.environment_renew` and `instance.unregister` use this admission path. A new unregister Operation for an earlier failed removal keeps the removal ID and resumes the groups that lack confirmation.
 
 ### Direct Swamp starts
 

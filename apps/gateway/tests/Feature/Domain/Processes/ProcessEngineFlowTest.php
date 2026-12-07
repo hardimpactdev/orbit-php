@@ -11,6 +11,8 @@ use App\Actions\Processes\StartProcessAction;
 use App\Actions\Schedules\CreateScheduleAction;
 use App\Data\Schedules\AddScheduleData;
 use App\Domain\Analytics\PlausibleProcess;
+use App\Domain\Broadcasting\RecordBroadcast;
+use App\Domain\Broadcasting\RecordEventType;
 use App\Domain\Engine\Engine;
 use App\Domain\Engine\EngineKinds;
 use App\Domain\Engine\EngineRun;
@@ -21,10 +23,13 @@ use App\Domain\Engine\StepSpec;
 use App\Domain\Executor\SignedExecutorOrder;
 use App\Domain\Nodes\NodeExecutorInput;
 use App\Domain\Nodes\RoleName;
+use App\Domain\Operations\OperationOutcome;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Processes\ProcessControlEngineFlow;
 use App\Domain\Processes\ProcessControlProjection;
 use App\Domain\Processes\ProcessOperationAdmission;
+use App\Domain\Processes\ProcessOperationCompletion;
+use App\Domain\Processes\ProcessRuntimeStatusIndex;
 use App\Domain\Processes\ProcessTarget;
 use App\Domain\Processes\ProcessUpgradeProjection;
 use App\Domain\Processes\RustProcessLifecycle;
@@ -45,6 +50,7 @@ use App\Models\Process;
 use App\Models\Project;
 use App\Models\Schedule;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Orbit\Extensions\AiRouter\Domain\AiRouterProcess;
 use Orbit\Extensions\AiRouter\Infrastructure\NativeAiRouterRuntimeLifecycle;
@@ -623,6 +629,21 @@ it('records the public failure a base run records for each failed phase', functi
     'container expired order' => ['docker', 'process.stop', 'engine.receipt_invalid', 'Stop the container', 'process.ensure_state engine.receipt_invalid'],
 ]);
 
+it('broadcasts the remembered runtime state when stopping a running Process fails', function (): void {
+    Event::fake([RecordBroadcast::class]);
+    $process = ($this->process)(runtime: 'docker');
+    $process->update(['desired_state' => 'running']);
+    app(ProcessRuntimeStatusIndex::class)->remember($process, 'running');
+    $operation = ($this->operation)($process, 'process.stop');
+    app(StartSwampRun::class)->start($operation);
+    app(Engine::class)->onEvent('orbit.engine.start', ['operation' => $operation->id]);
+    ($this->receipt)($operation, 'converge', ['status' => 'failed', 'code' => 'docker.api_failed']);
+
+    expect($operation->refresh()->status)->toBe(OperationStatus::Failed);
+    Event::assertDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessStatus
+        && $event->id === $process->id && $event->data['status'] === 'failed' && $event->data['runtime_status'] === 'running');
+});
+
 it('fails a start or stop bound to the deleted process.ensure_state with main\'s public failure, sending no order (Engine::retire)', function (string $runtime, string $kind, string $step): void {
     $process = ($this->process)(runtime: $runtime);
     $operation = ($this->operation)($process, $kind);
@@ -1177,6 +1198,20 @@ it('projects an admitted Rust update outcome once and clears the activation fenc
         ->and($process->status)->toBe(LifecycleStatus::Active)
         ->and($process->systemd_activation_hash)->toBe($hash)
         ->and($process->systemd_activation_pending)->toBeFalse();
+});
+
+it('broadcasts a failed update with the runtime state reported by its outcome', function (): void {
+    Event::fake([RecordBroadcast::class]);
+    $process = ($this->process)(['/usr/bin/sleep', '60']);
+    $outcome = OperationOutcome::failed('operation.native_failed', ['state' => 'active']);
+
+    app(ProcessOperationCompletion::class)->completeRecordedUpdate($process, [], $outcome);
+
+    expect($process->refresh()->status)->toBe(LifecycleStatus::Failed);
+    Event::assertDispatched(RecordBroadcast::class, fn (RecordBroadcast $event): bool => $event->type === RecordEventType::ProcessStatus
+        && $event->id === $process->id && $event->data['id'] === $process->id
+        && $event->data['status'] === 'failed' && $event->data['error_code'] === 'operation.native_failed'
+        && $event->data['runtime_status'] === 'active');
 });
 
 it('keeps the Process row when Rust cannot verify removal', function (): void {

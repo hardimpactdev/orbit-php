@@ -132,6 +132,8 @@ Container defaults skip the `vite` preset (and deployments remove any earlier on
 
 Process create, update, start, stop, restart, and destroy return an [Operation](/reference/operations) with HTTP 202. On a non-container executor Node, `start` and `restart` execute synchronously and return HTTP 200 with Process data so an operator can recover executor services directly; `update`, `create`, `stop`, and `destroy` always return HTTP 202. Pass `--idempotency-key` to replay an admitted Operation safely. Every Node Process installs through these Operations, the ai-router collector included: its create or update writes the root-only environment file that its unit names.
 
+Clients receive the saved Process status when an unsuccessful Operation updates the Process record. [Process events](/reference/events#process)
+
 The Gateway uses keyed hashes for Docker Process spec labels and managed systemd environment filenames. A Process with an older label or filename takes the new format when its runtime configuration is next applied. Starting, stopping, and restarting an installed Process use the existing unit or container. Operation replies omit Process spec and unit hashes from older receipts.
 
 ## Upgrade a Process

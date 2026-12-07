@@ -8,6 +8,7 @@ use App\Models\InstanceRemoval;
 use App\Models\Node;
 use App\Models\Operation;
 use App\Models\Schedule;
+use App\Rules\SupportedPhpVersion;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\DB;
 
@@ -52,6 +53,12 @@ function finishCheckout(array $request): array
         throw new InvalidArgumentException('the historical checkout needs a Git commit');
     }
     $instance->forceFill(['starting_commit' => ($request['commitless'] ?? false) === true ? null : $commit, 'auto_deploy' => true]);
+    if (isset($request['php_version'])) {
+        if (! SupportedPhpVersion::isSupported($request['php_version'])) {
+            throw new InvalidArgumentException('the historical checkout needs a supported PHP version');
+        }
+        $instance->selected_php_version = $request['php_version'];
+    }
     if (isset($request['production_node'])) {
         $node = Node::query()->findOrFail((int) $request['production_node']);
         if ($node->placementEnvironment() !== 'production') {
@@ -111,6 +118,9 @@ function facts(array $request): array
         'environment' => DB::table('instance_environment_values')->where('instance_id', $id)->count(),
         'removal' => $removal?->id,
         'removal_status' => $removal?->status->value,
+        'route_withdrawn' => $removal?->route_withdrawn_at !== null,
+        'routes' => $instance?->routes()->orderBy('routes.id')->pluck('routes.id')->all() ?? [],
+        'publication_holds' => $operation === null ? null : DB::table('route_publication_holds')->where('operation_id', $operation->id)->count(),
         'complete' => data_get($removal?->unregister_progress, 'complete', []),
         'cron_done' => data_get($removal?->unregister_progress, 'cron_done', []),
         'attempts' => Operation::query()->where('kind', 'instance.unregister')->where('target_id', $id)->count(),

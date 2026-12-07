@@ -189,6 +189,14 @@ final class RoutePublicationHolds
     }
 
     /** @param list<int> $nodes */
+    public function holdUnregister(Operation $operation, array $nodes): void
+    {
+        if ($nodes !== [] && ! $this->acquire($operation->id, $nodes)) {
+            throw new ResourceOperationException('route.publication_held', 'Another Route write holds a publication Node.', 409);
+        }
+    }
+
+    /** @param list<int> $nodes */
     public function holdsRun(Operation $operation, array $nodes): bool
     {
         return DB::table('route_publication_holds')->where('operation_id', $operation->id)

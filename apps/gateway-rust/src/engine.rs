@@ -187,6 +187,28 @@ pub(crate) async fn ensure_node(node: i64) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Qualify a fresh executor report with an order consumer that is pulling or already handling work.
+pub(crate) async fn node_consumer_live(id: i64) -> bool {
+    tokio::time::timeout(Duration::from_secs(6), async {
+        ensure_node(id).await?;
+        let (_, js) = bus().await?;
+        let name = subjects::node_consumer(&node_id(id)?);
+        let mut consumer: jetstream::consumer::PullConsumer = js
+            .get_consumer_from_stream(&name, subjects::ORDERS)
+            .await
+            .map_err(fail)?;
+        loop {
+            let info = consumer.info().await.map_err(fail)?;
+            if info.num_waiting > 0 || info.num_ack_pending > 0 {
+                return Ok::<(), laravel::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .is_ok_and(|ready| ready.is_ok())
+}
+
 pub(crate) async fn publish(
     subject: String,
     headers: async_nats::HeaderMap,
@@ -1909,7 +1931,7 @@ async fn reconcile_graph_runs() -> laravel::Result<()> {
          and json_extract(state,'$.engine.owner')='rust' and json_extract(state,'$.swamp_run_id')='engine-'||id
          and (kind in ('route.create','route.update','route.destroy',?,?,?)
               or json_extract(state,'$.engine.plan') in ('schedule.first-timer-enable')
-              or (kind = 'analytics.update' and json_extract(state,'$.engine.receipt_plan.kind') = kind)
+              or (kind in ('analytics.update','conn.gateway_sessions_revoke') and json_extract(state,'$.engine.receipt_plan.kind') = kind)
               or (kind in ('metrics.credentials_reset','project.detect','project.observe') and json_extract(state,'$.engine.local_plan') = kind))
          and updated_at <= datetime('now','-5 seconds')",
     ).bind(route_caddy::KIND).bind(route_target_set::KIND).bind(analytics_disable::KIND).select_as::<Run>().await?;

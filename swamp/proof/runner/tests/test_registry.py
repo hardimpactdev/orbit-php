@@ -81,7 +81,7 @@ class RegistryTest(unittest.TestCase):
 
     def test_rust_families_are_the_union_of_the_cases_files(self):
         self.assertEqual(fleet.RUST_FAMILIES, (
-            'analytics', 'database', 'database_import', 'database_server', 'database_user',
+            'analytics', 'conn', 'database', 'database_import', 'database_server', 'database_user',
             'instance', 'metrics', 'project', 'websocket',
         ))
 

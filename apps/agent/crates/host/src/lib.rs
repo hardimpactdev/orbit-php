@@ -68,6 +68,7 @@ mod busy;
 mod tcp_connect;
 mod bridge_endpoint;
 mod conn;
+mod conn_access;
 mod caddy_publish;
 mod config;
 mod mysql;
@@ -77,6 +78,7 @@ mod conditional;
 mod directory;
 mod leaf_retire;
 mod observe;
+mod private_dns;
 mod private_file;
 mod process_unit;
 mod phpactor_index;
@@ -209,6 +211,7 @@ pub use account_ensure::account_ensure;
 pub use acl::{acl_ensure, Acl, Reason, Skipped};
 pub use archive::{archive_checkout_read, archive_member_read, archive_pack, archive_unpack, archive_unpack_new, CheckoutLayout, Packed, Unpacked};
 pub use directory::{directory_create_private, directory_discard, directory_read, directory_retire, DirectoryIdentity, DirectoryRead};
+pub use conn_access::revoke_access;
 pub use conn::{guest_session_issue, pairing_issue, project_ensure, session_issue, IssuedPairing, IssuedSession};
 pub use busy::{cgroup_busy_read, tcp_listen_read, tcp_send_queue_read, user_tty_read};
 pub use bridge_endpoint::bridge_endpoint_ensure;
@@ -220,6 +223,7 @@ pub use veth::{veth_pair_ensure, PairIdentity, VethPair};
 pub use ipv4_address::{ipv4_address_ensure, Ipv4Address};
 pub use ipv4_route::{ipv4_route_ensure, Ipv4Route};
 pub use config::config_apply;
+pub use private_dns::private_dns_query;
 pub use mysql::{mysql_dump, mysql_restore};
 pub use dotenv::{dotenv_ensure, dotenv_ensure_report};
 pub use download::download_ensure;
@@ -232,7 +236,7 @@ pub use conditional::{file_create_if_absent, file_delete_if_digest, symlink_publ
 mod directory_publish;
 pub use directory_publish::publish_directory;
 pub use leaf_retire::tls_leaf_retire;
-pub use observe::{platform_read, private_dns_query, symlink_digest_read};
+pub use observe::{platform_read, symlink_digest_read};
 pub use guest_conn_message::{guest_thread_read, guest_thread_recipient, guest_thread_send};
 pub use guest_conn_project::guest_project_inspect;
 pub use private_file::{authorized_key_ensure, private_file_match, process_container_definition, process_environment_ensure, process_environment_read, sealed_file_ensure};
@@ -1081,6 +1085,7 @@ static FEATURES: &[(u8, &str, &[&str])] = &[
     // `file.read` takes `content: {offset, length}`: one range of a plain file's bytes, beside the whole file's digest.
     (5, "file.read", &["file.read_content", "file.read_link_revision"]),
     (5, "file.read", &["file.read_root"]),
+    (5, "dns.private.query", &["dns.private.query_native"]),
     // `file.read` takes `dotenv_keys` with `at`: one plain guest file's owner, mode and dotenv names, never a value.
     (5, "file.read", &["file.read.guest_dotenv_keys"]),
     // `http.probe` takes `at`: the Node's curl reads the answer in one Incus instance's network namespace, without a proxy.
