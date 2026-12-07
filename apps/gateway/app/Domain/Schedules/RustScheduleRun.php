@@ -21,6 +21,9 @@ final readonly class RustScheduleRun
 {
     public const string Kind = 'schedule.run';
 
+    /** Extra window past the Operation run budget so `observe` can capture `running` with `closing = true` and hand off to `retire`. */
+    private const int ObserveCloseMarginSeconds = 60;
+
     private const array Actions = ['account.read', 'machine.boot.read', 'systemd.transient.exec.start', 'systemd.transient.exec.read', 'systemd.transient.exec.stop'];
 
     public function __construct(private RustReceiptPlan $worker, private StartOperationAction $operations, private ScheduleTargetResolver $targets) {}
@@ -92,7 +95,9 @@ final readonly class RustScheduleRun
             'start' => ['action' => 'systemd.transient.exec.start', 'input' => $start,
                 'receipt_expect' => ['boot_id' => $identity['boot_id'], 'launch_id' => $launch]],
             'observe' => ['action' => 'systemd.transient.exec.read', 'input' => [...$identity, 'budget_ms' => 3000],
-                'expect' => ['launch_id' => $launch], 'cleanup_after' => 'start', 'resend_ms' => 1000],
+                'expect' => ['launch_id' => $launch], 'cleanup_after' => 'start',
+                'budget_ms' => ($schedule->timeout_seconds + ScheduleFires::MarginSeconds + self::ObserveCloseMarginSeconds) * 1000,
+                'resend_ms' => 1000],
             'retire' => ['action' => 'systemd.transient.exec.stop', 'input' => [...$identity, 'budget_ms' => 8000],
                 'receipt_expect' => ['state' => 'stopped'], 'cleanup_after' => 'observe',
                 'when' => ['step' => 'observe', 'expect' => ['launch_id' => $launch],

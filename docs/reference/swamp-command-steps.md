@@ -311,7 +311,7 @@ For [signed power](/reference/executor#signed-power-delivery), the phase of a st
 
 ### Native failure observation
 
-Workflows have no Gateway failure-report step. The shared terminal subscriber follows kinds that declare `terminal_result`. The reconciler owns the native failure check; Operation reads return stored state. A failed or interrupted run without selected public output records `operation.native_failed`. A converted family maps the native failure in its Gateway projection; retained result steps may still supply a fixed public error code. Schedule runs map a failed native command to `schedule.run_failed`. The Gateway returns `404` for `POST /api/v1/direct-operations/{operation}/failure`.
+Workflows have no Gateway failure-report step. The shared terminal subscriber follows kinds that declare `terminal_result`. The reconciler owns the native failure check; Operation reads return stored state. A failed or interrupted run without selected public output records `operation.native_failed`. A converted family maps the native failure in its Gateway projection; retained result steps may still supply a fixed public error code. Schedule runs (including scheduled Swamp fires projected via `ScheduleFires`) map a failed native command to `schedule.run_failed` while preserving `failed_step` and the redacted failure detail. The Gateway returns `404` for `POST /api/v1/direct-operations/{operation}/failure`.
 
 A family with admission records may implement `DirectOperationStartRefusal`. The shared start owner calls it inside the failure transaction only after a definite refusal with no bound native run. It closes those records without claiming Node effects. An uncertain submission keeps its pending record and awaits native terminal evidence.
 

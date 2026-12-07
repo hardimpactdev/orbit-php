@@ -12,6 +12,7 @@ use App\Domain\Operations\DirectOperationProjection;
 use App\Domain\Operations\DirectOperationReceiptProjection;
 use App\Domain\Operations\DirectOperationWorkflowChoice;
 use App\Domain\Operations\OperationOutcome;
+use App\Domain\Operations\OperationRunBudgets;
 use App\Domain\Operations\OperationStatus;
 use App\Domain\Shared\ResourceOperationException;
 use App\Infrastructure\Engine\RustReceiptPlan;
@@ -167,20 +168,39 @@ final readonly class ScheduleControlProjection implements DirectOperationProject
                 ->where('name', 'observe')->where('status', 'done')->first()?->output;
             $value = $observed === null ? [] : ValidatedData::object(json_decode($observed, true, flags: JSON_THROW_ON_ERROR));
             $error = null;
+            $failure = null;
             if (($outcome['timed_out'] ?? false) === true) {
                 $status = 'failed';
                 $error = 'operation.timed_out';
+                $budget = OperationRunBudgets::seconds($operation);
+                $step = is_string($outcome['failed_step'] ?? null) ? $outcome['failed_step'] : 'observe';
+                $failure = ['failed_step' => $step, 'detail' => "The Operation exceeded its {$budget}-second run budget.", 'stderr_recorded' => false];
             } elseif ($status === 'failed') {
                 $error = 'schedule.run_failed';
+                $stepName = is_string($outcome['failed_step'] ?? null) ? $outcome['failed_step'] : null;
+                $stepError = $stepName === null ? null : OperationEngineStep::query()
+                    ->where('operation_id', $operation->id)->where('name', $stepName)->value('error_code');
+                $detail = is_string($stepName) && is_string($stepError)
+                    ? "Engine step \"{$stepName}\" failed ({$stepError})."
+                    : 'The Schedule execution step failed.';
+                $failure = ['failed_step' => $stepName ?? 'observe', 'detail' => $detail, 'stderr_recorded' => false];
             } elseif ($status === 'succeeded' && in_array($value['state'] ?? null, ['boot_changed', 'absent', 'quiescent'], true)) {
                 $status = 'interrupted';
                 $error = 'schedule.run_failed';
+                $failure = ['failed_step' => 'observe', 'detail' => 'The Schedule run was interrupted ('.ValidatedData::string($value['state']).').', 'stderr_recorded' => false];
             } elseif ($status === 'succeeded' && (($value['state'] ?? null) !== 'exited' || ($value['exit_code'] ?? null) !== 0)) {
                 $status = 'failed';
                 $error = 'schedule.run_failed';
+                $detail = match ($value['state'] ?? null) {
+                    'exited' => 'The Schedule command exited with status '.(is_int($value['exit_code'] ?? null) ? (string) $value['exit_code'] : 'unknown').'.',
+                    'signalled' => 'The Schedule command was terminated by signal '.(is_int($value['signal'] ?? null) ? (string) $value['signal'] : 'unknown').'.',
+                    'timed_out' => 'The Schedule command exceeded its runtime limit.',
+                    default => 'The Schedule command did not exit cleanly.',
+                };
+                $failure = ['failed_step' => 'Run the command', 'detail' => $detail, 'stderr_recorded' => false];
             }
             $run = new EngineRun($operation->id, [], ValidatedData::integer($engine['started_ms']), ValidatedData::integer($engine['finished_ms']));
-            $this->apply($operation, [...$run->times(), 'status' => $status, 'error_code' => $error]);
+            $this->apply($operation, [...$run->times(), 'status' => $status, 'error_code' => $error, ...($failure === null ? [] : ['failure' => $failure])]);
         });
     }
 }

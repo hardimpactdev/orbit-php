@@ -7,6 +7,7 @@ namespace App\Domain\Operations;
 use App\Domain\Engine\RustLocalOperation;
 use App\Domain\InstanceMigration\DeferredMigrationScheduleRuns;
 use App\Domain\Instances\RustInstanceAdmission;
+use App\Domain\Schedules\ScheduleFires;
 use App\Domain\Tasks\TaskCheckBase;
 use App\Domain\Tasks\TaskEnd;
 use App\Models\Operation;
@@ -66,8 +67,17 @@ final class OperationRunBudgets
         }
         if (is_string($budget)) {
             $seconds = $operation->input[$budget] ?? null;
+            if (is_int($seconds) && $seconds > 0) {
+                return $seconds;
+            }
+            if ($operation->kind === 'schedule.run') {
+                $timeout = $operation->input['timeout_seconds'] ?? null;
+                if (is_int($timeout) && $timeout > 0) {
+                    return $timeout + ScheduleFires::MarginSeconds;
+                }
+            }
 
-            return is_int($seconds) && $seconds > 0 ? $seconds : (OperationBudgetTable::UncapturedSeconds[$operation->kind] ?? 60);
+            return OperationBudgetTable::UncapturedSeconds[$operation->kind] ?? 60;
         }
 
         return self::historySeconds($operation->kind);

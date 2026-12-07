@@ -24,6 +24,9 @@ final readonly class RustContainerSchedule
 {
     private const string Kind = 'schedule.container';
 
+    /** Container `schedule.run` only installs and triggers the manual timer inside the guest. */
+    private const int RunBudgetSeconds = 300;
+
     private const array Actions = ['incus.instance.read', 'file.ensure', 'systemd.unit.ensure'];
 
     public function __construct(private RustReceiptPlan $receipts, private StartOperationAction $operations, private MigrateSchedules $commands) {}
@@ -60,7 +63,8 @@ final readonly class RustContainerSchedule
         $steps = self::steps($schedule, $instance, $runtime->incus_project, $runtime->container_name, $verb, $command);
         $operation = $this->operations->execute('schedule.'.$verb, 'instance_schedules', $instance->id, $instance->node_id,
             ['id' => $schedule->id, 'node_id' => $instance->node_id, 'caller_node_id' => $caller?->id, 'created' => $created,
-                'container_schedule' => true, 'command_hash' => hash('sha256', $schedule->command)],
+                'container_schedule' => true, 'command_hash' => hash('sha256', $schedule->command),
+                ...($verb === 'run' ? ['run_budget_seconds' => self::RunBudgetSeconds] : [])],
             'operator', $requestId, lockKey: EngineTargetFence::scheduleKey($schedule->id), start: false);
         if ($operation->wasRecentlyCreated) {
             if ($verb === 'destroy') {

@@ -138,7 +138,7 @@ final class OperationBudgetTable
      *
      * @var array<string,int>
      */
-    public const array UncapturedSeconds = ['instance.seed_copy' => 7800, 'instance.rollback' => 900, 'node.converge' => 13500, 'tool.converge' => 7000];
+    public const array UncapturedSeconds = ['instance.seed_copy' => 7800, 'instance.rollback' => 900, 'node.converge' => 13500, 'schedule.run' => 300, 'tool.converge' => 7000];
 
     /** The longest fixed budget. Serve cuts a run at this length, so it must not be shorter than a fixed budget below. */
     public static function longestFixedSeconds(): int

@@ -46,9 +46,19 @@ final readonly class ScheduleFires
         $finished = $result === null ? null : Carbon::parse(ValidatedData::string($run['completedAt']));
         $code = $result === null || ($result['ready'] ?? null) === true ? null
             : (is_string($result['error_code'] ?? null) ? $result['error_code'] : 'schedule.run_failed');
-        $state = ['swamp_fire' => ['workflow_id' => $run['workflowId'] ?? null, 'run_id' => $runId, 'native_status' => $run['status'] ?? null]];
+        $rawFailure = $code !== null && is_array($result['failure'] ?? null) ? $result['failure'] : null;
+        $failure = is_array($rawFailure)
+            && is_string($rawFailure['failed_step'] ?? null)
+            && is_string($rawFailure['detail'] ?? null)
+            ? ['failed_step' => $rawFailure['failed_step'], 'detail' => $rawFailure['detail'],
+                'stderr_recorded' => ($rawFailure['stderr_recorded'] ?? false) === true]
+            : null;
+        $failedStep = $failure['failed_step'] ?? null;
+        $state = ['swamp_fire' => ['workflow_id' => $run['workflowId'] ?? null, 'run_id' => $runId, 'native_status' => $run['status'] ?? null],
+            ...($finished === null ? [] : ['native_failure' => $failure])];
         $ended = $finished === null ? [] : ['status' => $code === null ? OperationStatus::Succeeded : OperationStatus::Failed,
-            'result' => $code === null ? ['ready' => true] : ['error_code' => $code], 'error_code' => $code, 'finished_at' => $finished];
+            'result' => $code === null ? ['ready' => true] : ['error_code' => $code], 'error_code' => $code,
+            'failed_step' => $failedStep, 'finished_at' => $finished];
         $created = false;
         $operation = DB::transaction(function () use ($schedule, $scheduleId, $key, $nodeId, $targetId, $owner, $run, $finished, $code, $state, $ended, &$created): ?Operation {
             $operation = Operation::query()->where('kind', 'schedule.run')->where('idempotency_key', $key)->lockForUpdate()->first();
