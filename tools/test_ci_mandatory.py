@@ -137,7 +137,7 @@ class MandatoryRegistryTest(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, 'parsed_yaml_inputs'):
                 units.configuration()
 
-    def test_fleet_intent_or_saved_record_changes_reserve_the_refresh_boundary(self):
+    def test_fleet_refresh_inputs_reserve_the_refresh_boundary(self):
         budget, fixtures, defaults = units.configuration()
         fleet = 'swamp/tests/ansible_instance_fleet_test.ts'
         intent = 'swamp/ansible/tasks/instance-fleet.yml'
@@ -147,11 +147,19 @@ class MandatoryRegistryTest(unittest.TestCase):
         self.assertEqual(len(expected), 4)
         expected += ['the saved refreshed fleet boundary matches a real first refresh and start',
                      'a refresh whose inputs did not change converges nothing, keeps the fleet running and base as it is, and still waits for readiness']
-        for path in (intent, record):
+        converge_inputs = 'swamp/ansible/fleet-converge-inputs.json'
+        refresh_tasks = 'swamp/ansible/tasks/instance-fleet-refresh.yml'
+        self.assertIn(converge_inputs, fixture['phase_inputs'])
+        self.assertIn(refresh_tasks, fixture['phase_inputs'])
+        original_converge_cases = [
+            'a changed input runs only its due parts: a swamp file the base converge reads converges',
+            'a converge with changed tasks retakes base only for the changed Node and Gateway',
+        ]
+        for path, extra in ((intent, []), (record, []), (refresh_tasks, []), (converge_inputs, original_converge_cases)):
             with self.subTest(path=path):
                 result = units.plan([path], budget, fixtures, defaults)
                 reserved = next(entry for entry in result['mandatory'] if entry['file'] == fleet)
-                self.assertCountEqual(reserved['cases'], expected)
+                self.assertCountEqual(reserved['cases'], expected + extra)
                 self.assertTrue(set(reserved['units']).issubset(names(result)))
         # A comment-only intent edit remains ignored even when another changed path selects this file.
         result = units.plan([intent, 'swamp/ansible/tasks/instance-fleet-ready.yml'], budget, fixtures, defaults,
