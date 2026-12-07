@@ -26,7 +26,7 @@ def fixture_id(value):
     raise steps.Infra('expected a positive fixture ID')
 
 
-@registry.step('unregister_route_checkout', ('setup',), {'name', 'save'}, {'pooled'}, lock='global',
+@registry.step('unregister_route_checkout', ('setup', 'act'), {'name', 'save'}, {'pooled'}, lock='global',
                binds=lambda args: (args['save'], args['save'] + '_path'))
 def unregister_route_checkout(run, args):
     """Plant an older checkout record against a public Laravel Project created through the API."""
@@ -324,14 +324,18 @@ def unregister_routed(run, args):
 @registry.step('unregister_route_artifacts', ('setup', 'expect'), {'on', 'domain', 'scope', 'present'}, {'dns', 'pool'},
                lock='read', names_node=True)
 def unregister_route_artifacts(run, args):
-    """Read the exact private leaf, DNS owner and PHP socket of the fixture Route."""
+    """Read the exact private leaf, DNS owner and PHP socket of the fixture Route.
+
+    With dns: observe, record DNS without assuming the parallel publisher reached it.
+    """
     domain, scope = args['domain'], args['scope']
     if not re.fullmatch(r'u2-[a-z0-9-]+[.][a-z0-9.-]+', domain) or not re.fullmatch(
             r'(?:app-instance-[0-9]+|route-[0-9]+(?:-router|-ingress)?)', scope):
         raise steps.Infra('unregister_route_artifacts requires fixture Route identities')
     node = steps.nodes_of(run, 'unregister_route_artifacts', args['on'])[0]
     facts = {'leaf': host(run, node, 'test -e "/etc/caddy/orbit-certificates/$1/current" && echo yes || echo no', scope) == 'yes'}
-    if args.get('dns', False):
+    dns = args.get('dns', False)
+    if dns:
         facts['dns'] = host(run, 'gateway', '''
             if grep -Fq -- "host-record=$1," /etc/dnsmasq.d/orbit-records.conf ||
                 jq -e --arg key "$1" '.records | has($key)' /var/lib/orbit/private-dns/catalog.json >/dev/null; then
@@ -342,6 +346,9 @@ def unregister_route_artifacts(run, args):
         ''', domain) == 'yes'
     if args.get('pool', False):
         facts['pool'] = host(run, node, 'test -S "/run/php/orbit-$1.sock" && echo yes || echo no', scope) == 'yes'
-    run.evidence_text(f'unregister-artifacts-{node}-{domain}.json', json.dumps(facts))
+    run.calls += 1
+    run.evidence_text(f'unregister-artifacts-{node}-{domain}-{run.calls}.json', json.dumps(facts))
+    if dns == 'observe':
+        del facts['dns']
     return [f'{domain} {name} has presence {value}, wanted {args["present"]}'
             for name, value in facts.items() if value is not args['present']]

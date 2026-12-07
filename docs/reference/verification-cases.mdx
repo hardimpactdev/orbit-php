@@ -335,8 +335,8 @@ Each step is declared in code with `@registry.step(name, phases, required, optio
 | `unregister_foreign_caddy_revision` | setup | Appends a labelled outside edit to a fixture's published Caddyfile. |
 | `unregister_process_absent` | expect | The unit, boot link and optional Docker ID are absent. |
 | `unregister_refusal` | act | HTTP status, error code and request ID on a refusal. Removal and dependency records are unchanged. |
-| `unregister_route_artifacts` | setup, expect | The exact fixture certificate, explicit DNS record and optional pool socket. |
-| `unregister_route_checkout` | setup | A checkout with an older source record. The setup calls the Project and environment APIs. |
+| `unregister_route_artifacts` | setup, expect | The exact fixture certificate, explicit DNS record and optional pool socket. `dns: observe` records DNS without asserting its presence. |
+| `unregister_route_checkout` | setup, act | A checkout with an older source record. Calls the Project and environment APIs. |
 | `unregister_route_cluster_activate` | setup | Activates the Cluster over its pinned CA, waits for an accepted Operation and verifies the stored Cluster state. |
 | `unregister_route_history` | setup | Labels an admitted Route as a previous placement, a partial publication or a shared target. |
 | `unregister_route_lan_facts` | setup, expect | The exact Router-to-workload TCP 443 allowance in UFW. |
