@@ -9,7 +9,6 @@ use App\Domain\DatabaseServers\DatabaseDestroyRun;
 use App\Domain\DatabaseServers\DatabaseImportProjection;
 use App\Domain\DatabaseServers\DatabaseServerCreateProjection;
 use App\Domain\DatabaseServers\DatabaseServerDestroyProjection;
-use App\Domain\DatabaseServers\DatabaseUserProjection;
 use App\Domain\DatabaseServers\DatabaseWriteProjection;
 
 return ['database.update' => [
@@ -52,12 +51,6 @@ return ['database.update' => [
     // The script prints one result line and ends 0 for every outcome it names; the projection reads it.
     'terminal_result' => ['job' => 'import', 'step' => 'Load the dump', 'native' => true,
         'captures' => ['output' => ['job' => 'import', 'step' => 'Load the dump', 'field' => 'stdout']]],
-], 'database_user.create' => [
-    'workflow' => 'operation-database-user-create',
-    'projection' => DatabaseUserProjection::class,
-    'workflow_inputs' => true,
-    'terminal_result' => ['job' => 'user', 'step' => 'Apply login and grants', 'alternatives' => ['Check logical WAL'], 'native' => true],
-    'execution_copies' => [['vault' => 'orbit-control-inputs', 'key_pattern' => '^database-user-create-(wal|apply|check)-[1-9][0-9]*$']],
 ], 'database.destroy' => [
     'workflow' => 'operation-database-destroy',
     'projection' => DatabaseDestroyProjection::class,
