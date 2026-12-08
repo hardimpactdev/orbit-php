@@ -237,7 +237,11 @@ A clone is admitted only from a seed that holds the instructions as they render 
 
 When they differ, it starts the seed refresh: `instance.php_index` with `seed_refresh` (`triggered_by` `agent-instructions`), at the seed's commit. That run never builds the PHP index. It places the clone files, stops the Processes, [retakes the seed](#a-retake-keeps-the-seed) and starts them again; it runs no fetch, checkout, clean or deploy step.
 
-The job checks again a minute later and stops only when the digests are equal. A busy default, a failed refresh and a store that does not answer wait and try again, for up to six hours per pass.
+The job checks again a minute later and stops when the digests are equal. A busy default and a store that does not answer wait and try again, for up to six hours per pass.
+
+A failed refresh waits before the next one, and each failure since the seed was last taken doubles the wait, from a minute to an hour. The wait is counted from the refresh operations themselves, so every pass in flight shares it: a refused clone dispatches a pass each time, and a dozen passes start one refresh per wait.
+
+A refresh that failed with `instance.php_index_seed_moved` is not tried again until a seed is taken. The default's HEAD is then a commit whose deployment failed (the automatic deployment's `commit_failed`), and nothing in a refresh moves it. The next passed deployment moves the HEAD and the seed together and places the instructions in the new seed, and a clone is refused with `instance.default_seed_in_flight` until then.
 
 A sleeping default is woken through the wake path (`instance.wake`), and the refresh follows once it runs. A nested-fleet or proof default takes the refresh too: the run asks for the [seed hold](#the-seed-hold) as its deployment does, and seeds the fleet as it is. Instructions that break a limit keep the last good seed. A create admitted before this rule still names the four links; both clone paths skip any link into the agent folder.
 

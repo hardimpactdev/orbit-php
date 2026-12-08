@@ -20,6 +20,7 @@ use App\Models\Project;
 use App\Support\ValidatedData;
 use DateTimeInterface;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Queue\Queueable;
 use Throwable;
 
@@ -29,9 +30,15 @@ use Throwable;
  * first seed and the scheduler's sweep dispatch it. It converges: it compares the folder and links that the instructions render with
  * the digest that the default's current seed snapshot holds (`seed_agent_digest`, recorded by the run that took it), and is done only
  * when they are equal. Otherwise it starts the seed refresh (PhpSymbolIndexRefresh with `seedRefresh`: no fetch, checkout, clean or
- * deploy step, at the seed's commit) and checks again after it. A busy default, a failed refresh and a read that failed for a while
- * are tried again later; instructions that break a limit keep the last good seed. Every dispatch runs: none is dropped as a duplicate,
- * so an edit after a run's read always gets its own pass.
+ * deploy step, at the seed's commit) and checks again after it. A busy default and a read that failed for a while are tried again
+ * later; instructions that break a limit keep the last good seed. Every dispatch runs: none is dropped as a duplicate, so an edit
+ * after a run's read always gets its own pass.
+ *
+ * A failed refresh is not tried again at once. Each failure since the seed was last taken doubles the wait, from a minute to an hour,
+ * counted from the operations themselves, so every pass in flight shares one clock: a dozen dispatches, as a refused clone starts
+ * each time, start one refresh per wait and not one per pass. A refresh that failed with `instance.php_index_seed_moved` is not tried
+ * again at all until a seed is taken: the default's HEAD is a commit that failed its deployment, nothing in a refresh changes that, and
+ * the next passed deployment moves the HEAD and the seed together and places the instructions itself.
  */
 final class RefreshDefaultAgentInstructions implements ShouldQueue
 {
@@ -39,6 +46,12 @@ final class RefreshDefaultAgentInstructions implements ShouldQueue
 
     /** How long a pass waits before it checks again: for a busy default, a running refresh or a failed read. */
     public const int RecheckSeconds = 60;
+
+    /** The longest wait after repeated failures of the refresh. */
+    public const int MaxBackoffSeconds = 3600;
+
+    /** The refresh's refusal when the default's HEAD is not the commit of its seed (swamp/ansible/tasks/instance-container-phase.yml). */
+    public const string SeedMoved = 'instance.php_index_seed_moved';
 
     public function __construct(public readonly int $projectId)
     {
@@ -98,6 +111,21 @@ final class RefreshDefaultAgentInstructions implements ShouldQueue
 
             return;
         }
+        // A failed refresh waits, and one that cannot succeed until a seed is taken stops: neither starts another at once.
+        $failed = $this->failedRefreshes($default, $runtime);
+        if ($failed->isNotEmpty()) {
+            if ($failed->first()->error_code === self::SeedMoved) {
+                return;
+            }
+            $last = $failed->first()->finished_at ?? $failed->first()->updated_at ?? now();
+            $wait = min(self::MaxBackoffSeconds, self::RecheckSeconds * 2 ** ($failed->count() - 1));
+            $remaining = (int) ceil(now()->diffInSeconds($last->copy()->addSeconds($wait), false));
+            if ($remaining > 0) {
+                $this->release($remaining);
+
+                return;
+            }
+        }
         try {
             $refresh->start($default, self::Trigger, null, seedRefresh: true);
         } catch (ResourceOperationException $refused) {
@@ -107,6 +135,30 @@ final class RefreshDefaultAgentInstructions implements ShouldQueue
         }
         // Done only when the seed holds the render: check again after the refresh settles, failed or not.
         $this->release(self::RecheckSeconds);
+    }
+
+    /**
+     * The seed refreshes of this default that failed one after the other, newest first, since its seed was last taken. A refresh that
+     * began before that seed was taken, a succeeded one and a cancelled one end the run: they are not failures of the present state.
+     *
+     * @return Collection<int, Operation>
+     */
+    private function failedRefreshes(Instance $default, InstanceRuntime $runtime): Collection
+    {
+        $failed = [];
+        $failedStatuses = [OperationStatus::Failed, OperationStatus::Interrupted];
+        $refreshes = Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->where('target_type', 'instance')->where('target_id', $default->id)
+            ->where('triggered_by', self::Trigger)
+            ->when($runtime->seed_taken_at !== null, static fn ($query) => $query->where('created_at', '>=', $runtime->seed_taken_at))
+            ->orderByDesc('id')->get();
+        foreach ($refreshes as $refresh) {
+            if (! in_array($refresh->status, $failedStatuses, true)) {
+                break;
+            }
+            $failed[] = $refresh;
+        }
+
+        return new Collection($failed);
     }
 
     /**

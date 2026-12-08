@@ -24,6 +24,7 @@ use App\Models\Instance;
 use App\Models\InstanceDeployment;
 use App\Models\InstanceRuntime;
 use App\Models\Operation;
+use Illuminate\Contracts\Queue\Job as QueueJob;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Orbit\Extensions\Documents\Actions\DocumentTreeAction;
@@ -46,6 +47,33 @@ afterEach(fn () => instructionsDatabaseClosed($this));
 function refreshPass(Instance $default): void
 {
     app(RefreshDefaultAgentInstructions::class, ['projectId' => $default->project_id])->handle(app(InstanceAgentInstructions::class), app(PhpSymbolIndexRefresh::class));
+}
+
+/** One pass of the job with a queue job at hand: the seconds it released itself for, or null when it did not. */
+function releasedPass(Instance $default): ?int
+{
+    $released = null;
+    $job = Mockery::mock(QueueJob::class);
+    $job->shouldReceive('release')->andReturnUsing(static function (int $delay) use (&$released): void {
+        $released = $delay;
+    });
+    $pass = app(RefreshDefaultAgentInstructions::class, ['projectId' => $default->project_id]);
+    $pass->setJob($job);
+    $pass->handle(app(InstanceAgentInstructions::class), app(PhpSymbolIndexRefresh::class));
+
+    return $released;
+}
+
+/** The seed refresh failed, now, with the code. */
+function refreshFailed(Operation $refresh, string $code = 'instance.php_index_failed'): void
+{
+    $refresh->forceFill(['status' => OperationStatus::Failed, 'error_code' => $code, 'finished_at' => now(), 'lock_key' => null])->save();
+}
+
+/** How many seed refreshes the default has had. */
+function refreshCount(Instance $default): int
+{
+    return Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->where('target_id', $default->id)->count();
 }
 
 /** The AGENTS.md a seed refresh places in the seed. */
@@ -109,8 +137,9 @@ it('retakes the seed through the seed refresh, never a deployment, until the see
     refreshPass($default);
     expect(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->count())->toBe(1);
 
-    // The refresh failed: the last good seed stays, and the next pass tries again.
-    $first->forceFill(['status' => OperationStatus::Failed, 'lock_key' => null])->save();
+    // The refresh failed: the last good seed stays, and the next pass tries again after its wait.
+    refreshFailed($first);
+    $this->travel(RefreshDefaultAgentInstructions::RecheckSeconds + 1)->seconds();
     refreshPass($default);
     $second = Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->orderByDesc('id')->firstOrFail();
     expect($second->id)->not->toBe($first->id);
@@ -392,4 +421,102 @@ it('records the promoted seed digest on a first container default create', funct
     } finally {
         SeededAgentDigest::$enabled = true;
     }
+});
+
+it('waits a minute after a failed refresh and doubles the wait with each failure, up to an hour', function (): void {
+    $default = instructedDefault();
+    instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
+    $this->travelTo(now()->startOfSecond());
+    $waits = [60, 120, 240, 480, 960, 1920, 3600, 3600];
+
+    foreach ($waits as $failures => $wait) {
+        refreshPass($default);
+        $refresh = Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->orderByDesc('id')->firstOrFail();
+        expect(refreshCount($default))->toBe($failures + 1);
+        refreshFailed($refresh);
+
+        // Until the wait ends, a pass releases itself for what is left of it and starts nothing.
+        $this->travel($wait - 10)->seconds();
+        expect(releasedPass($default))->toBe(10)
+            ->and(refreshCount($default))->toBe($failures + 1);
+        $this->travel(10)->seconds();
+    }
+    refreshPass($default);
+    expect(refreshCount($default))->toBe(count($waits) + 1);
+});
+
+it('lets every dispatched pass share one backoff, so many dispatches start one refresh per wait', function (): void {
+    $default = instructedDefault();
+    instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
+    refreshPass($default);
+    refreshFailed(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->sole());
+
+    // A refused clone dispatches a pass each time: a dozen of them start nothing inside the wait.
+    foreach (range(1, 12) as $dispatch) {
+        refreshPass($default);
+    }
+    expect(refreshCount($default))->toBe(1);
+
+    // After it, a dozen start one refresh: the second pass finds it running.
+    $this->travel(RefreshDefaultAgentInstructions::RecheckSeconds + 1)->seconds();
+    foreach (range(1, 12) as $dispatch) {
+        refreshPass($default);
+    }
+    expect(refreshCount($default))->toBe(2);
+
+    // And when that one fails too, a dozen more start nothing for the longer wait.
+    refreshFailed(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->orderByDesc('id')->firstOrFail());
+    $this->travel(RefreshDefaultAgentInstructions::RecheckSeconds + 1)->seconds();
+    foreach (range(1, 12) as $dispatch) {
+        refreshPass($default);
+    }
+    expect(refreshCount($default))->toBe(2);
+});
+
+it('stops when the default moved past its seed, however long it waits, and resumes once a seed is taken', function (): void {
+    $default = instructedDefault();
+    instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
+    refreshPass($default);
+    // The default's last deployment failed after its checkout: its HEAD is another commit than its seed's.
+    refreshFailed(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->sole(), RefreshDefaultAgentInstructions::SeedMoved);
+
+    // The pass ends without releasing itself, and no later pass, an hour or a day on, starts another run.
+    Queue::fake();
+    expect(releasedPass($default))->toBeNull()
+        ->and(refreshCount($default))->toBe(1);
+    foreach ([RefreshDefaultAgentInstructions::MaxBackoffSeconds, 24 * 3600] as $later) {
+        $this->travel($later)->seconds();
+        expect(releasedPass($default))->toBeNull()
+            ->and(refreshCount($default))->toBe(1);
+    }
+    expect(Queue::pushed(RefreshDefaultAgentInstructions::class)->count())->toBe(0);
+
+    // The next passed deployment takes a seed. The instructions may differ from its digest, and then the refresh runs again.
+    $default->runtime()->firstOrFail()->forceFill(['seed_taken_at' => now(), 'seed_agent_digest' => 'a seed of an older text'])->saveQuietly();
+    refreshPass($default);
+    expect(refreshCount($default))->toBe(2);
+});
+
+it('counts only the failures since the seed was taken, and a run that is not a failure ends them', function (): void {
+    $default = instructedDefault();
+    instructedDocument($this, $default->project_id, 'agent/AGENTS.md', "First.\n");
+    $this->travelTo(now()->startOfSecond());
+    refreshPass($default);
+    refreshFailed(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->sole());
+    $this->travel(61)->seconds();
+    refreshPass($default);
+    refreshFailed(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->orderByDesc('id')->firstOrFail());
+
+    // Two failures: the wait is two minutes.
+    $this->travel(100)->seconds();
+    expect(releasedPass($default))->toBe(20);
+
+    // A seed taken since, by a deployment, starts the count again: the wait is a minute from the next failure.
+    $default->runtime()->firstOrFail()->forceFill(['seed_taken_at' => now(), 'seed_agent_digest' => 'a seed of an older text'])->saveQuietly();
+    $this->travel(1)->seconds();
+    refreshPass($default);
+    expect(refreshCount($default))->toBe(3);
+    refreshFailed(Operation::query()->where('kind', PhpSymbolIndexRefresh::Kind)->orderByDesc('id')->firstOrFail());
+    $this->travel(50)->seconds();
+    expect(releasedPass($default))->toBe(10);
 });
