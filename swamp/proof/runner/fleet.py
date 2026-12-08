@@ -769,18 +769,67 @@ def database_recipient(fleet, node=DATABASE_NODE):
     return database_facts({'recipient': {'node': node}}, f'cannot read the database recipient of {node}').get('recipient')
 
 
+# While the enrollment converge runs, the nested Gateway's `.env` as the base had it, kept beside it in the guest: the secrets in it
+# never pass through the runner.
+ENROLL_ENV_SAVED = '/run/orbit-proof-enroll/gateway-env'
+
+
+def reload_gateway_config(why):
+    """The nested Gateway reads a changed `.env` for its next Operation: its config cleared and Horizon restarted, as the `executor_key`
+    step does."""
+    Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--', 'runuser', '-u', 'orbit', '--', 'php', NODE_CHECKOUT + '/apps/gateway/artisan',
+                'config:clear'], f'cannot clear the nested Gateway config after {why}')
+    Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--', 'systemctl', 'restart', 'orbit-gateway-horizon.service'],
+               f'cannot restart the nested Gateway Horizon after {why}')
+
+
+def pin_enroll_key():
+    """Pin the proof key on the nested Gateway for the enrollment converge, as the `executor_key` step does before a converge that must
+    install the executor. A base pins no executor key, so its converge plans `executor.keys_missing`, installs no executor and reports no
+    recipient (docs/reference/executor.md#rollout). True when the `.env` changed; `unpin_enroll_key` then puts the base's back."""
+    env = NODE_CHECKOUT + '/apps/gateway/.env'
+    Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--', 'sh', '-eu', '-c',
+                'umask 077; install -d -m 0700 "${2%/*}"; cat "$1" > "$2"', 'sh', env, ENROLL_ENV_SAVED],
+               'cannot keep the nested Gateway .env before the enrollment')
+    executor_order({'mode': 'key'}, 'cannot pin the executor proof key on the nested Gateway')
+    same = Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--', 'cmp', '-s', ENROLL_ENV_SAVED, env],
+                      'cannot compare the nested Gateway .env', accepted=(0, 1))
+    if same.returncode == 0:
+        Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--', 'rm', '-rf', ENROLL_ENV_SAVED.rsplit('/', 1)[0]],
+                   'cannot remove the kept nested Gateway .env')
+        return False
+    reload_gateway_config('pinning the executor proof key')
+    return True
+
+
+def unpin_enroll_key():
+    """Put back the `.env` the base had, so later cases find the Gateway as the base left it: a fixture that installs its own machine bus
+    refuses a Gateway with only part of one (tools/swamp-proof-guest/clone_lifecycle.py `install`). The file keeps its inode: the nested
+    `.env` is a bind mount."""
+    env = NODE_CHECKOUT + '/apps/gateway/.env'
+    Fleet.must(['incus', 'exec', GATEWAY_GUEST, '--', 'sh', '-eu', '-c', 'cat "$1" > "$2"; rm -rf "${1%/*}"', 'sh', ENROLL_ENV_SAVED, env],
+               'cannot put back the nested Gateway .env after the enrollment')
+    reload_gateway_config('unpinning the executor proof key')
+
+
 def database_enroll(fleet, node=DATABASE_NODE):
     """Enroll the Node's executor (app-dev by default) as the database recipient the supported way: a base converge of the Node, whose
-    executor install makes the key on the Node and whose result the Gateway records. Nothing when the Gateway already records one."""
+    executor install makes the key on the Node and whose result the Gateway records. Nothing when the Gateway already records one. The
+    converge installs the executor only while the Gateway pins a key, so the proof key is pinned for it and the base's `.env` put back
+    after."""
     if database_recipient(fleet, node):
         return
     node_id = fleet.nodes[node]['node_id']
     step = f'enroll the database recipient [{GUEST_PREFIX + node}]'
+    pinned = pin_enroll_key()
     preparation_event(step=step)
     try:
         done = fleet.cli(['node:converge', str(node_id), '--base'])
     except subprocess.TimeoutExpired as error:
         raise FleetError(f'{step}: timed out after {error.timeout} seconds, exit unavailable') from None
+    finally:
+        if pinned:
+            unpin_enroll_key()
     status = done['json'].get('status') if isinstance(done.get('json'), dict) else None
     if done['rc'] or status != 'succeeded':
         detail = Fleet.command_output(done['stdout'], done['stderr'], play=False)

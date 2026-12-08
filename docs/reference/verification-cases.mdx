@@ -56,7 +56,7 @@ Then it does only the batch's own work. It writes the checkout's `REVISION` when
 
 The whole preparation ends with the managed database fixture (`database_fixture` in `fleet.py`). Each step changes nothing when the fleet already holds it:
 
-1. It enrolls app-dev's executor as the database recipient through Orbit's own path: when the nested Gateway records no [database recipient key](/reference/executor#the-database-recipient-key) for app-dev, it runs `orbit node:converge <app-dev> --base`. The converge makes the key on the Node and the Gateway records its public half. The setup never writes the key or the record.
+1. It enrolls app-dev's executor as the database recipient through Orbit's own path: when the nested Gateway records no [database recipient key](/reference/executor#the-database-recipient-key) for app-dev, it runs `orbit node:converge <app-dev> --base`. The converge makes the key on the Node and the Gateway records its public half. The setup never writes the key or the record. A base pins no executor key, and a converge without one skips the executor install (`executor.keys_missing`) and reports no key. So the setup pins the [proof key](/reference/executor#proof-key) for this converge only, as the `executor_key` step does, and then puts back the `.env` the base had.
 2. It adds `RUST_FAMILIES` to the nested Gateway's `ORBIT_RUST_FAMILIES`: `database` and `database_import` (PHP routes the import endpoint through its own family), and `websocket` for the websocket app commands. It restarts the Rust Gateway when the `.env` changed.
 3. It makes the servers `proof-pgsql` and `proof-mysql` on app-dev through `POST /api/v1/database-servers` and follows each Operation to its end.
 
