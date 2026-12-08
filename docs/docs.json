@@ -1,0 +1,2346 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Orbit",
+  "description": "Self-hosted platform for developing, running, and maintaining software on your own machines with coding agents and Conn.",
+  "colors": {
+    "primary": "#20231f",
+    "light": "#f4f2ec",
+    "dark": "#20231f"
+  },
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
+  "favicon": "/logo/favicon.svg",
+  "appearance": {
+    "default": "system",
+    "strict": false
+  },
+  "background": {
+    "color": {
+      "light": "#f6f5f1",
+      "dark": "#050506"
+    }
+  },
+  "fonts": {
+    "family": "Space Grotesk",
+    "heading": {
+      "family": "Space Grotesk",
+      "weight": 500
+    },
+    "body": {
+      "family": "Space Grotesk",
+      "weight": 400
+    }
+  },
+  "styling": {
+    "codeblocks": "dark",
+    "eyebrows": "section"
+  },
+  "icons": {
+    "library": "lucide"
+  },
+  "contextual": {
+    "options": [
+      "copy",
+      "view",
+      "claude",
+      "chatgpt"
+    ]
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Start here",
+            "pages": [
+              "index",
+              "quickstart",
+              "mission",
+              "architecture",
+              "concepts",
+              "tech-stack"
+            ]
+          },
+          {
+            "group": "Applications",
+            "pages": [
+              "domains/applications",
+              "reference/projects",
+              "reference/project-documents",
+              "reference/native-cluster-router",
+              "reference/native-route-targets",
+              "reference/route-lan-command",
+              "reference/routes",
+              "reference/environment-variables",
+              "reference/gateway-environment",
+              "reference/database-connections",
+              "reference/database-servers",
+              "reference/websocket-apps",
+              "reference/vaultwarden",
+              "reference/processes-and-schedules",
+              "reference/schedules",
+              "reference/app-dev-runtime-hibernation",
+              "reference/assigned-vite-ports",
+              "reference/assigned-ssr-ports",
+              "reference/php-runtime",
+              "reference/instance-cloning",
+              "reference/deployments",
+              "reference/instance-setup",
+              "reference/instance-logs",
+              "reference/live-logs",
+              "reference/instance-queue",
+              "reference/instance-analytics-stats",
+              "reference/instance-dependencies",
+              "reference/instance-dependency-contracts",
+              "reference/instance-removal",
+              "reference/instance-transfer"
+            ]
+          },
+          {
+            "group": "Fleet",
+            "pages": [
+              "reference/gateway-trust",
+              "reference/web-app",
+              "reference/desktop-app",
+              "reference/browser-access",
+              "reference/gateway-recovery",
+              "reference/node-provisioning",
+              "reference/rollout-base-inventory",
+              "reference/caddy-configuration",
+              "reference/node-settings",
+              "reference/ci-runner-view",
+              "reference/wireguard-endpoints",
+              "reference/private-dns",
+              "reference/tools",
+              "reference/github-app",
+              "reference/database-role",
+              "reference/node-agent",
+              "reference/executor",
+              "reference/gateway-engine",
+              "reference/remote-programs",
+              "reference/metrics",
+              "reference/service-metrics",
+              "reference/analytics",
+              "reference/extensions",
+              "reference/ai-router",
+              "reference/gateway-queue",
+              "reference/operations",
+              "reference/node-bootstrap-native",
+              "reference/node-role-certificates",
+              "reference/tasks",
+              "reference/task-instance-workspace",
+              "reference/compute-drivers",
+              "reference/task-vm-egress-log",
+              "reference/conn",
+              "reference/cli-binaries",
+              "reference/self-update",
+              "reference/events",
+              "reference/mcp",
+              "reference/development-containers",
+              "reference/prepared-restore",
+              "reference/production-containers"
+            ]
+          },
+          {
+            "group": "Contributing",
+            "pages": [
+              "first-contribution",
+              "contributor-guide",
+              "reference/bun-and-rust-projects",
+              "reference/implementation-loop",
+              "reference/command-development-pipeline",
+              "reference/feature-flow",
+              "reference/fixture-retirement/instance-container",
+              "reference/fixture-retirement/index",
+              "reference/verification-cases",
+              "reference/old-paths",
+              "reference/api-reference",
+              "reference/swamp-evaluation",
+              "reference/gateway-response-fixtures",
+              "reference/cli-command-vocabulary",
+              "reference/cli-ux",
+              "reference/web-verification",
+              "reference/alpha"
+            ]
+          },
+          {
+            "group": "Solutions",
+            "pages": [
+              "solutions/doctor-incus-proof",
+              "solutions/incus-zfs-efficiency",
+              "solutions/incus-shared-image-refresh",
+              "solutions/remote-file-writes-on-uutils-coreutils",
+              "solutions/ansible-phase-lessons",
+              "solutions/migrate-unmanaged-executor-hostname",
+              "solutions/sqlite-wal-default",
+              "solutions/realtime-reverb",
+              "solutions/relocate-gateway-role",
+              "solutions/development-container-runtime"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "reference/swamp-command-steps",
+              "swamp/porting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "CLI",
+        "groups": [
+          {
+            "group": "Using the CLI",
+            "pages": [
+              "cli/overview"
+            ]
+          },
+          {
+            "group": "Fleet",
+            "pages": [
+              {
+                "group": "gateway",
+                "pages": [
+                  "cli/gateway/index",
+                  "cli/gateway/add",
+                  "cli/gateway/use",
+                  "cli/gateway/status",
+                  "cli/gateway/trust",
+                  "cli/gateway/remove",
+                  "cli/gateway/release-list",
+                  "cli/gateway/release-show",
+                  "cli/gateway/release-deploy",
+                  "cli/gateway/release-rollback",
+                  "cli/gateway/auto-release-status",
+                  "cli/gateway/auto-release-enable",
+                  "cli/gateway/auto-release-disable",
+                  "cli/gateway/auto-release-resume"
+                ]
+              },
+              {
+                "group": "node",
+                "pages": [
+                  "cli/node/index",
+                  "cli/node/add",
+                  "cli/node/list",
+                  "cli/node/show",
+                  "cli/node/metrics",
+                  "cli/node/converge",
+                  "cli/node/update",
+                  "cli/node/wireguard-key",
+                  "cli/node/role-add",
+                  "cli/node/role-list",
+                  "cli/node/role-relocate",
+                  "cli/node/role-remove",
+                  "cli/node/access-add",
+                  "cli/node/access-remove",
+                  "cli/node/remove"
+                ]
+              },
+              {
+                "group": "cluster",
+                "pages": [
+                  "cli/cluster/index",
+                  "cli/cluster/create",
+                  "cli/cluster/list",
+                  "cli/cluster/show",
+                  "cli/cluster/update",
+                  "cli/cluster/activate",
+                  "cli/cluster/deactivate",
+                  "cli/cluster/node-add",
+                  "cli/cluster/node-remove",
+                  "cli/cluster/router-set",
+                  "cli/cluster/router-unset",
+                  "cli/cluster/destroy"
+                ]
+              },
+              {
+                "group": "firewall",
+                "pages": [
+                  "cli/firewall/index",
+                  "cli/firewall/allow",
+                  "cli/firewall/deny",
+                  "cli/firewall/list",
+                  "cli/firewall/remove"
+                ]
+              },
+              {
+                "group": "tool",
+                "pages": [
+                  "cli/tool/index",
+                  "cli/tool/manager-list",
+                  "cli/tool/scan",
+                  "cli/tool/adopt",
+                  "cli/tool/install",
+                  "cli/tool/list",
+                  "cli/tool/show",
+                  "cli/tool/update",
+                  "cli/tool/remove",
+                  "cli/tool/converge",
+                  "cli/tool/apt-repository-add",
+                  "cli/tool/apt-repository-list",
+                  "cli/tool/apt-repository-show",
+                  "cli/tool/apt-repository-remove",
+                  "cli/tool/mode",
+                  "cli/tool/mode-set"
+                ]
+              },
+              {
+                "group": "github",
+                "pages": [
+                  "cli/github/index",
+                  "cli/github/app-install",
+                  "cli/github/app-sync",
+                  "cli/github/app-show",
+                  "cli/github/app-destroy"
+                ]
+              },
+              {
+                "group": "metrics",
+                "pages": [
+                  "cli/metrics/index",
+                  "cli/metrics/enable",
+                  "cli/metrics/status",
+                  "cli/metrics/credentials",
+                  "cli/metrics/exporter-enable",
+                  "cli/metrics/exporter-disable",
+                  "cli/metrics/disable"
+                ]
+              },
+              {
+                "group": "analytics",
+                "pages": [
+                  "cli/analytics/index",
+                  "cli/analytics/update",
+                  "cli/analytics/credentials"
+                ]
+              },
+              {
+                "group": "dns",
+                "pages": [
+                  "cli/dns/index",
+                  "cli/dns/resolve"
+                ]
+              }
+            ]
+          },
+          {
+            "group": "Applications",
+            "pages": [
+              {
+                "group": "project",
+                "pages": [
+                  "cli/project/index",
+                  "cli/project/create",
+                  "cli/project/list",
+                  "cli/project/show",
+                  "cli/project/update",
+                  "cli/project/review-and-merge-enable",
+                  "cli/project/review-and-merge-disable",
+                  "cli/project/pr-merge",
+                  "cli/project/maintenance-enable",
+                  "cli/project/maintenance-disable",
+                  "cli/project/maintenance-inspect",
+                  "cli/project/destroy",
+                  "cli/project/dev-deploy-step-list",
+                  "cli/project/dev-deploy-step-create",
+                  "cli/project/dev-deploy-step-update",
+                  "cli/project/dev-deploy-step-destroy",
+                  "cli/project/document-list",
+                  "cli/project/document-search",
+                  "cli/project/document-show",
+                  "cli/project/document-create",
+                  "cli/project/document-update",
+                  "cli/project/document-read",
+                  "cli/project/document-upload",
+                  "cli/project/document-write",
+                  "cli/project/document-download",
+                  "cli/project/document-versions",
+                  "cli/project/document-restore-version",
+                  "cli/project/document-archive",
+                  "cli/project/document-restore",
+                  "cli/project/document-remove",
+                  "cli/project/document-storage-show",
+                  "cli/project/document-storage-update"
+                ]
+              },
+              {
+                "group": "instance",
+                "pages": [
+                  "cli/instance/index",
+                  "cli/instance/create",
+                  "cli/instance/complete",
+                  "cli/instance/rename",
+                  "cli/instance/register",
+                  "cli/instance/list",
+                  "cli/instance/show",
+                  "cli/instance/logs",
+                  "cli/instance/destroy",
+                  "cli/instance/unregister",
+                  "cli/instance/setup",
+                  "cli/instance/setup-step-create",
+                  "cli/instance/setup-step-list",
+                  "cli/instance/setup-step-update",
+                  "cli/instance/setup-step-destroy",
+                  "cli/instance/teardown-step-create",
+                  "cli/instance/teardown-step-list",
+                  "cli/instance/teardown-step-update",
+                  "cli/instance/teardown-step-destroy",
+                  "cli/instance/clone",
+                  "cli/instance/update",
+                  "cli/instance/auto-deploy-enable",
+                  "cli/instance/auto-deploy-disable",
+                  "cli/instance/deploy-step-create",
+                  "cli/instance/deploy-step-list",
+                  "cli/instance/deploy-step-update",
+                  "cli/instance/deploy-step-destroy",
+                  "cli/instance/deploy",
+                  "cli/instance/release-list",
+                  "cli/instance/deploy-automatic-resolve",
+                  "cli/instance/rollback",
+                  "cli/instance/deployment-list",
+                  "cli/instance/deployment-show",
+                  "cli/instance/database-add",
+                  "cli/instance/database-remove",
+                  "cli/instance/node-service-attach",
+                  "cli/instance/node-service-list",
+                  "cli/instance/node-service-detach",
+                  "cli/instance/websocket-add",
+                  "cli/instance/websocket-remove",
+                  "cli/instance/analytics-enable",
+                  "cli/instance/analytics-show",
+                  "cli/instance/analytics-disable",
+                  "cli/instance/transfer",
+                  "cli/instance/migrate",
+                  "cli/instance/mail-update",
+                  "cli/instance/sleep",
+                  "cli/instance/wake",
+                  "cli/instance/server-switch"
+                ]
+              },
+              {
+                "group": "instance",
+                "pages": [
+                  "cli/instance/restore"
+                ]
+              },
+              {
+                "group": "route",
+                "pages": [
+                  "cli/route/index",
+                  "cli/route/create",
+                  "cli/route/list",
+                  "cli/route/show",
+                  "cli/route/update",
+                  "cli/route/target-set",
+                  "cli/route/target-unset",
+                  "cli/route/destroy"
+                ]
+              },
+              {
+                "group": "env",
+                "pages": [
+                  "cli/env/index",
+                  "cli/env/import",
+                  "cli/env/update",
+                  "cli/env/sync"
+                ]
+              },
+              {
+                "group": "database",
+                "pages": [
+                  "cli/database/index",
+                  "cli/database/create",
+                  "cli/database/list",
+                  "cli/database/show",
+                  "cli/database/update",
+                  "cli/database/server-create",
+                  "cli/database/server-list",
+                  "cli/database/server-show",
+                  "cli/database/server-destroy",
+                  "cli/database/server-update",
+                  "cli/database/user-create",
+                  "cli/database/user-list",
+                  "cli/database/destroy",
+                  "cli/database/query",
+                  "cli/database/import",
+                  "cli/database/tables",
+                  "cli/database/schema",
+                  "cli/database/describe"
+                ]
+              },
+              {
+                "group": "websocket",
+                "pages": [
+                  "cli/websocket/index",
+                  "cli/websocket/app-create",
+                  "cli/websocket/app-list",
+                  "cli/websocket/app-show",
+                  "cli/websocket/app-destroy",
+                  "cli/websocket/app-rotate",
+                  "cli/websocket/operation-show",
+                  "cli/websocket/sync"
+                ]
+              },
+              {
+                "group": "vault",
+                "pages": [
+                  "cli/vault/index",
+                  "cli/vault/setup",
+                  "cli/vault/status",
+                  "cli/vault/sync",
+                  "cli/vault/destroy"
+                ]
+              },
+              {
+                "group": "process",
+                "pages": [
+                  "cli/process/index",
+                  "cli/process/create",
+                  "cli/process/list",
+                  "cli/process/show",
+                  "cli/process/update",
+                  "cli/process/start",
+                  "cli/process/stop",
+                  "cli/process/restart",
+                  "cli/process/upgrade",
+                  "cli/process/artifact-set",
+                  "cli/process/artifact-unset",
+                  "cli/process/logs",
+                  "cli/process/destroy"
+                ]
+              },
+              {
+                "group": "schedule",
+                "pages": [
+                  "cli/schedule/index",
+                  "cli/schedule/create",
+                  "cli/schedule/list",
+                  "cli/schedule/show",
+                  "cli/schedule/update",
+                  "cli/schedule/run",
+                  "cli/schedule/logs",
+                  "cli/schedule/enable",
+                  "cli/schedule/disable",
+                  "cli/schedule/destroy"
+                ]
+              }
+            ]
+          },
+          {
+            "group": "Operations",
+            "pages": [
+              {
+                "group": "doctor",
+                "pages": [
+                  "cli/doctor/index",
+                  "cli/doctor/doctor"
+                ]
+              },
+              {
+                "group": "profile",
+                "pages": [
+                  "cli/profile/index",
+                  "cli/profile/profile"
+                ]
+              },
+              {
+                "group": "self-update",
+                "pages": [
+                  "cli/self-update/index",
+                  "cli/self-update/self-update"
+                ]
+              },
+              {
+                "group": "activity",
+                "pages": [
+                  "cli/activity/index",
+                  "cli/activity/list",
+                  "cli/activity/show"
+                ]
+              },
+              {
+                "group": "operation",
+                "pages": [
+                  "cli/operation/index",
+                  "cli/operation/list",
+                  "cli/operation/show",
+                  "cli/operation/cancel"
+                ]
+              },
+              {
+                "group": "realtime",
+                "pages": [
+                  "cli/realtime/index",
+                  "cli/realtime/show",
+                  "cli/realtime/logs"
+                ]
+              },
+              {
+                "group": "extension",
+                "pages": [
+                  "cli/extension/index",
+                  "cli/extension/list",
+                  "cli/extension/enable",
+                  "cli/extension/disable"
+                ]
+              },
+              {
+                "group": "conn",
+                "pages": [
+                  "cli/conn/index",
+                  "cli/conn/environment-restart",
+                  "cli/conn/node-environments-restart",
+                  "cli/conn/environment-unregister",
+                  "cli/conn/profile-panel-list",
+                  "cli/conn/profile-panel-upsert",
+                  "cli/conn/profile-panel-delete",
+                  "cli/conn/push-credentials-set",
+                  "cli/conn/push-credentials-show"
+                ]
+              },
+              {
+                "group": "fleet",
+                "pages": [
+                  "cli/fleet/index"
+                ]
+              },
+              {
+                "group": "proof",
+                "pages": [
+                  "cli/proof/index",
+                  "cli/proof/proof",
+                  "cli/proof/run",
+                  "cli/proof/pool-drain",
+                  "cli/proof/pool-resume"
+                ]
+              },
+              {
+                "group": "task",
+                "pages": [
+                  "cli/task/index",
+                  "cli/task/status",
+                  "cli/task/list",
+                  "cli/task/show",
+                  "cli/task/create",
+                  "cli/task/update",
+                  "cli/task/cancel",
+                  "cli/task/complete",
+                  "cli/task/destroy",
+                  "cli/task/comment-create",
+                  "cli/task/comment-list",
+                  "cli/task/question-list",
+                  "cli/task/question-close",
+                  "cli/task/agent-list",
+                  "cli/task/agent-show",
+                  "cli/task/egress",
+                  "cli/task/start",
+                  "cli/task/turn",
+                  "cli/task/check",
+                  "cli/task/publish",
+                  "cli/task/pr-ready",
+                  "cli/task/pr-merge",
+                  "cli/task/sync"
+                ]
+              },
+              {
+                "group": "ai-router",
+                "pages": [
+                  "cli/ai-router/index",
+                  "cli/ai-router/setup",
+                  "cli/ai-router/destroy",
+                  "cli/ai-router/status",
+                  "cli/ai-router/provider-list",
+                  "cli/ai-router/provider-show",
+                  "cli/ai-router/account-enable",
+                  "cli/ai-router/account-disable",
+                  "cli/ai-router/model-list",
+                  "cli/ai-router/task-guard"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API",
+        "groups": [
+          {
+            "group": "Using the API",
+            "pages": [
+              "api/overview",
+              "api/php-sdk"
+            ]
+          },
+          {
+            "group": "Gateway",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/ca/root",
+              "GET /api/v1/gateway/desired-fleet-state",
+              "GET /api/v1/gateway/release-automation",
+              "POST /api/v1/gateway/release-automation/disable",
+              "POST /api/v1/gateway/release-automation/enable",
+              "POST /api/v1/gateway/release-automation/resume",
+              "GET /api/v1/gateway/releases",
+              "POST /api/v1/gateway/releases",
+              "GET /api/v1/gateway/releases/{release}",
+              "POST /api/v1/gateway/releases/{release}/rollback",
+              "GET /api/v1/gateway/status",
+              "GET /api/v1/openapi.json"
+            ]
+          },
+          {
+            "group": "Nodes",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/nodes",
+              "POST /api/v1/nodes",
+              "DELETE /api/v1/nodes/{node}",
+              "GET /api/v1/nodes/{node}",
+              "PATCH /api/v1/nodes/{node}",
+              "POST /api/v1/nodes/{node}/base-inventory",
+              "POST /api/v1/nodes/{node}/converge",
+              "POST /api/v1/nodes/{node}/executor/proof",
+              "GET /api/v1/nodes/{node}/metrics",
+              "GET /api/v1/nodes/{node}/roles",
+              "POST /api/v1/nodes/{node}/roles",
+              "DELETE /api/v1/nodes/{node}/roles/{role}",
+              "POST /api/v1/nodes/{node}/roles/{role}/relocate",
+              "POST /api/v1/nodes/{node}/ssh-access/converge",
+              "POST /api/v1/nodes/{node}/ssh-host-key",
+              "PATCH /api/v1/nodes/{node}/wireguard-key",
+              "DELETE /api/v1/nodes/{serving_node}/access/{consumer_node}",
+              "PUT /api/v1/nodes/{serving_node}/access/{consumer_node}"
+            ]
+          },
+          {
+            "group": "Clusters",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/clusters",
+              "POST /api/v1/clusters",
+              "DELETE /api/v1/clusters/{cluster}",
+              "GET /api/v1/clusters/{cluster}",
+              "PATCH /api/v1/clusters/{cluster}",
+              "POST /api/v1/clusters/{cluster}/activate",
+              "POST /api/v1/clusters/{cluster}/deactivate",
+              "DELETE /api/v1/clusters/{cluster}/nodes/{node}",
+              "PUT /api/v1/clusters/{cluster}/nodes/{node}",
+              "DELETE /api/v1/clusters/{cluster}/router",
+              "PUT /api/v1/clusters/{cluster}/router/{node}"
+            ]
+          },
+          {
+            "group": "Firewall",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/firewall-rules",
+              "POST /api/v1/nodes/{node}/firewall-rules/allow",
+              "POST /api/v1/nodes/{node}/firewall-rules/deny",
+              "POST /api/v1/nodes/{node}/firewall-rules/remove"
+            ]
+          },
+          {
+            "group": "Fleet rollout",
+            "openapi": "/openapi.json",
+            "pages": [
+              "POST /api/v1/fleet/cli/converge",
+              "POST /api/v1/fleet/conn-server/rollout",
+              "POST /api/v1/fleet/nodes/{node}/peer-dns",
+              "POST /api/v1/fleet/reboot",
+              "POST /api/v1/fleet/rollout"
+            ]
+          },
+          {
+            "group": "Tools",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/apt-repositories",
+              "POST /api/v1/apt-repositories",
+              "DELETE /api/v1/apt-repositories/{repository}",
+              "GET /api/v1/apt-repositories/{repository}",
+              "POST /api/v1/nodes/{node}/tools/converge",
+              "GET /api/v1/tool-inventory",
+              "GET /api/v1/tool-managers",
+              "GET /api/v1/tool-policy",
+              "PUT /api/v1/tool-policy",
+              "GET /api/v1/tools",
+              "POST /api/v1/tools",
+              "POST /api/v1/tools/adopt",
+              "DELETE /api/v1/tools/{tool}",
+              "GET /api/v1/tools/{tool}",
+              "POST /api/v1/tools/{tool}/update"
+            ]
+          },
+          {
+            "group": "Metrics",
+            "openapi": "/openapi.json",
+            "pages": [
+              "DELETE /api/v1/metrics",
+              "POST /api/v1/metrics",
+              "GET /api/v1/metrics/credentials",
+              "POST /api/v1/metrics/credentials/reset",
+              "DELETE /api/v1/metrics/exporters/{node}",
+              "PUT /api/v1/metrics/exporters/{node}",
+              "GET /api/v1/metrics/status",
+              "GET /api/v1/metrics/task-insights"
+            ]
+          },
+          {
+            "group": "GitHub App",
+            "openapi": "/openapi.json",
+            "pages": [
+              "DELETE /api/v1/github/app",
+              "GET /api/v1/github/app",
+              "POST /api/v1/github/app/install",
+              "POST /api/v1/github/app/sync"
+            ]
+          },
+          {
+            "group": "Analytics",
+            "openapi": "/openapi.json",
+            "pages": [
+              "DELETE /api/v1/analytics/credentials",
+              "GET /api/v1/analytics/credentials",
+              "PUT /api/v1/analytics/credentials",
+              "POST /api/v1/analytics/update"
+            ]
+          },
+          {
+            "group": "Projects",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/project-document-storage",
+              "PUT /api/v1/project-document-storage",
+              "GET /api/v1/projects",
+              "POST /api/v1/projects",
+              "DELETE /api/v1/projects/{project}",
+              "GET /api/v1/projects/{project}",
+              "PATCH /api/v1/projects/{project}",
+              "GET /api/v1/projects/{project}/dependencies",
+              "GET /api/v1/projects/{project}/dev-deploy-steps",
+              "POST /api/v1/projects/{project}/dev-deploy-steps",
+              "DELETE /api/v1/projects/{project}/dev-deploy-steps/{step}",
+              "PATCH /api/v1/projects/{project}/dev-deploy-steps/{step}",
+              "GET /api/v1/projects/{project}/documents",
+              "POST /api/v1/projects/{project}/documents",
+              "GET /api/v1/projects/{project}/documents/search",
+              "DELETE /api/v1/projects/{project}/documents/{entry}",
+              "GET /api/v1/projects/{project}/documents/{entry}",
+              "PATCH /api/v1/projects/{project}/documents/{entry}",
+              "POST /api/v1/projects/{project}/documents/{entry}/archive",
+              "GET /api/v1/projects/{project}/documents/{entry}/content",
+              "PUT /api/v1/projects/{project}/documents/{entry}/content",
+              "GET /api/v1/projects/{project}/documents/{entry}/download",
+              "POST /api/v1/projects/{project}/documents/{entry}/restore",
+              "POST /api/v1/projects/{project}/documents/{entry}/restore-version",
+              "GET /api/v1/projects/{project}/documents/{entry}/versions",
+              "POST /api/v1/projects/{project}/maintenance/disable",
+              "POST /api/v1/projects/{project}/maintenance/enable",
+              "POST /api/v1/projects/{project}/maintenance/inspect",
+              "POST /api/v1/projects/{project}/maintenance/routine",
+              "POST /api/v1/projects/{project}/pr-merge",
+              "GET /api/v1/projects/{project}/process-definitions",
+              "POST /api/v1/projects/{project}/process-definitions",
+              "DELETE /api/v1/projects/{project}/process-definitions/{process_definition}",
+              "GET /api/v1/projects/{project}/process-definitions/{process_definition}",
+              "PUT /api/v1/projects/{project}/process-definitions/{process_definition}",
+              "POST /api/v1/projects/{project}/review-and-merge/disable",
+              "POST /api/v1/projects/{project}/review-and-merge/enable",
+              "GET /api/v1/projects/{project}/schedule-definitions",
+              "POST /api/v1/projects/{project}/schedule-definitions",
+              "DELETE /api/v1/projects/{project}/schedule-definitions/{schedule_definition}",
+              "GET /api/v1/projects/{project}/schedule-definitions/{schedule_definition}",
+              "PUT /api/v1/projects/{project}/schedule-definitions/{schedule_definition}"
+            ]
+          },
+          {
+            "group": "Instances",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/deployments/{deployment}",
+              "GET /api/v1/instances",
+              "POST /api/v1/instances",
+              "POST /api/v1/instances/register",
+              "GET /api/v1/instances/resolve",
+              "GET /api/v1/instances/resolve-directory",
+              "POST /api/v1/instances/{candidate}/clone",
+              "DELETE /api/v1/instances/{instance}",
+              "GET /api/v1/instances/{instance}",
+              "PATCH /api/v1/instances/{instance}",
+              "DELETE /api/v1/instances/{instance}/analytics",
+              "GET /api/v1/instances/{instance}/analytics",
+              "POST /api/v1/instances/{instance}/analytics",
+              "GET /api/v1/instances/{instance}/analytics/stats",
+              "POST /api/v1/instances/{instance}/auto-deploy/disable",
+              "POST /api/v1/instances/{instance}/auto-deploy/enable",
+              "PUT /api/v1/instances/{instance}/auto-deploy/policy",
+              "POST /api/v1/instances/{instance}/complete",
+              "DELETE /api/v1/instances/{instance}/database-connections/{database_connection}",
+              "PUT /api/v1/instances/{instance}/database-connections/{database_connection}",
+              "GET /api/v1/instances/{instance}/dependencies",
+              "POST /api/v1/instances/{instance}/deploy",
+              "GET /api/v1/instances/{instance}/deploy-steps",
+              "POST /api/v1/instances/{instance}/deploy-steps",
+              "DELETE /api/v1/instances/{instance}/deploy-steps/{step}",
+              "PATCH /api/v1/instances/{instance}/deploy-steps/{step}",
+              "POST /api/v1/instances/{instance}/deploy/automatic",
+              "GET /api/v1/instances/{instance}/deploy/automatic/receipt",
+              "POST /api/v1/instances/{instance}/deploy/automatic/resolve",
+              "GET /api/v1/instances/{instance}/deployment-source/checks",
+              "GET /api/v1/instances/{instance}/deployment-source/commits",
+              "GET /api/v1/instances/{instance}/deployment-source/head",
+              "GET /api/v1/instances/{instance}/deployments",
+              "POST /api/v1/instances/{instance}/log-streams",
+              "DELETE /api/v1/instances/{instance}/log-streams/{stream}",
+              "PUT /api/v1/instances/{instance}/log-streams/{stream}",
+              "GET /api/v1/instances/{instance}/logs",
+              "POST /api/v1/instances/{instance}/mail",
+              "POST /api/v1/instances/{instance}/migrate",
+              "GET /api/v1/instances/{instance}/node-service-targets",
+              "POST /api/v1/instances/{instance}/node-service-targets",
+              "DELETE /api/v1/instances/{instance}/node-service-targets/{target}",
+              "GET /api/v1/instances/{instance}/queue",
+              "GET /api/v1/instances/{instance}/releases",
+              "POST /api/v1/instances/{instance}/rename",
+              "POST /api/v1/instances/{instance}/restore",
+              "POST /api/v1/instances/{instance}/rollback",
+              "POST /api/v1/instances/{instance}/server-switch",
+              "POST /api/v1/instances/{instance}/setup",
+              "POST /api/v1/instances/{instance}/sleep",
+              "POST /api/v1/instances/{instance}/transfer",
+              "POST /api/v1/instances/{instance}/unregister",
+              "POST /api/v1/instances/{instance}/wake",
+              "DELETE /api/v1/instances/{instance}/websocket-apps/{websocket_app}",
+              "PUT /api/v1/instances/{instance}/websocket-apps/{websocket_app}",
+              "GET /api/v1/projects/{project}/setup-steps",
+              "POST /api/v1/projects/{project}/setup-steps",
+              "DELETE /api/v1/projects/{project}/setup-steps/{step}",
+              "PATCH /api/v1/projects/{project}/setup-steps/{step}",
+              "GET /api/v1/projects/{project}/teardown-steps",
+              "POST /api/v1/projects/{project}/teardown-steps",
+              "DELETE /api/v1/projects/{project}/teardown-steps/{step}",
+              "PATCH /api/v1/projects/{project}/teardown-steps/{step}"
+            ]
+          },
+          {
+            "group": "Environment",
+            "openapi": "/openapi.json",
+            "pages": [
+              "POST /api/v1/instances/{instance}/environment/import",
+              "POST /api/v1/instances/{instance}/environment/sync",
+              "PUT /api/v1/instances/{instance}/environment/{key}"
+            ]
+          },
+          {
+            "group": "Routes",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/routes",
+              "POST /api/v1/routes",
+              "DELETE /api/v1/routes/{route}",
+              "GET /api/v1/routes/{route}",
+              "PATCH /api/v1/routes/{route}",
+              "DELETE /api/v1/routes/{route}/target",
+              "PUT /api/v1/routes/{route}/target"
+            ]
+          },
+          {
+            "group": "Database connections",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/database-connections",
+              "POST /api/v1/database-connections",
+              "DELETE /api/v1/database-connections/{database_connection}",
+              "GET /api/v1/database-connections/{database_connection}",
+              "PATCH /api/v1/database-connections/{database_connection}",
+              "GET /api/v1/database-connections/{database_connection}/describe/{table}",
+              "POST /api/v1/database-connections/{database_connection}/import",
+              "POST /api/v1/database-connections/{database_connection}/query",
+              "GET /api/v1/database-connections/{database_connection}/schema",
+              "GET /api/v1/database-connections/{database_connection}/tables",
+              "GET /api/v1/database-connections/{database_connection}/users",
+              "POST /api/v1/database-connections/{database_connection}/users",
+              "GET /api/v1/database-servers",
+              "POST /api/v1/database-servers",
+              "DELETE /api/v1/database-servers/{database_server}",
+              "GET /api/v1/database-servers/{database_server}",
+              "PATCH /api/v1/database-servers/{database_server}"
+            ]
+          },
+          {
+            "group": "WebSocket apps",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/websocket-apps",
+              "POST /api/v1/websocket-apps",
+              "DELETE /api/v1/websocket-apps/{websocket_app}",
+              "GET /api/v1/websocket-apps/{websocket_app}",
+              "POST /api/v1/websocket-apps/{websocket_app}/rotate",
+              "GET /api/v1/websocket-operations/{operation}",
+              "GET /api/v1/websocket-registry",
+              "PUT /api/v1/websocket-registry/processes/{runtime}",
+              "POST /api/v1/websocket-registry/processes/{runtime}/boots",
+              "POST /api/v1/websocket-sync"
+            ]
+          },
+          {
+            "group": "Processes",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/processes",
+              "POST /api/v1/processes",
+              "DELETE /api/v1/processes/{process}",
+              "PATCH /api/v1/processes/{process}",
+              "DELETE /api/v1/processes/{process}/artifact",
+              "PUT /api/v1/processes/{process}/artifact",
+              "POST /api/v1/processes/{process}/log-streams",
+              "DELETE /api/v1/processes/{process}/log-streams/{stream}",
+              "PUT /api/v1/processes/{process}/log-streams/{stream}",
+              "GET /api/v1/processes/{process}/logs",
+              "POST /api/v1/processes/{process}/restart",
+              "POST /api/v1/processes/{process}/start",
+              "POST /api/v1/processes/{process}/stop",
+              "POST /api/v1/processes/{process}/upgrade"
+            ]
+          },
+          {
+            "group": "Schedules",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/schedules",
+              "POST /api/v1/schedules",
+              "DELETE /api/v1/schedules/{schedule}",
+              "GET /api/v1/schedules/{schedule}",
+              "POST /api/v1/schedules/{schedule}/activate",
+              "POST /api/v1/schedules/{schedule}/disable",
+              "POST /api/v1/schedules/{schedule}/log-streams",
+              "DELETE /api/v1/schedules/{schedule}/log-streams/{stream}",
+              "PUT /api/v1/schedules/{schedule}/log-streams/{stream}",
+              "GET /api/v1/schedules/{schedule}/logs",
+              "POST /api/v1/schedules/{schedule}/run"
+            ]
+          },
+          {
+            "group": "Tasks",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/task-insights",
+              "GET /api/v1/task-questions",
+              "POST /api/v1/task-questions/{question}/close",
+              "GET /api/v1/tasks",
+              "POST /api/v1/tasks",
+              "POST /api/v1/tasks/drive/claim",
+              "GET /api/v1/tasks/status",
+              "DELETE /api/v1/tasks/{task}",
+              "GET /api/v1/tasks/{task}",
+              "PATCH /api/v1/tasks/{task}",
+              "GET /api/v1/tasks/{task}/agents",
+              "GET /api/v1/tasks/{task}/agents/{session}",
+              "GET /api/v1/tasks/{task}/agents/{session}/stream",
+              "POST /api/v1/tasks/{task}/cancel",
+              "POST /api/v1/tasks/{task}/check",
+              "POST /api/v1/tasks/{task}/check/cancel",
+              "GET /api/v1/tasks/{task}/comments",
+              "POST /api/v1/tasks/{task}/comments",
+              "POST /api/v1/tasks/{task}/complete",
+              "POST /api/v1/tasks/{task}/dependency-merge",
+              "GET /api/v1/tasks/{task}/egress",
+              "POST /api/v1/tasks/{task}/pr-merge",
+              "POST /api/v1/tasks/{task}/pr-ready",
+              "POST /api/v1/tasks/{task}/publish",
+              "POST /api/v1/tasks/{task}/start",
+              "GET /api/v1/tasks/{task}/swamp-runs",
+              "POST /api/v1/tasks/{task}/sync",
+              "POST /api/v1/tasks/{task}/turn"
+            ]
+          },
+          {
+            "group": "Proofs",
+            "openapi": "/openapi.json",
+            "pages": [
+              "POST /api/v1/proof/pool/drain",
+              "POST /api/v1/proof/pool/resume",
+              "POST /api/v1/proof/run",
+              "POST /api/v1/proof/verify"
+            ]
+          },
+          {
+            "group": "CI runners",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/ci/runners"
+            ]
+          },
+          {
+            "group": "Extensions",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/extensions",
+              "POST /api/v1/extensions/{extension}/disable",
+              "POST /api/v1/extensions/{extension}/enable"
+            ]
+          },
+          {
+            "group": "Doctor",
+            "openapi": "/openapi.json",
+            "pages": [
+              "POST /api/v1/doctor"
+            ]
+          },
+          {
+            "group": "Activities",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/activities",
+              "GET /api/v1/activities/{activity}"
+            ]
+          },
+          {
+            "group": "Operations",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/direct-operations/{operation}",
+              "POST /api/v1/direct-operations/{operation}/certificates/sign",
+              "POST /api/v1/direct-operations/{operation}/github-token",
+              "POST /api/v1/direct-operations/{operation}/primitive",
+              "GET /api/v1/direct-operations/{operation}/private-material",
+              "POST /api/v1/direct-operations/{operation}/result",
+              "POST /api/v1/direct-operations/{operation}/route-hold",
+              "POST /api/v1/direct-operations/{operation}/route-release",
+              "POST /api/v1/direct-operations/{operation}/secret-output",
+              "POST /api/v1/direct-operations/{operation}/seed-hold",
+              "GET /api/v1/operations",
+              "GET /api/v1/operations/{operation}",
+              "POST /api/v1/operations/{operation}/cancel"
+            ]
+          },
+          {
+            "group": "ai-router",
+            "openapi": "/openapi.json",
+            "pages": [
+              "DELETE /api/v1/ai-router",
+              "GET /api/v1/ai-router",
+              "POST /api/v1/ai-router",
+              "POST /api/v1/ai-router/accounts/{account}/disable",
+              "POST /api/v1/ai-router/accounts/{account}/enable",
+              "GET /api/v1/ai-router/models",
+              "GET /api/v1/ai-router/providers",
+              "GET /api/v1/ai-router/providers/{provider}",
+              "POST /api/v1/ai-router/task-guard"
+            ]
+          },
+          {
+            "group": "Vaultwarden",
+            "openapi": "/openapi.json",
+            "pages": [
+              "DELETE /api/v1/vault",
+              "GET /api/v1/vault",
+              "PUT /api/v1/vault",
+              "POST /api/v1/vault/sync"
+            ]
+          },
+          {
+            "group": "Conn",
+            "openapi": "/openapi.json",
+            "pages": [
+              "GET /api/v1/conn/environments",
+              "POST /api/v1/conn/environments",
+              "DELETE /api/v1/conn/environments/{environment}",
+              "POST /api/v1/conn/environments/{environment}/attention",
+              "POST /api/v1/conn/environments/{environment}/managed-tokens",
+              "GET /api/v1/conn/environments/{environment}/pairings",
+              "POST /api/v1/conn/environments/{environment}/pairings",
+              "POST /api/v1/conn/environments/{environment}/pairings/revoke",
+              "GET /api/v1/conn/environments/{environment}/pairings/{pairing}",
+              "POST /api/v1/conn/environments/{environment}/renew",
+              "GET /api/v1/conn/environments/{environment}/session",
+              "POST /api/v1/conn/environments/{environment}/sessions/cleanup",
+              "POST /api/v1/conn/environments/{environment}/threads",
+              "GET /api/v1/conn/environments/{environment}/threads/{threadId}/usage",
+              "POST /api/v1/conn/environments/{environment}/threads/{threadId}/usage",
+              "POST /api/v1/conn/instances/{instance_id}/complete",
+              "POST /api/v1/conn/instances/{instance_id}/destroy",
+              "GET /api/v1/conn/instances/{instance_id}/work",
+              "POST /api/v1/conn/instances/{instance}/t3-restart",
+              "GET /api/v1/conn/launches",
+              "POST /api/v1/conn/launches",
+              "GET /api/v1/conn/launches/{operation_id}",
+              "POST /api/v1/conn/launches/{operation_id}/cancel",
+              "POST /api/v1/conn/launches/{operation_id}/retry",
+              "POST /api/v1/conn/managed/ack",
+              "POST /api/v1/conn/managed/attention",
+              "POST /api/v1/conn/managed/authority",
+              "POST /api/v1/conn/managed/broadcasting/auth",
+              "POST /api/v1/conn/managed/introspect",
+              "POST /api/v1/conn/managed/realtime",
+              "GET /api/v1/conn/me",
+              "PUT /api/v1/conn/me/profile",
+              "GET /api/v1/conn/me/push-device",
+              "PUT /api/v1/conn/me/push-device",
+              "DELETE /api/v1/conn/me/push-device/{device_id}",
+              "GET /api/v1/conn/model-prices",
+              "POST /api/v1/conn/model-prices",
+              "POST /api/v1/conn/nodes/{node}/t3-restart",
+              "GET /api/v1/conn/operations/{operation}",
+              "POST /api/v1/conn/operations/{operation}/cancel",
+              "GET /api/v1/conn/profiles",
+              "POST /api/v1/conn/profiles",
+              "GET /api/v1/conn/profiles/{profile}/panels",
+              "PUT /api/v1/conn/profiles/{profile}/panels",
+              "DELETE /api/v1/conn/profiles/{profile}/panels/{panel_id}",
+              "GET /api/v1/conn/profiles/{profile}/settings",
+              "PATCH /api/v1/conn/profiles/{profile}/settings",
+              "PUT /api/v1/conn/profiles/{profile}/settings",
+              "GET /api/v1/conn/projects",
+              "GET /api/v1/conn/projects/{project}/branches",
+              "POST /api/v1/conn/projects/{project}/instances",
+              "GET /api/v1/conn/projects/{project}/instances/check",
+              "POST /api/v1/conn/projects/{project}/reservations",
+              "GET /api/v1/conn/push-credentials",
+              "PUT /api/v1/conn/push-credentials",
+              "GET /api/v1/conn/realtime",
+              "DELETE /api/v1/conn/reservations/{reservation}",
+              "GET /api/v1/conn/reservations/{reservation}",
+              "POST /api/v1/conn/reservations/{reservation}/finalize",
+              "GET /api/v1/conn/tasks",
+              "GET /api/v1/conn/tasks/{task}",
+              "GET /api/v1/conn/threads"
+            ]
+          },
+          {
+            "group": "Realtime",
+            "openapi": "/openapi.json",
+            "pages": [
+              "POST /api/v1/broadcasting/auth",
+              "GET /api/v1/realtime"
+            ]
+          },
+          {
+            "group": "Node callbacks",
+            "openapi": "/openapi.json",
+            "pages": [
+              "POST /api/v1/agent/broadcasting/auth",
+              "POST /api/v1/agent/facts",
+              "GET /api/v1/agent/log-streams",
+              "GET /api/v1/agent/realtime",
+              "GET /api/v1/agent/watch",
+              "POST /api/v1/copy/handoff",
+              "POST /api/v1/copy/pull-request",
+              "GET /api/v1/copy/whoami",
+              "POST /api/v1/direct-operations/{operation}/executor/sign",
+              "GET /api/v1/github/app/callback",
+              "GET /api/v1/github/app/register",
+              "GET /api/v1/github/token",
+              "GET /api/v1/metrics/grafana/authorize",
+              "POST /api/v1/observation/collections/{collection}/plan",
+              "POST /api/v1/observation/maintenance/health",
+              "POST /api/v1/projects/{project}/dependency-read-token",
+              "GET /api/v1/runtime-activations/app-instance/{instance}",
+              "POST /api/v1/schedules/{schedule}/complete"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Decisions",
+        "groups": [
+          {
+            "group": "About",
+            "pages": [
+              "decisions/overview"
+            ]
+          },
+          {
+            "group": "Records",
+            "pages": [
+              "decisions/0190-run-mysql-servers-with-a-gateway-held-admin-password",
+              "decisions/0196-derive-application-directory-from-web-root",
+              "decisions/0210-give-each-extension-its-own-code-boundary",
+              "decisions/0212-turn-proxycli-into-the-ai-router-extension",
+              "decisions/0213-run-ci-runners-through-a-ci-runner-role",
+              "decisions/0214-pin-the-ai-router-version-and-flag-upgrades",
+              "decisions/0215-start-development-processes-from-project-definitions",
+              "decisions/0218-take-long-commands-off-the-request-path",
+              "decisions/0221-run-valkey-database-servers-with-orbit-owned-acl-users",
+              "decisions/0223-run-one-gate-from-handoff-to-merge",
+              "decisions/0226-split-private-dns-on-managed-peers",
+              "decisions/0229-let-an-orchestrator-drive-task-work-through-gateway-operations",
+              "decisions/0240-bound-environment-import-private-output",
+              "decisions/0242-signed-apt-tool-repositories",
+              "decisions/0243-serve-swamp-through-a-swamp-role",
+              "decisions/0244-track-every-action-as-one-task",
+              "decisions/0245-identify-firewall-rules-by-port-protocol-and-source",
+              "decisions/0246-show-task-progress-through-one-resumable-read",
+              "decisions/0247-keep-fleet-software-current-through-tested-recipe-changes",
+              "decisions/0248-render-private-dns-as-desired-state",
+              "decisions/0250-run-instances-and-task-groups-in-incus-containers",
+              "decisions/0251-reach-the-wireguard-hub-over-the-recorded-lan",
+              "decisions/0252-reach-the-model-router-from-containers-through-a-node-forwarder",
+              "decisions/0253-patch-nodes-and-reboot-them-drained",
+              "decisions/0257-open-a-task-copy-pull-request-by-mode-and-never-merge-it",
+              "decisions/0258-choose-the-container-server-per-project",
+              "decisions/0259-deliver-per-project-agent-instructions-from-documents",
+              "decisions/0260-share-ci-places-between-runners-and-proof-copies",
+              "decisions/0261-restore-a-sleeping-containers-memory-before-it-resumes",
+              "decisions/0262-prove-changed-operations-on-the-pull-request",
+              "decisions/0263-run-production-releases-in-hot-live-and-old-containers",
+              "decisions/0264-build-container-php-on-glibc-with-a-cli-only-pcov",
+              "decisions/0265-sleep-idle-production-containers",
+              "decisions/0266-sleep-and-wake-containers-through-a-signed-order-executor",
+              "decisions/0267-run-fast-node-actions-in-a-signed-order-executor",
+              "decisions/0268-one-owner-for-the-workspace",
+              "decisions/0269-run-the-gateway-in-release-containers-with-frankenphp-worker-mode",
+              "decisions/0270-record-conn-launches-before-handoff",
+              "decisions/0271-run-operations-on-a-gateway-state-machine-over-nats",
+              "decisions/0272-merge-through-a-github-merge-queue",
+              "decisions/0273-upgrade-a-process-to-a-new-upstream-version",
+              "decisions/0274-provision-routed-agent-clients-on-agent-nodes",
+              "decisions/0275-share-nats-types-and-events-in-orbit-nats",
+              "decisions/0276-drive-every-task-from-todo-to-merged-by-itself"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Website",
+        "href": "https://orbit.nckrtl.com"
+      }
+    ],
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/hardimpactdev/orbit"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/hardimpactdev/orbit"
+    }
+  },
+  "api": {
+    "playground": {
+      "display": "simple"
+    },
+    "examples": {
+      "languages": [
+        "curl"
+      ]
+    }
+  },
+  "redirects": [
+    {
+      "source": "/cli/fleet/rollout-status",
+      "destination": "/reference/gateway-recovery#fleet-rollout"
+    },
+    {
+      "source": "/cli/fleet/rollout-resume",
+      "destination": "/reference/gateway-recovery#a-failed-node"
+    },
+    {
+      "source": "/decisions/0232-precreate-managed-postgresql-test-databases",
+      "destination": "/reference/database-servers#postgresql-workers-exist-before-tests-start"
+    },
+    {
+      "source": "/decisions/0217-deploy-production-instances-automatically-by-polling",
+      "destination": "/reference/deployments#automatic-deployments"
+    },
+    {
+      "source": "/decisions/0205-publish-database-credentials-to-vaultwarden",
+      "destination": "/reference/vaultwarden"
+    },
+    {
+      "source": "/decisions/0195-derive-application-directory-from-web-root",
+      "destination": "/decisions/0196-derive-application-directory-from-web-root"
+    },
+    {
+      "source": "/decisions/0191-clone-the-default-instance-database-for-each-new-instance",
+      "destination": "/domains/applications#database-clone"
+    },
+    {
+      "source": "/decisions/0207-one-image-recipe-shared-package-cache-no-workspace-templates",
+      "destination": "/reference/compute-drivers#machine-software-recipe"
+    },
+    {
+      "source": "/decisions/0208-scan-monorepo-dependencies-per-sub-project",
+      "destination": "/reference/instance-dependency-contracts#separate-monorepo-dependency-sources"
+    },
+    {
+      "source": "/decisions/0203-review-and-merge-pull-requests-inside-orbit",
+      "destination": "/reference/tasks#review-and-merge"
+    },
+    {
+      "source": "/decisions/0202-the-fleet-follows-the-gateway-through-orbit-self-update",
+      "destination": "/reference/gateway-recovery#fleet-rollout"
+    },
+    {
+      "source": "/decisions/0201-release-the-gateway-automatically-from-green-main",
+      "destination": "/reference/gateway-recovery#automatic-releases"
+    },
+    {
+      "source": "/decisions/0199-post-direction-requests-to-opsbot-immediately",
+      "destination": "/reference/tasks#assistance-and-resolution"
+    },
+    {
+      "source": "/decisions/0197-native-project-documents-with-private-s3-storage",
+      "destination": "/reference/project-documents#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0195-request-topologies-for-review-with-an-operator-container",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0192-stop-a-group-whose-pull-request-ended",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0193-run-task-agents-as-a-dedicated-user",
+      "destination": "/reference/old-paths#the-pi-task-loop"
+    },
+    {
+      "source": "/reference/pi-server",
+      "destination": "/reference/old-paths#the-pi-agent-server"
+    },
+    {
+      "source": "/reference/installation",
+      "destination": "/quickstart"
+    },
+    {
+      "source": "/reference/first-app",
+      "destination": "/quickstart"
+    },
+    {
+      "source": "/decisions/0003-singleton-metrics-role",
+      "destination": "/reference/metrics"
+    },
+    {
+      "source": "/decisions/0004-verify-only-doctor-boundary",
+      "destination": "/cli/doctor#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0055-restrict-grafana-access-to-authorized-gateway-peers",
+      "destination": "/reference/metrics#grafana-access"
+    },
+    {
+      "source": "/decisions/0057-limit-metrics-exporters-to-managed-nodes",
+      "destination": "/reference/metrics#exporter-selection"
+    },
+    {
+      "source": "/decisions/0096-run-plausible-through-an-analytics-role",
+      "destination": "/reference/analytics"
+    },
+    {
+      "source": "/decisions/0097-publish-analytics-tracking-hosts-for-app-instances",
+      "destination": "/reference/analytics#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0099-collect-role-specific-service-metrics",
+      "destination": "/reference/service-metrics"
+    },
+    {
+      "source": "/decisions/0102-read-app-instance-analytics-through-a-fleet-driver",
+      "destination": "/reference/instance-analytics-stats"
+    },
+    {
+      "source": "/decisions/0142-apply-plausibles-clickhouse-configuration-from-the-analytics-role",
+      "destination": "/reference/analytics#clickhouse-configuration"
+    },
+    {
+      "source": "/decisions/0146-retire-the-herdr-integration",
+      "destination": "/cli/extension"
+    },
+    {
+      "source": "/decisions/0001-tool-management",
+      "destination": "/reference/tools#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0008-typed-app-dev-node-storage-settings",
+      "destination": "/reference/node-settings"
+    },
+    {
+      "source": "/decisions/0012-ubuntu-24-04-roleless-operator-clients",
+      "destination": "/reference/node-provisioning#add-a-node"
+    },
+    {
+      "source": "/decisions/0042-provision-tool-managers-on-demand",
+      "destination": "/reference/tools#managers-on-demand-independent-of-roles"
+    },
+    {
+      "source": "/decisions/0043-manage-homebrew-core-formulae",
+      "destination": "/reference/tools#homebrew-formulae"
+    },
+    {
+      "source": "/decisions/0068-accept-only-apps-path-node-storage-setting",
+      "destination": "/reference/node-settings#closed-typed-settings"
+    },
+    {
+      "source": "/decisions/0070-keep-the-database-role-as-a-docker-baseline",
+      "destination": "/reference/database-role"
+    },
+    {
+      "source": "/decisions/0072-add-and-remove-nodes-without-changing-the-machine",
+      "destination": "/reference/node-provisioning#removal-retains-user-data"
+    },
+    {
+      "source": "/decisions/0077-allow-database-beside-router",
+      "destination": "/reference/database-role#the-remaining-conflicts"
+    },
+    {
+      "source": "/decisions/0079-publish-orbit-cli-binaries-from-github-actions",
+      "destination": "/reference/cli-binaries"
+    },
+    {
+      "source": "/decisions/0088-cli-reads-display-metrics-from-grafana",
+      "destination": "/reference/metrics#read-node-metrics"
+    },
+    {
+      "source": "/decisions/0090-relocate-the-gateway-role-independently-of-vpn",
+      "destination": "/cli/node#a-dedicated-relocate-for-gateway"
+    },
+    {
+      "source": "/decisions/0091-rename-a-node-without-changing-wireguard-identity",
+      "destination": "/cli/node/update"
+    },
+    {
+      "source": "/decisions/0094-project-wireguard-hub-config-onto-the-vpn-node",
+      "destination": "/reference/node-provisioning#the-hub-stays-on-the-vpn-node"
+    },
+    {
+      "source": "/decisions/0128-run-a-visibility-only-agent-on-managed-nodes",
+      "destination": "/reference/node-agent#typed-commands-over-ssh"
+    },
+    {
+      "source": "/decisions/0130-publish-agent-binaries-as-github-releases",
+      "destination": "/reference/node-agent#releases"
+    },
+    {
+      "source": "/decisions/0144-migrate-waiting-connections-when-caddy-reloads",
+      "destination": "/reference/node-provisioning#caddy-reloads"
+    },
+    {
+      "source": "/decisions/0148-keep-a-gateway-view-of-node-agent-state",
+      "destination": "/reference/node-agent#gateway-view"
+    },
+    {
+      "source": "/decisions/0154-recover-the-gateway-agent-view-without-a-membership-change",
+      "destination": "/reference/node-agent#rejoin-to-ask-for-a-snapshot"
+    },
+    {
+      "source": "/decisions/0155-authenticate-the-node-agent-with-a-per-node-secret",
+      "destination": "/reference/node-agent#agent-secret"
+    },
+    {
+      "source": "/decisions/0013-native-systemd-schedule-management",
+      "destination": "/reference/schedules"
+    },
+    {
+      "source": "/decisions/0044-own-appinstance-environment-configuration-in-orbit",
+      "destination": "/reference/environment-variables"
+    },
+    {
+      "source": "/decisions/0046-own-production-release-deployment-in-orbit",
+      "destination": "/reference/deployments"
+    },
+    {
+      "source": "/decisions/0048-copy-app-process-and-schedule-definitions-into-appinstances",
+      "destination": "/reference/processes-and-schedules#production-copies"
+    },
+    {
+      "source": "/decisions/0060-record-latest-schedule-run-status",
+      "destination": "/reference/schedules#latest-run"
+    },
+    {
+      "source": "/decisions/0069-allow-node-process-targets",
+      "destination": "/reference/processes-and-schedules#owners"
+    },
+    {
+      "source": "/decisions/0073-store-deploy-steps-as-named-appinstance-records",
+      "destination": "/reference/deployments#deploy-steps"
+    },
+    {
+      "source": "/decisions/0081-query-registered-databases-through-pdo",
+      "destination": "/reference/database-connections#inspect-a-registered-connection"
+    },
+    {
+      "source": "/decisions/0107-key-isolation-and-releases-to-node-role",
+      "destination": "/reference/environment-variables#laravel-mode"
+    },
+    {
+      "source": "/decisions/0108-persist-managed-environment-on-systemd-processes",
+      "destination": "/reference/processes-and-schedules#environment-of-a-systemd-process"
+    },
+    {
+      "source": "/decisions/0153-tail-instance-and-process-logs-live-through-the-node-agent",
+      "destination": "/reference/live-logs"
+    },
+    {
+      "source": "/solutions/vpn-dnsmasq-uplink-resolvers",
+      "destination": "/reference/private-dns#upstream-resolvers"
+    },
+    {
+      "source": "/solutions/node-add-private-dns-on-an-existing-node",
+      "destination": "/reference/private-dns#publication-target"
+    },
+    {
+      "source": "/reference/local-resolver-overrides",
+      "destination": "/cli/dns"
+    },
+    {
+      "source": "/decisions/0009-clustered-app-instance-routing",
+      "destination": "/reference/routes#set-up-private-traffic"
+    },
+    {
+      "source": "/decisions/0011-clustered-production-ingress-and-app-prod-placement",
+      "destination": "/reference/routes#publish-a-public-route"
+    },
+    {
+      "source": "/decisions/0023-separate-hostname-selection-from-cluster-routing",
+      "destination": "/reference/routes#routes-own-domains-and-cluster-membership-owns-scope"
+    },
+    {
+      "source": "/decisions/0024-follow-generated-route-targets",
+      "destination": "/reference/routes#generated-identity-follows-the-target"
+    },
+    {
+      "source": "/decisions/0028-require-one-route-per-active-appinstance",
+      "destination": "/reference/routes#one-own-route-per-active-instance"
+    },
+    {
+      "source": "/decisions/0033-trust-wireguard-members-for-private-node-traffic",
+      "destination": "/reference/routes#private-network-trust"
+    },
+    {
+      "source": "/decisions/0039-use-round-robin-for-production-route-pools",
+      "destination": "/reference/routes#serve-a-production-pool"
+    },
+    {
+      "source": "/decisions/0041-delete-an-empty-route-during-appinstance-removal",
+      "destination": "/reference/routes#remove-a-route"
+    },
+    {
+      "source": "/decisions/0061-use-vpn-dns-by-default-on-managed-peers",
+      "destination": "/reference/private-dns#resolver-selection"
+    },
+    {
+      "source": "/decisions/0062-select-cluster-router-dns-addresses-from-lan-intent",
+      "destination": "/reference/private-dns#cluster-router-addresses"
+    },
+    {
+      "source": "/decisions/0063-prefer-active-cluster-tlds-for-generated-routes",
+      "destination": "/reference/routes#select-a-domain-and-scope"
+    },
+    {
+      "source": "/decisions/0064-name-application-endpoints-as-domains",
+      "destination": "/reference/routes#domains-and-hostnames"
+    },
+    {
+      "source": "/decisions/0065-replace-routes-when-domains-change",
+      "destination": "/reference/routes#change-an-explicit-domain"
+    },
+    {
+      "source": "/decisions/0067-serve-development-servers-on-the-route-origin",
+      "destination": "/reference/routes#development-server-endpoint"
+    },
+    {
+      "source": "/decisions/0080-add-node-owned-custom-proxy-routes",
+      "destination": "/reference/routes#custom-proxy-routes"
+    },
+    {
+      "source": "/decisions/0093-show-live-ufw-and-desired-rules-that-match-converge",
+      "destination": "/cli/firewall/list"
+    },
+    {
+      "source": "/decisions/0100-install-caddy-from-the-pinned-caddy-apt-source",
+      "destination": "/reference/node-provisioning#caddy-from-its-github-release-not-its-apt-source"
+    },
+    {
+      "source": "/decisions/0101-simplify-route-publication-and-use-lets-encrypt-on-public-ingress",
+      "destination": "/reference/routes#publish-a-public-route"
+    },
+    {
+      "source": "/decisions/0126-limit-browser-api-calls-to-orbit-origins",
+      "destination": "/reference/browser-access"
+    },
+    {
+      "source": "/decisions/0137-refuse-carried-caddy-global-options",
+      "destination": "/reference/caddy-configuration#orbit-owns-the-global-options"
+    },
+    {
+      "source": "/decisions/0138-opt-public-ingress-sites-into-caddy-certificate-automation",
+      "destination": "/reference/caddy-configuration#public-ingress-certificates"
+    },
+    {
+      "source": "/decisions/0139-collect-caddy-http-metrics-on-every-node",
+      "destination": "/reference/caddy-configuration#published-layout"
+    },
+    {
+      "source": "/decisions/0141-build-each-node-caddyfile-on-the-gateway",
+      "destination": "/reference/caddy-configuration#node-caddy-build"
+    },
+    {
+      "source": "/decisions/0149-install-the-private-dns-listener-from-the-gateway",
+      "destination": "/reference/private-dns#release-and-sockets"
+    },
+    {
+      "source": "/decisions/0156-route-the-private-domain-on-the-gateway-machine-to-vpn-dns",
+      "destination": "/reference/private-dns#the-gateway-machine"
+    },
+    {
+      "source": "/decisions/0157-keep-private-caddy-sites-off-the-public-listener",
+      "destination": "/reference/caddy-configuration#listener-addresses"
+    },
+    {
+      "source": "/decisions/0161-set-a-stale-caddyfile-aside-when-caddy-is-absent",
+      "destination": "/reference/caddy-configuration#when-caddy-is-absent"
+    },
+    {
+      "source": "/decisions/0002-candidate-deployment-proof-boundary",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0005-rolling-incus-development-topology",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0006-topology-led-feature-development",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0010-record-decisions-before-implementation-issues",
+      "destination": "/contributor-guide#decisions-ship-with-their-feature"
+    },
+    {
+      "source": "/decisions/0014-maintain-verified-documentation-context",
+      "destination": "/contributor-guide#one-documentation-corpus"
+    },
+    {
+      "source": "/decisions/0015-retain-incus-proof-by-recorded-input-equivalence",
+      "destination": "/contributor-guide#review-reproduces-on-a-topology"
+    },
+    {
+      "source": "/decisions/0019-run-disposable-incus-scenario-lanes",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0022-track-the-issue-workspace-and-delete-it-before-merge",
+      "destination": "/contributor-guide#review-reproduces-on-a-topology"
+    },
+    {
+      "source": "/decisions/0035-close-out-mutating-proofs-by-refreshing-the-topology-snapshot",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0037-promote-fresh-three-node-topology-snapshots",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0040-extend-issue-proof-with-one-app-prod-node",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0049-keep-delivery-artifacts-off-the-merge-head",
+      "destination": "/contributor-guide#review-reproduces-on-a-topology"
+    },
+    {
+      "source": "/decisions/0050-release-successful-proof-resources-before-landing",
+      "destination": "/contributor-guide#review-reproduces-on-a-topology"
+    },
+    {
+      "source": "/decisions/0056-retain-proof-topologies-for-interactive-review",
+      "destination": "/contributor-guide#review-reproduces-on-a-topology"
+    },
+    {
+      "source": "/decisions/0071-use-one-verb-vocabulary-across-cli-routes-and-sdk",
+      "destination": "/reference/cli-command-vocabulary#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0114-expand-the-three-node-incus-cluster",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0135-run-incus-topologies-for-task-workspace-clones-through-a-bridge-worktree",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0136-run-long-lived-topology-processes-as-transient-units",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0143-record-topology-evidence-and-sync-without-verification",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0162-verify-web-ui-changes-with-bin-web-verify",
+      "destination": "/reference/web-verification#why-it-works-this-way"
+    },
+    {
+      "source": "/reference/proof-plans",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    },
+    {
+      "source": "/decisions/0083-default-sqlite-journal-mode-to-wal",
+      "destination": "/solutions/sqlite-wal-default"
+    },
+    {
+      "source": "/decisions/0084-broadcast-record-changes-through-reverb",
+      "destination": "/reference/events"
+    },
+    {
+      "source": "/decisions/0085-build-orbit-top-as-a-thin-tui-client",
+      "destination": "/reference/web-app#fleet-views"
+    },
+    {
+      "source": "/decisions/0086-offer-the-api-as-mcp-tools",
+      "destination": "/reference/mcp#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0087-run-reverb-through-a-websocket-role",
+      "destination": "/solutions/realtime-reverb"
+    },
+    {
+      "source": "/decisions/0092-publish-private-dns-on-the-vpn-node-after-gateway-relocate",
+      "destination": "/solutions/relocate-gateway-role"
+    },
+    {
+      "source": "/decisions/0095-relocate-relocatable-singleton-roles",
+      "destination": "/cli/node/role-relocate"
+    },
+    {
+      "source": "/decisions/0098-read-github-repositories-through-a-gateway-owned-github-app",
+      "destination": "/reference/github-app#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0123-serve-the-web-app-from-the-gateway-origin",
+      "destination": "/reference/web-app#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0129-publish-node-presence-and-process-state-on-per-node-presence-channels",
+      "destination": "/reference/events#node-agent-channels"
+    },
+    {
+      "source": "/decisions/0151-push-task-and-process-usage-changes-over-realtime",
+      "destination": "/reference/events#tasks"
+    },
+    {
+      "source": "/decisions/0152-sample-successful-read-activity",
+      "destination": "/cli/activity#what-the-gateway-records"
+    },
+    {
+      "source": "/decisions/0158-end-interrupted-activity",
+      "destination": "/cli/activity#interrupted-requests"
+    },
+    {
+      "source": "/decisions/0159-push-activity-changes-to-the-web-app",
+      "destination": "/reference/events#activity"
+    },
+    {
+      "source": "/decisions/0016-reconcile-app-identity-and-source-default-updates",
+      "destination": "/reference/projects#update-a-project"
+    },
+    {
+      "source": "/decisions/0018-register-caller-local-development-worktrees",
+      "destination": "/domains/applications#registration-takes-ownership"
+    },
+    {
+      "source": "/decisions/0021-pin-sury-php-fpm-with-opcache-profiles-per-role",
+      "destination": "/reference/php-runtime#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0025-stabilize-the-default-appinstance-identity",
+      "destination": "/domains/applications#the-default-instance-keeps-its-name"
+    },
+    {
+      "source": "/decisions/0026-identify-each-app-by-one-repository",
+      "destination": "/reference/projects#repository-identity"
+    },
+    {
+      "source": "/decisions/0027-adopt-local-git-sources-into-appinstance-ownership",
+      "destination": "/domains/applications#register-an-existing-checkout"
+    },
+    {
+      "source": "/decisions/0029-manage-laravel-application-urls-through-orbit",
+      "destination": "/domains/applications#laravel-application-url"
+    },
+    {
+      "source": "/decisions/0030-complete-appinstance-provisioning-without-application-health-gates",
+      "destination": "/domains/applications#active-does-not-mean-healthy"
+    },
+    {
+      "source": "/decisions/0031-clone-initial-production-source-during-provisioning",
+      "destination": "/reference/instance-cloning"
+    },
+    {
+      "source": "/decisions/0032-preserve-explicit-appinstance-branch-selection",
+      "destination": "/domains/applications#an-explicit-branch-stays-explicit"
+    },
+    {
+      "source": "/decisions/0034-select-appinstance-php-from-composer-constraints",
+      "destination": "/reference/php-runtime#select-the-php-version"
+    },
+    {
+      "source": "/decisions/0036-support-only-appinstances",
+      "destination": "/domains/applications#one-application-model"
+    },
+    {
+      "source": "/decisions/0038-cascade-appinstance-removal-through-processes-and-schedules",
+      "destination": "/reference/instance-removal#processes-and-schedules"
+    },
+    {
+      "source": "/decisions/0045-isolate-production-php-fpm-by-unix-user",
+      "destination": "/reference/php-runtime#production-runtime"
+    },
+    {
+      "source": "/decisions/0047-create-production-appinstances-from-candidates",
+      "destination": "/reference/instance-cloning"
+    },
+    {
+      "source": "/decisions/0066-transfer-development-appinstances-between-nodes",
+      "destination": "/reference/instance-transfer"
+    },
+    {
+      "source": "/decisions/0074-hibernate-idle-app-dev-appinstance-processes",
+      "destination": "/reference/app-dev-runtime-hibernation"
+    },
+    {
+      "source": "/decisions/0075-prune-idle-app-dev-checkout-dependencies",
+      "destination": "/reference/app-dev-runtime-hibernation#dependency-prune"
+    },
+    {
+      "source": "/decisions/0078-assign-vite-ports-to-development-appinstances",
+      "destination": "/reference/assigned-vite-ports"
+    },
+    {
+      "source": "/decisions/0089-index-appinstance-dependencies",
+      "destination": "/reference/instance-dependencies"
+    },
+    {
+      "source": "/decisions/0105-name-applications-as-project-and-instance",
+      "destination": "/reference/projects#project-and-instance"
+    },
+    {
+      "source": "/decisions/0106-derive-instance-capabilities-from-project-type",
+      "destination": "/reference/projects#project-types"
+    },
+    {
+      "source": "/decisions/0111-retain-transfer-history-through-instance-removal",
+      "destination": "/reference/instance-removal#keep-unfinished-transfer-history"
+    },
+    {
+      "source": "/decisions/0115-run-project-setup-commands-on-development-instances",
+      "destination": "/reference/instance-setup"
+    },
+    {
+      "source": "/decisions/0118-exclude-app-dev-nodes-per-project",
+      "destination": "/decisions/overview#retired-decisions"
+    },
+    {
+      "source": "/cli/workspace",
+      "destination": "/cli/instance/register"
+    },
+    {
+      "source": "/decisions/0017-optional-cluster-placement-and-tld-precedence",
+      "destination": "/cli/cluster#placement-and-tlds"
+    },
+    {
+      "source": "/decisions/0082-wire-agentation-watch-mode-through-appinstance-processes",
+      "destination": "/reference/web-app#annotation-overlay"
+    },
+    {
+      "source": "/decisions/0120-extract-agent-annotation-package",
+      "destination": "/reference/web-app#annotation-overlay"
+    },
+    {
+      "source": "/decisions/0127-share-one-ssh-connection-per-node",
+      "destination": "/reference/node-provisioning#ssh-connections"
+    },
+    {
+      "source": "/decisions/0147-retire-orbit-top",
+      "destination": "/reference/web-app#fleet-views"
+    },
+    {
+      "source": "/decisions/0180-absorb-built-decisions-into-the-docs",
+      "destination": "/decisions/overview#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0051-select-discovery-only-feature-delivery",
+      "destination": "/contributor-guide#review-reproduces-on-a-topology"
+    },
+    {
+      "source": "/decisions/0052-seed-worktrees-from-successful-main-test-baselines",
+      "destination": "/reference/implementation-loop#main-caches-come-only-from-clean-main"
+    },
+    {
+      "source": "/decisions/0053-use-local-review-checks-for-feature-landing",
+      "destination": "/reference/implementation-loop#the-candidate-gate"
+    },
+    {
+      "source": "/decisions/0054-maintain-main-caches-asynchronously",
+      "destination": "/reference/implementation-loop#only-main-ci-publishes"
+    },
+    {
+      "source": "/decisions/0058-separate-incus-requirements-from-delivery-flow",
+      "destination": "/contributor-guide#review-reproduces-on-a-topology"
+    },
+    {
+      "source": "/decisions/0059-make-the-builder-own-the-candidate-quality-gate",
+      "destination": "/reference/implementation-loop#the-candidate-gate"
+    },
+    {
+      "source": "/decisions/0076-deliver-features-through-complete-pull-requests",
+      "destination": "/contributor-guide#decisions-ship-with-their-feature"
+    },
+    {
+      "source": "/decisions/0119-publish-main-caches-from-clean-bootstrap-runs",
+      "destination": "/reference/implementation-loop#only-main-ci-publishes"
+    },
+    {
+      "source": "/decisions/0166-raise-phpstan-one-level-at-a-time",
+      "destination": "/reference/implementation-loop#findings-are-fixed-not-silenced"
+    },
+    {
+      "source": "/decisions/0103-absorb-commander-tasks-as-a-gateway-extension",
+      "destination": "/reference/tasks"
+    },
+    {
+      "source": "/decisions/0110-route-task-sessions-with-laravel-ai-jev",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0112-isolate-agent-threads-behind-drivers",
+      "destination": "/reference/tasks#read-a-thread"
+    },
+    {
+      "source": "/decisions/0113-gate-task-completion-on-validation-and-review",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0114-judge-task-completion-as-separate-checks",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0116-run-task-implementers-on-pi",
+      "destination": "/reference/tasks#drivers"
+    },
+    {
+      "source": "/decisions/0117-judge-the-blocked-question-on-role-evidence",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0121-end-agent-turns-with-a-run-receipt",
+      "destination": "/reference/tasks#turn-receipt"
+    },
+    {
+      "source": "/decisions/0122-hold-task-groups-in-backlog-until-ready",
+      "destination": "/reference/tasks#model"
+    },
+    {
+      "source": "/decisions/0124-plan-backlog-groups-with-a-t3-planner",
+      "destination": "/reference/tasks#model"
+    },
+    {
+      "source": "/decisions/0125-run-the-project-check-when-the-implementer-hands-off",
+      "destination": "/reference/tasks#project-check"
+    },
+    {
+      "source": "/decisions/0131-seed-task-workspace-clones-from-the-registered-main-cache-store",
+      "destination": "/reference/implementation-loop#seed-a-checkout"
+    },
+    {
+      "source": "/decisions/0132-pause-only-for-the-acting-thread-and-a-real-question",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0133-verify-typed-subtask-deliverables-at-handoff",
+      "destination": "/reference/tasks#deliverables"
+    },
+    {
+      "source": "/decisions/0134-resume-pi-agent-streams-from-a-cursor",
+      "destination": "/reference/tasks#read-a-thread"
+    },
+    {
+      "source": "/decisions/0140-watch-settling-pull-requests-for-conflicts-and-failed-checks",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0160-push-each-approved-subtask-and-remove-the-finished-workspace-clone",
+      "destination": "/reference/tasks#settle-metrics"
+    },
+    {
+      "source": "/decisions/0163-prove-a-failing-test-on-the-start-commit",
+      "destination": "/reference/tasks#baseline-check"
+    },
+    {
+      "source": "/decisions/0164-heal-a-settling-pull-request-with-a-fixup-subtask",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0165-record-per-thread-token-metrics",
+      "destination": "/reference/tasks#thread-token-metrics"
+    },
+    {
+      "source": "/decisions/0167-resume-a-pi-turn-interrupted-by-a-server-restart",
+      "destination": "/reference/old-paths#the-pi-task-loop"
+    },
+    {
+      "source": "/decisions/0168-offload-large-pi-tool-output",
+      "destination": "/reference/old-paths#the-pi-task-loop"
+    },
+    {
+      "source": "/decisions/0169-start-each-subtask-review-in-a-fresh-thread",
+      "destination": "/reference/tasks#handoffs-and-review"
+    },
+    {
+      "source": "/decisions/0170-edit-todo-subtasks-after-a-group-starts",
+      "destination": "/reference/tasks#tasks-and-subtasks"
+    },
+    {
+      "source": "/decisions/0171-reset-fixup-caps-after-operator-work",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0172-count-every-t3-model-call-in-thread-metrics",
+      "destination": "/reference/tasks#thread-token-metrics"
+    },
+    {
+      "source": "/decisions/0173-record-and-label-jev-decisions",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0178-run-project-agnostic-tasks-without-a-planner",
+      "destination": "/reference/tasks#task-group-modes"
+    },
+    {
+      "source": "/decisions/0179-gate-all-extension-surfaces-with-one-gateway-switch",
+      "destination": "/cli/extension#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0181-name-the-domain-project-and-instance-everywhere",
+      "destination": "/reference/projects#project-and-instance"
+    },
+    {
+      "source": "/decisions/0187-ask-the-reviewer-before-the-operator",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0183-manage-macos-tools-without-service-roles",
+      "destination": "/reference/node-provisioning#a-mac-needs-no-service-role"
+    },
+    {
+      "source": "/decisions/0184-adopt-selected-tools-from-existing-managers",
+      "destination": "/reference/tools#selected-adoption"
+    },
+    {
+      "source": "/decisions/0185-report-informational-tool-discoveries-in-doctor",
+      "destination": "/cli/doctor#informational-findings-stay-healthy"
+    },
+    {
+      "source": "/decisions/0188-read-private-github-repositories-through-the-gateway-github-cli",
+      "destination": "/reference/github-app#read-through-the-github-cli"
+    },
+    {
+      "source": "/decisions/0189-register-instances-only-for-existing-projects",
+      "destination": "/reference/projects#registration-needs-a-project"
+    },
+    {
+      "source": "/decisions/0192-run-task-agents-on-pi-only",
+      "destination": "/reference/tasks#drivers"
+    },
+    {
+      "source": "/decisions/0194-respond-to-github-review-feedback",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0193-record-development-branch-renames",
+      "destination": "/domains/applications#development-branch-reconciliation"
+    },
+    {
+      "source": "/decisions/0150-keep-extension-commands-local-and-confirm-the-proxycli-fleet-stop",
+      "destination": "/cli/extension#why-it-works-this-way"
+    },
+    {
+      "source": "/reference/apps",
+      "destination": "/reference/projects"
+    },
+    {
+      "source": "/reference/appinstance-cloning",
+      "destination": "/reference/instance-cloning"
+    },
+    {
+      "source": "/reference/appinstance-removal",
+      "destination": "/reference/instance-removal"
+    },
+    {
+      "source": "/reference/appinstance-transfer",
+      "destination": "/reference/instance-transfer"
+    },
+    {
+      "source": "/reference/app-processes-and-schedules",
+      "destination": "/reference/processes-and-schedules"
+    },
+    {
+      "source": "/decisions/0174-match-the-task-gate-to-ci-and-repeated-findings",
+      "destination": "/reference/implementation-loop#the-candidate-gate"
+    },
+    {
+      "source": "/decisions/0175-docs-impact-check-in-orbit-repo",
+      "destination": "/contributor-guide#docs-impact-stays-in-the-repository"
+    },
+    {
+      "source": "/decisions/0176-file-repro-first-bug-groups",
+      "destination": "/reference/tasks#outer-loop"
+    },
+    {
+      "source": "/decisions/0177-remove-the-app-compatibility-surface",
+      "destination": "/reference/projects#one-public-name-without-compatibility"
+    },
+    {
+      "source": "/decisions/0104-own-cliproxyapi-quota-through-the-proxycli-extension",
+      "destination": "/reference/ai-router"
+    },
+    {
+      "source": "/decisions/0109-publish-the-proxycli-collector-on-a-subdomain",
+      "destination": "/reference/ai-router#collector-endpoints"
+    },
+    {
+      "source": "/decisions/0145-publish-the-proxycli-collector-on-collector-cli-proxy-api-orbit",
+      "destination": "/reference/ai-router#collector-endpoints"
+    },
+    {
+      "source": "/solutions/cutover-proxycli",
+      "destination": "/reference/ai-router#collector-endpoints"
+    },
+    {
+      "source": "/decisions/0208-deploy-the-gateway-with-laravel-migrations",
+      "destination": "/reference/gateway-recovery#laravel-owns-migrations"
+    },
+    {
+      "source": "/decisions/0209-run-long-operations-as-durable-queued-operations",
+      "destination": "/reference/operations#how-an-operation-runs"
+    },
+    {
+      "source": "/decisions/0216-run-one-exact-php-build-everywhere",
+      "destination": "/reference/compute-drivers#php-build"
+    },
+    {
+      "source": "/decisions/0220-serialize-task-workspaces-with-one-lease",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0200-run-each-task-group-in-its-own-sandbox-vm",
+      "destination": "/reference/compute-drivers#task-vms"
+    },
+    {
+      "source": "/decisions/0222-give-task-vms-a-cloned-topology-seed",
+      "destination": "/reference/compute-drivers#the-topology-seed"
+    },
+    {
+      "source": "/decisions/0224-give-each-task-group-one-holder-and-one-sender",
+      "destination": "/reference/tasks#execution-ownership"
+    },
+    {
+      "source": "/decisions/0228-serve-several-reverb-apps-on-the-websocket-role",
+      "destination": "/reference/websocket-apps#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0227-manage-postgresql-and-private-database-endpoints",
+      "destination": "/reference/database-servers#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0231-publish-a-process-under-an-app-route-path",
+      "destination": "/reference/routes#a-service-owns-its-hostname"
+    },
+    {
+      "source": "/decisions/0233-publish-node-processes-through-public-routes",
+      "destination": "/reference/routes#public-process-routes-select-an-edge-separately-from-the-workload"
+    },
+    {
+      "source": "/decisions/0211-ship-node-changes-as-remote-programs",
+      "destination": "/reference/node-agent#typed-commands-over-ssh"
+    },
+    {
+      "source": "/decisions/0225-make-node-changes-through-agent-commands",
+      "destination": "/reference/node-agent#commands"
+    },
+    {
+      "source": "/decisions/0235-verify-release-provenance-on-the-gateway",
+      "destination": "/reference/gateway-recovery#release-provenance"
+    },
+    {
+      "source": "/decisions/0236-measure-task-delivery-from-recorded-lifecycle-times",
+      "destination": "/reference/tasks#lifecycle-times"
+    },
+    {
+      "source": "/decisions/0237-read-swamp-task-output-through-the-gateway",
+      "destination": "/reference/tasks#swamp-run-output"
+    },
+    {
+      "source": "/decisions/0182-start-tasks-from-project-task-definitions",
+      "destination": "/reference/tasks#model"
+    },
+    {
+      "source": "/decisions/0238-trial-two-swamp-slices-before-a-wider-move",
+      "destination": "/swamp/porting"
+    },
+    {
+      "source": "/decisions/0241-firewall-source-allowlists",
+      "destination": "/decisions/0245-identify-firewall-rules-by-port-protocol-and-source"
+    },
+    {
+      "source": "/decisions/0256-a-clone-create-is-two-operations",
+      "destination": "/reference/development-containers#complete-a-clone"
+    },
+    {
+      "source": "/decisions/0219-answer-cluster-names-from-a-dns-on-the-router",
+      "destination": "/decisions/0248-render-private-dns-as-desired-state"
+    },
+    {
+      "source": "/decisions/0275-share-nats-relay-types-and-events-in-orbit-relay",
+      "destination": "/decisions/0275-share-nats-types-and-events-in-orbit-nats"
+    },
+    {
+      "source": "/reference/command-pipeline",
+      "destination": "/reference/command-development-pipeline"
+    },
+    {
+      "source": "/solutions/agent-runtime-and-manual-mode",
+      "destination": "/solutions/development-container-runtime"
+    },
+    {
+      "source": "/solutions/container-instances-and-releases",
+      "destination": "/solutions/development-container-runtime"
+    },
+    {
+      "source": "/solutions/task-container-runtime",
+      "destination": "/solutions/development-container-runtime"
+    },
+    {
+      "source": "/reference/task-containers",
+      "destination": "/reference/development-containers#nested-fleet"
+    },
+    {
+      "source": "/reference/main-full-set",
+      "destination": "/reference/implementation-loop#deliver-the-queues-commit-on-main"
+    },
+    {
+      "source": "/decisions/0239-let-swamp-own-dependency-maintenance",
+      "destination": "/reference/instance-dependencies#why-it-works-this-way"
+    },
+    {
+      "source": "/decisions/0206-build-task-vm-images-as-chains-of-small-jobs",
+      "destination": "/reference/old-paths#task-vm-settings"
+    },
+    {
+      "source": "/reference/incus-topologies",
+      "destination": "/reference/tasks#build-a-feature-in-one-copy"
+    }
+  ]
+}
